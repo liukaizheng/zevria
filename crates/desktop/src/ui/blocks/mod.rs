@@ -1066,7 +1066,7 @@ impl BlockView {
             .when_some(status_label, |header, label| {
                 header.child(style::step_badge(
                     label,
-                    style::glyph_color(status, t.text.muted, cx),
+                    style::status_color(status, t.text.muted, cx),
                 ))
             })
             .when_some(self.running_job(cx), |header, job| {
@@ -1273,7 +1273,10 @@ impl BlockView {
                                 .gap(px(8.))
                                 .child(div().pt(px(3.)).flex_shrink_0().child(
                                     item.status.map_or_else(
-                                        || style::step_icon(Lucide::Scale, t.text.muted),
+                                        || {
+                                            style::step_icon(Lucide::Scale, t.text.muted)
+                                                .into_any_element()
+                                        },
                                         |s| style::step_status(s, t.text.muted, cx),
                                     ),
                                 ))

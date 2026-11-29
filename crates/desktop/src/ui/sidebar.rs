@@ -14,7 +14,6 @@ use std::time::SystemTime;
 use zevria_presentation::{
     blocks::{PresentationBlockKind, PresentationRole},
     conversation::HistoryEntry,
-    status_icon::StatusIcon,
 };
 impl DesktopWindow {
     pub(super) fn workspace_name(&self, cx: &App) -> String {
@@ -178,15 +177,11 @@ impl DesktopWindow {
                     .border_l_2()
                     .border_color(if selected { mode_ink } else { t.surfaces.panel })
                     .when(selected, |b| b.bg(tone.list_active))
-                    .child(style::status_glyph(
-                        if controller.model.root.is_busy() {
-                            StatusIcon::Running
-                        } else {
-                            StatusIcon::Pending
-                        },
-                        mode_ink,
-                        cx,
-                    ))
+                    .child(if controller.model.root.is_busy() {
+                        style::running_spinner(px(14.), mode_ink, cx).into_any_element()
+                    } else {
+                        style::idle_indicator(px(14.), t.text.muted).into_any_element()
+                    })
                     .child(div().min_w_0().truncate().text_size(px(14.)).child(title))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.controller

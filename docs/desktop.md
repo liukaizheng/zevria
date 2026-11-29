@@ -121,12 +121,13 @@ in provider order:
   label uses the Plan workflow ink. Lavender belongs to the Zevria answer label,
   not thoughts; answer headings use `content.heading`.
 
-Build mint and Plan blue mark live work, mode controls and Send. A green ✓ means
-success, ✗ means failure, ⊘ means denied and ◼ means stopped or interrupted.
-Shapes and words always accompany state colors. Tool labels remain secondary
-ink; shell syntax, not the label, carries color. Background tags use info ink
-and appear only for commands started in or moved to the background; a live
-foreground command snapshot alone never adds the tag.
+Build mint and Plan blue mark live work, mode controls and Send. Desktop uses
+Lucide `Check` for completed or updated work, `CircleX` for failure, and
+`TriangleAlert` for denied or interrupted work. Icons and labels convey status
+alongside color. Tool labels remain secondary ink; shell syntax, not the label,
+carries color. Background tags use info ink and appear only for commands
+started in or moved to the background; a live foreground command snapshot
+alone never adds the tag.
 
 The serif and mono families are Charter and Menlo on macOS, Georgia and
 Consolas on Windows. Transcript typography is centralized as `Type { size, leading }` in
@@ -185,9 +186,10 @@ summaries can therefore show no section. The UI does not infer missing thoughts.
   the readable partial **in this window only**, labeled **Stopped, not saved to
   this session**. It is not engine history, is not persisted and is absent after
   restore. Responses interrupted attempts retain their existing persisted data.
-- Stop is a neutral **◼ Stopped** node, not a red error. Incomplete attempts say
-  **Stopped before the response finished** or **The response failed before it
-  finished**. Actual failures remain red. Copy payloads are unchanged.
+- A cancelled turn shows a **Stopped** notice with `TriangleAlert`, not an
+  error. Incomplete attempts say **Stopped before the response finished** or
+  **The response failed before it finished**. Error notices use `CircleX`.
+  Copy payloads are unchanged.
 
 Thinking Markdown stays pencil-toned and upright by default, preserving authored
 italics and bold. Headings are semibold at the pencil size, inline code and
@@ -214,9 +216,9 @@ progress cannot be called thinking, so it remains waiting.
 
 A single action shows its label and summary; a group shows action counts and,
 when terminal outcomes differ, colored outcome counts. Each expanded item has
-its own status glyph. A confirmed interruption says **interrupted**; a closed
-response without provider confirmation says **unconfirmed**. Running nodes use
-the same Reduce Motion-aware clock as other work.
+its own Lucide status icon. A confirmed interruption says **interrupted**; a
+closed response without provider confirmation says **unconfirmed**. Running
+nodes use the shared scene-animated `LoaderCircle`, static under Reduce Motion.
 
 Expanded rows wrap queries, find patterns and page addresses. A folded row
 keeps one line; a search with several queries shows the first and **+N more**.
@@ -275,7 +277,7 @@ controls; new snapshots and newly committed answers are not folded by them.
 The chevron in the speaker gutter controls the whole message. A folded prompt
 shows its first line, just like a local fold. Chevrons in the content column
 control blocks, activity rows, and ranges. Adjacent folded activity uses one row,
-such as **2 thoughts · 3 searches · 1 page** with a status glyph, even across the
+such as **2 thoughts · 3 searches · 1 page** with a status icon, even across the
 boundary between earlier calls and the answer. An older turn's range previews
 the answer's first line alongside muted counts, or just counts if it has no
 final output. Web queries, page details, and cards stay hidden until opened.
@@ -400,9 +402,12 @@ Reference palettes retain the shared 27-reference schema and validation contract
 Native appearance changes update Kit, Markdown, syntax/diff colors and the
 color-keyed math raster inputs, without changing transcript or provider data.
 
-The only ambient motion is the shared ◐◓◑◒ work glyph on the existing 250 ms
-clock. **Reduce Motion** freezes it at ◐ and makes Plan-sheet opening instant;
-disclosures are instant in either setting. Text fields use Kit's tinted border
+Desktop uses Lucide icons for status: `Circle` for idle session controls,
+`Clock` for queued work, and `LoaderCircle` for running work. GPUI rotates all
+running spinners together, linearly once every 750 ms on its shared scene clock,
+without re-rendering views. Native **Reduce Motion** freezes the spinners at
+their starting angle and makes Plan-sheet opening instant; disclosures are
+instant in either setting. Text fields use Kit's tinted border
 plus one concentric 3 px halo at 50% alpha, touching the border and accounting for
 its width. The composer has a uniform 1 px border with a 12 px radius, no mode
 stripe and no second focus outline; mode stays on the gutter selector/compact
@@ -635,7 +640,9 @@ parser boundary separately from the fully covered proof fixture.
   below or the Session menu. The model control stays visible and truncates long names in compact
   windows; its tooltip gives the full profile/effort, scope, shortcut and any blocker.
 - Shared profile/reasoning/context/response/network status and persistence/Plan
-  warnings; 250 ms clock updates run only while root work is pending/active.
+  warnings. The 250 ms wall-clock tick tracks network stalls and retry countdowns,
+  polls live jobs, and refreshes elapsed durations. Transcript rows use it only
+  for reconnecting tips, running commands, and live job details, not spinners.
 - Exact primary/output copy values remain available even when display is bounded.
 
 ### Keyboard shortcuts
@@ -952,8 +959,8 @@ Check these on a scratch workspace:
 - [ ] VoiceOver spot check: thinking, message, block, and range disclosures
   announce meaningful Button names and expanded state. Thinking includes the
   supplied preview description. The title button announces Fold earlier content.
-- [ ] Test Reduce Motion on and off: the live tip stays at ◐ and Plan opening is
-  instant when enabled.
+- [ ] Test Reduce Motion on and off: running indicators rotate in sync when off
+  and stay at their starting angle when on. Plan opening is instant when on.
 - [ ] Open workspace (including ⌘O on the no-workspace screen), new session,
   streamed Markdown and native command/edit rows.
 - [ ] Real Anthropic session: the render-only tail stays expanded through

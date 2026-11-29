@@ -64,7 +64,7 @@ impl ContextGauge {
 }
 #[derive(Debug, PartialEq)]
 pub struct StatusLine {
-    pub glyph: StatusIcon,
+    pub status: StatusIcon,
     pub mode: String,
     pub activity: String,
     pub persistence_failed: bool,
@@ -99,7 +99,7 @@ impl StatusLine {
         );
         let response_usage = snapshot.response;
         Self {
-            glyph: if persistence_failed {
+            status: if persistence_failed {
                 StatusIcon::Failed
             } else if model.is_busy() {
                 StatusIcon::Running
@@ -365,7 +365,7 @@ fn panel_chip(
         .tooltip(format!("{action} {name} ({})", shortcut.label()))
         .accessibility_label(format!("{action} {name}: {label}"))
         .when_some(running_ink, |button, ink| {
-            button.child(style::status_glyph(StatusIcon::Running, ink, cx))
+            button.child(style::running_spinner(px(12.), ink, cx))
         })
         .child(
             div()
@@ -427,7 +427,12 @@ impl DesktopWindow {
             .items_center()
             .gap(px(8.))
             .min_w_0()
-            .child(style::status_glyph(status.glyph, accent(model, cx), cx));
+            .child(match status.status {
+                StatusIcon::Pending => {
+                    style::idle_indicator(px(12.), t.text.muted).into_any_element()
+                }
+                other => style::status_icon(other, px(12.), accent(model, cx), cx),
+            });
         if !status.persistence_failed {
             activity = activity.child(div().font_weight(FontWeight::MEDIUM).child(status.mode));
         }

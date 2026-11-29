@@ -1,16 +1,15 @@
 //! Desktop design primitives. Geometry and typography are shared by the log and its next line.
 use super::theme::{palette, tones};
 use crate::actions::Shortcut;
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{TestTextExt, text::TextViewStyle};
 use gpui_kit::component::{
     Icon, IconName, Sizable,
     button::{Button, ButtonCustomVariant, ButtonVariants},
+    resolve_icon_path,
 };
 use gpui_kit::{prelude::*, *};
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Duration};
 use zevria_presentation::{shell::ShellToken, status_icon::StatusIcon};
 use zevria_theme::ZevriaTheme;
 
@@ -126,30 +125,48 @@ pub fn focus_ring(radius: f32, cx: &App) -> Div {
         .border_color(tones(cx).focus)
         .rounded(px(radius + 4.))
 }
-pub fn step_icon(icon: gpui_kit::assets::IconName, ink: Hsla) -> gpui_kit::component::Icon {
-    gpui_kit::component::Icon::new(icon)
-        .size(px(14.))
-        .text_color(ink)
+pub fn step_icon(icon: Lucide, ink: Hsla) -> Icon {
+    Icon::new(icon).size(px(14.)).text_color(ink)
 }
 
-pub fn step_status(status: StatusIcon, ink: Hsla, cx: &App) -> gpui_kit::component::Icon {
-    use gpui_kit::assets::IconName;
+pub const SPINNER_PERIOD: Duration = Duration::from_millis(750);
+
+pub fn spinner_transformation() -> TimedTransformation {
+    TimedTransformation::rotation(SPINNER_PERIOD, Transformation::default())
+}
+
+/// GPUI rotates the SVG on its shared scene clock and freezes it under Reduce Motion.
+pub fn running_spinner(size: Pixels, ink: Hsla, cx: &App) -> Svg {
+    svg()
+        .flex_shrink_0()
+        .size(size)
+        .text_color(ink)
+        .path(resolve_icon_path(Lucide::LoaderCircle.path(), cx))
+        .with_timed_transformation(spinner_transformation())
+}
+
+pub fn idle_indicator(size: Pixels, ink: Hsla) -> Icon {
+    Icon::new(Lucide::Circle).size(size).text_color(ink)
+}
+
+pub fn status_icon(status: StatusIcon, size: Pixels, ink: Hsla, cx: &App) -> AnyElement {
+    let color = status_color(status, ink, cx);
     let icon = match status {
-        StatusIcon::Running => IconName::LoaderCircle,
-        StatusIcon::Done | StatusIcon::Updated => IconName::Check,
-        StatusIcon::Failed => IconName::CircleX,
-        StatusIcon::Denied | StatusIcon::Interrupted => IconName::TriangleAlert,
-        StatusIcon::Pending => IconName::Clock,
-        _ => IconName::CircleMinus,
+        StatusIcon::Running => return running_spinner(size, color, cx).into_any_element(),
+        StatusIcon::Done | StatusIcon::Updated => Lucide::Check,
+        StatusIcon::Failed => Lucide::CircleX,
+        StatusIcon::Denied | StatusIcon::Interrupted => Lucide::TriangleAlert,
+        StatusIcon::Pending => Lucide::Clock,
+        _ => Lucide::CircleMinus,
     };
-    let icon = step_icon(icon, glyph_color(status, ink, cx));
-    if status == StatusIcon::Running {
-        icon.rotate(Radians(
-            (frame(cx) % 8) as f32 * std::f32::consts::FRAC_PI_4,
-        ))
-    } else {
-        icon
-    }
+    Icon::new(icon)
+        .size(size)
+        .text_color(color)
+        .into_any_element()
+}
+
+pub fn step_status(status: StatusIcon, ink: Hsla, cx: &App) -> AnyElement {
+    status_icon(status, px(14.), ink, cx)
 }
 
 pub fn observed_text(text: impl Into<SharedString>) -> impl IntoElement {
@@ -437,7 +454,7 @@ pub fn scrim(cx: &App) -> Div {
         .bg(tones(cx).scrim)
         .occlude()
 }
-pub fn glyph_color(status: StatusIcon, ink: Hsla, cx: &App) -> Hsla {
+pub fn status_color(status: StatusIcon, ink: Hsla, cx: &App) -> Hsla {
     let t = palette(cx);
     match status {
         StatusIcon::Running => ink,
@@ -447,20 +464,6 @@ pub fn glyph_color(status: StatusIcon, ink: Hsla, cx: &App) -> Hsla {
         StatusIcon::Updated => t.feedback.info,
         _ => t.text.muted,
     }
-}
-pub fn frame(cx: &App) -> usize {
-    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-    if cx.reduce_motion() {
-        0
-    } else {
-        (START.get_or_init(Instant::now).elapsed().as_millis() / 250) as usize
-    }
-}
-pub fn status_glyph(status: StatusIcon, ink: Hsla, cx: &App) -> Div {
-    label()
-        .text_size(px(14.))
-        .text_color(glyph_color(status, ink, cx))
-        .child(status.glyph(frame(cx)))
 }
 
 /// Keep the first line below Kit's top-right actions (`top_2()` + an xsmall button).
@@ -579,10 +582,65 @@ pub fn shell_ink(token: ShellToken, t: &ZevriaTheme<Hsla>) -> Hsla {
 mod tests {
     use super::{
         CODE, CODE_BLOCK_PADDING, CODE_BLOCK_TOP_PADDING, DOCUMENT_FONT, HEADINGS, PENCIL,
-        focus_ring, glyph_color, markdown, palette, pencil, shell_ink, thought_markdown, tones,
+        SPINNER_PERIOD, focus_ring, markdown, palette, pencil, shell_ink, spinner_transformation,
+        status_color, thought_markdown, tones,
     };
-    use gpui_kit::{FontWeight, Styled, TestAppContext, px};
+    use gpui_kit::{
+        Easing, FontWeight, Styled, TestAppContext, TimedTransformation, Transformation, px,
+    };
+    use std::time::Duration;
     use zevria_presentation::{shell::ShellToken, status_icon::StatusIcon};
+
+    #[test]
+    fn spinner_turns_linearly_every_750_ms() {
+        let period = Duration::from_millis(750);
+        assert_eq!(SPINNER_PERIOD, period);
+        assert_eq!(
+            spinner_transformation(),
+            TimedTransformation::rotation(period, Transformation::default())
+                .with_easing(Easing::Linear)
+        );
+    }
+
+    #[gpui_kit::test]
+    fn running_spinners_do_not_schedule_view_frame_callbacks(cx: &mut TestAppContext) {
+        use super::{Lucide, running_spinner};
+        use crate::ui::assets::AppAssets;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{
+            AssetSource, Context, IntoElement, ParentElement, Render, Window, black, div,
+        };
+        use std::borrow::Cow;
+
+        struct Spinners(Cow<'static, [u8]>);
+        impl Render for Spinners {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().flex().children(
+                    [12., 14., 24.]
+                        .map(|size| running_spinner(px(size), black(), cx).data(&self.0)),
+                )
+            }
+        }
+
+        // Inject the same SVG bytes as production: the test app has no asset source.
+        // Isolate spinners from unrelated frame callbacks (e.g. input and virtual lists).
+        let bytes = AppAssets
+            .load(&Lucide::LoaderCircle.path())
+            .unwrap()
+            .unwrap();
+        for reduce_motion in [false, true] {
+            cx.update(|cx| cx.set_reduce_motion(reduce_motion));
+            let (_, visual) = cx.add_window_view(|_, _| Spinners(bytes.clone()));
+            visual.update(|window, cx| {
+                window.render_frame(cx);
+                assert_eq!(
+                    window.simulate_next_frame(cx),
+                    0,
+                    "Reduce Motion: {reduce_motion}"
+                );
+            });
+        }
+    }
 
     #[gpui_kit::test]
     fn markdown_voices_use_the_type_scale_and_semantic_inks(cx: &mut TestAppContext) {
@@ -632,7 +690,7 @@ mod tests {
                 assert_eq!(code.background, Some(t.surfaces.panel.into()));
             }
             assert_eq!(
-                glyph_color(StatusIcon::Done, t.text.primary, cx),
+                status_color(StatusIcon::Done, t.text.primary, cx),
                 t.feedback.success
             );
             assert_eq!(shell_ink(ShellToken::Program, &t), t.syntax.function);

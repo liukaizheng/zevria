@@ -6,7 +6,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants},
 };
 use gpui_kit::{prelude::*, *};
-use zevria_presentation::status_icon::StatusIcon;
+
 impl DesktopWindow {
     pub(super) fn screen(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let controller = self.controller.read(cx);
@@ -18,49 +18,47 @@ impl DesktopWindow {
             .flex_col()
             .items_start()
             .gap(px(16.));
-        let (title, body, icon) = if controller.config_error.is_some() {
+        let icon = |name: IconName| {
+            Icon::new(name)
+                .size(px(24.))
+                .text_color(t.text.secondary)
+                .into_any_element()
+        };
+        let spinner = || style::running_spinner(px(24.), t.text.secondary, cx).into_any_element();
+        let (title, body, indicator) = if controller.config_error.is_some() {
             (
                 "Finish setting up Zevria",
                 "Zevria needs a model provider before it can start a session. Fill in the configuration files, then try again.",
-                IconName::Settings,
+                icon(IconName::Settings),
             )
         } else if controller.workspace.is_none() {
             (
                 "Open a workspace",
                 "Zevria works inside one project folder at a time.",
-                IconName::FolderOpen,
+                icon(IconName::FolderOpen),
             )
         } else {
             match &controller.phase {
                 Phase::Starting => (
                     "Starting session",
                     "Restoring the transcript and connecting to the model.",
-                    IconName::LoaderCircle,
+                    spinner(),
                 ),
                 Phase::Stopping => (
                     "Stopping session",
                     "Waiting for running tools to finish.",
-                    IconName::LoaderCircle,
+                    spinner(),
                 ),
                 Phase::Failed(_) => (
                     "The session stopped",
                     "Details are in the Zevria desktop log.",
-                    IconName::CircleAlert,
+                    icon(IconName::CircleAlert),
                 ),
-                Phase::Idle => ("Ready to start", "", IconName::Folder),
+                Phase::Idle => ("Ready to start", "", icon(IconName::Folder)),
                 Phase::Live => return None,
             }
         };
-        if matches!(controller.phase, Phase::Starting | Phase::Stopping) {
-            block = block.child(
-                style::status_glyph(StatusIcon::Running, t.text.secondary, cx)
-                    .text_size(px(24.))
-                    .line_height(px(32.)),
-            );
-        } else {
-            block = block.child(Icon::new(icon).size(px(24.)).text_color(t.text.secondary));
-        }
-        block = block.child(
+        block = block.child(indicator).child(
             div()
                 .text_size(px(24.))
                 .line_height(px(30.))

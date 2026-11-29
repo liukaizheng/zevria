@@ -17,8 +17,8 @@ use std::collections::HashMap;
 use zevria_foundation::{SubtaskId, SubtaskKind};
 use zevria_presentation::{blocks::subtask_icon, status_icon::StatusIcon, subtasks::summary_title};
 
-const GLYPH_WIDTH: f32 = 16.;
-const GLYPH_GAP: f32 = 8.;
+const ICON_WIDTH: f32 = 16.;
+const ICON_GAP: f32 = 8.;
 
 pub(super) struct SubtasksPanelView {
     pub(super) visible: bool,
@@ -133,7 +133,7 @@ impl DesktopWindow {
                     style::body()
                         .w_full()
                         .text_left()
-                        .pl(px(GLYPH_WIDTH + GLYPH_GAP))
+                        .pl(px(ICON_WIDTH + ICON_GAP))
                         .child("Conversation"),
                 ),
             };
@@ -207,13 +207,17 @@ fn subtask_row(child: &ChildPane, ink: Hsla, cx: &App) -> Div {
     div()
         .flex()
         .items_start()
-        .gap(px(GLYPH_GAP))
+        .gap(px(ICON_GAP))
         .w_full()
         .min_w_0()
         .child(
-            style::status_glyph(icon, ink, cx)
-                .w(px(GLYPH_WIDTH))
-                .flex_shrink_0(),
+            div()
+                .w(px(ICON_WIDTH))
+                .flex()
+                .justify_center()
+                .pt(px(4.))
+                .flex_shrink_0()
+                .child(style::step_status(icon, ink, cx)),
         )
         .child(
             div()

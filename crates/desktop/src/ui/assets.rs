@@ -5,7 +5,20 @@ use std::borrow::Cow;
 
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
-    [Pencil, X, MessageSquare, Paperclip, Maximize2, Minimize2]
+    [
+        Pencil,
+        X,
+        MessageSquare,
+        Paperclip,
+        Maximize2,
+        Minimize2,
+        Circle,
+        Clock,
+        CircleMinus,
+        Scale,
+        ListChecks,
+        Wrench,
+    ]
 );
 
 #[derive(Clone, Copy)]
@@ -23,5 +36,50 @@ impl AssetSource for AppAssets {
         paths.sort();
         paths.dedup();
         Ok(paths)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::assets::IconName;
+
+    #[test]
+    fn status_and_step_icons_are_bundled() {
+        use IconName::*;
+
+        for icon in [
+            LoaderCircle,
+            Check,
+            CircleX,
+            TriangleAlert,
+            Clock,
+            CircleMinus,
+            Circle,
+            BookOpen,
+            Bot,
+            ChevronDown,
+            ChevronRight,
+            Delete,
+            Eye,
+            FileText,
+            Globe,
+            Info,
+            ListChecks,
+            Replace,
+            Scale,
+            Search,
+            SquareTerminal,
+            Wrench,
+        ] {
+            let path = icon.path();
+            assert!(
+                AppAssets
+                    .load(&path)
+                    .unwrap()
+                    .is_some_and(|bytes| !bytes.is_empty()),
+                "missing icon asset {path}"
+            );
+        }
     }
 }

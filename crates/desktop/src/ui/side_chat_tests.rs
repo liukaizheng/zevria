@@ -142,6 +142,66 @@ fn drag_side_chat(window: &mut NativeWindow, cx: &mut App, moves: &[(f32, f32)])
 }
 
 #[gpui_kit::test]
+fn running_failed_and_idle_tabs_use_icons_and_clean_accessible_titles(cx: &mut TestAppContext) {
+    use gpui_kit::assets::IconName;
+
+    let (window, _, controller, _) = setup(cx);
+    let paths = record_icon_paths(cx);
+    let running = SideChatId::random();
+    let failed = SideChatId::random();
+    let idle = SideChatId::random();
+    for (id, awaiting_initial_turn) in [(running, true), (failed, false), (idle, false)] {
+        event(
+            &controller,
+            created(id, id.short(), awaiting_initial_turn),
+            cx,
+        );
+    }
+    event(
+        &controller,
+        E::SideChat(SideChatEvent::Status {
+            id: failed,
+            status: SideChatStatus::Failed,
+        }),
+        cx,
+    );
+    paths.borrow_mut().clear();
+    interact(window, cx, |window, _| {
+        let texts = test_support::texts(window);
+        for id in [running, failed, idle] {
+            let tab = window.find(format!("side-tab-{id}"));
+            let label = format!("Parser investigation ({})", id.short());
+            assert_eq!(tab.label(), Some(label.as_str()));
+            let titles: Vec<_> = texts
+                .iter()
+                .filter(|text| text.visible() && text.path().starts_with(tab.path()))
+                .map(|text| text.text())
+                .collect();
+            assert_eq!(titles, ["Parser investigation"]);
+        }
+        assert!(window.find("status-side-chat").visible());
+        // Running tab and chip, failed tab, idle tab plus idle root chrome.
+        for (icon, count) in [
+            (IconName::LoaderCircle, 2),
+            (IconName::CircleX, 1),
+            (IconName::Circle, 3),
+        ] {
+            let path = icon.path();
+            assert_eq!(
+                paths
+                    .borrow()
+                    .iter()
+                    .filter(|p| p.as_str() == path.as_ref())
+                    .count(),
+                count,
+                "{path}"
+            );
+        }
+        assert_no_legacy_indicators(window);
+    });
+}
+
+#[gpui_kit::test]
 fn side_chat_resize_tracks_the_first_move_clamps_and_double_clicks_to_reset(
     cx: &mut TestAppContext,
 ) {

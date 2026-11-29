@@ -38,6 +38,7 @@ use gpui_kit::{
     size,
 };
 use rig_core::message::Message;
+use std::{cell::RefCell, rc::Rc};
 use zevria_foundation::{
     QuestionAnswer, QuestionOption, QuestionPrompt, QuestionPromptKind, QuestionRequest,
     QuestionRequestId, QuestionResponse, SessionMode, TurnId,
@@ -125,6 +126,35 @@ fn assert_composer(view: &Entity<DesktopWindow>, text: &str, cx: &mut TestAppCon
     assert_eq!(composer, text, "native composer");
 }
 
+fn record_icon_paths(cx: &mut TestAppContext) -> Rc<RefCell<Vec<String>>> {
+    // Headless GPUI has no app asset bundle. Observe icon resolution, then let
+    // the asset test and native gallery verify the bundled SVGs.
+    let paths = Rc::new(RefCell::new(Vec::new()));
+    let recorded = paths.clone();
+    cx.update(|cx| {
+        gpui_kit::component::set_icon_resolver(cx, move |path, _| {
+            recorded.borrow_mut().push(path.to_owned());
+            None
+        });
+    });
+    paths
+}
+
+#[track_caller]
+fn assert_no_legacy_indicators(window: &NativeWindow) {
+    for text in test_support::texts(window)
+        .iter()
+        .filter(|text| text.visible())
+    {
+        assert!(
+            !text
+                .text()
+                .contains(['\u{25cb}', '\u{25d0}', '\u{25d1}', '\u{25d2}', '\u{25d3}']),
+            "legacy status glyph in {text:?}"
+        );
+    }
+}
+
 fn assert_copy_label(button: &ElementSnapshot, label: &str) {
     assert_eq!(button.label(), Some(label), "{button:?}");
     assert_eq!(button.description(), Some(label), "{button:?}");
@@ -171,6 +201,41 @@ mod status {
             }),
             cx,
         );
+    }
+
+    #[gpui_kit::test]
+    fn only_the_reconnecting_live_tip_needs_the_wall_clock(cx: &mut TestAppContext) {
+        use crate::timeline::BlockKind;
+
+        let (window, view, controller, _) = setup(cx);
+        start(&controller, cx);
+        let assert_tip = |expected: &str, ticking: bool, cx: &mut TestAppContext| {
+            interact(window, cx, |_, cx| {
+                let transcript = view.read(cx).transcript.read(cx);
+                let tip = transcript
+                    .test_data(cx)
+                    .into_iter()
+                    .find(|row| matches!(row.data.kind, BlockKind::Live))
+                    .expect("live activity tip");
+                assert_eq!(&*tip.data.body, expected);
+                assert_eq!(tip.needs_clock(), ticking);
+                assert_eq!(transcript.test_row_ticks(&tip.data.key), ticking);
+            });
+        };
+        assert_tip("Waiting for the model", false, cx);
+        event(
+            &controller,
+            E::Turn(TurnEvent::Retrying {
+                turn_id: TURN,
+                call: 1,
+                attempt: 2,
+                retry_after: Duration::from_secs(2),
+                retrying_for: Duration::from_secs(10),
+                error: "connection lost".into(),
+            }),
+            cx,
+        );
+        assert_tip("Reconnecting", true, cx);
     }
 
     fn usage_event(profile: &str, input_tokens: u64, cached_tokens: u64, output_tokens: u64) -> E {
@@ -1664,16 +1729,53 @@ fn non_live_sessions_keep_resting_window_focus_and_shortcuts(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
-fn reduce_motion_freezes_the_shared_work_glyph(cx: &mut TestAppContext) {
-    let _ = setup(cx);
-    cx.update(|cx| {
-        cx.set_reduce_motion(true);
-        assert_eq!(super::style::frame(cx), 0);
-        assert_eq!(
-            zevria_presentation::status_icon::StatusIcon::Running.glyph(super::style::frame(cx)),
-            "◐"
-        );
-    });
+fn session_transitions_resolve_spinners_only_when_ready_to_transition(cx: &mut TestAppContext) {
+    use crate::controller::Phase;
+    use gpui_kit::assets::IconName;
+
+    let (window, _, controller, _) = setup(cx);
+    let paths = record_icon_paths(cx);
+    let loader = IconName::LoaderCircle.path();
+    for phase in [Phase::Starting, Phase::Stopping] {
+        controller.update(cx, |controller, cx| {
+            controller.phase = phase;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        paths.borrow_mut().clear();
+        interact(window, cx, |window, _| {
+            assert!(
+                paths
+                    .borrow()
+                    .iter()
+                    .any(|path| path.as_str() == loader.as_ref())
+            );
+            assert_no_legacy_indicators(window);
+        });
+    }
+
+    // Setup and workspace prompts take precedence even during a transition.
+    for (config_error, expected) in [
+        (None, IconName::FolderOpen),
+        (Some("No provider".into()), IconName::Settings),
+    ] {
+        controller.update(cx, |controller, cx| {
+            controller.workspace = None;
+            controller.config_error = config_error;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        paths.borrow_mut().clear();
+        interact(window, cx, |_, _| {
+            let paths = paths.borrow();
+            assert!(
+                paths
+                    .iter()
+                    .any(|path| path.as_str() == expected.path().as_ref())
+            );
+            assert!(!paths.iter().any(|path| path.as_str() == loader.as_ref()));
+        });
+    }
 }
 
 #[gpui_kit::test]

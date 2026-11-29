@@ -250,8 +250,15 @@ impl TimelineRow {
         }
     }
     pub fn needs_clock(&self) -> bool {
-        self.phase == Phase::Live
-            || matches!(&self.data.kind, BlockKind::Step(step) if step.status() == StatusIcon::Running)
+        // Spinners use the scene clock; only time-dependent text needs a row update.
+        match &self.data.kind {
+            BlockKind::Live => self.data.body.starts_with("Reconnecting"),
+            BlockKind::Step(Step::Tool(tool)) => {
+                tool.status == StatusIcon::Running
+                    && matches!(tool.detail, tools::ToolDetail::Command { .. })
+            }
+            _ => false,
+        }
     }
 
     pub fn needs_job_clock(&self, jobs: &JobsInspector) -> bool {

@@ -347,7 +347,7 @@ fn job_row(row: &JobRow, ink: Hsla, cx: &App) -> Div {
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .text_color(style::glyph_color(row.icon, ink, cx))
+                                .text_color(style::status_color(row.icon, ink, cx))
                                 .child(row.status.clone()),
                         ),
                 ),

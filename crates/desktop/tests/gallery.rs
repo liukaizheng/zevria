@@ -230,6 +230,8 @@ mod native {
                 )?;
             }
             for scene in [
+                Scene::Starting,
+                Scene::Stopping,
                 Scene::Working,
                 Scene::Jobs,
                 Scene::Subtasks,

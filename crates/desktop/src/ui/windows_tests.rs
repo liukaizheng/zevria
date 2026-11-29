@@ -117,11 +117,13 @@ fn windows_view_menu_dispatches_to_the_window_and_restores_focus(cx: &mut TestAp
         assert!(window.find("close").visible());
         assert_painted(window, "Ctrl+N");
         assert!(view.read(cx).sidebar_visible(1240.));
-        // The fourth top-level menu is View; its first item toggles the sidebar.
+        // The fourth top-level menu is View.
         window.within(3_usize).click("menu", cx);
         assert!(window.find("popup-menu").visible());
         assert_painted(window, "Ctrl+Shift+S");
-        window.within("popup-menu").click(0_usize, cx);
+        let mut menu = window.within("popup-menu");
+        let sidebar_item = menu.find_by_label("Toggle sidebar");
+        menu.click(sidebar_item.path().last().unwrap().clone(), cx);
     })
     .unwrap();
     // GPUI defers menu action dispatch until the window update has returned.

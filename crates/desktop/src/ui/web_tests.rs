@@ -137,6 +137,7 @@ fn web_actions_grow_in_place_then_auto_collapse_and_copy_exactly(cx: &mut TestAp
     assert_eq!(initial.len(), 1);
     let first = initial.remove(0);
     assert_eq!(web_step(&first).status(), StatusIcon::Running);
+    assert!(!first.needs_clock());
     assert!(first.expanded);
     controller.read_with(cx, |controller, _| {
         let status = StatusLine::new(controller.model.visible(), controller.cancelling);

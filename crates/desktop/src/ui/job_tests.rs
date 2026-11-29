@@ -10,12 +10,12 @@ use rig_core::message::{
 use std::time::{Duration, SystemTime};
 use zevria_foundation::{
     CommandJobId, CommandJobMode, CommandJobNotice, CommandJobNoticeKind, CommandJobSnapshot,
-    CommandJobStatus, CommandJobView,
+    CommandJobStatus, CommandJobView, SubtaskDescriptor, SubtaskId, SubtaskKind, SubtaskStatus,
 };
 use zevria_session_api::{
     CommandControl, CommandControlAction as Request, CommandControlResult as Reply,
 };
-use zevria_session_api::{JobEvent, PlanEvent, TurnEvent};
+use zevria_session_api::{JobEvent, PlanEvent, SubtaskEvent, TurnEvent};
 use zevria_transcript::transcript::TranscriptItem;
 
 const TURN: TurnId = TurnId::new(8);
@@ -167,6 +167,74 @@ fn job_copy_feedback_times_out_and_clears_on_selection_change(cx: &mut TestAppCo
     cx.run_until_parked();
     load_output(second, "second output", cx);
     copy_output("second output\nstderr", cx);
+}
+
+#[gpui_kit::test]
+fn busy_session_chrome_and_running_subtask_use_svg_indicators(cx: &mut TestAppContext) {
+    use gpui_kit::assets::IconName;
+
+    let (window, _, controller, _) = setup_at_size(cx, 1600., 900.);
+    let paths = record_icon_paths(cx);
+    event(
+        &controller,
+        E::Turn(TurnEvent::Started {
+            turn_id: TURN,
+            mode: SessionMode::Build,
+            message: Message::user("Check background work"),
+            references: Vec::new(),
+        }),
+        cx,
+    );
+    event(
+        &controller,
+        E::Job(JobEvent::Updated {
+            job: Box::new(job("background", CommandJobMode::Background)),
+        }),
+        cx,
+    );
+    event(
+        &controller,
+        E::Subtask(SubtaskEvent::Launched {
+            turn_id: TURN,
+            call_id: "inspect".into(),
+            entry_index: 0,
+            descriptor: Box::new(SubtaskDescriptor {
+                id: SubtaskId::new("reader"),
+                parent_session_id: "session".into(),
+                title: "Inspect files".into(),
+                kind: SubtaskKind::Explore,
+                workspace: None,
+                status: SubtaskStatus::Running,
+            }),
+        }),
+        cx,
+    );
+    controller.update(cx, |controller, cx| controller.toggle_subtasks(cx));
+    cx.run_until_parked();
+
+    let loader = IconName::LoaderCircle.path();
+    paths.borrow_mut().clear();
+    interact(window, cx, |window, _| {
+        for id in [
+            "root-pane",
+            "status-activity",
+            "status-jobs",
+            "status-subtasks",
+            "subtask-row-reader",
+        ] {
+            assert!(window.find(id).visible(), "{id}");
+        }
+        assert_eq!(
+            paths
+                .borrow()
+                .iter()
+                .filter(|path| path.as_str() == loader.as_ref())
+                .count(),
+            6,
+            "sidebar, status activity, two chips, subtask row, and transcript live tip"
+        );
+        assert_no_legacy_indicators(window);
+    });
 }
 
 #[gpui_kit::test]
@@ -409,6 +477,11 @@ fn command_row_controls_background_then_stop_without_cancelling_the_turn(cx: &mu
                 .into_iter()
                 .find(|r| r.data.is_disclosure())
                 .unwrap();
+            assert!(
+                row.needs_clock(),
+                "running foreground command shows elapsed time"
+            );
+            assert!(transcript.test_row_ticks(&row.data.key));
             let focus = transcript.test_focus(&row.data.key, cx);
             window.focus(&focus, cx);
             for action in ["copy", "show-in-jobs", "job-background"] {

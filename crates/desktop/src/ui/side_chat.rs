@@ -9,7 +9,7 @@ use super::{
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::component::{
-    Disableable, Sizable,
+    Disableable, Icon, Sizable,
     button::{Button, ButtonVariants},
     input::{InputEvent, Textarea, TextareaState},
     resizable::{HandleEdge, resize_handle},
@@ -299,6 +299,7 @@ impl DesktopWindow {
             return None;
         }
         let selected = m.controls.selected_side_chat;
+        let running_ink = super::status::accent(&m.root, cx);
         let tabs = m
             .side_chats
             .iter()
@@ -306,17 +307,12 @@ impl DesktopWindow {
             .map(|pane| {
                 (
                     pane.descriptor.id,
-                    format!(
-                        "{} {}",
-                        if pane.is_running() {
-                            "◐"
-                        } else if pane.descriptor.status == SideChatStatus::Failed {
-                            "!"
-                        } else {
-                            "○"
-                        },
-                        bound_side_chat_text(&pane.descriptor.title, 36)
-                    ),
+                    if pane.is_running() {
+                        SideChatStatus::Running
+                    } else {
+                        pane.descriptor.status
+                    },
+                    bound_side_chat_text(&pane.descriptor.title, 36).to_owned(),
                     format!("{} ({})", pane.descriptor.title, pane.descriptor.short_id),
                 )
             })
@@ -411,12 +407,39 @@ impl DesktopWindow {
             .overflow_x_scroll()
             .px(px(12.))
             .pb(px(6.));
-        for (id, short, title) in tabs {
+        for (id, state, short_title, tooltip) in tabs {
             let active = Some(id) == selected;
+            let ink = if active {
+                t.surfaces.canvas
+            } else {
+                match state {
+                    SideChatStatus::Running => running_ink,
+                    SideChatStatus::Failed => t.feedback.error,
+                    SideChatStatus::Idle => t.text.muted,
+                }
+            };
+            let icon = match state {
+                SideChatStatus::Running => {
+                    style::running_spinner(px(12.), ink, cx).into_any_element()
+                }
+                SideChatStatus::Failed => Icon::new(Lucide::CircleX)
+                    .size(px(12.))
+                    .text_color(ink)
+                    .into_any_element(),
+                SideChatStatus::Idle => style::idle_indicator(px(12.), ink).into_any_element(),
+            };
             let button = Button::new(SharedString::from(format!("side-tab-{id}")))
                 .small()
-                .label(short)
-                .tooltip(title);
+                .accessibility_label(tooltip.clone())
+                .tooltip(tooltip)
+                .child(icon)
+                .child(
+                    div()
+                        .min_w_0()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(style::observed_text(short_title)),
+                );
             let button = if active {
                 button.primary()
             } else {

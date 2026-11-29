@@ -399,7 +399,7 @@ impl BlockView {
                     .flex_shrink_0()
                     .pt(px(2.))
                     .child(if historical {
-                        style::step_icon(Lucide::Clock, t.text.muted)
+                        style::step_icon(Lucide::Clock, t.text.muted).into_any_element()
                     } else {
                         style::step_status(icon, ink, cx)
                     })
@@ -427,7 +427,7 @@ impl BlockView {
                                 div()
                                     .min_w_0()
                                     .truncate()
-                                    .text_color(style::glyph_color(icon, ink, cx))
+                                    .text_color(style::status_color(icon, ink, cx))
                                     .child(style::observed_text(status_text)),
                             ),
                     ),
