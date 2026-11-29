@@ -267,9 +267,9 @@ mod tests {
                     retained_user_tokens: 20_000,
                     reasoning_levels: zevria_foundation::ReasoningLevel::ALL.to_vec(),
                     reasoning_summary_level: ReasoningSummaryLevel::Detailed,
-                    service_tier: Default::default(),
                 },
             )]),
+            service_tiers: Vec::new(),
             compatibility: ResponsesCompatibilityConfig::default(),
             additional_params: Default::default(),
             compaction: RemoteCompactionConfig::default(),
@@ -280,26 +280,31 @@ mod tests {
                 provider: "test".to_string(),
                 model: "gpt-test".to_string(),
                 reasoning_level: zevria_foundation::ReasoningLevel::Medium,
+                service_tier: None,
             },
             plan: zevria_provider::ModelAssignment {
                 provider: "test".to_string(),
                 model: "gpt-test".to_string(),
                 reasoning_level: zevria_foundation::ReasoningLevel::Medium,
+                service_tier: None,
             },
             review: zevria_provider::ModelAssignment {
                 provider: "test".to_string(),
                 model: "gpt-test".to_string(),
                 reasoning_level: zevria_foundation::ReasoningLevel::Medium,
+                service_tier: None,
             },
             explore: zevria_provider::ModelAssignment {
                 provider: "test".to_string(),
                 model: "gpt-test".to_string(),
                 reasoning_level: zevria_foundation::ReasoningLevel::Medium,
+                service_tier: None,
             },
             builder: zevria_provider::ModelAssignment {
                 provider: "test".to_string(),
                 model: "gpt-test".to_string(),
                 reasoning_level: zevria_foundation::ReasoningLevel::Medium,
+                service_tier: None,
             },
         };
         let routing = zevria_provider::ModelRouting::resolve(
@@ -328,6 +333,7 @@ mod tests {
                 routing
                     .selection_for_role(ModelRole::Explore)
                     .reasoning_level,
+                None,
                 "Test preamble",
             ),
             builder_factory: ProviderRouterFactory::new(
@@ -336,6 +342,7 @@ mod tests {
                 routing
                     .selection_for_role(ModelRole::Builder)
                     .reasoning_level,
+                None,
                 "Test preamble",
             ),
             explore_tools: ToolServer::new().run(),

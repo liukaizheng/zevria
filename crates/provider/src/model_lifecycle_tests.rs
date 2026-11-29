@@ -572,6 +572,7 @@ reasoning_summary_level = "detailed"
         provider: "p".into(),
         model: "A".into(),
         reasoning_level: zevria_foundation::ReasoningLevel::Medium,
+        service_tier: None,
     };
     let modes = ModeAssignments {
         build: assignment.clone(),
@@ -612,6 +613,7 @@ reasoning_summary_level = "detailed"
             role,
             routing.for_role(role).clone(),
             routing.selection_for_role(role).reasoning_level,
+            routing.selection_for_role(role).service_tier,
             "",
         )
         .create("child")

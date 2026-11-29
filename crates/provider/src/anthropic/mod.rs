@@ -29,7 +29,7 @@ use zevria_anthropic::{
     project::ValidatedHistory,
     stream::{FinishedMessage, MessageAccumulator},
 };
-use zevria_foundation::{ModelProfileRef, ReasoningLevel};
+use zevria_foundation::{ModelProfileRef, ReasoningLevel, ServiceTier};
 use zevria_model::{
     CompactResult, InputTokenCount, MessageRecord, ModelInputTooLarge, ModelRequest, ModelResponse,
 };
@@ -54,6 +54,7 @@ impl AnthropicProvider {
     pub(crate) fn validate_profile_settings(
         profile: &ResolvedModelProfile,
         level: ReasoningLevel,
+        service_tier: Option<ServiceTier>,
         session_id: &str,
     ) -> anyhow::Result<HeaderMap> {
         let ProfileProtocol::Anthropic { endpoint, model } = &profile.protocol else {
@@ -68,6 +69,7 @@ impl AnthropicProvider {
             "reasoning level {level} is not configured for {}",
             profile.profile
         );
+        crate::validate_service_tier(&profile.profile, &[], service_tier, "model")?;
         endpoint.validate(&profile.profile.provider)?;
         // The routing catalog already applied its configured compaction
         // percentage. Runtime setup revalidates absolute model constraints.
@@ -97,10 +99,11 @@ impl AnthropicProvider {
     pub(crate) fn unconnected(
         profile: &ResolvedModelProfile,
         level: ReasoningLevel,
+        service_tier: Option<ServiceTier>,
         preamble: &str,
         session_id: &str,
     ) -> anyhow::Result<Self> {
-        let headers = Self::validate_profile_settings(profile, level, session_id)?;
+        let headers = Self::validate_profile_settings(profile, level, service_tier, session_id)?;
         let ProfileProtocol::Anthropic { endpoint, model } = &profile.protocol else {
             unreachable!("validated Anthropic profile")
         };

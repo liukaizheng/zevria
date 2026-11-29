@@ -282,112 +282,176 @@ fn required_provider_catalog_and_independent_modes_resolve() {
 }
 
 #[test]
-fn responses_model_service_tiers_are_strict_and_resolve_verbatim() {
-    let parse_tier = |tier: &str| {
-        Config::parse(
-            REQUIRED_CONFIG,
-            &REQUIRED_MODELS.replace(
-                "\"reasoning_summary_level\": \"concise\"",
-                &format!(
-                    "\"reasoning_summary_level\": \"concise\",\n        \"service_tier\": {tier},"
-                ),
-            ),
-        )
-    };
-    let choices = [
-        "auto",
+fn responses_provider_tiers_preserve_order_and_share_one_endpoint() {
+    use serde_json::json;
+    let mut source = models_value();
+    let openai = &mut source["providers"]["openai"];
+    openai["service_tiers"] = json!([
+        "priority",
         "default",
         "flex",
-        "scale",
-        "priority",
         "fast",
-        "ultrafast",
+        "scale",
+        "auto",
+        "ultrafast"
+    ]);
+    openai["models"]["another"] = openai["models"]["gpt-5.6-sol"].clone();
+    source["providers"]["gateway"]["service_tiers"] = json!([]);
+    let config = parse_value(&source).unwrap();
+    let expected = [
+        ServiceTier::Priority,
+        ServiceTier::Default,
+        ServiceTier::Flex,
+        ServiceTier::Fast,
+        ServiceTier::Scale,
+        ServiceTier::Auto,
+        ServiceTier::Ultrafast,
     ];
-    for tier in choices {
-        let config = parse_tier(&format!("\"{tier}\"")).unwrap();
-        let endpoint = config
-            .routing()
-            .for_role(zevria_foundation::ModelRole::Plan)
+    let mut profiles = config
+        .routing()
+        .catalog()
+        .filter(|p| p.profile.provider == "openai");
+    let first = profiles.next().unwrap();
+    let second = profiles.next().unwrap();
+    assert_eq!(first.service_tiers, expected);
+    assert_eq!(second.service_tiers, expected);
+    assert!(std::ptr::eq(
+        first.responses_endpoint().unwrap(),
+        second.responses_endpoint().unwrap()
+    ));
+    assert!(
+        first
             .responses_endpoint()
-            .unwrap();
-        assert_eq!(endpoint.additional_params["service_tier"], tier);
-    }
-    for invalid in [
-        r#""unknown""#,
-        r#""Fast""#,
-        "42",
-        "true",
-        "[]",
-        r#"{"fast":null}"#,
-    ] {
-        let error = format!("{:#}", parse_tier(invalid).unwrap_err());
-        assert!(error.contains("providers.gateway"), "{error}");
-        assert!(error.contains("service_tier"), "{error}");
-        assert!(error.contains(&choices.join(", ")), "{error}");
-    }
+            .unwrap()
+            .additional_params
+            .get("service_tier")
+            .is_none()
+    );
+    assert_eq!(config.providers["openai"].service_tiers(), expected);
+    assert!(config.providers["gateway"].service_tiers().is_empty());
+    let encoded = serde_json::to_value(config.providers()).unwrap();
+    assert_eq!(
+        encoded["openai"]["service_tiers"],
+        source["providers"]["openai"]["service_tiers"]
+    );
+    assert!(encoded["gateway"].get("service_tiers").is_none());
 }
 
 #[test]
-fn responses_model_service_tier_round_trip_preserves_sibling_precedence() {
-    use serde_json::{Value, json};
-
-    let mut source = models_value();
-    let gateway = &mut source["providers"]["gateway"];
-    gateway["additional_params"]["service_tier"] = json!("fast");
-    let mut opt_out = gateway["models"]["vendor.model.v2"].clone();
-    opt_out["service_tier"] = Value::Null;
-    let mut standard = opt_out.clone();
-    standard["service_tier"] = json!("default");
-    gateway["models"]["a-opt-out"] = opt_out;
-    gateway["models"]["z-standard"] = standard;
-
-    let catalog = parse_models(&source.to_string(), Path::new("models.jsonc")).unwrap();
-    let encoded = serde_json::to_value(&catalog).unwrap();
-    let models = &encoded["providers"]["gateway"]["models"];
-    assert!(
-        !models["vendor.model.v2"]
-            .as_object()
-            .unwrap()
-            .contains_key("service_tier")
-    );
-    assert_eq!(models["a-opt-out"].get("service_tier"), Some(&Value::Null));
-    assert_eq!(
-        models["z-standard"].get("service_tier"),
-        Some(&json!("default"))
-    );
-    assert_eq!(
-        encoded["providers"]["gateway"]["additional_params"],
-        source["providers"]["gateway"]["additional_params"]
-    );
-
-    for config in [
-        Config::from_files(toml::from_str(REQUIRED_CONFIG).unwrap(), catalog).unwrap(),
-        parse_value(&encoded).unwrap(),
+fn rejects_duplicate_unknown_and_legacy_service_tier_configuration() {
+    use serde_json::json;
+    for (value, fragment) in [
+        (
+            json!(["flex", "priority", "flex"]),
+            "service_tiers must not contain duplicates",
+        ),
+        (json!(["Fast"]), "unknown variant"),
+        (json!("fast"), "expected a sequence"),
+        (json!(null), "expected a sequence"),
     ] {
-        for (id, tier) in [
-            ("vendor.model.v2", Some("fast")),
-            ("a-opt-out", None),
-            ("z-standard", Some("default")),
-        ] {
-            let profile = config
-                .routing()
-                .catalog()
-                .find(|p| p.profile.provider == "gateway" && p.profile.model == id)
-                .unwrap();
-            let mut expected = BTreeMap::from([("gateway_routing".into(), json!("pool-a"))]);
-            if let Some(tier) = tier {
-                expected.insert("service_tier".into(), json!(tier));
-            }
-            assert_eq!(
-                profile.responses_endpoint().unwrap().additional_params,
-                expected,
-                "{id}"
-            );
-        }
-        assert_eq!(
-            serde_json::to_value(config.providers()).unwrap(),
-            encoded["providers"]
+        let mut models = models_value();
+        models["providers"]["openai"]["service_tiers"] = value;
+        let error = format!("{:#}", parse_value(&models).unwrap_err());
+        assert!(
+            error.contains("providers.openai") && error.contains(fragment),
+            "{error}"
         );
+    }
+    for value in [json!("fast"), json!(null)] {
+        let mut models = models_value();
+        models["providers"]["gateway"]["models"]["vendor.model.v2"]["service_tier"] = value;
+        let error = format!("{:#}", parse_value(&models).unwrap_err());
+        assert!(error.contains("unknown field `service_tier`"), "{error}");
+    }
+    let mut models = models_value();
+    models["providers"]["gateway"]["additional_params"]["service_tier"] = json!("fast");
+    let error = parse_value(&models).unwrap_err();
+    assert!(format!("{error:#}").contains("additional_params.service_tier is reserved"));
+}
+
+#[test]
+fn mode_and_search_tier_selections_must_be_in_the_target_providers_whitelist() {
+    use serde_json::json;
+    use zevria_foundation::ModelRole;
+    let mut models = models_value();
+    models["providers"]["openai"]["service_tiers"] = json!(["priority", "flex"]);
+    let models = models.to_string();
+    for role in ModelRole::ALL {
+        let edit = |suffix: &str| {
+            let line = REQUIRED_CONFIG
+                .lines()
+                .find(|line| line.starts_with(role.name()))
+                .unwrap();
+            REQUIRED_CONFIG.replace(
+                line,
+                &format!("{}{suffix} }}", line.strip_suffix(" }").unwrap()),
+            )
+        };
+        let omitted = Config::parse(REQUIRED_CONFIG, &models).unwrap();
+        assert_eq!(
+            omitted.routing().selection_for_role(role).service_tier,
+            None
+        );
+        let supported = omitted.modes.for_role(role).provider == "openai";
+        for (tier, value) in [
+            ("priority", ServiceTier::Priority),
+            ("default", ServiceTier::Default),
+        ] {
+            let result = Config::parse(&edit(&format!(", service_tier = '{tier}'")), &models);
+            if supported && tier == "priority" {
+                assert_eq!(
+                    result
+                        .unwrap()
+                        .routing()
+                        .selection_for_role(role)
+                        .service_tier,
+                    Some(value)
+                );
+            } else {
+                let error = format!("{:#}", result.unwrap_err());
+                assert!(
+                    error.contains(&format!(
+                        "modes.{} service_tier {tier} is unsupported",
+                        role.name()
+                    )),
+                    "{error}"
+                );
+                if supported {
+                    assert!(
+                        error.contains("supported service_tiers: priority, flex"),
+                        "{error}"
+                    );
+                } else {
+                    assert!(
+                        error.contains("does not configure service_tiers"),
+                        "{error}"
+                    );
+                }
+            }
+        }
+    }
+    for (provider, model) in [("openai", "gpt-5.6-sol"), ("gateway", "vendor.model.v2")] {
+        for enabled in [false, true] {
+            let base = format!(
+                "{REQUIRED_CONFIG}\n[web_search]\nenabled = {enabled}\nprovider = '{provider}'\nmodel = '{model}'\nreasoning_level = 'low'\n"
+            );
+            assert_eq!(
+                Config::parse(&base, &models).unwrap().web_search.is_some(),
+                enabled
+            );
+            for (tier, accepted) in [("flex", provider == "openai"), ("scale", false)] {
+                let result = Config::parse(&format!("{base}service_tier = '{tier}'\n"), &models);
+                if accepted {
+                    assert_eq!(result.unwrap().web_search.is_some(), enabled);
+                } else {
+                    let error = format!("{:#}", result.unwrap_err());
+                    assert!(
+                        error.contains(&format!("web_search service_tier {tier} is unsupported")),
+                        "{error}"
+                    );
+                }
+            }
+        }
     }
 }
 

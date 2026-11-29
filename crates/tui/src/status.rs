@@ -65,6 +65,7 @@ pub(crate) struct StatusBarView {
     pub(crate) detail: Option<String>,
     pub(crate) profile: Option<ModelProfileRef>,
     pub(crate) reasoning: Option<zevria_foundation::ReasoningLevel>,
+    pub(crate) service_tier: Option<zevria_foundation::ServiceTier>,
     pub(crate) context: Option<ContextTokenSnapshot>,
     pub(crate) response: Option<TokenUsage>,
     pub(crate) external_context: Option<ExternalContextUsage>,
@@ -270,6 +271,9 @@ fn build_candidate(view: &StatusBarView, options: RenderOptions) -> StatusCandid
             if let Some(level) = view.reasoning {
                 model.push_str(&format!(" · {level}"));
             }
+            if let Some(tier) = view.service_tier {
+                model.push_str(&format!(" · {tier}"));
+            }
             left.push(model);
         }
     }
@@ -433,21 +437,26 @@ mod tests {
     }
 
     #[test]
-    fn reasoning_stays_with_model_and_disappears_with_it_at_narrow_widths() {
+    fn request_settings_stay_with_model_and_disappear_with_it_at_narrow_widths() {
         let mut view = complete_view();
         view.reasoning = Some(zevria_foundation::ReasoningLevel::High);
-        for (detail, expected) in [
-            (ModelDetail::Full, "provider/model-wide · high"),
-            (ModelDetail::ModelOnly, "model-wide · high"),
-        ] {
-            let candidate = build_candidate(
-                &view,
-                RenderOptions {
-                    model: detail,
-                    ..RenderOptions::default()
-                },
-            );
-            assert!(candidate.tail.contains(expected));
+        for tier in [None, Some(zevria_foundation::ServiceTier::Priority)] {
+            view.service_tier = tier;
+            for (detail, expected) in [
+                (ModelDetail::Full, "provider/model-wide · high"),
+                (ModelDetail::ModelOnly, "model-wide · high"),
+            ] {
+                let candidate = build_candidate(
+                    &view,
+                    RenderOptions {
+                        model: detail,
+                        optional_left: false,
+                        ..RenderOptions::default()
+                    },
+                );
+                let suffix = if tier.is_some() { " · priority" } else { "" };
+                assert!(candidate.tail.ends_with(&format!("{expected}{suffix}")));
+            }
         }
         let omitted = build_candidate(
             &view,
@@ -457,6 +466,7 @@ mod tests {
             },
         );
         assert!(!omitted.tail.contains("high"));
+        assert!(!omitted.tail.contains("priority"));
         for width in 1..160 {
             let text = compact_text(&view, width);
             assert!(

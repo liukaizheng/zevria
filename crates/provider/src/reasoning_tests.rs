@@ -100,6 +100,7 @@ async fn reasoning_switch_keeps_socket_prefix_and_cache_key_then_resumes_continu
             ModelRole::Build,
             a.clone(),
             zevria_foundation::ReasoningLevel::Medium,
+            None,
         )],
         "unchanged application",
         "reasoning-root",
@@ -241,12 +242,14 @@ async fn shared_slot_uses_role_levels_and_explicit_maintenance_uses_requested_le
                 ModelRole::Build,
                 a.clone(),
                 zevria_foundation::ReasoningLevel::Medium,
+                None,
             ),
-            (ModelRole::Plan, a.clone(), Level::Low),
+            (ModelRole::Plan, a.clone(), Level::Low, None),
             (
                 ModelRole::Review,
                 a.clone(),
                 zevria_foundation::ReasoningLevel::Medium,
+                None,
             ),
         ],
         "preamble",
@@ -435,11 +438,13 @@ async fn reasoning_validation_is_local_and_respects_capabilities_and_roles() {
                 ModelRole::Build,
                 a.clone(),
                 zevria_foundation::ReasoningLevel::Medium,
+                None,
             ),
             (
                 ModelRole::Review,
                 a.clone(),
                 zevria_foundation::ReasoningLevel::Medium,
+                None,
             ),
         ],
         "preamble",
@@ -544,6 +549,7 @@ async fn all_five_roles_use_explicit_levels_on_one_profile_and_children_remain_i
         provider: "p".into(),
         model: "shared".into(),
         reasoning_level,
+        service_tier: None,
     };
     let modes = ModeAssignments {
         build: assignment(Level::Low),
@@ -560,6 +566,7 @@ async fn all_five_roles_use_explicit_levels_on_one_profile_and_children_remain_i
             role,
             routing.for_role(role).clone(),
             routing.selection_for_role(role).reasoning_level,
+            routing.selection_for_role(role).service_tier,
             "stable",
         )
     });

@@ -424,7 +424,7 @@ async fn core_cancellation_interrupts_every_network_wait_and_next_turn_still_wor
             } else if websocket {
                 let profile = resolved_profile("test", "gpt-test", url, "key", true, ReasoningSummaryLevel::Detailed,
                     ResponsesCompatibilityConfig::default(), BTreeMap::new(), RemoteCompactionConfig::default(), 128_000);
-                OpenAiProvider::unconnected(&profile, ReasoningEffort::Medium, "", "s", "cache").unwrap()
+                OpenAiProvider::unconnected(&profile, ReasoningEffort::Medium, None, "", "s", "cache").unwrap()
             } else { connect_http_test_provider(url).await };
             provider.input_token_count_url = None;
             provider.recovery = RecoveryPolicy { stall_warning: Duration::from_millis(30), backoff_base: Duration::from_secs(60),
@@ -519,6 +519,7 @@ async fn failed_lazy_handshakes_and_http_fallback_share_the_same_attempt_budget(
     let mut provider = OpenAiProvider::unconnected(
         &profile,
         zevria_foundation::ReasoningLevel::Medium,
+        None,
         "",
         "session",
         "cache",

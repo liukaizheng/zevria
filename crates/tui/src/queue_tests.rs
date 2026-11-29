@@ -1087,6 +1087,7 @@ fn hidden_root_queue_drains_while_a_child_is_visible_and_restore_clears_it() {
         model_profiles: Vec::new(),
         contexts: Vec::new(),
         reasoning: [zevria_foundation::ReasoningLevel::Medium; ModelRole::COUNT],
+        service_tiers: [None; ModelRole::COUNT],
         persistence_error: None,
     });
     assert_eq!(app.queue_for_test().len, 0);

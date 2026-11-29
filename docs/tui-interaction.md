@@ -127,7 +127,7 @@ drafts stage at direct dispatch; queued drafts snapshot at enqueue and stage
 independently of the live composer when later dispatched. Worker drafts clear
 only on a matching acknowledgement and only if unchanged.
 
-`Alt+M` opens the session-only model/effort picker from noncapturing composer,
+`Alt+M` opens the session-only model picker from noncapturing composer,
 completion, transcript and selection surfaces. It is resolved at workspace level
 only after capturing-owner routing; help, forms and existing overlays keep their
 keys. Press-only activation never types/submits a slash command, cycles a model,
@@ -136,9 +136,13 @@ Repeated activation cannot start another lifecycle. Admission uses the same idle
 writable interactive-root capability as `/model-session`, including recall,
 pending operation and hidden Ready Plan guards; child panes cannot retarget roots.
 The captured current mode alone changes. `/model` uses the same picker but saves
-the global default too. Model/effort selection and conversion confirmation use the
+the global default too. Choose a model, then a thinking effort. If the provider
+declares `service_tiers`, Enter advances to a third step with `unset (omit)`
+followed by the configured tiers in order; otherwise Enter applies on step 2.
+Back from the tier step keeps both staged choices. The status bar shows the
+active tier only when one is set. Selection and conversion confirmation use the
 shared presentation lifecycle; navigation and filtering remain terminal-local.
-Same-profile/unchanged-context effort commits preserve all history and telemetry
+Same-profile effort and tier changes preserve all history and telemetry
 without counting, compaction or a synthetic waiting-for-model row. Ordinary next
 turn capacity admission still runs.
 

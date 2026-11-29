@@ -1,5 +1,5 @@
 //! Model-inert Side Chat identities and explicit user attachments.
-use crate::{ModelProfileRef, ModelRole, ReasoningLevel, SessionMode};
+use crate::{ModelProfileRef, ModelRole, ReasoningLevel, ServiceTier, SessionMode};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -58,6 +58,8 @@ pub struct SideChatOrigin {
     pub forked_model_role: ModelRole,
     pub forked_profile: ModelProfileRef,
     pub forked_reasoning: ReasoningLevel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_service_tier: Option<ServiceTier>,
     pub inherited_turn_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quoted_excerpt: Option<String>,
@@ -87,6 +89,7 @@ impl SideChatOrigin {
             forked_mode: self.forked_mode,
             forked_profile: self.forked_profile.clone(),
             forked_reasoning: self.forked_reasoning,
+            forked_service_tier: self.forked_service_tier,
             inherited_turn_count: self.inherited_turn_count,
             turn_count,
             status: SideChatStatus::Idle,
@@ -103,6 +106,8 @@ pub struct SideChatDescriptor {
     pub forked_mode: SessionMode,
     pub forked_profile: ModelProfileRef,
     pub forked_reasoning: ReasoningLevel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_service_tier: Option<ServiceTier>,
     pub inherited_turn_count: usize,
     pub turn_count: usize,
     pub status: SideChatStatus,

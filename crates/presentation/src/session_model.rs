@@ -122,6 +122,7 @@ pub struct RestorationInput {
     pub model_profiles: Vec<(ModelRole, ModelProfileRef)>,
     pub contexts: Vec<zevria_model::ContextTokenSnapshot>,
     pub reasoning: [zevria_foundation::ReasoningLevel; ModelRole::COUNT],
+    pub service_tiers: [Option<zevria_foundation::ServiceTier>; ModelRole::COUNT],
     pub persistence_error: Option<String>,
 }
 
@@ -739,6 +740,8 @@ impl SessionModel {
         for role in ModelRole::ALL {
             self.session
                 .install_reasoning(role, input.reasoning[role.index()]);
+            self.session
+                .install_service_tier(role, input.service_tiers[role.index()]);
         }
         for snapshot in input.contexts {
             self.session.install_model(
@@ -1082,7 +1085,7 @@ impl SessionModel {
     }
     /// Called only after the picker has validated request/mode/scope/target
     /// correlation. Raw ModelsResult events deliberately do nothing in reduce.
-    /// Effort-only acknowledgements retain conversation identity and telemetry.
+    /// Same-profile settings changes retain conversation identity and telemetry.
     pub fn install_validated_model_result(
         &mut self,
         result: &zevria_model::models::ModelManagementResult,
@@ -1095,11 +1098,13 @@ impl SessionModel {
             role,
             context,
             reasoning_level,
+            service_tier,
             snapshot,
             ..
         } = result
         {
             self.install_reasoning(*role, *reasoning_level);
+            self.session.install_service_tier(*role, *service_tier);
             if self.model_profiles.get(*role) != Some(&context.profile) || snapshot.is_some() {
                 self.install_model(*role, context, snapshot.clone());
             }
@@ -1144,7 +1149,8 @@ impl SessionModel {
             let reasoning = self.session.reasoning(role).ok_or_else(|| {
                 anyhow::anyhow!("cannot replace session: missing committed {mode} reasoning level")
             })?;
-            Ok(ModelSelection::new(profile.clone(), reasoning))
+            Ok(ModelSelection::new(profile.clone(), reasoning)
+                .with_service_tier(self.session.service_tier(role)))
         };
         SessionModels::new(
             selection(SessionMode::Build)?,

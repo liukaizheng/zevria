@@ -84,6 +84,7 @@ async fn models_directory_is_bound_and_each_reload_starts_with_an_empty_cache() 
                 .routing()
                 .for_role(zevria_foundation::ModelRole::Build),
             zevria_foundation::ReasoningLevel::Medium,
+            None,
             "stable",
             "session",
             "cache-key",

@@ -228,6 +228,9 @@ fn prepare_request(
     for (key, value) in &openai.additional_params {
         properties.insert(key.clone(), value.clone());
     }
+    if let Some(tier) = openai.service_tier {
+        properties.insert("service_tier".into(), tier.as_str().into());
+    }
     properties.remove("input");
     properties.remove("previous_response_id");
     if model_request.forbid_tool_calls {

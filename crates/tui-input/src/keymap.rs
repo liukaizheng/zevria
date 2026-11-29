@@ -20,6 +20,7 @@ pub enum KeyContext {
     SubtasksList,
     ModelList,
     ModelReasoning,
+    ModelServiceTier,
     ModelConfirm,
     PlanDecision,
     Question,
@@ -40,7 +41,10 @@ impl KeyContext {
             Self::SkillsList | Self::SkillsInspect => "Skills",
             Self::JobsList | Self::JobsInspect => "Jobs",
             Self::SubtasksList => "Subtasks",
-            Self::ModelList | Self::ModelReasoning | Self::ModelConfirm => "Models",
+            Self::ModelList
+            | Self::ModelReasoning
+            | Self::ModelServiceTier
+            | Self::ModelConfirm => "Models",
             Self::PlanDecision => "Plan decision",
             Self::Question => "Question",
             Self::TextEntry => "Text entry",
@@ -727,7 +731,7 @@ pub fn bindings(context: KeyContext) -> impl Iterator<Item = &'static Binding> {
         JobsList => &[CONFIRM, JOBS, LIST, PAGES, GLOBAL, HELP],
         JobsInspect => &[INSPECT, JOBS, LIST, PAGES, GLOBAL, HELP],
         ModelList => &[CONFIRM, FILTER, LIST, PAGES, GLOBAL, HELP],
-        ModelReasoning => &[CONFIRM, INSPECT, LIST, PAGES, GLOBAL, HELP],
+        ModelReasoning | ModelServiceTier => &[CONFIRM, INSPECT, LIST, PAGES, GLOBAL, HELP],
         ModelConfirm => &[CONFIRM, LIST, PAGES, GLOBAL, HELP],
         PlanDecision => &[CONFIRM, PLAN, LIST, PHYSICAL_PAGES, GLOBAL, HELP],
         Question => &[QUESTION, PAGES, GLOBAL, HELP],
@@ -955,6 +959,7 @@ mod tests {
             KeyContext::SubtasksList,
             KeyContext::ModelList,
             KeyContext::ModelReasoning,
+            KeyContext::ModelServiceTier,
             KeyContext::ModelConfirm,
             KeyContext::Help,
         ] {
@@ -1020,6 +1025,7 @@ mod tests {
             KeyContext::SubtasksList,
             KeyContext::ModelList,
             KeyContext::ModelReasoning,
+            KeyContext::ModelServiceTier,
             KeyContext::ModelConfirm,
             KeyContext::PlanDecision,
             KeyContext::Question,
@@ -1078,6 +1084,7 @@ mod tests {
                 KeyContext::SubtasksList,
                 KeyContext::ModelList,
                 KeyContext::ModelReasoning,
+                KeyContext::ModelServiceTier,
                 KeyContext::ModelConfirm,
                 KeyContext::PlanDecision,
                 KeyContext::Question,

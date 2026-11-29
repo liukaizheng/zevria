@@ -60,6 +60,7 @@ async fn native_id_collision_rebuilds_wire_prefix_and_forces_full_replay_before_
     let mut provider = OpenAiProvider::unconnected(
         &profile,
         ReasoningEffort::Medium,
+        None,
         "stable preamble",
         "session",
         "stable-cache-key",

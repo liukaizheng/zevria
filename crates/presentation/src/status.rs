@@ -1,7 +1,7 @@
 //! Renderer-neutral model identity and accounting for one status surface.
 
 use crate::session::{ConfiguredModelProfiles, SessionState};
-use zevria_foundation::{ModelProfileRef, ModelRole, ReasoningLevel};
+use zevria_foundation::{ModelProfileRef, ModelRole, ReasoningLevel, ServiceTier};
 use zevria_model::{ContextTokenSnapshot, TokenUsage};
 
 #[derive(Clone, Copy, Debug)]
@@ -9,6 +9,7 @@ pub struct StatusSnapshot<'a> {
     pub role: ModelRole,
     pub profile: Option<&'a ModelProfileRef>,
     pub reasoning: Option<ReasoningLevel>,
+    pub service_tier: Option<ServiceTier>,
     pub context: Option<&'a ContextTokenSnapshot>,
     pub response: Option<TokenUsage>,
 }
@@ -26,6 +27,7 @@ impl<'a> StatusSnapshot<'a> {
                 .authoritative_profile()
                 .or_else(|| configured.get(role)),
             reasoning: session.reasoning(role),
+            service_tier: session.service_tier(role),
             context: telemetry.context(),
             response: telemetry.response().map(|response| response.usage()),
         }

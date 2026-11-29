@@ -19,6 +19,7 @@ fn candidate(index: usize) -> ModelCandidate {
     ModelCandidate {
         context: context(index),
         reasoning_levels: vec![Level::Low, Level::Medium, Level::High],
+        service_tiers: Vec::new(),
     }
 }
 fn catalog(picker: &mut ModelPicker) {
@@ -83,6 +84,7 @@ fn picker_captures_mode_and_scope_and_waits_for_authoritative_results() {
                 context: context(39),
                 snapshot: None,
                 reasoning_level: zevria_foundation::ReasoningLevel::Medium,
+                service_tier: None,
                 revision: "next".into(),
                 unchanged: false,
             };
@@ -168,6 +170,7 @@ fn wrong_scope_mode_and_preview_identity_do_not_change_pending_state() {
                 context: context(1),
                 snapshot: None,
                 reasoning_level: zevria_foundation::ReasoningLevel::Medium,
+                service_tier: None,
                 revision: "wrong".into(),
                 unchanged: false,
             },
@@ -335,7 +338,8 @@ fn reasoning_stage_is_explicit_supported_and_back_cancel_are_nonmutating() {
                 picker.phase.step(),
                 SelectionStep::Reasoning {
                     profile: 0,
-                    selected: 2
+                    reasoning: 2,
+                    service_tier: None,
                 }
             );
             assert!(picker.commands.is_empty() && !picker.pending());
@@ -348,7 +352,8 @@ fn reasoning_stage_is_explicit_supported_and_back_cancel_are_nonmutating() {
                 picker.phase.step(),
                 SelectionStep::Reasoning {
                     profile: 0,
-                    selected: 0
+                    reasoning: 0,
+                    service_tier: None,
                 },
                 "unsupported current level highlights first option, not an inferred default"
             );
@@ -358,7 +363,8 @@ fn reasoning_stage_is_explicit_supported_and_back_cancel_are_nonmutating() {
                 picker.phase.step(),
                 SelectionStep::Reasoning {
                     profile: 0,
-                    selected: 1
+                    reasoning: 1,
+                    service_tier: None,
                 }
             );
             picker.handle_key(KeyCode::Home);
@@ -384,6 +390,7 @@ fn reasoning_stage_is_explicit_supported_and_back_cancel_are_nonmutating() {
                 scope,
                 context: context(0),
                 reasoning_level: Level::High,
+                service_tier: None,
                 snapshot: None,
                 revision: "r".into(),
                 unchanged: false,
@@ -411,6 +418,156 @@ fn reasoning_stage_is_explicit_supported_and_back_cancel_are_nonmutating() {
 }
 
 #[test]
+fn tier_step_is_conditional_and_back_retains_both_settings() {
+    use zevria_foundation::ServiceTier::{Flex, Priority};
+    let mut picker = ModelPicker::default();
+    picker.show(SessionMode::Build, SessionOnly);
+    catalog(&mut picker);
+    picker.commands.clear();
+    picker.profiles[0].service_tiers = vec![Priority, Flex];
+    picker.current.as_mut().unwrap().service_tier = Some(Priority);
+    let render = |picker: &mut ModelPicker| {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 18)).unwrap();
+        terminal
+            .draw(|frame| picker.render(frame, frame.area()))
+            .unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+    };
+    assert!(render(&mut picker).contains("Step 1/3"));
+    picker.handle_key(KeyCode::Enter);
+    assert!(render(&mut picker).contains("Step 2/3"));
+    assert!(
+        picker
+            .hint_eligibility()
+            .labels
+            .contains(&(Action::Confirm, "next"))
+    );
+    picker.handle_key(KeyCode::End);
+    picker.handle_key(KeyCode::Enter);
+    assert_eq!(picker.context(), KeyContext::ModelServiceTier);
+    let text = render(&mut picker);
+    assert!(
+        text.contains("Step 3/3") && text.contains("unset (omit)") && text.contains("* priority"),
+        "{text}"
+    );
+    assert_eq!(picker.service_tier.selected, 1);
+    picker.handle_key(KeyCode::Down);
+    picker.handle_key(KeyCode::Left);
+    assert!(matches!(
+        picker.phase.step(),
+        SelectionStep::Reasoning {
+            reasoning: 2,
+            service_tier: Some(Flex),
+            ..
+        }
+    ));
+    picker.handle_key(KeyCode::Enter);
+    assert_eq!(picker.service_tier.selected, 2);
+    picker.handle_key(KeyCode::Home);
+    picker.handle_key(KeyCode::Enter);
+    assert!(
+        matches!(picker.commands.pop_front(), Some(SessionCommand::Manage(zevria_session_api::ManagementCommand::Models {
+        request: Request::Select { target, .. }, ..
+    })) if target.reasoning_level == Level::High && target.service_tier.is_none())
+    );
+    let id = picker.request_id.clone();
+    assert!(picker.accept(&id, &Result::rejected("save_failed", "try again")));
+    let text = render(&mut picker);
+    assert!(text.contains("try again") && text.contains("unset (omit)"));
+
+    picker.handle_key(KeyCode::Left);
+    picker.handle_key(KeyCode::Left);
+    picker.handle_key(KeyCode::Down);
+    assert!(render(&mut picker).contains("Step 1/2"));
+    picker.handle_key(KeyCode::Enter);
+    let text = render(&mut picker);
+    assert!(text.contains("Step 2/2") && !text.contains("unset (omit)"));
+    picker.handle_key(KeyCode::Enter);
+    assert!(picker.pending());
+}
+
+#[test]
+fn service_tier_navigation_uses_the_picker_selection_before_rendering() {
+    use zevria_foundation::ServiceTier::{Flex, Priority};
+
+    let mut picker = ModelPicker::default();
+    picker.show(SessionMode::Build, SessionOnly);
+    catalog(&mut picker);
+    picker.profiles[0].service_tiers = vec![Priority, Flex];
+    picker.handle_key(KeyCode::Enter);
+    picker.handle_key(KeyCode::Enter);
+    assert_eq!(picker.context(), KeyContext::ModelServiceTier);
+    assert!(picker.choose_service_tier(Some(Flex)));
+    picker.handle_key(KeyCode::Up);
+    assert_eq!(picker.phase.step().settings(), Some((0, 1, Some(Priority))));
+}
+
+#[test]
+fn settings_errors_wrap_and_leave_the_selected_option_visible_in_short_viewports() {
+    for tiered in [false, true] {
+        let mut picker = ModelPicker::default();
+        picker.show(SessionMode::Build, SessionAndDefault);
+        catalog(&mut picker);
+        if tiered {
+            picker.profiles[0].service_tiers = vec![zevria_foundation::ServiceTier::Priority];
+        }
+        picker.handle_key(KeyCode::Enter);
+        if tiered {
+            picker.handle_key(KeyCode::Enter);
+        }
+        let expected_context = if tiered {
+            KeyContext::ModelServiceTier
+        } else {
+            KeyContext::ModelReasoning
+        };
+        assert_eq!(picker.context(), expected_context);
+        picker.handle_key(KeyCode::Enter);
+        assert!(picker.pending());
+        let id = picker.request_id.clone();
+        assert!(picker.accept(
+            &id,
+            &Result::rejected(
+                "save_failed",
+                "Cannot save model settings: config is read-only. Check permissions.",
+            ),
+        ));
+        assert_eq!(picker.context(), expected_context);
+
+        for height in [4, 5, 6] {
+            let width = 38;
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+            terminal
+                .draw(|frame| picker.render(frame, frame.area()))
+                .unwrap();
+            let rows = terminal
+                .backend()
+                .buffer()
+                .content
+                .chunks_exact(usize::from(width))
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+                .collect::<Vec<_>>();
+            assert!(rows[1].contains("Cannot save model settings:"), "{rows:?}");
+            if height >= 5 {
+                assert!(rows[2].contains("config is read-only."), "{rows:?}");
+            }
+            if height >= 6 {
+                assert!(rows[3].contains("permissions."), "{rows:?}");
+            }
+            let option = if tiered { "unset (omit)" } else { "medium" };
+            assert!(rows[usize::from(height) - 2].contains(option), "{rows:?}");
+        }
+    }
+}
+
+#[test]
 fn reasoning_list_pages_by_measured_rows_and_reveals_selection() {
     for height in [3, 5, 6, 10] {
         let mut picker = ModelPicker::default();
@@ -431,7 +588,8 @@ fn reasoning_list_pages_by_measured_rows_and_reveals_selection() {
             picker.phase.step(),
             SelectionStep::Reasoning {
                 profile: 0,
-                selected
+                reasoning: selected,
+                service_tier: None,
             }
         );
         terminal
@@ -465,7 +623,8 @@ fn reasoning_list_pages_by_measured_rows_and_reveals_selection() {
             picker.phase.step(),
             SelectionStep::Reasoning {
                 profile: 0,
-                selected: 1
+                reasoning: 1,
+                service_tier: None,
             }
         );
         assert!(picker.commands.is_empty());
@@ -493,7 +652,8 @@ fn late_catalog_cannot_replace_a_reasoning_choice_or_pending_change() {
         picker.phase.step(),
         SelectionStep::Reasoning {
             profile: 0,
-            selected: 2
+            reasoning: 2,
+            service_tier: None,
         }
     );
     picker.handle_key(KeyCode::Enter);
@@ -578,7 +738,8 @@ fn every_model_step_uses_vim_list_navigation_and_filter_owns_printable_keys() {
         picker.phase.step(),
         SelectionStep::Reasoning {
             profile: 0,
-            selected: 2
+            reasoning: 2,
+            service_tier: None,
         }
     );
     picker.handle_key(KeyCode::Char('k'));
@@ -586,7 +747,8 @@ fn every_model_step_uses_vim_list_navigation_and_filter_owns_printable_keys() {
         picker.phase.step(),
         SelectionStep::Reasoning {
             profile: 0,
-            selected: 1
+            reasoning: 1,
+            service_tier: None,
         }
     );
     picker.handle_key(KeyCode::Char('g'));
@@ -594,7 +756,8 @@ fn every_model_step_uses_vim_list_navigation_and_filter_owns_printable_keys() {
         picker.phase.step(),
         SelectionStep::Reasoning {
             profile: 0,
-            selected: 0
+            reasoning: 0,
+            service_tier: None,
         }
     );
     picker.handle_key(KeyCode::Left);

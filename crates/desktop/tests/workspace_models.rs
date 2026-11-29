@@ -1,8 +1,8 @@
 use rig_core::message::Message;
 use zevria_desktop::session::{InputRoute, WorkspaceModel};
 use zevria_foundation::{
-    ModelContextPolicy, ModelProfileRef, ModelRole, ReasoningLevel as Level, SessionMode,
-    SubtaskId, TurnId,
+    ModelContextPolicy, ModelProfileRef, ModelRole, ReasoningLevel as Level, ServiceTier,
+    SessionMode, SubtaskId, TurnId,
 };
 use zevria_model::{
     ContextTokenSnapshot, ContextTokenSource, ProviderReplay, TokenUsage,
@@ -91,12 +91,19 @@ fn load(model: &mut WorkspaceModel, mode: SessionMode, scope: Scope) -> String {
             profiles: vec![ModelCandidate {
                 context: context(),
                 reasoning_levels: vec![Level::Medium, Level::High],
+                service_tiers: vec![ServiceTier::Flex, ServiceTier::Priority],
             }],
             revision: "r".into(),
         }),
     })));
     assert!(model.controls.models.choose_model(0));
     assert!(model.controls.models.choose_effort(1));
+    assert!(
+        model
+            .controls
+            .models
+            .choose_service_tier(Some(ServiceTier::Priority))
+    );
     assert!(model.controls.models.apply());
     id
 }
@@ -106,13 +113,14 @@ fn changed(mode: SessionMode, scope: Scope) -> Result {
         scope,
         context: context(),
         reasoning_level: Level::High,
+        service_tier: Some(ServiceTier::Priority),
         snapshot: None,
         revision: "r".into(),
         unchanged: false,
     }
 }
 #[test]
-fn nonempty_effort_success_is_correlated_in_place_and_retains_telemetry_and_block_identity() {
+fn model_settings_success_is_correlated_in_place_and_retains_telemetry_and_block_identity() {
     for mode in SessionMode::ALL {
         for scope in [Scope::SessionOnly, Scope::SessionAndDefault] {
             let mut model = fixture(mode);
@@ -185,6 +193,25 @@ fn nonempty_effort_success_is_correlated_in_place_and_retains_telemetry_and_bloc
             ));
             let saved = model.root.session_models().unwrap();
             assert_eq!(saved.reasoning_for_mode(mode), Level::High);
+            assert_eq!(
+                saved.for_mode(mode).service_tier,
+                Some(ServiceTier::Priority)
+            );
+            assert_eq!(
+                model.root.session.service_tier(mode_role(mode)),
+                Some(ServiceTier::Priority)
+            );
+            assert_eq!(
+                model
+                    .root
+                    .session
+                    .service_tier(mode_role(if mode == SessionMode::Build {
+                        SessionMode::Plan
+                    } else {
+                        SessionMode::Build
+                    })),
+                None
+            );
             assert_eq!(
                 saved.reasoning_for_mode(if mode == SessionMode::Build {
                     SessionMode::Plan

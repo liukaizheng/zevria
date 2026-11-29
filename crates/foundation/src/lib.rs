@@ -27,7 +27,7 @@ pub mod windows_io;
 pub mod windows_process;
 pub use atomic_file::sync_directory;
 pub use command_job::*;
-pub use config::{LoadOrCreate, ModelContextPolicy, ModelProfileRef, ReasoningLevel};
+pub use config::{LoadOrCreate, ModelContextPolicy, ModelProfileRef, ReasoningLevel, ServiceTier};
 pub use counting_writer::BoundedCountingWriter;
 pub use lock_file::open_lock_file;
 pub use mcp::*;

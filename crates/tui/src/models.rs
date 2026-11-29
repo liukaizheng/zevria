@@ -19,7 +19,9 @@ use zevria_model::models::ModelSelectionScope;
 use zevria_model::models::mode_role;
 #[cfg(test)]
 use zevria_model::models::{ModelCandidate, ModelSelection};
-use zevria_presentation::models::{ModelPhase, ModelPicker as PickerState, SelectionStep};
+use zevria_presentation::models::{
+    ModelPhase, ModelPicker as PickerState, SelectionStep, service_tier_label,
+};
 #[cfg(test)]
 use zevria_session_api::SessionCommand;
 
@@ -40,6 +42,7 @@ pub(crate) struct ModelPicker {
     filter: crate::composer::ComposerState,
     nav: ListNav,
     reasoning: ListNav,
+    service_tier: ListNav,
     details: ListNav,
     keys: ChordState,
     filtering: bool,
@@ -60,6 +63,7 @@ impl ModelPicker {
     pub(crate) fn invalidate_geometry(&mut self) {
         self.nav.invalidate_geometry();
         self.reasoning.invalidate_geometry();
+        self.service_tier.invalidate_geometry();
         self.details.invalidate_geometry();
     }
 
@@ -96,10 +100,12 @@ impl ModelPicker {
             KeyContext::TextEntry
         } else if self.preview().is_some() {
             KeyContext::ModelConfirm
-        } else if matches!(self.state.phase.step(), SelectionStep::Reasoning { .. }) {
-            KeyContext::ModelReasoning
         } else {
-            KeyContext::ModelList
+            match self.state.phase.step() {
+                SelectionStep::Model => KeyContext::ModelList,
+                SelectionStep::Reasoning { .. } => KeyContext::ModelReasoning,
+                SelectionStep::ServiceTier { .. } => KeyContext::ModelServiceTier,
+            }
         }
     }
 
@@ -118,6 +124,18 @@ impl ModelPicker {
             match self.context() {
                 KeyContext::ModelList | KeyContext::TextEntry => "next",
                 KeyContext::ModelConfirm => "convert",
+                KeyContext::ModelReasoning
+                    if self
+                        .state
+                        .phase
+                        .step()
+                        .settings()
+                        .is_some_and(|(profile, _, _)| {
+                            self.state.profiles[profile].supports_service_tier()
+                        }) =>
+                {
+                    "next"
+                }
                 _ => "confirm",
             },
         ));
@@ -199,26 +217,46 @@ impl ModelPicker {
             }
             return;
         }
-        if let SelectionStep::Reasoning { profile, selected } = self.state.phase.step() {
-            self.reasoning.selected = selected;
-            let candidate = &self.state.profiles[profile];
+        let step = self.state.phase.step();
+        if let Some((profile, reasoning, service_tier)) = step.settings() {
             match action {
-                Action::Back => {
-                    self.state.back();
-                    return;
-                }
+                Action::Back => self.state.back(),
                 Action::Confirm => {
-                    self.state.apply();
-                    return;
+                    if self.state.advance_to_service_tier() {
+                        self.service_tier = ListNav::default();
+                        self.service_tier.selected = self
+                            .state
+                            .service_tier_options(profile)
+                            .iter()
+                            .position(|tier| *tier == service_tier)
+                            .unwrap_or(0);
+                    } else {
+                        self.state.apply();
+                    }
                 }
                 _ => {
                     if let Some(action) = action.list_action() {
-                        self.reasoning
-                            .handle(action, candidate.reasoning_levels.len());
+                        if matches!(step, SelectionStep::ServiceTier { .. }) {
+                            let options = self.state.service_tier_options(profile);
+                            self.service_tier.selected = options
+                                .iter()
+                                .position(|tier| *tier == service_tier)
+                                .unwrap_or(0);
+                            self.service_tier.handle(action, options.len());
+                            if let Some(&tier) = options.get(self.service_tier.selected) {
+                                self.state.choose_service_tier(tier);
+                            }
+                        } else {
+                            self.reasoning.selected = reasoning;
+                            self.reasoning.handle(
+                                action,
+                                self.state.profiles[profile].reasoning_levels.len(),
+                            );
+                            self.state.choose_effort(self.reasoning.selected);
+                        }
                     }
                 }
             }
-            self.state.choose_effort(self.reasoning.selected);
             return;
         }
         let filtered = self.filtered();
@@ -228,8 +266,8 @@ impl ModelPicker {
                 if let Some(index) = filtered.get(self.nav.selected) {
                     self.state.choose_model(*index);
                     self.reasoning = ListNav::default();
-                    if let SelectionStep::Reasoning { selected, .. } = self.state.phase.step() {
-                        self.reasoning.selected = selected;
+                    if let SelectionStep::Reasoning { reasoning, .. } = self.state.phase.step() {
+                        self.reasoning.selected = reasoning;
                     }
                 }
             }
@@ -300,83 +338,129 @@ impl ModelPicker {
             render_scrollbar(frame, inner, &self.details.viewport);
             return;
         }
-        if let SelectionStep::Reasoning { profile, selected } = self.state.phase.step() {
+        let step = self.state.phase.step();
+        if let Some((profile, reasoning, service_tier)) = step.settings() {
             let candidate = &self.state.profiles[profile];
-            // Keep at least one choice row when the protected body has any room.
-            // Heading/help may be omitted; selection must never become invisible.
-            let header_height = inner.height.saturating_sub(1).min(2);
+            let current = self
+                .state
+                .current
+                .as_ref()
+                .filter(|c| c.profile == candidate.context.profile);
+            let (heading, nav, choices): (_, _, Vec<_>) =
+                if matches!(step, SelectionStep::ServiceTier { .. }) {
+                    let options = self.state.service_tier_options(profile);
+                    self.service_tier.selected = options
+                        .iter()
+                        .position(|tier| *tier == service_tier)
+                        .unwrap_or(0);
+                    (
+                        format!(
+                            "Step 3/3 — {} · {} — choose service tier",
+                            candidate.context.profile, candidate.reasoning_levels[reasoning]
+                        ),
+                        &mut self.service_tier,
+                        options
+                            .into_iter()
+                            .map(|tier| {
+                                (
+                                    current.is_some_and(|c| c.service_tier == tier),
+                                    service_tier_label(tier),
+                                )
+                            })
+                            .collect(),
+                    )
+                } else {
+                    let steps = if candidate.supports_service_tier() {
+                        3
+                    } else {
+                        2
+                    };
+                    self.reasoning.selected = reasoning;
+                    (
+                        format!(
+                            "Step 2/{steps} — {} — choose reasoning",
+                            candidate.context.profile
+                        ),
+                        &mut self.reasoning,
+                        candidate
+                            .reasoning_levels
+                            .iter()
+                            .map(|&level| {
+                                (
+                                    current.is_some_and(|c| c.reasoning_level == level),
+                                    level.as_str(),
+                                )
+                            })
+                            .collect(),
+                    )
+                };
+            // Give errors priority over the heading, but leave room for a choice.
+            let available = inner.height.saturating_sub(1);
+            let (paragraph, header_height) = if let Some(error) = self.state.error() {
+                let paragraph = Paragraph::new(error)
+                    .style(crate::chrome::error_style())
+                    .wrap(Wrap { trim: false });
+                let height = paragraph
+                    .line_count(inner.width)
+                    .min(usize::from(available));
+                (paragraph, height as u16)
+            } else {
+                let paragraph = Paragraph::new(vec![
+                    Line::from(heading),
+                    Line::from(self.state.scope_label()),
+                ])
+                .style(style);
+                (paragraph, available.min(2))
+            };
             let header = Rect {
                 height: header_height,
                 ..inner
             };
-            frame.render_widget(
-                Paragraph::new(vec![
-                    Line::from(format!(
-                        "Step 2/2 — {} — choose reasoning",
-                        candidate.context.profile
-                    )),
-                    Line::from(self.scope_label()),
-                ])
-                .style(style),
-                header,
-            );
+            frame.render_widget(paragraph, header);
             let rows = Rect::new(
                 inner.x,
                 header.bottom(),
                 inner.width,
-                inner.height.saturating_sub(header_height),
+                inner.height - header_height,
             );
-            self.reasoning.selected = selected;
-            self.reasoning
-                .reconcile(candidate.reasoning_levels.len(), usize::from(rows.height));
-            let visible = self.reasoning.viewport.visible_range();
-            let choices = candidate
-                .reasoning_levels
-                .iter()
+            nav.reconcile(choices.len(), usize::from(rows.height));
+            let visible = nav.viewport.visible_range();
+            let items = choices
+                .into_iter()
                 .enumerate()
                 .skip(visible.start())
                 .take(visible.len())
-                .map(|(index, level)| {
-                    ListItem::new(format!(
-                        "{} {level}",
-                        if self
-                            .state
-                            .current
-                            .as_ref()
-                            .is_some_and(|c| c.profile == candidate.context.profile
-                                && c.reasoning_level == *level)
-                        {
-                            "*"
-                        } else {
-                            " "
-                        }
-                    ))
-                    .style(if index == selected {
+                .map(|(index, (current, label))| {
+                    let marker = if current { "*" } else { " " };
+                    ListItem::new(format!("{marker} {label}")).style(if index == nav.selected {
                         crate::chrome::selection_style()
                     } else {
                         style
                     })
                 })
                 .collect::<Vec<_>>();
-            frame.render_widget(List::new(choices).style(style), rows);
-            self.reasoning.paint_selected(frame, rows);
-            render_scrollbar(frame, rows, &self.reasoning.viewport);
-            if let Some(error) = self.error() {
-                // Error context belongs in the heading, never over the choices.
-                frame.render_widget(
-                    Paragraph::new(error).style(crate::chrome::error_style()),
-                    header,
-                );
-            }
+            frame.render_widget(List::new(items).style(style), rows);
+            nav.paint_selected(frame, rows);
+            render_scrollbar(frame, rows, &nav.viewport);
             return;
         }
         let header = Rect {
             height: inner.height.min(4),
             ..inner
         };
+        let filtered = self.filtered();
+        let highlighted = self.nav.selected.min(filtered.len().saturating_sub(1));
+        let steps = if filtered
+            .get(highlighted)
+            .is_some_and(|&profile| self.state.profiles[profile].supports_service_tier())
+        {
+            3
+        } else {
+            2
+        };
         frame.render_widget(
             Paragraph::new(format!(
-                "{}\nCurrent: {}\nStep 1/2 — Filter: {}{}",
+                "{}\nCurrent: {}\nStep 1/{steps} — Filter: {}{}",
                 self.scope_label(),
                 self.state
                     .current
@@ -403,7 +487,6 @@ impl ModelPicker {
                 .saturating_sub(header.height)
                 .saturating_sub(error_height),
         );
-        let filtered = self.filtered();
         self.nav.reconcile(filtered.len(), usize::from(rows.height));
         let visible = self.nav.viewport.visible_range();
         let items = filtered

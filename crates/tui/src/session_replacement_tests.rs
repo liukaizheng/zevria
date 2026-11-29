@@ -3,7 +3,8 @@ use super::*;
 use crate::{App, RestorationInput};
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use zevria_foundation::{
-    ModelContextPolicy, ModelProfileRef, ModelRole, ReasoningLevel as Level, SessionMode,
+    ModelContextPolicy, ModelProfileRef, ModelRole, ReasoningLevel as Level, ServiceTier,
+    SessionMode,
 };
 use zevria_model::models::{
     ModelCandidate, ModelManagementRequest as Request, ModelManagementResult as Result,
@@ -18,7 +19,8 @@ fn original_models() -> SessionModels {
         ModelSelection::new(
             ModelProfileRef::new("build-provider", "build-model"),
             Level::Medium,
-        ),
+        )
+        .with_service_tier(Some(ServiceTier::Flex)),
         ModelSelection::new(
             ModelProfileRef::new("plan-provider", "plan-model"),
             Level::Low,
@@ -55,6 +57,9 @@ fn views() -> SessionViews {
             } else {
                 Level::Medium
             }
+        }),
+        service_tiers: std::array::from_fn(|index| {
+            (index == ModelRole::Build.index()).then_some(ServiceTier::Flex)
         }),
         persistence_error: None,
     });
@@ -106,6 +111,7 @@ fn pending_selection(views: &mut SessionViews) -> (String, Result) {
             profiles: vec![ModelCandidate {
                 context: context.clone(),
                 reasoning_levels: vec![Level::Low, Level::High],
+                service_tiers: vec![ServiceTier::Priority],
             }],
             revision: "catalog-revision".into(),
         }),
@@ -113,8 +119,10 @@ fn pending_selection(views: &mut SessionViews) -> (String, Result) {
     views.workspace.controls.models.handle_key(KeyCode::Enter);
     views.workspace.controls.models.handle_key(KeyCode::End);
     views.workspace.controls.models.handle_key(KeyCode::Enter);
+    views.workspace.controls.models.handle_key(KeyCode::End);
+    views.workspace.controls.models.handle_key(KeyCode::Enter);
     assert!(
-        matches!(views.workspace.controls.models.commands.pop_front(), Some(SessionCommand::Manage(ManagementCommand::Models { request: Request::Select { target, .. }, .. })) if target == ModelSelection::new(context.profile.clone(), Level::High))
+        matches!(views.workspace.controls.models.commands.pop_front(), Some(SessionCommand::Manage(ManagementCommand::Models { request: Request::Select { target, .. }, .. })) if target == ModelSelection::new(context.profile.clone(), Level::High).with_service_tier(Some(ServiceTier::Priority)))
     );
     (
         request_id,
@@ -124,6 +132,7 @@ fn pending_selection(views: &mut SessionViews) -> (String, Result) {
             context,
             snapshot: None,
             reasoning_level: Level::High,
+            service_tier: Some(ServiceTier::Priority),
             revision: "catalog-revision".into(),
             unchanged: false,
         },
@@ -141,7 +150,8 @@ fn new_and_both_fresh_delivery_paths_snapshot_an_immediately_acknowledged_select
                 ModelSelection::new(
                     ModelProfileRef::new("replacement-provider", "replacement-plan"),
                     Level::High,
-                ),
+                )
+                .with_service_tier(Some(ServiceTier::Priority)),
             )
             .unwrap();
         assert_eq!(

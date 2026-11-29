@@ -43,6 +43,7 @@ async fn restoration_moves_heavy_data_once_and_retains_cleanup_identity() {
             mcp_prompts: vec![],
             model_contexts: crate::config::test_config().routing().context_policies(),
             reasoning_levels: [zevria_foundation::ReasoningLevel::Medium; ModelRole::COUNT],
+            service_tiers: [None; ModelRole::COUNT],
             model_snapshots: Vec::new(),
             sessions_dir: directory.path().to_path_buf(),
             session_id: "payload".into(),

@@ -465,7 +465,7 @@ mod native {
                     ]);
                     c.fixture_event(E::SideChat(SideChatEvent::Created { request_id: "gallery-side".into(),
                         descriptor: Box::new(SideChatDescriptor { id, short_id: id.short(), title: "Native replay at the fork".into(),
-                            forked_mode: SessionMode::Build, forked_profile: profile, forked_reasoning: zevria_foundation::ReasoningLevel::Medium, inherited_turn_count: 8,
+                            forked_mode: SessionMode::Build, forked_profile: profile, forked_reasoning: zevria_foundation::ReasoningLevel::Medium, forked_service_tier: None, inherited_turn_count: 8,
                             turn_count: 0, status: SideChatStatus::Idle }), quoted_excerpt: Some("An edit replaces the selected tail before any new work starts.".into()), awaiting_initial_turn: false }), cx);
                     let turn_id = TurnId::new(1);
                     for event in [
@@ -894,7 +894,7 @@ mod native {
             c.draft = "Keep this draft while choosing a model.".into();
             c.open_model_picker(ModelSelectionScope::SessionOnly, cx);
             let request_id = c.model.controls.models.request_id.clone();
-            c.fixture_event(E::Manage(ManagementEvent::ModelsResult { request_id: request_id.clone(), result: Box::new(ModelManagementResult::Catalog { mode: SessionMode::Build, scope: ModelSelectionScope::SessionOnly, current: ModelSelection::new(context.profile.clone(), Level::Medium), profiles: vec![ModelCandidate { context: context.clone(), reasoning_levels: vec![Level::Low, Level::Medium, Level::High] }, ModelCandidate { context: other.clone(), reasoning_levels: vec![Level::Medium, Level::High] }], revision: "gallery-revision".into() }) }), cx);
+            c.fixture_event(E::Manage(ManagementEvent::ModelsResult { request_id: request_id.clone(), result: Box::new(ModelManagementResult::Catalog { mode: SessionMode::Build, scope: ModelSelectionScope::SessionOnly, current: ModelSelection::new(context.profile.clone(), Level::Medium), profiles: vec![ModelCandidate { context: context.clone(), reasoning_levels: vec![Level::Low, Level::Medium, Level::High], service_tiers: Vec::new() }, ModelCandidate { context: other.clone(), reasoning_levels: vec![Level::Medium, Level::High], service_tiers: Vec::new() }], revision: "gallery-revision".into() }) }), cx);
             c.select_model(usize::from(conversion), cx);
             if conversion {
                 c.apply_model_selection(cx);

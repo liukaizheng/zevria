@@ -47,6 +47,16 @@ fn catalog(
     scope: Scope,
     cx: &mut TestAppContext,
 ) {
+    catalog_with_tiers(controller, id, scope, Vec::new(), cx);
+}
+
+fn catalog_with_tiers(
+    controller: &Entity<SessionController>,
+    id: &str,
+    scope: Scope,
+    service_tiers: Vec<zevria_foundation::ServiceTier>,
+    cx: &mut TestAppContext,
+) {
     event(
         controller,
         E::Manage(ManagementEvent::ModelsResult {
@@ -58,6 +68,7 @@ fn catalog(
                 profiles: vec![ModelCandidate {
                     context: context(),
                     reasoning_levels: vec![Level::Medium, Level::High],
+                    service_tiers,
                 }],
                 revision: "r".into(),
             }),
@@ -203,13 +214,14 @@ fn search_effort_apply_and_escape_preserve_nonempty_thinking_disclosures_and_foc
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(window.find("model-efforts").visible());
+        assert!(window.try_find("model-service-tiers").is_none());
         window.press("down", cx);
         window.press("enter", cx);
     })
     .unwrap();
     cx.run_until_parked();
     assert!(
-        matches!(receiver.try_recv().unwrap(), SessionCommand::Manage(zevria_session_api::ManagementCommand::Models { request: Request::Select { target, scope: Scope::SessionOnly, .. }, .. }) if target.reasoning_level == Level::High)
+        matches!(receiver.try_recv().unwrap(), SessionCommand::Manage(zevria_session_api::ManagementCommand::Models { request: Request::Select { target, scope: Scope::SessionOnly, .. }, .. }) if target.reasoning_level == Level::High && target.service_tier.is_none())
     );
     cx.update_window(window.into(), |_, window, cx| window.press("escape", cx))
         .unwrap();
@@ -231,6 +243,7 @@ fn search_effort_apply_and_escape_preserve_nonempty_thinking_disclosures_and_foc
                 scope,
                 context: context(),
                 reasoning_level: Level::High,
+                service_tier: None,
                 snapshot: None,
                 revision: "r".into(),
                 unchanged: false,
@@ -266,8 +279,11 @@ fn search_effort_apply_and_escape_preserve_nonempty_thinking_disclosures_and_foc
     .unwrap();
 }
 #[gpui_kit::test]
-fn native_model_effort_and_apply_buttons_keep_enter_and_space_ownership(cx: &mut TestAppContext) {
-    let (window, _, controller, mut receiver) = setup(cx);
+fn native_model_effort_tier_and_apply_buttons_keep_enter_and_space_ownership(
+    cx: &mut TestAppContext,
+) {
+    use zevria_foundation::ServiceTier::{Flex, Priority};
+    let (window, view, controller, mut receiver) = setup(cx);
     seed(&controller, cx);
     cx.update_window(window.into(), |_, window, cx| {
         window.press(Shortcut::OPEN_MODELS.0, cx)
@@ -275,7 +291,7 @@ fn native_model_effort_and_apply_buttons_keep_enter_and_space_ownership(cx: &mut
     .unwrap();
     cx.run_until_parked();
     let (id, scope) = list(&mut receiver);
-    catalog(&controller, &id, scope, cx);
+    catalog_with_tiers(&controller, &id, scope, vec![Flex, Priority], cx);
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         for _ in 0..12 {
@@ -312,11 +328,43 @@ fn native_model_effort_and_apply_buttons_keep_enter_and_space_ownership(cx: &mut
     );
     assert!(controller.read_with(cx, |c, _| matches!(
         c.model.controls.models.phase.step(),
-        zevria_presentation::models::SelectionStep::Reasoning { selected: 1, .. }
+        zevria_presentation::models::SelectionStep::Reasoning { reasoning: 1, .. }
     )));
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        for _ in 0..12 {
+        assert!(window.find("model-service-tiers").visible());
+        for index in 0..3 {
+            assert!(
+                window
+                    .find(("model-service-tier", index as usize))
+                    .visible()
+            );
+        }
+        // Reverse traversal visits every tier and never leaves the sheet.
+        for _ in 0..16 {
+            if window.find(("model-service-tier", 1usize)).focused() == Some(true) {
+                break;
+            }
+            window.press("shift-tab", cx);
+            assert!(view.read(cx).model_picker_has_focus(window, cx));
+        }
+        assert_eq!(
+            window.find(("model-service-tier", 1usize)).focused(),
+            Some(true)
+        );
+        window.press("space", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        controller.read_with(cx, |c, _| c.model.controls.models.phase.step().settings()),
+        Some((0, 1, Some(Flex)))
+    );
+    assert!(receiver.try_recv().is_err());
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("model-service-tier", 2usize), cx);
+        for _ in 0..16 {
             if window.find("model-apply").focused() == Some(true) {
                 break;
             }
@@ -328,15 +376,125 @@ fn native_model_effort_and_apply_buttons_keep_enter_and_space_ownership(cx: &mut
     .unwrap();
     cx.run_until_parked();
     assert!(
-        matches!(receiver.try_recv().unwrap(), SessionCommand::Manage(zevria_session_api::ManagementCommand::Models { request: Request::Select { target, .. }, .. }) if target.reasoning_level == Level::High)
+        matches!(receiver.try_recv().unwrap(), SessionCommand::Manage(zevria_session_api::ManagementCommand::Models { request: Request::Select { target, .. }, .. }) if target.reasoning_level == Level::High && target.service_tier == Some(Priority))
     );
     event(
         &controller,
         E::Manage(ManagementEvent::ModelsResult {
             request_id: id,
-            result: Box::new(Result::Cancelled),
+            result: Box::new(Result::Changed {
+                role: ModelRole::Build,
+                scope,
+                context: context(),
+                reasoning_level: Level::High,
+                service_tier: Some(Priority),
+                snapshot: None,
+                revision: "r".into(),
+                unchanged: false,
+            }),
         }),
         cx,
+    );
+    controller.read_with(cx, |c, _| {
+        let status = crate::ui::status::StatusLine::new(&c.model.root, false);
+        assert!(status.model_label().ends_with(" · high · priority"));
+        assert_eq!(c.draft, "é draft\nkept across selection");
+    });
+}
+
+#[gpui_kit::test]
+fn switching_models_in_the_sheet_hides_unsupported_tiers_and_allows_unsetting(
+    cx: &mut TestAppContext,
+) {
+    use zevria_foundation::ServiceTier::{Flex, Priority};
+
+    let (window, _, controller, mut receiver) = setup(cx);
+    seed(&controller, cx);
+    controller.update(cx, |this, cx| {
+        this.open_model_picker(Scope::SessionAndDefault, cx)
+    });
+    cx.run_until_parked();
+    let (id, scope) = list(&mut receiver);
+    let openai = ModelProfileRef::new("openai", "gpt-test");
+    let deepseek = ModelProfileRef::new("deepseek", "deepseek-test");
+    let current =
+        ModelSelection::new(openai.clone(), Level::Medium).with_service_tier(Some(Priority));
+    let candidate = |profile, service_tiers| ModelCandidate {
+        context: ModelContextPolicy {
+            profile,
+            ..context()
+        },
+        reasoning_levels: vec![Level::Medium],
+        service_tiers,
+    };
+    event(
+        &controller,
+        E::Manage(ManagementEvent::ModelsResult {
+            request_id: id.clone(),
+            result: Box::new(Result::Catalog {
+                mode: SessionMode::Build,
+                scope,
+                current,
+                profiles: vec![
+                    candidate(openai.clone(), vec![Priority, Flex]),
+                    candidate(deepseek.clone(), Vec::new()),
+                ],
+                revision: "r".into(),
+            }),
+        }),
+        cx,
+    );
+    let submitted = |receiver: &mut Receiver| {
+        let SessionCommand::Manage(zevria_session_api::ManagementCommand::Models {
+            request_id,
+            request: Request::Select { target, .. },
+        }) = receiver.try_recv().unwrap()
+        else {
+            panic!("model selection request");
+        };
+        assert_eq!(request_id, id, "the same sheet remains open");
+        target
+    };
+    interact(window, cx, |window, cx| {
+        window.click(("choose-model", 0usize), cx)
+    });
+    interact(window, cx, |window, cx| {
+        assert!(window.find("model-service-tiers").visible());
+        window.click(("choose-model", 1usize), cx);
+    });
+    interact(window, cx, |window, cx| {
+        assert!(window.try_find("model-service-tiers").is_none());
+        window.click("model-apply", cx);
+    });
+    assert_eq!(
+        submitted(&mut receiver),
+        ModelSelection::new(deepseek, Level::Medium)
+    );
+
+    // A failed save keeps the same picker open and leaves the current tier intact.
+    event(
+        &controller,
+        E::Manage(ManagementEvent::ModelsResult {
+            request_id: id.clone(),
+            result: Box::new(Result::rejected("save_failed", "Config is read-only.")),
+        }),
+        cx,
+    );
+    interact(window, cx, |window, cx| {
+        window.click(("choose-model", 0usize), cx)
+    });
+    assert_eq!(
+        controller.read_with(cx, |c, _| c.model.controls.models.phase.step().settings()),
+        Some((0, 0, Some(Priority)))
+    );
+    interact(window, cx, |window, cx| {
+        assert!(window.find("model-service-tiers").visible());
+        window.click(("model-service-tier", 0usize), cx); // unset (omit)
+    });
+    interact(window, cx, |window, cx| window.click("model-apply", cx));
+    assert_eq!(
+        submitted(&mut receiver),
+        ModelSelection::new(openai, Level::Medium)
     );
 }
 
@@ -415,10 +573,12 @@ fn conversion_and_partial_save_errors_keep_native_controls_visible_at_minimum_si
                         ModelCandidate {
                             context: context(),
                             reasoning_levels: vec![Level::Medium],
+                            service_tiers: Vec::new(),
                         },
                         ModelCandidate {
                             context: destination.clone(),
                             reasoning_levels: vec![Level::Medium, Level::High],
+                            service_tiers: Vec::new(),
                         },
                     ],
                     revision: "r".into(),

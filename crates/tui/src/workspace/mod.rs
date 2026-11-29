@@ -565,7 +565,7 @@ impl SessionViews {
         }
         let app = App::subtask_inspect("")
             .with_shared_model_profiles(Arc::clone(&self.model_profiles))
-            .with_inspect_reasoning_from(&self.workspace.root);
+            .with_inspect_model_settings_from(&self.workspace.root);
         let creation_ordinal = self
             .restored_subtask_ordinals
             .get(id)
@@ -601,7 +601,7 @@ impl SessionViews {
         }
         let app = App::acp_inspect("")
             .with_shared_model_profiles(Arc::clone(&self.model_profiles))
-            .with_inspect_reasoning_from(&self.workspace.root);
+            .with_inspect_model_settings_from(&self.workspace.root);
         let creation_ordinal = self
             .restored_agent_ordinals
             .get(&descriptor.id)
@@ -2032,6 +2032,7 @@ mod side_chat_tests {
             forked_mode: mode,
             forked_profile: ModelProfileRef::new("fixture", "profile"),
             forked_reasoning: ReasoningLevel::Medium,
+            forked_service_tier: None,
             inherited_turn_count: 0,
             turn_count: 0,
             status: SideChatStatus::Idle,

@@ -403,6 +403,7 @@ fn incident_checkpoint_read_only_router_assessment() {
                 ModelRole::Build,
                 profile.clone(),
                 zevria_foundation::ReasoningLevel::Medium,
+                None,
             )],
             "local-only",
             "incident",
@@ -567,6 +568,7 @@ async fn retained_screenshots_404_counting_resume_and_same_mode_followup_use_rea
                     role,
                     profile.clone(),
                     zevria_foundation::ReasoningLevel::Medium,
+                    None,
                 )
             }),
             "same-prefix",

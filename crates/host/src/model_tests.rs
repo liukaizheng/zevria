@@ -7,6 +7,7 @@ fn source() -> &'static str {
   "providers": { "p": {
     "base_url": "http://127.0.0.1:1/v1/responses", "api_key": "untouched-secret",
     "supports_websockets": false,
+    "service_tiers": ["priority", "flex"],
     "models": {
       "old": { "context_window_tokens": 100000, "retained_user_tokens": 1000,
         "reasoning_levels": ["low", "medium", "high"], /* capabilities */ "reasoning_summary_level": "detailed" },
@@ -97,6 +98,78 @@ fn saves_only_selected_toml_assignment_preserving_both_styles_permissions_and_no
             assert!(service.save(&expected, role, &target).is_err());
             assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
         }
+    }
+}
+
+#[test]
+fn saves_and_unsets_tiers_in_both_table_styles_without_reformatting() {
+    for table in [None, Some(ModelRole::Build)] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        let service = fixture(&path);
+        let before = ordinary(table);
+        std::fs::write(&path, &before).unwrap();
+        let target = selection("old", Level::Medium);
+        let revision = revision(&load(&path).unwrap()).unwrap();
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        assert_eq!(
+            service.save(&revision, ModelRole::Build, &target).unwrap(),
+            revision
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            modified
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+
+        let [priority, flex] = [ServiceTier::Priority, ServiceTier::Flex]
+            .map(|tier| target.clone().with_service_tier(Some(tier)));
+        let next = service
+            .save(&revision, ModelRole::Build, &priority)
+            .unwrap();
+        let after = if table.is_some() {
+            format!("{before}service_tier = \"priority\"\n")
+        } else {
+            before.replace(
+                "reasoning_level = \"medium\" } # build comment",
+                "reasoning_level = \"medium\", service_tier = \"priority\" } # build comment",
+            )
+        };
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
+        assert_eq!(load(&path).unwrap().modes.plan.service_tier, None);
+        assert_ne!(next, revision);
+
+        let decorated = if table.is_some() {
+            after.replace(
+                "service_tier = \"priority\"",
+                "service_tier  =  'priority' # keep this note on update",
+            )
+        } else {
+            after.replace("service_tier = \"priority\"", "service_tier  =  'priority'")
+        };
+        std::fs::write(&path, &decorated).unwrap();
+        let next = service.save(&next, ModelRole::Build, &flex).unwrap();
+        let updated = decorated.replace("'priority'", "'flex'");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), updated);
+
+        let invalid = target.clone().with_service_tier(Some(ServiceTier::Scale));
+        assert!(
+            service
+                .save(&next, ModelRole::Build, &invalid)
+                .unwrap_err()
+                .to_string()
+                .contains("supported service_tiers: priority, flex")
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), updated);
+        assert_eq!(
+            service.save(&next, ModelRole::Build, &target).unwrap(),
+            revision
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        assert_eq!(
+            std::fs::read_to_string(&service.models_path).unwrap(),
+            source()
+        );
     }
 }
 

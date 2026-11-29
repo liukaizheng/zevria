@@ -84,6 +84,7 @@ pub fn restore(restored: RestoredSession) -> WorkspaceModel {
                 .collect(),
             contexts: restored.model_snapshots,
             reasoning: restored.reasoning_levels,
+            service_tiers: restored.service_tiers,
             persistence_error: None,
         },
         notices: restored.startup_notices,

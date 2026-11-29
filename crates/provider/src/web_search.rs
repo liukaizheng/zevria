@@ -17,8 +17,8 @@ use zevria_content::{
     AssistantPresentationContent, citations::safe_http_url, readable::sanitize_readable,
 };
 use zevria_foundation::{
-    ModelProfileRef, ReasoningLevel, WebSearchActionSummary, WebSearchDepth, WebSearchResultDetail,
-    WebSearchSourceSummary,
+    ModelProfileRef, ReasoningLevel, ServiceTier, WebSearchActionSummary, WebSearchDepth,
+    WebSearchResultDetail, WebSearchSourceSummary,
 };
 use zevria_model::RetryCategory;
 use zevria_responses::{
@@ -55,6 +55,7 @@ const INSTRUCTIONS: &str = "You are an isolated web researcher. Use web search t
 pub struct ResolvedWebSearchConfig {
     target: ResolvedModelProfile,
     reasoning_level: ReasoningLevel,
+    service_tier: Option<ServiceTier>,
     options: WebSearchConfig,
 }
 
@@ -62,8 +63,15 @@ impl ResolvedWebSearchConfig {
     pub fn new(
         target: ResolvedModelProfile,
         reasoning_level: ReasoningLevel,
+        service_tier: Option<ServiceTier>,
         options: WebSearchConfig,
     ) -> anyhow::Result<Self> {
+        crate::validate_service_tier(
+            &target.profile,
+            &target.service_tiers,
+            service_tier,
+            "web_search",
+        )?;
         target
             .responses_endpoint()
             .context("web_search.provider must use openai.responses")?;
@@ -76,6 +84,7 @@ impl ResolvedWebSearchConfig {
         Ok(Self {
             target,
             reasoning_level,
+            service_tier,
             options,
         })
     }
@@ -180,6 +189,9 @@ impl OpenAiWebSearchExecutor {
         }
         if endpoint.compatibility.send_prompt_cache_key {
             body["prompt_cache_key"] = self.cache_key.clone().into();
+        }
+        if let Some(tier) = self.config.service_tier {
+            body["service_tier"] = tier.as_str().into();
         }
         Ok(body)
     }

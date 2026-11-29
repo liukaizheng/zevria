@@ -70,14 +70,62 @@ fn protocol_specific_strict_schemas_and_missing_max_output() {
     assert!(parse_value(&models).is_err());
 }
 #[test]
-fn anthropic_models_reject_service_tiers() {
-    for tier in [json!("fast"), Value::Null] {
-        let mut models = native_models();
-        models["providers"]["claude"]["models"]["opus"]["service_tier"] = tier;
-        let error = format!("{:#}", parse_value(&models).unwrap_err());
-        assert!(error.contains("providers.claude"), "{error}");
-        assert!(error.contains("unknown field `service_tier`"), "{error}");
+fn anthropic_providers_and_models_reject_service_tier_fields() {
+    for (field, value) in [
+        ("service_tier", json!("fast")),
+        ("service_tier", Value::Null),
+        ("service_tiers", json!([])),
+    ] {
+        for model_field in [false, true] {
+            let mut models = native_models();
+            let provider = &mut models["providers"]["claude"];
+            let target = if model_field {
+                &mut provider["models"]["opus"]
+            } else {
+                provider
+            };
+            target[field] = value.clone();
+            let error = format!("{:#}", parse_value(&models).unwrap_err());
+            assert!(error.contains("providers.claude"), "{error}");
+            assert!(
+                error.contains(&format!("unknown field `{field}`")),
+                "{error}"
+            );
+        }
     }
+}
+
+#[test]
+fn anthropic_roles_allow_omission_but_never_allow_selecting_a_tier() {
+    let models = native_models().to_string();
+    let ordinary = REQUIRED_CONFIG.replace(
+        "build = { provider = \"openai\", model = \"gpt-5.6-sol\", reasoning_level = \"medium\" }",
+        "build = { provider = 'claude', model = 'opus', reasoning_level = 'high' }",
+    );
+    let config = Config::parse(&ordinary, &models).unwrap();
+    let build = zevria_foundation::ModelRole::Build;
+    assert_eq!(
+        config.routing().selection_for_role(build).service_tier,
+        None
+    );
+    assert!(config.routing().for_role(build).service_tiers.is_empty());
+    let explicit = ordinary.replace(
+        "reasoning_level = 'high' }",
+        "reasoning_level = 'high', service_tier = 'default' }",
+    );
+    let error = Config::parse(&explicit, &models).unwrap_err();
+    assert!(
+        format!("{error:#}")
+            .contains("modes.build service_tier default is unsupported for claude/opus")
+    );
+    let search = format!(
+        "{ordinary}\n[web_search]\nenabled = true\nprovider = 'claude'\nmodel = 'opus'\nreasoning_level = 'high'\nservice_tier = 'default'\n"
+    );
+    let error = Config::parse(&search, &models).unwrap_err();
+    assert!(
+        format!("{error:#}")
+            .contains("web_search service_tier default is unsupported for claude/opus")
+    );
 }
 
 #[test]
@@ -156,6 +204,7 @@ fn commented_claude_template_is_a_valid_configured_catalog() {
         provider: "anthropic".into(),
         model: "claude-opus-5-5".into(),
         reasoning_level: zevria_foundation::ReasoningLevel::High,
+        service_tier: None,
     };
     modes.modes.plan = modes.modes.build.clone();
     let config = Config::from_files(modes, models).unwrap();

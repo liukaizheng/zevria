@@ -12,7 +12,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{prelude::*, *};
 use zevria_model::models::ModelSelectionScope;
-use zevria_presentation::models::{ModelPhase, SelectionStep};
+use zevria_presentation::models::{ModelPhase, SelectionStep, service_tier_label};
 
 pub(super) struct ModelPickerView {
     request_id: String,
@@ -125,8 +125,7 @@ impl DesktopWindow {
                     window.focus(&view.focus, cx);
                 }
             } else if !picker.pending()
-                && (picker.preview().is_some()
-                    || matches!(picker.phase.step(), SelectionStep::Reasoning { .. }))
+                && (picker.preview().is_some() || picker.phase.step().settings().is_some())
             {
                 window.focus(&view.apply_focus, cx);
             } else if !matches!(picker.phase, ModelPhase::Cancelling { .. }) {
@@ -162,7 +161,7 @@ impl DesktopWindow {
             return;
         };
         if !view.search.focus_handle(cx).contains_focused(window, cx)
-            && let SelectionStep::Reasoning { profile, selected } = picker.phase.step()
+            && let Some((profile, selected, _)) = picker.phase.step().settings()
         {
             let len = picker.profiles[profile].reasoning_levels.len();
             let effort = if next {
@@ -237,7 +236,9 @@ impl DesktopWindow {
             .id("model-picker")
             .test_support()
             .role(Role::Dialog)
-            .aria_label(format!("Change {mode} model and thinking effort"))
+            .aria_label(format!(
+                "Change {mode} model settings: model, thinking effort and optional service tier"
+            ))
             .key_context("ZevriaModels")
             .track_focus(&view.focus)
             .tab_group()
@@ -376,8 +377,9 @@ impl DesktopWindow {
                     .current
                     .as_ref()
                     .is_some_and(|current| current.profile == candidate.context.profile);
-                let chosen =
-                    matches!(step, SelectionStep::Reasoning { profile, .. } if profile == index);
+                let chosen = step
+                    .settings()
+                    .is_some_and(|(profile, _, _)| profile == index);
                 let label = format!(
                     "{}{}",
                     candidate.context.profile,
@@ -417,7 +419,7 @@ impl DesktopWindow {
             if filtered.is_empty() {
                 body = body.child(style::body().text_color(t.text.secondary).child(if picker.profiles.is_empty() { "No configured models are available. Add a model to your configuration, then reopen this picker." } else { "No models match. Try another search." }));
             }
-            if let SelectionStep::Reasoning { profile, selected } = step {
+            if let Some((profile, selected, service_tier)) = step.settings() {
                 let candidate = &picker.profiles[profile];
                 let mut efforts = div()
                     .id("model-efforts")
@@ -449,13 +451,64 @@ impl DesktopWindow {
                             })),
                     );
                 }
-                body = body.child(style::label().child(format!("Thinking effort for {}", candidate.context.profile))).child(efforts)
-                    .child(style::label().text_color(t.text.secondary).child("Changing only effort preserves thinking, tool records and native context. Normal next-turn capacity checks still apply."));
+                body = body
+                    .child(
+                        style::label()
+                            .child(format!("Thinking effort for {}", candidate.context.profile)),
+                    )
+                    .child(efforts);
+                if candidate.supports_service_tier() {
+                    let mut tiers = div()
+                        .id("model-service-tiers")
+                        .test_support()
+                        .role(Role::Group)
+                        .aria_label("Supported service tiers")
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(8.));
+                    for (index, choice) in
+                        picker.service_tier_options(profile).into_iter().enumerate()
+                    {
+                        let selected = choice == service_tier;
+                        let current = picker.current.as_ref().is_some_and(|c| {
+                            c.profile == candidate.context.profile && c.service_tier == choice
+                        });
+                        let label = format!(
+                            "{}{}{}",
+                            if selected { "✓ " } else { "" },
+                            service_tier_label(choice),
+                            if current { " (current)" } else { "" },
+                        );
+                        tiers = tiers.child(
+                            Button::new(("model-service-tier", index))
+                                .ghost()
+                                .small()
+                                .label(label)
+                                .when(selected, |b| b.bg(tone.list_active))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.controller.update(cx, |this, cx| {
+                                        this.select_model_service_tier(choice, cx)
+                                    })
+                                })),
+                        );
+                    }
+                    body = body
+                        .child(
+                            style::label()
+                                .child(format!("Service tier for {}", candidate.context.profile)),
+                        )
+                        .child(tiers);
+                }
+                body = body.child(style::label().text_color(t.text.secondary).child(if candidate.supports_service_tier() {
+                    "Changing effort or service tier on the same model preserves conversation context."
+                } else {
+                    "Changing effort on the same model preserves conversation context."
+                }));
             } else {
                 body = body.child(
                     style::label()
                         .text_color(t.text.secondary)
-                        .child("Choose a model, then confirm a supported thinking effort."),
+                        .child("Choose a model to see its thinking effort options and any available service tiers."),
                 );
             }
         }
@@ -493,11 +546,7 @@ impl DesktopWindow {
                         } else {
                             "Apply"
                         })
-                        .disabled(
-                            pending
-                                || (preview.is_none()
-                                    && !matches!(step, SelectionStep::Reasoning { .. })),
-                        )
+                        .disabled(pending || (preview.is_none() && step.settings().is_none()))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.controller.update(cx, |this, cx| {
                                 if this.model.controls.models.preview().is_some() {

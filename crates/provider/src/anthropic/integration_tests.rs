@@ -157,11 +157,13 @@ async fn mixed_router_switches_both_ways_and_correlates_foreign_tool_calls() {
                 ModelRole::Build,
                 a.clone(),
                 zevria_foundation::ReasoningLevel::High,
+                None,
             ),
             (
                 ModelRole::Plan,
                 b.clone(),
                 zevria_foundation::ReasoningLevel::High,
+                None,
             ),
         ],
         "stable",
@@ -412,6 +414,7 @@ async fn engine_tool_loop_effort_selection_preserves_signed_thinking_and_reopene
             ModelRole::Build,
             profile.clone(),
             zevria_foundation::ReasoningLevel::High,
+            None,
         )],
         "stable",
         "root",
@@ -554,6 +557,7 @@ async fn engine_tool_loop_effort_selection_preserves_signed_thinking_and_reopene
             ModelRole::Build,
             profile,
             zevria_foundation::ReasoningLevel::Medium,
+            None,
         )],
         "stable",
         "root",
@@ -685,7 +689,7 @@ async fn side_chat_wire_preserves_signed_anthropic_prefix() {
     let root_id = root.session_id().to_owned();
     let router = |id: &str| {
         ProviderRouter::from_routes(
-            [(ModelRole::Build, profile.clone(), effort)],
+            [(ModelRole::Build, profile.clone(), effort, None)],
             "stable application",
             id,
         )
@@ -777,6 +781,7 @@ async fn side_chat_wire_preserves_signed_anthropic_prefix() {
             forked_model_role: ModelRole::Build,
             forked_profile: profile.profile.clone(),
             forked_reasoning: effort,
+            forked_service_tier: None,
             inherited_turn_count: meta.inherited_turn_count,
             quoted_excerpt: None,
         },

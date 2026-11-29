@@ -179,6 +179,7 @@ async fn fork_thread(
             forked_model_role: meta.policy.model_role,
             forked_profile: selection.profile.clone(),
             forked_reasoning: selection.reasoning_level,
+            forked_service_tier: selection.service_tier,
             inherited_turn_count: meta.inherited_turn_count,
             quoted_excerpt,
         },
@@ -582,9 +583,17 @@ fn build_engine(
     let role = origin.forked_model_role;
     let context = profile.context_policy();
     // `instructions` already contains the complete application and guidance.
-    let provider =
-        ProviderRouter::from_routes([(role, profile, origin.forked_reasoning)], "", &id)?
-            .with_prompt_cache_session_id(&origin.parent_session_id);
+    let provider = ProviderRouter::from_routes(
+        [(
+            role,
+            profile,
+            origin.forked_reasoning,
+            origin.forked_service_tier,
+        )],
+        "",
+        &id,
+    )?
+    .with_prompt_cache_session_id(&origin.parent_session_id);
     #[cfg(feature = "cache-diagnostics")]
     let provider =
         provider.with_cache_diagnostics(zevria_provider::CacheDiagnosticContext::new(&path, &id));

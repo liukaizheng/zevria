@@ -93,13 +93,12 @@ impl<P: ModelProvider> SessionEngine<P> {
             .any(|entry| entry.context.profile == context.profile);
         let mut fit_count = safe_k.len();
         if catalog_backed && !safe_k.is_empty() {
-            let reasoning = self
+            let selection = self
                 .provider
                 .model_selection(policy.model_role)
                 .ok_or_else(|| {
                     anyhow::anyhow!("catalog-backed provider requires an explicit role selection")
-                })?
-                .reasoning_level;
+                })?;
             // Try the full safe prefix first. Only an oversized history needs
             // the logarithmic search over smaller replay-safe boundaries.
             let mut lo = 0;
@@ -109,7 +108,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                 anyhow::ensure!(!turn.is_cancelled(), "turn cancelled");
                 let k = safe_k[probe];
                 let fits = self
-                    .request_fits_view(context, reasoning, make_request(k), turn.cancellation())
+                    .request_fits_view(context, &selection, make_request(k), turn.cancellation())
                     .await?;
                 if self.context.count_failures.contains(&context.profile) {
                     self.context.input_count =

@@ -25,6 +25,7 @@ async fn provider(url: String) -> OpenAiProvider {
     OpenAiProvider::unconnected(
         &profile(url, "gpt-test", true, true),
         ReasoningEffort::Medium,
+        None,
         "prewarm instructions",
         "prewarm-session",
         "prewarm-cache",
@@ -65,11 +66,13 @@ async fn router_prewarm_is_opt_in_role_local_and_sends_no_completion() {
                 ModelRole::Build,
                 profile(url, "build", true, true),
                 ReasoningEffort::Medium,
+                None,
             ),
             (
                 ModelRole::Plan,
                 profile(other_url, "plan", true, true),
                 ReasoningEffort::Medium,
+                None,
             ),
         ],
         "prewarm instructions",
@@ -135,7 +138,7 @@ async fn opt_out_and_http_only_profiles_do_not_connect_or_initialize_slots() {
             websocket,
         );
         let mut router = ProviderRouter::from_routes(
-            [(ModelRole::Build, profile, ReasoningEffort::Medium)],
+            [(ModelRole::Build, profile, ReasoningEffort::Medium, None)],
             "instructions",
             "session",
         )

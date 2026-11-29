@@ -176,6 +176,7 @@ pub(super) async fn flow() -> Vec<String> {
                 ModelRole::Build,
                 profile.clone(),
                 zevria_foundation::ReasoningLevel::Medium,
+                None,
             )],
             "Stable application",
             "fixed-resume-session",

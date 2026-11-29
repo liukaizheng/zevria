@@ -47,6 +47,9 @@ impl SideChatPane {
         model
             .session
             .install_reasoning(role, descriptor.forked_reasoning);
+        model
+            .session
+            .install_service_tier(role, descriptor.forked_service_tier);
         Self {
             descriptor,
             model,
@@ -488,6 +491,7 @@ mod tests {
             forked_mode: SessionMode::Build,
             forked_profile: ModelProfileRef::new("test", "root"),
             forked_reasoning: zevria_foundation::ReasoningLevel::Medium,
+            forked_service_tier: None,
             inherited_turn_count: 0,
             turn_count: 12,
             status: SideChatStatus::Idle,
@@ -513,6 +517,7 @@ mod tests {
                 forked_mode: SessionMode::Build,
                 forked_profile: ModelProfileRef::new("test", "root"),
                 forked_reasoning: zevria_foundation::ReasoningLevel::Medium,
+                forked_service_tier: None,
                 inherited_turn_count: 0,
                 turn_count: 1,
                 status: SideChatStatus::Idle,

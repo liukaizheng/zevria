@@ -199,6 +199,12 @@ Important configuration details:
 - `base_url` is the **full endpoint**, such as `/v1/responses` or `/v1/messages`,
   not a host root.
 - A model's object key is its exact upstream model ID, not a local alias.
+- An OpenAI provider can declare `"service_tiers": ["auto", "default", "flex", "scale", "priority"]`
+  next to `models` in `models.jsonc`. Add `service_tier = "priority"` to a mode
+  assignment or `[web_search]` in `config.toml` to select a listed tier. Omit it
+  to use the upstream project default. Leave the list out for unsupported
+  gateways; Anthropic does not accept it. See [service tiers](docs/responses-compatible.md#service-tiers)
+  to migrate legacy settings.
 - `api_key` in `models.jsonc` accepts a literal string or an explicit local helper
   such as `{ "command": "auth", "args": ["--key"], "refresh_interval_seconds": 300 }`.
   Helpers run lazily without a shell; their trimmed stdout supplies the key.
@@ -264,21 +270,23 @@ different depending on whether you are browsing, writing, or selecting.
 `v` appears to do nothing, make sure you are in Normal mode and transcript content
 is visible; it will not scroll the conversation to find an item for you.
 
-### Choose a model and thinking effort
+### Choose a model, thinking effort, and service tier
 
-`Alt+M` opens the model/effort picker from Normal, Insert (including completion),
+`Alt+M` opens the model picker from Normal, Insert (including completion),
 or Select mode without submitting or changing your draft. Choose a configured
-model, then confirm one of its supported efforts. This changes only the captured
+model, then confirm a supported effort. If the provider lists service tiers,
+confirm a tier or `unset (omit)` in the third step. This changes only the captured
 Build or Plan assignment **for this session**; it does not cycle models or change
-the Build/Plan shortcut. The desktop equivalent is `Ctrl+Cmd+M`, the Session menu,
-or the model/effort control in the status bar (also visible in compact windows).
+the Build/Plan shortcut. On Desktop, open the sheet with `Ctrl+Cmd+M` on macOS,
+`Ctrl+Shift+P` on Windows and Linux, the Session menu, or the status model
+button. The optional tier choices appear below the efforts.
 
 Selection requires a live, idle, writable root with no pending operation, Plan
 approval (even when hidden), question, recall, or capturing dialog. Child panes
 cannot change models. `/model-session` uses the same session-only picker;
 `/model` also saves the selected mode's global default.
 
-Changing only effort on the exact same profile and context policy preserves all
+Changing only effort and/or tier on the same profile and context policy preserves all
 thinking, native reasoning/signatures/encrypted payloads, tools, and checkpoints.
 It does not summarize or compact history, even when already over capacity. Normal
 capacity checks and possible compaction still apply to the next conversational
@@ -552,11 +560,11 @@ Other useful commands:
 
 | Command | Purpose |
 | --- | --- |
-| `/new` | Start an empty Build conversation in this workspace, keeping both modes' model and reasoning choices. |
+| `/new` | Start an empty Build conversation in this workspace, keeping both modes' model settings. |
 | `/resume` | Choose a previous workspace session. |
 | `/compact` | Summarize the active model context into a saved checkpoint. |
-| `/model` | Select this role's model and reasoning level; save to the session and global configuration. |
-| `/model-session` | Select this mode's model and reasoning level; retain on reset/resume without changing global defaults. |
+| `/model` | Select this role's model, reasoning, and optional tier; save to the session and global configuration. |
+| `/model-session` | Select this mode's model, reasoning, and optional tier; retain on reset/resume without changing global defaults. |
 | `/jobs` | Inspect shell jobs and stop or background an individual command in the terminal or desktop, even during a turn. |
 | `/subtasks` | List session subtasks and open one for inspection in the terminal or desktop, even during a turn. |
 | `/side [question]`, `/btw [question]` | Open a read-only side conversation without interrupting the main session. |
@@ -594,7 +602,7 @@ shows collapsible reference chips under the submitted prompt; expand one to
 read its saved excerpt or open the Side Chat. The terminal shows compact
 reference labels in the same place.
 
-Build and Plan keep independent provider, model, and reasoning selections through
+Build and Plan keep independent provider, model, reasoning, and optional tier selections through
 mode switches, `/new`, and `/implement-fresh` (including the approval-dialog action).
 Fresh implementation uses the saved **Build** selection, not the Plan model. `/new`
 clears conversation, Plan state, and active-skill history without an automatic model

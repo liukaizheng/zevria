@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use zevria_anthropic::project::ValidatedHistory;
 
 use sha2::{Digest, Sha256};
-use zevria_foundation::{ModelRole, ReasoningLevel};
+use zevria_foundation::{ModelRole, ReasoningLevel, ServiceTier};
 use zevria_model::CompactResult;
 use zevria_model::ModelRequest;
 use zevria_model::models::{ModelCandidate, ModelSelection};
@@ -18,13 +18,31 @@ use zevria_session_api::ProviderFuture;
 
 use crate::{
     ModelRouting, ProfileProtocol, ResolvedModelProfile, anthropic::AnthropicProvider,
-    connection::OpenAiProvider, responses::ResponsesCountProbe,
+    connection::OpenAiProvider, responses::ResponsesCountProbe, validate_service_tier,
 };
 
 #[derive(Clone, Copy)]
 struct Route {
     slot: usize,
     reasoning_level: ReasoningLevel,
+    service_tier: Option<ServiceTier>,
+}
+
+impl Route {
+    fn validate(self, profile: &ResolvedModelProfile) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            profile.reasoning_levels.contains(&self.reasoning_level),
+            "reasoning level {} is not configured for {}",
+            self.reasoning_level,
+            profile.profile
+        );
+        let supported = match &profile.protocol {
+            ProfileProtocol::Responses { .. } => profile.service_tiers.as_slice(),
+            ProfileProtocol::Anthropic { .. } => &[],
+        };
+        validate_service_tier(&profile.profile, supported, self.service_tier, "model")?;
+        Ok(self)
+    }
 }
 
 enum InputPurpose {
@@ -59,6 +77,11 @@ impl ProfileRuntime {
         match self {
             Self::Responses(runtime) => runtime.set_reasoning_level(level),
             Self::Anthropic(runtime) => runtime.set_reasoning_level(level),
+        }
+    }
+    fn set_service_tier(&mut self, tier: Option<ServiceTier>) {
+        if let Self::Responses(runtime) = self {
+            runtime.set_service_tier(tier);
         }
     }
     fn prewarm(&mut self, role: ModelRole) -> zevria_session_api::PrewarmFuture<'_> {
@@ -138,10 +161,12 @@ impl ProviderRouter {
             [ModelRole::Build, ModelRole::Plan, ModelRole::Review]
                 .into_iter()
                 .map(|role| {
+                    let selection = routing.selection_for_role(role);
                     (
                         role,
                         routing.for_role(role).clone(),
-                        routing.selection_for_role(role).reasoning_level,
+                        selection.reasoning_level,
+                        selection.service_tier,
                     )
                 }),
             preamble,
@@ -168,22 +193,24 @@ impl ProviderRouter {
     /// protocol integration tests and alternate composition roots can build a
     /// single-profile session without a user-facing provider catalog.
     pub fn from_routes(
-        routes: impl IntoIterator<Item = (ModelRole, ResolvedModelProfile, ReasoningLevel)>,
+        routes: impl IntoIterator<
+            Item = (
+                ModelRole,
+                ResolvedModelProfile,
+                ReasoningLevel,
+                Option<ServiceTier>,
+            ),
+        >,
         preamble: impl Into<String>,
         session_id: impl Into<String>,
     ) -> anyhow::Result<Self> {
         let mut route_table = [None; ModelRole::COUNT];
         let mut slot_by_profile = BTreeMap::new();
         let mut slots = Vec::new();
-        for (role, profile, reasoning_level) in routes {
+        for (role, profile, reasoning_level, service_tier) in routes {
             if route_table[role.index()].is_some() {
                 anyhow::bail!("the {} model role was routed more than once", role.name());
             }
-            anyhow::ensure!(
-                profile.reasoning_levels.contains(&reasoning_level),
-                "reasoning level {reasoning_level} is not configured for {}",
-                profile.profile
-            );
             let index = if let Some(index) = slot_by_profile.get(&profile.profile).copied() {
                 index
             } else {
@@ -196,10 +223,12 @@ impl ProviderRouter {
                 });
                 index
             };
-            route_table[role.index()] = Some(Route {
+            let route = Route {
                 slot: index,
                 reasoning_level,
-            });
+                service_tier,
+            };
+            route_table[role.index()] = Some(route.validate(&slots[index].profile)?);
         }
         if slots.is_empty() {
             anyhow::bail!("a provider router must contain at least one model profile");
@@ -243,6 +272,12 @@ impl ProviderRouter {
     }
 
     #[cfg(test)]
+    pub(crate) fn last_dispatched_profile(&self) -> Option<&zevria_foundation::ModelProfileRef> {
+        self.last_dispatched
+            .map(|slot| &self.slots[slot].profile.profile)
+    }
+
+    #[cfg(test)]
     pub(crate) fn continuation_response_id(
         &self,
         profile: &zevria_foundation::ModelProfileRef,
@@ -261,12 +296,23 @@ impl ProviderRouter {
     }
 
     fn route(&self, role: ModelRole) -> anyhow::Result<Route> {
-        self.routes[role.index()].ok_or_else(|| {
+        let route = self.routes[role.index()].ok_or_else(|| {
             anyhow::anyhow!(
                 "the {} model role is not available in this session router",
                 role.name()
             )
-        })
+        })?;
+        route.validate(&self.slots[route.slot].profile)
+    }
+
+    fn profile_route(&self, selection: &ModelSelection) -> anyhow::Result<Route> {
+        let slot = self.profile_slot(&selection.profile)?;
+        Route {
+            slot,
+            reasoning_level: selection.reasoning_level,
+            service_tier: selection.service_tier,
+        }
+        .validate(&self.slots[slot].profile)
     }
 
     fn profile_slot(&self, profile: &zevria_foundation::ModelProfileRef) -> anyhow::Result<usize> {
@@ -356,26 +402,20 @@ impl ProviderRouter {
         Ok(ValidatedInput::default())
     }
 
-    fn initialize_slot(
-        &mut self,
-        index: usize,
-        level: ReasoningLevel,
-    ) -> anyhow::Result<&mut ProfileRuntime> {
+    fn runtime_for(&mut self, route: Route) -> anyhow::Result<&mut ProfileRuntime> {
         let cache_session = self
             .prompt_cache_session_id
             .as_deref()
             .unwrap_or(&self.session_id);
-        let slot = self
-            .slots
-            .get_mut(index)
-            .ok_or_else(|| anyhow::anyhow!("invalid provider router slot {index}"))?;
+        let slot = &mut self.slots[route.slot];
         if slot.runtime.is_none() {
             let cache_key = profile_cache_key(cache_session, &slot.profile);
             let runtime = match &slot.profile.protocol {
                 ProfileProtocol::Responses { .. } => {
                     let mut runtime = OpenAiProvider::unconnected(
                         &slot.profile,
-                        level,
+                        route.reasoning_level,
+                        route.service_tier,
                         &self.preamble,
                         cache_session,
                         &cache_key,
@@ -387,7 +427,8 @@ impl ProviderRouter {
                 ProfileProtocol::Anthropic { .. } => {
                     ProfileRuntime::Anthropic(Box::new(AnthropicProvider::unconnected(
                         &slot.profile,
-                        level,
+                        route.reasoning_level,
+                        route.service_tier,
                         &self.preamble,
                         cache_session,
                     )?))
@@ -395,9 +436,10 @@ impl ProviderRouter {
             };
             slot.runtime = Some(runtime);
         }
-        slot.runtime
-            .as_mut()
-            .ok_or_else(|| anyhow::anyhow!("provider slot was not initialized"))
+        let runtime = slot.runtime.as_mut().expect("initialized profile slot");
+        runtime.set_reasoning_level(route.reasoning_level);
+        runtime.set_service_tier(route.service_tier);
+        Ok(runtime)
     }
 }
 
@@ -417,7 +459,7 @@ impl ModelProvider for ProviderRouter {
             {
                 return;
             }
-            match self.initialize_slot(route.slot, route.reasoning_level) {
+            match self.runtime_for(route) {
                 Ok(runtime) => runtime.prewarm(role).await,
                 Err(error) => tracing::warn!(
                     role = role.name(), error = %error,
@@ -432,6 +474,7 @@ impl ModelProvider for ProviderRouter {
             .map(|slot| ModelCandidate {
                 context: slot.profile.context_policy(),
                 reasoning_levels: slot.profile.reasoning_levels.clone(),
+                service_tiers: slot.profile.service_tiers.clone(),
             })
             .collect()
     }
@@ -456,6 +499,7 @@ impl ModelProvider for ProviderRouter {
                 OpenAiProvider::validate_profile_settings(
                     profile,
                     target.reasoning_level,
+                    target.service_tier,
                     cache_session,
                     &profile_cache_key(cache_session, profile),
                 )?;
@@ -464,6 +508,7 @@ impl ModelProvider for ProviderRouter {
                 AnthropicProvider::validate_profile_settings(
                     profile,
                     target.reasoning_level,
+                    target.service_tier,
                     cache_session,
                 )?;
             }
@@ -479,8 +524,9 @@ impl ModelProvider for ProviderRouter {
         self.routes[role.index()] = Some(Route {
             slot,
             reasoning_level: target.reasoning_level,
+            service_tier: target.service_tier,
         });
-        // Same-profile reasoning updates leave sockets, cache keys, instructions,
+        // Same-profile request settings updates leave sockets, cache keys, instructions,
         // tools and input untouched. Request properties invalidate continuation.
         if !same_profile {
             self.reset();
@@ -489,10 +535,13 @@ impl ModelProvider for ProviderRouter {
 
     fn model_selection(&self, role: ModelRole) -> Option<ModelSelection> {
         let route = self.route(role).ok()?;
-        Some(ModelSelection::new(
-            self.slots[route.slot].profile.profile.clone(),
-            route.reasoning_level,
-        ))
+        Some(
+            ModelSelection::new(
+                self.slots[route.slot].profile.profile.clone(),
+                route.reasoning_level,
+            )
+            .with_service_tier(route.service_tier),
+        )
     }
 
     fn preflight_input(
@@ -694,21 +743,10 @@ impl ModelProvider for ProviderRouter {
         progress: ProgressReporter,
     ) -> ProviderFuture<'a> {
         Box::pin(async move {
-            let index = self.profile_slot(&selection.profile)?;
-            anyhow::ensure!(
-                self.slots[index]
-                    .profile
-                    .reasoning_levels
-                    .contains(&selection.reasoning_level),
-                "reasoning level {} is not configured for {}",
-                selection.reasoning_level,
-                selection.profile
-            );
-            let history = self.validate_input(index, &request, InputPurpose::Dispatch)?;
-            self.last_dispatched = Some(index);
-            let level = selection.reasoning_level;
-            let runtime = self.initialize_slot(index, level)?;
-            runtime.set_reasoning_level(level);
+            let route = self.profile_route(selection)?;
+            let history = self.validate_input(route.slot, &request, InputPurpose::Dispatch)?;
+            self.last_dispatched = Some(route.slot);
+            let runtime = self.runtime_for(route)?;
             runtime
                 .complete(request, progress, history.anthropic_history)
                 .await
@@ -721,20 +759,9 @@ impl ModelProvider for ProviderRouter {
         request: ModelRequest<'a>,
     ) -> InputTokenCountFuture<'a> {
         Box::pin(async move {
-            let index = self.profile_slot(&selection.profile)?;
-            anyhow::ensure!(
-                self.slots[index]
-                    .profile
-                    .reasoning_levels
-                    .contains(&selection.reasoning_level),
-                "reasoning level {} is not configured for {}",
-                selection.reasoning_level,
-                selection.profile
-            );
-            let input = self.validate_input(index, &request, InputPurpose::Count)?;
-            let level = selection.reasoning_level;
-            let runtime = self.initialize_slot(index, level)?;
-            runtime.set_reasoning_level(level);
+            let route = self.profile_route(selection)?;
+            let input = self.validate_input(route.slot, &request, InputPurpose::Count)?;
+            let runtime = self.runtime_for(route)?;
             runtime.count_input_tokens(request, input).await
         })
     }
@@ -749,8 +776,7 @@ impl ModelProvider for ProviderRouter {
         Box::pin(async move {
             let route = route?;
             let history = self.validate_input(route.slot, &request, InputPurpose::Dispatch)?;
-            let runtime = self.initialize_slot(route.slot, route.reasoning_level)?;
-            runtime.set_reasoning_level(route.reasoning_level);
+            let runtime = self.runtime_for(route)?;
             runtime
                 .complete(request, progress, history.anthropic_history)
                 .await
@@ -775,8 +801,7 @@ impl ModelProvider for ProviderRouter {
                 return Ok(CompactResult::Unsupported);
             }
             self.validate_input(route.slot, &request, InputPurpose::Dispatch)?;
-            let runtime = self.initialize_slot(route.slot, route.reasoning_level)?;
-            runtime.set_reasoning_level(route.reasoning_level);
+            let runtime = self.runtime_for(route)?;
             runtime.compact(request).await
         })
     }
@@ -789,8 +814,7 @@ impl ModelProvider for ProviderRouter {
         Box::pin(async move {
             let route = route?;
             let input = self.validate_input(route.slot, &request, InputPurpose::Count)?;
-            let runtime = self.initialize_slot(route.slot, route.reasoning_level)?;
-            runtime.set_reasoning_level(route.reasoning_level);
+            let runtime = self.runtime_for(route)?;
             runtime.count_input_tokens(request, input).await
         })
     }
@@ -832,6 +856,7 @@ pub struct ProviderRouterFactory {
     role: ModelRole,
     profile: ResolvedModelProfile,
     reasoning_level: ReasoningLevel,
+    service_tier: Option<ServiceTier>,
     preamble: String,
 }
 
@@ -840,19 +865,26 @@ impl ProviderRouterFactory {
         role: ModelRole,
         profile: ResolvedModelProfile,
         reasoning_level: ReasoningLevel,
+        service_tier: Option<ServiceTier>,
         preamble: impl Into<String>,
     ) -> Self {
         Self {
             role,
             profile,
             reasoning_level,
+            service_tier,
             preamble: preamble.into(),
         }
     }
 
     pub fn create(&self, session_id: &str) -> anyhow::Result<ProviderRouter> {
         ProviderRouter::from_routes(
-            [(self.role, self.profile.clone(), self.reasoning_level)],
+            [(
+                self.role,
+                self.profile.clone(),
+                self.reasoning_level,
+                self.service_tier,
+            )],
             self.preamble.clone(),
             session_id.to_string(),
         )
@@ -893,6 +925,7 @@ mod tests {
             provider: "anthropic".into(),
             model: "test-model".into(),
             reasoning_level: ReasoningLevel::High,
+            service_tier: None,
         };
         let assignments = ModeAssignments {
             build: assignment.clone(),
@@ -909,7 +942,7 @@ mod tests {
         .unwrap();
         let profile = routing.for_role(ModelRole::Build).clone();
         let router = ProviderRouter::from_routes(
-            [(ModelRole::Build, profile, ReasoningLevel::High)],
+            [(ModelRole::Build, profile, ReasoningLevel::High, None)],
             "stable",
             "test-session",
         )

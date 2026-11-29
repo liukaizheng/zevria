@@ -49,6 +49,49 @@ impl fmt::Display for ReasoningLevel {
     }
 }
 
+/// OpenAI Responses service tier. The exact lowercase spelling is sent on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServiceTier {
+    Auto,
+    Default,
+    Flex,
+    Scale,
+    Priority,
+    Fast,
+    Ultrafast,
+}
+
+impl ServiceTier {
+    pub const ALL: [Self; 7] = [
+        Self::Auto,
+        Self::Default,
+        Self::Flex,
+        Self::Scale,
+        Self::Priority,
+        Self::Fast,
+        Self::Ultrafast,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Default => "default",
+            Self::Flex => "flex",
+            Self::Scale => "scale",
+            Self::Priority => "priority",
+            Self::Fast => "fast",
+            Self::Ultrafast => "ultrafast",
+        }
+    }
+}
+
+impl fmt::Display for ServiceTier {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
 pub const MODELS_FILE_NAME: &str = "models.jsonc";
 
 /// The model catalog always lives beside the resolved ordinary configuration.
@@ -81,6 +124,32 @@ impl fmt::Display for ModelProfileRef {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}/{}", self.provider, self.model)
     }
+}
+
+/// An omitted tier always lets the provider use its project default.
+pub fn validate_service_tier(
+    profile: &ModelProfileRef,
+    supported: &[ServiceTier],
+    selected: Option<ServiceTier>,
+    context: &str,
+) -> anyhow::Result<()> {
+    let Some(tier) = selected else {
+        return Ok(());
+    };
+    anyhow::ensure!(
+        !supported.is_empty(),
+        "{context} service_tier {tier} is unsupported for {profile} because provider does not configure service_tiers"
+    );
+    anyhow::ensure!(
+        supported.contains(&tier),
+        "{context} service_tier {tier} is unsupported for {profile}; supported service_tiers: {}",
+        supported
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    Ok(())
 }
 
 /// Context limits owned by one resolved model profile.

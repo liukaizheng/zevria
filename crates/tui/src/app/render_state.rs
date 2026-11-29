@@ -378,6 +378,7 @@ impl App {
             detail,
             profile: snapshot.and_then(|snapshot| snapshot.profile.cloned()),
             reasoning: snapshot.and_then(|snapshot| snapshot.reasoning),
+            service_tier: snapshot.and_then(|snapshot| snapshot.service_tier),
             context: snapshot.and_then(|snapshot| snapshot.context.cloned()),
             response: snapshot.and_then(|snapshot| snapshot.response),
             external_context: pane.external_context(),

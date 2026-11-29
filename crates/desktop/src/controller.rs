@@ -528,6 +528,15 @@ impl SessionController {
         self.model.controls.models.choose_effort(effort);
         cx.notify();
     }
+    pub fn select_model_service_tier(
+        &mut self,
+        tier: Option<zevria_foundation::ServiceTier>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.model.controls.models.choose_service_tier(tier) {
+            cx.notify();
+        }
+    }
     pub fn apply_model_selection(&mut self, cx: &mut Context<Self>) {
         if self.phase == Phase::Live && self.model.controls.models.apply() {
             self.flush_model_commands(cx);

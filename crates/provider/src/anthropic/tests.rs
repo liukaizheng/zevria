@@ -22,6 +22,7 @@ fn profile(url: String) -> ResolvedModelProfile {
         provider: "anthropic".into(),
         model: "claude-opus-5-5".into(),
         reasoning_level: zevria_foundation::ReasoningLevel::High,
+        service_tier: None,
     };
     let modes = ModeAssignments {
         build: assignment.clone(),
@@ -61,6 +62,7 @@ fn runtime(profile: &ResolvedModelProfile) -> AnthropicProvider {
     let mut provider = AnthropicProvider::unconnected(
         profile,
         zevria_foundation::ReasoningLevel::High,
+        None,
         "stable",
         "session-1",
     )
@@ -97,6 +99,7 @@ async fn anthropic_prewarm_never_contacts_the_endpoint() {
             ModelRole::Build,
             profile,
             zevria_foundation::ReasoningLevel::High,
+            None,
         )],
         "stable",
         "session-1",

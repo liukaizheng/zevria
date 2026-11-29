@@ -1,15 +1,17 @@
 //! Provider-neutral runtime model management. Management never becomes a turn.
 
 use crate::{ContextTokenEstimate, ModelContextPolicy, ModelProfileRef, ModelRole, SessionMode};
-use zevria_foundation::ReasoningLevel;
+use zevria_foundation::{ReasoningLevel, ServiceTier};
 
-/// An exact profile identity and an explicitly selected supported reasoning level.
-/// Reasoning is a request property, never part of the profile/cache identity.
+/// An exact profile identity and its selected request settings. Reasoning and
+/// service tier are not part of the profile/cache identity.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelSelection {
     pub profile: ModelProfileRef,
     pub reasoning_level: ReasoningLevel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<ServiceTier>,
 }
 
 impl ModelSelection {
@@ -17,13 +19,23 @@ impl ModelSelection {
         Self {
             profile,
             reasoning_level,
+            service_tier: None,
         }
+    }
+
+    pub fn with_service_tier(mut self, service_tier: Option<ServiceTier>) -> Self {
+        self.service_tier = service_tier;
+        self
     }
 }
 
 impl std::fmt::Display for ModelSelection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} · {}", self.profile, self.reasoning_level)
+        write!(f, "{} · {}", self.profile, self.reasoning_level)?;
+        if let Some(tier) = self.service_tier {
+            write!(f, " · {tier}")?;
+        }
+        Ok(())
     }
 }
 
@@ -32,6 +44,13 @@ impl std::fmt::Display for ModelSelection {
 pub struct ModelCandidate {
     pub context: ModelContextPolicy,
     pub reasoning_levels: Vec<ReasoningLevel>,
+    pub service_tiers: Vec<ServiceTier>,
+}
+
+impl ModelCandidate {
+    pub fn supports_service_tier(&self) -> bool {
+        !self.service_tiers.is_empty()
+    }
 }
 
 pub const SESSION_MODELS_VERSION: u32 = 1;
@@ -188,6 +207,7 @@ pub enum ModelManagementResult {
         scope: ModelSelectionScope,
         context: ModelContextPolicy,
         reasoning_level: ReasoningLevel,
+        service_tier: Option<ServiceTier>,
         snapshot: Option<crate::ContextTokenSnapshot>,
         revision: String,
         unchanged: bool,

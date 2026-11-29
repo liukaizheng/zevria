@@ -28,6 +28,7 @@ async fn connect_profile(profile: &ResolvedModelProfile, session_id: &str) -> Op
     OpenAiProvider::connect(
         profile,
         zevria_foundation::ReasoningLevel::Medium,
+        None,
         "Session routing preamble",
         session_id,
         &profile_cache_key(session_id, profile),
@@ -249,6 +250,7 @@ async fn session_header_validation_precedes_io_and_values_are_sensitive() {
         let error = OpenAiProvider::connect(
             &profile,
             zevria_foundation::ReasoningLevel::Medium,
+            None,
             "preamble",
             invalid,
             "valid-cache-key",
@@ -267,6 +269,7 @@ async fn session_header_validation_precedes_io_and_values_are_sensitive() {
         let error = OpenAiProvider::connect(
             &profile,
             zevria_foundation::ReasoningLevel::Medium,
+            None,
             "preamble",
             SESSION_ID,
             "valid-cache-key",
@@ -313,6 +316,7 @@ async fn session_header_validation_precedes_io_and_values_are_sensitive() {
             ModelRole::Build,
             profile.clone(),
             zevria_foundation::ReasoningLevel::Medium,
+            None,
         )],
         "preamble",
         "\r\ninvalid",
@@ -335,19 +339,15 @@ async fn session_header_validation_precedes_io_and_values_are_sensitive() {
 async fn configured_session_headers_cover_completion_count_and_remote_compaction() {
     // Serialize against log-capturing tests: callsite interest is process-wide.
     let _log_guard = CAPTURED_LOG_TEST_LOCK.lock().await;
-    // Exercise both tier sources against the existing counting and compaction mocks.
+    // The configured tier is generation-only, independent of maintenance URLs.
     for header in [None, Some("X-Conversation-ID")] {
-        for (derive_count_url, provider_tier, model_tier) in [
-            (true, Some("fast"), ModelServiceTier::Inherit),
-            (false, None, ModelServiceTier::Set(ServiceTier::Fast)),
-        ] {
+        for derive_count_url in [true, false] {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let auxiliary = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let mut profile = super::service_tiers::tier_profile(
                 format!("http://{}/v1/responses", listener.local_addr().unwrap()),
                 false,
-                provider_tier,
-                model_tier,
+                &[ServiceTier::Fast],
             );
             profile.responses_endpoint_mut().session_id_header = header.map(ToOwned::to_owned);
             let auxiliary_url = format!("http://{}", auxiliary.local_addr().unwrap());
@@ -427,7 +427,16 @@ async fn configured_session_headers_cover_completion_count_and_remote_compaction
                 .await;
                 requests
             });
-            let mut provider = connect_profile(&profile, SESSION_ID).await;
+            let mut provider = OpenAiProvider::connect(
+                &profile,
+                zevria_foundation::ReasoningLevel::Medium,
+                Some(ServiceTier::Fast),
+                "preamble",
+                SESSION_ID,
+                &crate::router::profile_cache_key(SESSION_ID, &profile),
+            )
+            .await
+            .unwrap();
             let parts = RequestParts {
                 tools: zevria_model::ToolDeclarations::default(),
                 forbid_tool_calls: false,
@@ -735,9 +744,14 @@ async fn router_session_headers_are_provider_scoped_and_children_are_independent
         (ModelRole::Explore, unconfigured.clone()),
     ];
     let mut router = ProviderRouter::from_routes(
-        routes
-            .clone()
-            .map(|(role, profile)| (role, profile, zevria_foundation::ReasoningLevel::Medium)),
+        routes.clone().map(|(role, profile)| {
+            (
+                role,
+                profile,
+                zevria_foundation::ReasoningLevel::Medium,
+                None,
+            )
+        }),
         "preamble",
         SESSION_ID,
     )
@@ -775,6 +789,7 @@ async fn router_session_headers_are_provider_scoped_and_children_are_independent
         ModelRole::Explore,
         a.clone(),
         zevria_foundation::ReasoningLevel::Medium,
+        None,
         "preamble",
     );
     for id in ["child-one", "child-two"] {

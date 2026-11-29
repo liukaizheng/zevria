@@ -46,13 +46,14 @@ pub use cache_diagnostics::CacheDiagnosticContext;
 pub use config::{
     AnthropicAuth, AnthropicEndpoint, AnthropicModelConfig, AnthropicProviderConfig,
     InputTokenCountConfig, ModeAssignments, ModelAssignment, ModelConfig, ModelRouting,
-    ModelServiceTier, NetworkConfig, ProfileProtocol, ProviderConfig, ProviderEndpoint,
-    RemoteCompactionConfig, ResolvedModelProfile, ResponsesCompatibilityConfig,
-    ResponsesProviderConfig, ServiceTier, deserialize_provider_catalog,
+    NetworkConfig, ProfileProtocol, ProviderConfig, ProviderEndpoint, RemoteCompactionConfig,
+    ResolvedModelProfile, ResponsesCompatibilityConfig, ResponsesProviderConfig,
+    deserialize_provider_catalog, validate_service_tier,
 };
 pub use connection::OpenAiProvider;
 pub use credential::{ApiKeyCommand, ApiKeySource, LiteralApiKey};
 pub use router::{ProviderRouter, ProviderRouterFactory};
+pub use zevria_foundation::ServiceTier;
 
 #[cfg(test)]
 use accumulator::*;

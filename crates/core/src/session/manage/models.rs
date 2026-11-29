@@ -31,7 +31,6 @@ use zevria_transcript::transcript::{TranscriptItem, latest_successful_task_snaps
 use zevria_workflow::plan::PlanWorkflowState;
 
 use anyhow::Context as _;
-use zevria_foundation::ReasoningLevel;
 use zevria_model::models::{
     ModelManagementRequest as Request, ModelManagementResult as Result, ModelSelection,
     ModelSelectionPreview, ModelSelectionScope, ModelSettingsService, ReplayPreflight, mode_role,
@@ -244,7 +243,7 @@ impl<P: ModelProvider> SessionEngine<P> {
     pub(in crate::session) async fn selection_fits(
         &mut self,
         context: &ModelContextPolicy,
-        reasoning_level: ReasoningLevel,
+        selection: &ModelSelection,
         input: &[OwnedModelRequestItem],
         policy: &TurnPolicy,
         fresh_window: bool,
@@ -256,7 +255,7 @@ impl<P: ModelProvider> SessionEngine<P> {
             .collect::<Vec<_>>();
         self.selection_fits_view(
             context,
-            reasoning_level,
+            selection,
             &borrowed,
             policy,
             fresh_window,
@@ -268,7 +267,7 @@ impl<P: ModelProvider> SessionEngine<P> {
     pub(in crate::session) async fn selection_fits_view(
         &mut self,
         context: &ModelContextPolicy,
-        reasoning_level: ReasoningLevel,
+        selection: &ModelSelection,
         input: &[ModelRequestItem<'_>],
         policy: &TurnPolicy,
         fresh_window: bool,
@@ -312,7 +311,7 @@ impl<P: ModelProvider> SessionEngine<P> {
             model_role: policy.model_role,
             allowed_tool_names: policy.allowed_tool_names.as_deref(),
         };
-        self.request_fits_view(context, reasoning_level, request, cancellation)
+        self.request_fits_view(context, selection, request, cancellation)
             .await
     }
 
@@ -321,7 +320,7 @@ impl<P: ModelProvider> SessionEngine<P> {
     pub(in crate::session) async fn request_fits_view(
         &mut self,
         context: &ModelContextPolicy,
-        reasoning_level: ReasoningLevel,
+        selection: &ModelSelection,
         request: ModelRequest<'_>,
         cancellation: &CancellationToken,
     ) -> anyhow::Result<bool> {
@@ -344,9 +343,8 @@ impl<P: ModelProvider> SessionEngine<P> {
         if self.context.count_failures.contains(&context.profile) {
             return Ok(fallback_fits);
         }
-        let selection = ModelSelection::new(context.profile.clone(), reasoning_level);
         let count = {
-            let count = self.provider.count_profile(&selection, request);
+            let count = self.provider.count_profile(selection, request);
             tokio::pin!(count);
             tokio::select! { biased; () = cancellation.cancelled() => anyhow::bail!("model selection cancelled"), result = &mut count => result }
         };
@@ -397,7 +395,7 @@ impl<P: ModelProvider> SessionEngine<P> {
             });
         }
         let proposal = self.validate_model_selection(request_id, request, models)?;
-        // Effort is a request property, not a history replacement. Even an
+        // Effort and service tier are request properties. Even an
         // already over-capacity/opaque history must remain byte-for-byte native
         // here; ordinary next-turn admission owns counting and compaction.
         if proposal.current.profile == proposal.target.profile
@@ -522,14 +520,7 @@ impl<P: ModelProvider> SessionEngine<P> {
             }
             ReplayPreflight::Compatible(_) => {
                 if self
-                    .selection_fits(
-                        context,
-                        target.reasoning_level,
-                        &history,
-                        policy,
-                        false,
-                        cancellation,
-                    )
+                    .selection_fits(context, target, &history, policy, false, cancellation)
                     .await?
                 {
                     None
@@ -603,7 +594,11 @@ impl<P: ModelProvider> SessionEngine<P> {
                 "source profile {source} does not support the captured reasoning level {}; select that source with a supported level first, then retry conversion",
                 current.reasoning_level
             );
-            let source = ModelSelection::new(source, current.reasoning_level);
+            let service_tier = current
+                .service_tier
+                .filter(|tier| source_candidate.service_tiers.contains(tier));
+            let source = ModelSelection::new(source, current.reasoning_level)
+                .with_service_tier(service_tier);
             let source_context = source_candidate.context;
             if confirmed.is_none() {
                 let preview =
@@ -675,6 +670,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                 scope,
                 context,
                 reasoning_level: target.reasoning_level,
+                service_tier: target.service_tier,
                 snapshot: None,
                 revision: models.revision.clone(),
                 unchanged: true,
@@ -760,6 +756,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                 scope,
                 context,
                 reasoning_level: target.reasoning_level,
+                service_tier: target.service_tier,
                 snapshot: None,
                 revision,
                 unchanged: same_selection,
@@ -772,8 +769,8 @@ impl<P: ModelProvider> SessionEngine<P> {
         self.context.count_failures.clear();
         self.invalidate_request_plans();
         self.invalidate_model_preview();
-        // Same-profile reasoning changes must not reset sockets, cache state or
-        // the cacheable input/instruction prefix. Request properties own continuation.
+        // Same-profile request setting changes must not reset sockets, cache state
+        // or the cacheable prefix. Request properties own continuation.
         if !same_profile || checkpoint_installed {
             self.provider.reset();
         }
@@ -801,6 +798,7 @@ impl<P: ModelProvider> SessionEngine<P> {
             scope,
             context,
             reasoning_level: target.reasoning_level,
+            service_tier: target.service_tier,
             snapshot: Some(snapshot),
             revision,
             unchanged: false,
@@ -837,13 +835,8 @@ impl<P: ModelProvider> SessionEngine<P> {
             allowed_tool_names: policy.allowed_tool_names.as_deref(),
         };
         anyhow::ensure!(
-            self.request_fits_view(
-                source,
-                source_selection.reasoning_level,
-                request.clone(),
-                cancellation
-            )
-            .await?,
+            self.request_fits_view(source, source_selection, request.clone(), cancellation)
+                .await?,
             "source profile {} cannot fit its effective input plus summary request; stay with its source model or start a fresh session",
             source.profile
         );
@@ -910,7 +903,7 @@ impl<P: ModelProvider> SessionEngine<P> {
         anyhow::ensure!(
             self.selection_fits(
                 destination,
-                destination_selection.reasoning_level,
+                destination_selection,
                 &replacement,
                 policy,
                 true,

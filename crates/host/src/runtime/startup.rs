@@ -676,35 +676,21 @@ async fn build_engine(
     }
     let root = root
         .map(|(root, web_search)| -> anyhow::Result<_> {
+            let model_config = resolved.model_config();
+            let routing = model_config.routing();
+            let factory = |role| {
+                let selection = routing.selection_for_role(role);
+                ProviderRouterFactory::new(
+                    role,
+                    routing.for_role(role).clone(),
+                    selection.reasoning_level,
+                    selection.service_tier,
+                    &model_config.session.preamble,
+                )
+            };
             let config = SubtaskSupervisorConfig {
-                explore_factory: ProviderRouterFactory::new(
-                    ModelRole::Explore,
-                    resolved
-                        .model_config()
-                        .routing()
-                        .for_role(ModelRole::Explore)
-                        .clone(),
-                    resolved
-                        .model_config()
-                        .routing()
-                        .selection_for_role(ModelRole::Explore)
-                        .reasoning_level,
-                    &resolved.model_config().session.preamble,
-                ),
-                builder_factory: ProviderRouterFactory::new(
-                    ModelRole::Builder,
-                    resolved
-                        .model_config()
-                        .routing()
-                        .for_role(ModelRole::Builder)
-                        .clone(),
-                    resolved
-                        .model_config()
-                        .routing()
-                        .selection_for_role(ModelRole::Builder)
-                        .reasoning_level,
-                    &resolved.model_config().session.preamble,
-                ),
+                explore_factory: factory(ModelRole::Explore),
+                builder_factory: factory(ModelRole::Builder),
                 explore_tools: build_explore_tools(
                     &resolved.workspace,
                     config.command,
@@ -887,6 +873,12 @@ fn spawn(storage: OpenedStorage<'_>, built: BuiltEngine) -> anyhow::Result<Start
                     .routing
                     .selection_for_role(ModelRole::ALL[index])
                     .reasoning_level
+            }),
+            service_tiers: std::array::from_fn(|index| {
+                models
+                    .routing
+                    .selection_for_role(ModelRole::ALL[index])
+                    .service_tier
             }),
             model_snapshots,
             sessions_dir: resolved.directory,

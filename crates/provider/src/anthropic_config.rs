@@ -87,7 +87,6 @@ impl AnthropicModelConfig {
             retained_user_tokens: self.retained_user_tokens,
             reasoning_levels: self.reasoning_levels.clone(),
             reasoning_summary_level: ReasoningSummaryLevel::Auto,
-            service_tier: ModelServiceTier::Inherit,
         }
         .validate(provider, key, percent)
     }
@@ -221,6 +220,7 @@ impl AnthropicProviderConfig {
                     )
                     .expect("validated accounting policy"),
                 reasoning_levels: model.reasoning_levels.clone(),
+                service_tiers: Vec::new(),
             })
             .collect()
     }

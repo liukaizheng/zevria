@@ -308,6 +308,9 @@ impl WorkspaceModel {
             if let Some(level) = self.root.session.reasoning(role) {
                 model.install_reasoning(role, level);
             }
+            model
+                .session
+                .install_service_tier(role, self.root.session.service_tier(role));
         }
         model.set_scope(PaneScope::Inspect {
             role: Some(ModelRole::Explore),

@@ -10,7 +10,7 @@ use tokio_tungstenite::{
         http::{HeaderMap, HeaderValue, StatusCode},
     },
 };
-use zevria_foundation::{ModelProfileRef, ReasoningLevel};
+use zevria_foundation::{ModelProfileRef, ReasoningLevel, ServiceTier};
 use zevria_model::openai::ReasoningSummaryLevel;
 
 use crate::{
@@ -430,6 +430,7 @@ pub struct OpenAiProvider {
     pub(crate) preamble: String,
     pub(crate) responses_parameters: Option<serde_json::Value>,
     pub(crate) reasoning_level: ReasoningLevel,
+    pub(crate) service_tier: Option<ServiceTier>,
     pub(crate) reasoning_summary_level: ReasoningSummaryLevel,
     pub(crate) compatibility: ResponsesCompatibilityConfig,
     pub(crate) additional_params: std::collections::BTreeMap<String, serde_json::Value>,
@@ -458,6 +459,7 @@ impl OpenAiProvider {
     pub(crate) fn validate_profile_settings(
         profile: &ResolvedModelProfile,
         reasoning_level: ReasoningLevel,
+        service_tier: Option<ServiceTier>,
         session_id: &str,
         cache_key: &str,
     ) -> anyhow::Result<HeaderMap> {
@@ -467,6 +469,12 @@ impl OpenAiProvider {
             profile.profile
         );
         let endpoint = profile.responses_endpoint()?;
+        crate::validate_service_tier(
+            &profile.profile,
+            &profile.service_tiers,
+            service_tier,
+            "model",
+        )?;
         endpoint.network.validate(&profile.profile.provider)?;
         validate_prompt_cache_key(endpoint.compatibility.send_prompt_cache_key, cache_key)?;
         let session_headers = session_routing_headers(profile, session_id)?;
@@ -493,12 +501,19 @@ impl OpenAiProvider {
     pub async fn connect(
         profile: &ResolvedModelProfile,
         reasoning_level: ReasoningLevel,
+        service_tier: Option<ServiceTier>,
         preamble: &str,
         session_id: &str,
         cache_key: &str,
     ) -> anyhow::Result<Self> {
-        let mut provider =
-            Self::unconnected(profile, reasoning_level, preamble, session_id, cache_key)?;
+        let mut provider = Self::unconnected(
+            profile,
+            reasoning_level,
+            service_tier,
+            preamble,
+            session_id,
+            cache_key,
+        )?;
         if provider.transport() == OpenAiTransport::WebSocket {
             match provider.responses_transport.ws.config.connect().await {
                 Ok(connection) => {
@@ -529,12 +544,18 @@ impl OpenAiProvider {
     pub(crate) fn unconnected(
         profile: &ResolvedModelProfile,
         reasoning_level: ReasoningLevel,
+        service_tier: Option<ServiceTier>,
         preamble: &str,
         session_id: &str,
         cache_key: &str,
     ) -> anyhow::Result<Self> {
-        let session_headers =
-            Self::validate_profile_settings(profile, reasoning_level, session_id, cache_key)?;
+        let session_headers = Self::validate_profile_settings(
+            profile,
+            reasoning_level,
+            service_tier,
+            session_id,
+            cache_key,
+        )?;
         let endpoint = profile.responses_endpoint()?;
         let endpoints = OpenAiResponseEndpoints::parse(&endpoint.base_url)?;
         let recovery = crate::recovery::RecoveryPolicy::from(&endpoint.network);
@@ -589,6 +610,7 @@ impl OpenAiProvider {
             preamble: preamble.to_string(),
             responses_parameters: Some(responses_parameters),
             reasoning_level,
+            service_tier,
             reasoning_summary_level: match &profile.protocol {
                 crate::config::ProfileProtocol::Responses {
                     reasoning_summary_level,
@@ -676,6 +698,10 @@ impl OpenAiProvider {
 
     pub(crate) fn set_reasoning_level(&mut self, level: ReasoningLevel) {
         self.reasoning_level = level;
+    }
+
+    pub(crate) fn set_service_tier(&mut self, tier: Option<ServiceTier>) {
+        self.service_tier = tier;
     }
 
     pub(crate) fn prepared_responses_parameters(&self) -> Option<serde_json::Value> {

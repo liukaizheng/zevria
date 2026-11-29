@@ -370,6 +370,7 @@ async fn run_session(
             model_profiles: model_profiles.collect(),
             contexts: restoration.model_snapshots,
             reasoning: restoration.reasoning_levels,
+            service_tiers: restoration.service_tiers,
             persistence_error: None,
         },
     );

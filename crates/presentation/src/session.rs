@@ -339,6 +339,7 @@ pub struct SessionState {
     quiescent: bool,
     telemetry: [RoleTelemetry; ModelRole::COUNT],
     reasoning: [Option<zevria_foundation::ReasoningLevel>; ModelRole::COUNT],
+    service_tier: [Option<zevria_foundation::ServiceTier>; ModelRole::COUNT],
     persistence_error: Option<String>,
 }
 
@@ -352,6 +353,7 @@ impl Default for SessionState {
             quiescent: true,
             telemetry: std::array::from_fn(|_| RoleTelemetry::default()),
             reasoning: [None; ModelRole::COUNT],
+            service_tier: [None; ModelRole::COUNT],
             persistence_error: None,
         }
     }
@@ -393,6 +395,18 @@ impl SessionState {
 
     pub fn reasoning(&self, role: ModelRole) -> Option<zevria_foundation::ReasoningLevel> {
         self.reasoning[role.index()]
+    }
+
+    pub fn install_service_tier(
+        &mut self,
+        role: ModelRole,
+        tier: Option<zevria_foundation::ServiceTier>,
+    ) {
+        self.service_tier[role.index()] = tier;
+    }
+
+    pub fn service_tier(&self, role: ModelRole) -> Option<zevria_foundation::ServiceTier> {
+        self.service_tier[role.index()]
     }
 
     pub fn finish_model_management(&mut self) {

@@ -1,5 +1,7 @@
 use super::*;
-use zevria_foundation::{ModelProfileRef, ModelRole, ReasoningLevel as Level, SessionMode};
+use zevria_foundation::{
+    ModelProfileRef, ModelRole, ReasoningLevel as Level, ServiceTier, SessionMode,
+};
 use zevria_model::models::{
     ModelCandidate, ModelManagementRequest as Request, ModelManagementResult as Result,
     ModelSelection,
@@ -8,7 +10,7 @@ use zevria_session_api::ManagementCommand;
 use zevria_session_api::ManagementEvent;
 
 #[test]
-fn reasoning_updates_only_matching_role_without_touching_profiles_history_or_context() {
+fn request_settings_update_only_matching_role_without_touching_profiles_history_or_context() {
     for scope in [
         ModelSelectionScope::SessionOnly,
         ModelSelectionScope::SessionAndDefault,
@@ -58,12 +60,15 @@ fn reasoning_updates_only_matching_role_without_touching_profiles_history_or_con
                 profiles: vec![ModelCandidate {
                     context: context.clone(),
                     reasoning_levels: vec![Level::Medium, Level::High],
+                    service_tiers: vec![ServiceTier::Priority],
                 }],
                 revision: "r".into(),
             }),
         }));
         views.workspace.controls.models.handle_key(KeyCode::Enter);
         assert!(views.workspace.controls.models.commands.is_empty());
+        views.workspace.controls.models.handle_key(KeyCode::End);
+        views.workspace.controls.models.handle_key(KeyCode::Enter);
         views.workspace.controls.models.handle_key(KeyCode::End);
         views.workspace.controls.models.handle_key(KeyCode::Enter);
         assert_eq!(
@@ -76,6 +81,7 @@ fn reasoning_updates_only_matching_role_without_touching_profiles_history_or_con
             context,
             snapshot: None,
             reasoning_level: Level::High,
+            service_tier: Some(ServiceTier::Priority),
             revision: "r".into(),
             unchanged: false,
         };
@@ -95,12 +101,24 @@ fn reasoning_updates_only_matching_role_without_touching_profiles_history_or_con
         assert!(!views.workspace.controls.models.is_open() && !views.workspace.root.is_busy());
         let after = views.workspace.root.status_for_test();
         assert_eq!(after.reasoning, Some(Level::High));
+        assert_eq!(after.service_tier, Some(ServiceTier::Priority));
+        assert_eq!(
+            views
+                .workspace
+                .root
+                .session_models()
+                .unwrap()
+                .for_mode(SessionMode::Plan)
+                .service_tier,
+            Some(ServiceTier::Priority)
+        );
         assert_eq!(after.profile, before.profile);
         assert_eq!(after.context, before.context);
         assert_eq!(after.response, before.response);
         assert_eq!(format!("{:?}", views.workspace.root.history()), history);
         assert!(std::sync::Arc::ptr_eq(&profiles, &views.model_profiles));
         views.workspace.root.set_mode_for_test(SessionMode::Build);
+        assert_eq!(views.workspace.root.status_for_test().service_tier, None);
         assert_eq!(
             views.workspace.root.status_for_test().reasoning,
             Some(Level::Medium)

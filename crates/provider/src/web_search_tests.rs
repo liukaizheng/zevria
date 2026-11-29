@@ -53,7 +53,7 @@ fn executor_with_options(
     options: WebSearchConfig,
 ) -> OpenAiWebSearchExecutor {
     OpenAiWebSearchExecutor::new(
-        ResolvedWebSearchConfig::new(target, level, options).unwrap(),
+        ResolvedWebSearchConfig::new(target, level, None, options).unwrap(),
         "test-session",
     )
     .unwrap()
@@ -147,6 +147,7 @@ async fn executor_uses_isolated_sse_and_reports_coalesced_actions_and_exact_usag
             assert!(headers.contains("accept: text/event-stream"));
             assert!(headers.contains("x-search-session: test-session"));
             let body = req.body;
+            assert!(body.get("service_tier").is_none());
             assert_eq!(body["model"], "search-model");
             assert_eq!(body["stream"], true);
             assert_eq!(body["store"], false);
@@ -253,8 +254,7 @@ async fn default_quick_omits_unsupported_tool_cap_and_keeps_resolved_gateway_par
     let mut profile = service_tiers::tier_profile(
         format!("http://{}/responses", listener.local_addr().unwrap()),
         false,
-        Some("fast"),
-        ModelServiceTier::Set(ServiceTier::Default),
+        &[ServiceTier::Fast, ServiceTier::Default],
     );
     let ProfileProtocol::Responses { endpoint, .. } = &mut profile.protocol else {
         unreachable!()
@@ -267,12 +267,21 @@ async fn default_quick_omits_unsupported_tool_cap_and_keeps_resolved_gateway_par
         ("prompt".into(), json!({"id":"pmpt_root"})),
         ("max_output_tokens".into(), json!(4000)),
     ]);
-    let executor =
-        executor_with_options(profile, ReasoningLevel::Medium, WebSearchConfig::default());
+    let executor = OpenAiWebSearchExecutor::new(
+        ResolvedWebSearchConfig::new(
+            profile,
+            ReasoningLevel::Medium,
+            Some(ServiceTier::Default),
+            WebSearchConfig::default(),
+        )
+        .unwrap(),
+        "test-session",
+    )
+    .unwrap();
     let server = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
         let body = receive_http_json(&mut socket).await.body;
-        assert_eq!(body["service_tier"], "default", "model override wins");
+        assert_eq!(body["service_tier"], "default");
         assert_eq!(body["gateway_routing"], "unchanged");
         assert_eq!(body["max_output_tokens"], 4000);
         assert_eq!(body["tool_choice"], "required");

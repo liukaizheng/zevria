@@ -615,6 +615,7 @@ fn supervisor_config(
                 .routing()
                 .selection_for_role(ModelRole::Explore)
                 .reasoning_level,
+            None,
             "fixture preamble",
         ),
         builder_factory: ProviderRouterFactory::new(
@@ -624,6 +625,7 @@ fn supervisor_config(
                 .routing()
                 .selection_for_role(ModelRole::Builder)
                 .reasoning_level,
+            None,
             "fixture preamble",
         ),
         explore_tools: crate::runtime::build_explore_tools(
@@ -661,6 +663,7 @@ async fn explore_and_builder_forward_search_progress_without_hosted_child_replay
         zevria_provider::ResolvedWebSearchConfig::new(
             config.routing().for_role(ModelRole::Build).clone(),
             zevria_foundation::ReasoningLevel::Low,
+            None,
             Default::default(),
         )
         .unwrap(),

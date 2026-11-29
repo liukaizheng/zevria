@@ -1,6 +1,7 @@
 //! Provider orchestration.
 
 use super::*;
+use zevria_foundation::config::validate_service_tier;
 use zevria_model::estimates::estimate_model_input_for_profile;
 /// The boxed future returned by a [`ModelProvider`].
 pub type ProviderFuture<'a> =
@@ -71,6 +72,12 @@ pub trait ModelProvider: Send + 'static {
             target.reasoning_level,
             target.profile
         );
+        validate_service_tier(
+            &target.profile,
+            &candidate.service_tiers,
+            target.service_tier,
+            "model",
+        )?;
         Ok(candidate.context)
     }
 

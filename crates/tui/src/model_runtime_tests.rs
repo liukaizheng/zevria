@@ -189,6 +189,7 @@ fn model_telemetry_changes_only_after_matching_scope_mode_and_request_success() 
                 profiles: vec![ModelCandidate {
                     context: context.clone(),
                     reasoning_levels: vec![Level::Medium],
+                    service_tiers: Vec::new(),
                 }],
                 revision: "revision".into(),
             }),
@@ -219,6 +220,7 @@ fn model_telemetry_changes_only_after_matching_scope_mode_and_request_success() 
             context: context.clone(),
             snapshot: Some(snapshot),
             reasoning_level: zevria_foundation::ReasoningLevel::Medium,
+            service_tier: None,
             revision: "revision".into(),
             unchanged: false,
         };

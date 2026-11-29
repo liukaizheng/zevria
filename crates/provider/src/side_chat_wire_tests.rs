@@ -96,7 +96,12 @@ async fn side_chat_reuses_responses_affinity_on_a_separate_websocket() {
     let client = async {
         let router = |id| {
             ProviderRouter::from_routes(
-                [(ModelRole::Build, profile.clone(), ReasoningEffort::Medium)],
+                [(
+                    ModelRole::Build,
+                    profile.clone(),
+                    ReasoningEffort::Medium,
+                    None,
+                )],
                 "",
                 id,
             )

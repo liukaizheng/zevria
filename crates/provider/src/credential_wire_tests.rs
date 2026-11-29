@@ -26,6 +26,7 @@ async fn runtime(profile: &ResolvedModelProfile) -> OpenAiProvider {
     OpenAiProvider::unconnected(
         profile,
         ReasoningEffort::Medium,
+        None,
         "stable",
         "session",
         "stable-cache-key",
@@ -36,6 +37,7 @@ async fn preconnect(profile: &ResolvedModelProfile) -> anyhow::Result<OpenAiProv
     OpenAiProvider::connect(
         profile,
         ReasoningEffort::Medium,
+        None,
         "stable",
         "session",
         "stable-cache-key",
@@ -945,6 +947,7 @@ async fn routing_model_preparation_and_factory_children_share_a_lazy_provider_ca
         provider: "shared".into(),
         model: "one".into(),
         reasoning_level: ReasoningEffort::Medium,
+        service_tier: None,
     };
     let two = ModelAssignment {
         model: "two".into(),
@@ -964,6 +967,7 @@ async fn routing_model_preparation_and_factory_children_share_a_lazy_provider_ca
         ModelRole::Explore,
         routing.for_role(ModelRole::Explore).clone(),
         ReasoningEffort::Medium,
+        None,
         "stable",
     );
     let mut child = factory.clone().create("child-session").unwrap();

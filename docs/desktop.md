@@ -686,19 +686,22 @@ edited text locked in the composer until acceptance. A pre-acceptance error or
 stop unlocks the edit with its text and caret intact. Acceptance clears the
 composer and commits the replacement to the transcript.
 
-### Model and thinking-effort sheet
+### Model settings sheet
 
-The status control, shortcut and Session-menu item open the same **session-only**
-native sheet. `/model-session` has that scope too; `/model` instead saves the
-selected mode's global default. The mode is captured on open: selecting while in
+The status model button, `Ctrl+Cmd+M` on macOS, `Ctrl+Shift+P` on Windows and
+Linux, and the Session menu open the same **session-only** native sheet.
+`/model-session` has that scope too; `/model` instead saves the selected mode's
+global default. The mode is captured on open: selecting while in
 Plan changes Plan, not Build, Review or child assignments. Both session-owned
 selections survive `/new`, fresh implementation and resume. Independent sessions
 still start from configuration defaults.
 
 The sheet uses the existing theme-aware sheet/scrim, system UI type and focus
-styles. Search filters configured profiles, the current model/effort is explicit,
-and only supported effort choices appear. Arrow keys and Enter select a model,
-then an effort; Apply confirms it. Tab/Shift-Tab traverse native controls. A real
+styles. Search filters configured profiles. Select a model to see its thinking
+efforts and, only if its provider declares `service_tiers`, its service tiers.
+Choose `unset (omit)` to leave the tier out, or select an allowed tier, then
+choose Apply. Tab/Shift-Tab cycle through search, model, effort and tier controls
+and the footer actions. The model button shows the active tier when set. A real
 history conversion has its own explanation and Convert/Cancel confirmation.
 Loading, applying, cancelling, empty and error states stay in the same sheet.
 Escape cancels the picker before completion or turn cancellation and focus returns
@@ -713,8 +716,8 @@ draft untouched; an accepted slash open consumes only its command, while rejecte
 opens retain it. Management never becomes submitted-turn bookkeeping or a
 "waiting for model" conversation row.
 
-Changing only effort with an unchanged exact profile/context policy changes
-metadata/request properties, not conversation content. Thinking disclosures,
+Changing only thinking effort or service tier on the same profile and context
+policy changes request settings, not conversation content. Thinking disclosures,
 block IDs, projection epoch, scroll and context/response/cache telemetry remain
 intact, as do native reasoning/signatures/encrypted payloads, tool records and
 opaque checkpoints. There is no count, conversion, summary, compaction or socket

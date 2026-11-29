@@ -601,6 +601,7 @@ async fn directive_only_preflight_count_and_http_use_identical_input_without_rig
                 ModelRole::Build,
                 profile,
                 zevria_foundation::ReasoningLevel::Medium,
+                None,
             )],
             "not wire instructions",
             "stable-session",

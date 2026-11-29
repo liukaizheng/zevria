@@ -11,6 +11,7 @@ fn candidate(index: usize) -> ModelCandidate {
             image_accounting: Default::default(),
         },
         reasoning_levels: vec![Level::Low, Level::Medium, Level::High],
+        service_tiers: Vec::new(),
     }
 }
 fn selection(index: usize) -> ModelSelection {
@@ -53,6 +54,7 @@ fn changed(picker: &ModelPicker) -> Result {
         scope: picker.scope.unwrap(),
         context: candidate(1).context,
         reasoning_level: Level::Medium,
+        service_tier: None,
         snapshot: None,
         revision: "r1".into(),
         unchanged: false,
@@ -71,7 +73,7 @@ fn captures_assignment_requires_supported_effort_and_rejects_duplicate_activatio
             assert!(picker.choose_model(1));
             assert!(matches!(
                 picker.phase.step(),
-                SelectionStep::Reasoning { selected: 1, .. }
+                SelectionStep::Reasoning { reasoning: 1, .. }
             ));
             assert!(!picker.choose_effort(99));
             assert!(picker.choose_effort(2));
@@ -116,12 +118,13 @@ fn request_mode_scope_role_target_and_revision_must_correlate() {
     }
     let result = changed(&picker);
     assert!(!picker.accept("stale-session", &result));
-    for index in 0..4 {
+    for index in 0..5 {
         let mut bad = result.clone();
         if let Result::Changed {
             role,
             scope,
             reasoning_level,
+            service_tier,
             context,
             ..
         } = &mut bad
@@ -130,6 +133,7 @@ fn request_mode_scope_role_target_and_revision_must_correlate() {
                 0 => *role = ModelRole::Build,
                 1 => *scope = SessionAndDefault,
                 2 => *reasoning_level = Level::Low,
+                3 => *service_tier = Some(ServiceTier::Flex),
                 _ => *context = candidate(0).context,
             }
         }
@@ -145,6 +149,53 @@ fn request_mode_scope_role_target_and_revision_must_correlate() {
     assert!(picker.accept(&id, &result));
     assert!(!picker.is_open());
 }
+#[test]
+fn service_tier_is_optional_ordered_and_survives_back_with_staged_effort() {
+    use ServiceTier::{Flex, Priority, Scale};
+    let mut picker = loaded(SessionMode::Build, SessionOnly);
+    picker.profiles[0].service_tiers = vec![Priority, Flex];
+    picker.current.as_mut().unwrap().service_tier = Some(Flex);
+    assert_eq!(
+        picker.service_tier_options(0),
+        [None, Some(Priority), Some(Flex)]
+    );
+    assert!(picker.service_tier_options(1).is_empty());
+    assert!(picker.choose_model(0));
+    assert_eq!(picker.phase.step().settings(), Some((0, 1, Some(Flex))));
+    assert!(picker.choose_service_tier(Some(Priority))); // Desktop can stay on Reasoning.
+    assert!(!picker.choose_service_tier(Some(Scale)));
+    assert!(picker.advance_to_service_tier());
+    assert!(matches!(
+        picker.phase.step(),
+        SelectionStep::ServiceTier { .. }
+    ));
+    assert!(picker.choose_effort(2));
+    assert!(picker.choose_service_tier(None));
+    picker.back();
+    assert_eq!(
+        picker.phase.step(),
+        SelectionStep::Reasoning {
+            profile: 0,
+            reasoning: 2,
+            service_tier: None
+        }
+    );
+    assert!(picker.advance_to_service_tier());
+    assert_eq!(picker.phase.step().settings(), Some((0, 2, None)));
+    assert!(picker.apply());
+    assert_eq!(picker.phase.target().unwrap().service_tier, None);
+    assert_eq!(picker.phase.target().unwrap().reasoning_level, Level::High);
+
+    let mut picker = loaded(SessionMode::Build, SessionOnly);
+    picker.current.as_mut().unwrap().service_tier = Some(Priority);
+    assert!(picker.choose_model(1));
+    assert_eq!(picker.phase.step().settings(), Some((1, 1, None)));
+    assert!(!picker.advance_to_service_tier());
+    assert!(!picker.choose_service_tier(None));
+    assert!(picker.apply());
+    assert_eq!(picker.phase.target(), Some(&selection(1)));
+}
+
 #[test]
 fn late_catalog_and_preview_cannot_reopen_cancelling_but_committed_success_wins() {
     let mut picker = ModelPicker::default();

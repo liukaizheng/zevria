@@ -26,6 +26,7 @@ enabled = true
 provider = "openai"
 model = "gpt-6-luna"
 reasoning_level = "low"
+# service_tier = "default" # optional; must be listed by the search provider
 external_web_access = true
 search_context_size = "medium"
 return_token_budget = "default"
@@ -66,8 +67,9 @@ Approximate location is optional and not automatically discovered. See the [stab
 for endpoint details.
 
 The local tool runs a separate stateless HTTP/SSE Responses request, even if the
-root uses WebSocket. It inherits the resolved search profile's service tier and
-other endpoint parameters, except fields Zevria owns for search and continuation.
+root uses WebSocket. It sends a `service_tier` only when `[web_search]` selects
+one supported by its own provider. It inherits other endpoint parameters except
+fields Zevria owns for search and continuation.
 Ordinary requests declare the search as a function, never as an inline hosted
 tool. Depth changes only the isolated request. Intermediate search and reasoning
 items never enter root native replay. Only a bounded cited answer and source URLs
@@ -262,57 +264,55 @@ mode is a session-local frontend control, not a model tool or a new model select
 
 ### Service tiers
 
-To request Fast mode for just one model, add `"service_tier": "fast"` to that
-model's existing `providers.<provider>.models.<model>` object in `models.jsonc`.
-This setting is optional and only valid for `openai.responses` models. It doesn't
-change sibling models, mode assignments, or reasoning levels.
-
-You can also set a provider-wide tier in `additional_params.service_tier`. This
-excerpt shows what to add to existing provider and model objects:
+Declare the allowed tiers once on an `openai.responses` provider in
+`models.jsonc`. The list applies to **every** model under that provider. Its
+order is the picker order after `unset (omit)`; duplicates are rejected.
 
 ```jsonc
 {
   "providers": {
     "openai": {
-      // Keep the existing provider settings and any other additional_params.
-      "additional_params": { "service_tier": "fast" },
-      "models": {
-        "model-a": {
-          // Keep existing model settings. No service_tier key: sends "fast".
-        },
-        "model-b": {
-          // Keep existing model settings.
-          "service_tier": null // Sends no service_tier key at all.
-        },
-        "model-c": {
-          // Keep existing model settings.
-          "service_tier": "default" // Explicitly requests standard processing.
-        }
-      }
+      // Add this alongside base_url, api_key, and models.
+      "service_tiers": ["auto", "default", "flex", "scale", "priority"]
     }
   }
 }
 ```
 
-A missing model key inherits the provider's value as-is. If neither level sets a
-value, the request leaves the key out. A model-level `null` is a local opt-out,
-not a value sent to the API. On OpenAI, leaving the key out lets the project
-setting apply. An explicit `"auto"` also uses the project setting, but Zevria
-sends it as a string, just as it sends `"default"` for standard processing.
+Legal spellings are `auto`, `default`, `flex`, `scale`, `priority`, `fast`, and
+`ultrafast`. List only tiers your endpoint, models and account can serve. Leave
+`service_tiers` out (or use `[]`) for DeepSeek, GLM and other gateways that don't
+accept this parameter. Native `anthropic.messages` providers reject the field.
 
-Model-level strings are case-sensitive: `auto`, `default`, `flex`, `scale`,
-`priority`, `fast`, or `ultrafast`. Zevria sends the configured spelling unchanged.
-OpenAI accepts both `fast` and `priority` for Fast mode on supported models, and
-the [Responses API](https://platform.openai.com/docs/api-reference/responses/create)
-can report `priority` even when the request sent `fast`. A valid spelling doesn't
-guarantee model or account eligibility, and Fast mode can cost more. Zevria
-surfaces upstream tier errors rather than switching tiers.
+Select a tier independently in any of the five `[modes.<role>]` assignments or
+in `[web_search]`. For example, in `config.toml`:
 
-Tiers are sent only for generation: HTTP Responses creation and WebSocket
-`response.create`. Even a legacy provider-wide tier is no longer forwarded to
-`/responses/input_tokens` or `/responses/compact`. Changing the tier leaves the
-prompt prefix and cache key unchanged; it doesn't guarantee cache reuse across
-tiers.
+```toml
+[modes.build]
+provider = "openai"
+model = "gpt-6.2-astra"
+reasoning_level = "high"
+service_tier = "priority"
+```
+
+Omitting `service_tier` leaves the key out of the wire request and lets the
+upstream project choose its default. `auto` and `default` are explicit wire
+values, not omission. A configured tier must be in the selected provider's list.
+The `unset (omit)` choice removes the selection; unsupported providers have no
+service-tier controls. `/model-session` saves the captured Build or Plan choice
+only to the session; `/model` also updates `config.toml`, not `models.jsonc`.
+
+**Migrating:** remove any `service_tier` from model objects and from
+`additional_params`. Both legacy forms are rejected, including model-level
+`null`. Declare the provider list, then set a tier on each role or search tool
+that should send one, or omit it to keep the project default.
+
+Tiers are sent for HTTP and WebSocket generation, including isolated search,
+not `/responses/input_tokens` or `/responses/compact`. On the same profile,
+switching tiers keeps history, the prompt prefix, the cache key, and the current
+WebSocket connection. It sends one full WebSocket request instead of continuing
+an incompatible `previous_response_id` chain. Actual prompt cache reuse and tier
+eligibility still depend on the upstream service.
 
 ### Multiple providers
 

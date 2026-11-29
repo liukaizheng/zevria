@@ -44,7 +44,7 @@ pub enum SlashCommand {
     Btw,
     /// Pick a previous session of this workspace and resume it.
     Resume,
-    /// Reset the conversation in Build, retaining both modes' model/reasoning choices.
+    /// Reset the conversation in Build, retaining both modes' model settings.
     New,
     /// Select ordinary local implementation mode.
     Build,
@@ -83,7 +83,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         command: SlashCommand::New,
         name: "new",
-        description: "Start an empty Build conversation, retaining both modes' model/reasoning choices",
+        description: "Start an empty Build conversation, retaining both modes' model settings",
     },
     CommandSpec {
         command: SlashCommand::Build,
@@ -113,7 +113,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         command: SlashCommand::ImplementFresh,
         name: "implement-fresh",
-        description: "Implement the last plan with fresh context and saved Build model/reasoning",
+        description: "Implement the last plan with fresh context and saved Build model settings",
     },
     CommandSpec {
         command: SlashCommand::EnsemblePlan,
@@ -153,12 +153,12 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         command: SlashCommand::Model,
         name: "model",
-        description: "Choose this mode's model and reasoning; save to session and config",
+        description: "Choose this mode's model, reasoning and optional service tier; save to session and config",
     },
     CommandSpec {
         command: SlashCommand::ModelSession,
         name: "model-session",
-        description: "Choose this mode's model/reasoning; keep on reset/resume, not in config",
+        description: "Choose this mode's model, reasoning and optional service tier; keep on reset/resume, not in config",
     },
     CommandSpec {
         command: SlashCommand::Side,

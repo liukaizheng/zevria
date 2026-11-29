@@ -26,6 +26,7 @@ async fn single_messages_router_uses_the_core_local_summary_path() {
             ModelRole::Build,
             profile.clone(),
             zevria_foundation::ReasoningLevel::High,
+            None,
         )],
         "stable",
         "root",

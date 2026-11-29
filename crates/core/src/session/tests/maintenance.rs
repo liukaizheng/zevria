@@ -30,6 +30,7 @@ impl ModelProvider for MaintenanceProvider {
                 .for_role(ModelRole::Build)
                 .clone(),
             reasoning_levels: zevria_foundation::ReasoningLevel::ALL.to_vec(),
+            service_tiers: Vec::new(),
         }]
     }
     fn install_model_update(

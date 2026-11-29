@@ -152,6 +152,7 @@ async fn reasoning_switch_changes_only_properties_with_exact_prefix_extension() 
                 ModelRole::Build,
                 profile,
                 zevria_foundation::ReasoningLevel::Medium,
+                None,
             )],
             "application",
             "reasoning-root",
@@ -800,7 +801,7 @@ async fn http_wire_privacy_and_diagnostic_write_failures_do_not_change_completio
         });
         let mut profile = resolved_profile("test-provider", "gpt-test", format!("http://PRIVATE_USER:PRIVATE_PASSWORD@{address}/responses?token=PRIVATE_URL_TOKEN#PRIVATE_FRAGMENT"), "PRIVATE_CREDENTIAL", false, ReasoningSummaryLevel::Detailed, ResponsesCompatibilityConfig::default(), BTreeMap::new(), RemoteCompactionConfig::default(), 100_000);
         profile.responses_endpoint_mut().session_id_header = Some("X-Session-ID".into());
-        let mut provider = OpenAiProvider::connect(&profile, zevria_foundation::ReasoningLevel::Medium, "", "PRIVATE_SESSION_VALUE", "PRIVATE_CACHE_KEY").await.unwrap();
+        let mut provider = OpenAiProvider::connect(&profile, zevria_foundation::ReasoningLevel::Medium, None, "", "PRIVATE_SESSION_VALUE", "PRIVATE_CACHE_KEY").await.unwrap();
         let directory = tempfile::tempdir().unwrap();
         let context = crate::CacheDiagnosticContext::new(&directory.path().join("session.jsonl"), "PRIVATE_SESSION_VALUE");
         crate::cache_diagnostics::configure(&mut provider, &context);
@@ -853,7 +854,7 @@ async fn wire_and_routing_changes_are_explicit_and_reset_covers_lazy_profiles() 
         let mut profile = resolved_profile("test-provider", "gpt-test", "http://127.0.0.1:9/responses".into(), "test-key", false, ReasoningSummaryLevel::Detailed, ResponsesCompatibilityConfig::default(), BTreeMap::new(), RemoteCompactionConfig::default(), 100_000);
         profile.responses_endpoint_mut().session_id_header = Some("X-Session-ID".into());
         profile.responses_endpoint_mut().input_token_count.enabled = false;
-        let mut provider = OpenAiProvider::connect(&profile, zevria_foundation::ReasoningLevel::Medium, "", "test-session", "cache-key").await.unwrap();
+        let mut provider = OpenAiProvider::connect(&profile, zevria_foundation::ReasoningLevel::Medium, None, "", "test-session", "cache-key").await.unwrap();
         crate::cache_diagnostics::configure(&mut provider, &context);
         let prompt = Message::user("first prompt");
         let prepared = crate::responses::prepare_turn_request(&request(vec![ModelRequestItem::message(&prompt)]), &mut provider).await.unwrap();
@@ -862,7 +863,7 @@ async fn wire_and_routing_changes_are_explicit_and_reset_covers_lazy_profiles() 
         crate::cache_diagnostics::finish(&prepared, &mut provider, Some(&response));
         drop(provider);
         // Load into a new diagnostic state before comparing a mutated wire body.
-        let mut provider = OpenAiProvider::connect(&profile, zevria_foundation::ReasoningLevel::Medium, "", "changed-routing-value", "cache-key").await.unwrap();
+        let mut provider = OpenAiProvider::connect(&profile, zevria_foundation::ReasoningLevel::Medium, None, "", "changed-routing-value", "cache-key").await.unwrap();
         crate::cache_diagnostics::configure(&mut provider, &context);
         assert!(provider.responses_transport.ws.continuation.is_none());
         let reply = response.into_record().into_model_request_item();
@@ -893,7 +894,7 @@ async fn wire_and_routing_changes_are_explicit_and_reset_covers_lazy_profiles() 
         crate::cache_diagnostics::observe_raw(&mut provider, &event.to_string(), None, None);
         let response = zevria_model::ModelResponse::from_replay(ProviderReplay::openai_responses(provider.profile.clone(), event["response"]["output"].as_array().unwrap().clone())).unwrap();
         crate::cache_diagnostics::finish(&prepared, &mut provider, Some(&response));
-        let mut router = ProviderRouter::from_routes([(ModelRole::Build, profile, zevria_foundation::ReasoningLevel::Medium)], "", "test-session").unwrap().with_cache_diagnostics(context.clone());
+        let mut router = ProviderRouter::from_routes([(ModelRole::Build, profile, zevria_foundation::ReasoningLevel::Medium, None)], "", "test-session").unwrap().with_cache_diagnostics(context.clone());
         assert_eq!(router.initialized_profile_count(), 0);
         router.reset();
         assert_eq!(router.initialized_profile_count(), 0);

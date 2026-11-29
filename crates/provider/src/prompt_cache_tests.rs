@@ -75,6 +75,7 @@ async fn inactivity_replay_preserves_wire_prefix_controls_headers_and_cache_iden
     let mut provider = OpenAiProvider::unconnected(
         &profile,
         ReasoningEffort::Medium,
+        None,
         "cache prefix",
         "stable-session",
         "stable-cache-key",

@@ -70,6 +70,7 @@ pub struct StatusLine {
     pub persistence_failed: bool,
     pub profile: String,
     pub reasoning: Option<String>,
+    pub service_tier: Option<String>,
     pub context: Option<ContextGauge>,
     pub cache: Option<String>,
     pub total: Option<String>,
@@ -117,7 +118,8 @@ impl StatusLine {
             profile: snapshot
                 .profile
                 .map_or_else(|| "No model".into(), ToString::to_string),
-            reasoning: snapshot.reasoning.map(|r| format!("{r:?}").to_lowercase()),
+            reasoning: snapshot.reasoning.map(|level| level.to_string()),
+            service_tier: snapshot.service_tier.map(|tier| tier.to_string()),
             context: snapshot.context.map(ContextGauge::from_snapshot),
             cache: response_usage.map(|usage| {
                 format!(
@@ -130,6 +132,15 @@ impl StatusLine {
                 .map(|usage| format!("total {}", compact_number(usage.total_tokens))),
             network: model.session.network_message().map(|(m, _)| m),
         }
+    }
+
+    pub fn model_label(&self) -> String {
+        let mut label = self.profile.clone();
+        for setting in self.reasoning.iter().chain(&self.service_tier) {
+            label.push_str(" · ");
+            label.push_str(setting);
+        }
+        label
     }
 }
 fn activity(
@@ -355,6 +366,7 @@ impl DesktopWindow {
             .line_height(px(14.))
             .font_features(style::tnum())
             .overflow_hidden();
+        let label = status.model_label();
         let mut activity = div()
             .id("status-activity")
             .test_support()
@@ -381,19 +393,11 @@ impl DesktopWindow {
                     .child(status.activity),
             ),
         );
-        let label = format!(
-            "{}{}",
-            status.profile,
-            status
-                .reasoning
-                .as_ref()
-                .map_or_else(String::new, |r| format!(" · {r}"))
-        );
         let plan_open = controller.model.root.workflow.dialog().is_some();
         if controller.model.controls.selected_child.is_none() {
             let unavailable = controller.model_selection_available().err();
             let tooltip = format!(
-                "{label}\nChange model and thinking effort for this session only ({}).{}",
+                "{label}\nChange model, thinking effort and optional service tier for this session only ({}).{}",
                 Shortcut::OPEN_MODELS.label(),
                 unavailable.map_or_else(String::new, |reason| format!("\n{reason}"))
             );
@@ -404,7 +408,7 @@ impl DesktopWindow {
                     .h(px(22.))
                     .min_w(px(64.))
                     .max_w(px(if self.compact { 160. } else { 300. }))
-                    .accessibility_label(format!("Change model and thinking effort: {label}"))
+                    .accessibility_label(format!("Change session model settings: {label}"))
                     .tooltip(tooltip)
                     .disabled(unavailable.is_some())
                     .child(

@@ -465,6 +465,7 @@ fn resolved_profile(
         input_token_limit: context_window_tokens,
         retained_user_tokens: context_window_tokens / 10,
         reasoning_levels: ReasoningEffort::ALL.to_vec(),
+        service_tiers: Vec::new(),
     }
 }
 
@@ -510,6 +511,7 @@ impl TestProviderFactory {
         OpenAiProvider::connect(
             &self.config.resolved(ModelRole::Build),
             self.config.reasoning.effort,
+            None,
             &self.preamble,
             cache_key,
             cache_key,
@@ -547,6 +549,7 @@ async fn connect_http_test_provider_with_options(
     OpenAiProvider::connect(
         &config.resolved(ModelRole::Build),
         config.reasoning.effort,
+        None,
         "Test instructions",
         "test-session-id",
         cache_key,
@@ -671,6 +674,7 @@ fn test_session_with_pump(
         preamble: "Test instructions".to_string(),
         responses_parameters: Some(json!({"parallel_tool_calls":true})),
         reasoning_level: ReasoningEffort::Medium,
+        service_tier: None,
         reasoning_summary_level: ReasoningSummaryLevel::Detailed,
         compatibility: ResponsesCompatibilityConfig {
             send_reasoning: false,
@@ -1049,6 +1053,7 @@ async fn enabled_cache_keys_are_validated_before_transport_setup_and_disabled_ke
         let error = OpenAiProvider::connect(
             &invalid_endpoint_profile,
             zevria_foundation::ReasoningLevel::Medium,
+            None,
             "preamble",
             "test-session-id",
             &invalid_key,
@@ -1082,6 +1087,7 @@ async fn enabled_cache_keys_are_validated_before_transport_setup_and_disabled_ke
         let provider = OpenAiProvider::connect(
             &disabled_profile,
             zevria_foundation::ReasoningLevel::Medium,
+            None,
             "preamble",
             "test-session-id",
             &ignored_key,
@@ -1135,6 +1141,7 @@ async fn websocket_router_transmits_its_hashed_profile_cache_key_and_encrypted_r
             ModelRole::Build,
             profile,
             zevria_foundation::ReasoningLevel::Medium,
+            None,
         )],
         "preamble",
         "root-会话",
@@ -4669,6 +4676,7 @@ async fn stalled_continuation_does_not_repeat_completed_tools_or_execute_partial
         preamble: "Test instructions".to_string(),
         responses_parameters: Some(json!({"parallel_tool_calls":true})),
         reasoning_level: ReasoningEffort::Medium,
+        service_tier: None,
         reasoning_summary_level: ReasoningSummaryLevel::Detailed,
         compatibility: ResponsesCompatibilityConfig {
             send_reasoning: false,
@@ -6817,6 +6825,7 @@ async fn startup_websocket_426_immediately_selects_sticky_http() {
     let mut openai = OpenAiProvider::connect(
         &config.resolved(ModelRole::Build),
         config.reasoning.effort,
+        None,
         "Test instructions",
         "test-session-id",
         "test-session",
@@ -6906,6 +6915,7 @@ async fn exhausted_websocket_retries_fall_back_with_full_input_and_remain_http()
     let mut openai = OpenAiProvider::connect(
         &config.resolved(ModelRole::Build),
         config.reasoning.effort,
+        None,
         "Test instructions",
         "test-session-id",
         "test-session",
@@ -6997,6 +7007,7 @@ async fn transient_startup_preconnect_failure_is_retried_by_the_first_request() 
     let mut openai = OpenAiProvider::connect(
         &config.resolved(ModelRole::Build),
         config.reasoning.effort,
+        None,
         "Test instructions",
         "test-session-id",
         "test-session",
@@ -7265,6 +7276,7 @@ async fn http_only_responses_gateway_supports_arbitrary_models_tools_and_replay(
     let openai = OpenAiProvider::connect(
         &config.resolved(ModelRole::Build),
         config.reasoning.effort,
+        None,
         "Gateway test instructions",
         "gateway-conversation-id",
         "gateway-root-session",
@@ -7603,16 +7615,19 @@ async fn router_lazily_dispatches_role_specific_profiles_and_reuses_exact_matche
                 ModelRole::Build,
                 profile_a.clone(),
                 zevria_foundation::ReasoningLevel::Low,
+                None,
             ),
             (
                 ModelRole::Plan,
                 profile_b.clone(),
                 zevria_foundation::ReasoningLevel::High,
+                None,
             ),
             (
                 ModelRole::Review,
                 profile_a,
                 zevria_foundation::ReasoningLevel::Low,
+                None,
             ),
         ],
         "Router preamble",
@@ -7747,11 +7762,13 @@ async fn multi_profile_router_rejects_remote_compaction_without_connection() {
                 ModelRole::Build,
                 profile_a,
                 zevria_foundation::ReasoningLevel::Medium,
+                None,
             ),
             (
                 ModelRole::Plan,
                 profile_b,
                 zevria_foundation::ReasoningLevel::Medium,
+                None,
             ),
         ],
         "preamble",
@@ -7819,16 +7836,19 @@ async fn single_profile_router_forwards_configured_remote_compaction() {
                 ModelRole::Build,
                 profile.clone(),
                 zevria_foundation::ReasoningLevel::Medium,
+                None,
             ),
             (
                 ModelRole::Plan,
                 profile.clone(),
                 zevria_foundation::ReasoningLevel::Medium,
+                None,
             ),
             (
                 ModelRole::Review,
                 profile,
                 zevria_foundation::ReasoningLevel::Medium,
+                None,
             ),
         ],
         "preamble",
@@ -7926,11 +7946,13 @@ async fn failed_profile_does_not_poison_another_router_slot() {
                 ModelRole::Plan,
                 profile("bad", "bad-model", failing_address, "bad-key"),
                 zevria_foundation::ReasoningLevel::Medium,
+                None,
             ),
             (
                 ModelRole::Build,
                 profile("good", "good-model", healthy_address, "good-key"),
                 zevria_foundation::ReasoningLevel::Medium,
+                None,
             ),
         ],
         "preamble",
@@ -8054,11 +8076,13 @@ async fn router_keeps_profile_local_continuations_across_switches_and_active_can
                 ModelRole::Build,
                 profile("provider-a", "model-a", address_a),
                 zevria_foundation::ReasoningLevel::Medium,
+                None,
             ),
             (
                 ModelRole::Plan,
                 profile("provider-b", "model-b", address_b),
                 zevria_foundation::ReasoningLevel::Medium,
+                None,
             ),
         ],
         "router preamble",
@@ -8181,6 +8205,7 @@ fn explore_factory_creates_fresh_uninitialized_router_state() {
         ModelRole::Explore,
         profile,
         zevria_foundation::ReasoningLevel::Medium,
+        None,
         "preamble",
     );
     let first = factory.create("child-a").expect("first child router");

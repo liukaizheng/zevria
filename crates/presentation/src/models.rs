@@ -1,8 +1,8 @@
-//! Correlated, renderer-independent model/effort picker lifecycle.
+//! Correlated, renderer-independent model picker lifecycle.
 //!
 //! Frontends own filtering, focus, geometry and navigation. This state owns the
 //! captured root mode/scope and all protocol identity, including cancellation.
-use zevria_foundation::SessionMode;
+use zevria_foundation::{ServiceTier, SessionMode};
 use zevria_model::models::{
     ModelCandidate, ModelManagementRequest as Request, ModelManagementResult as Result,
     ModelSelection, ModelSelectionPreview, ModelSelectionScope, mode_role,
@@ -16,7 +16,39 @@ mod tests;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SelectionStep {
     Model,
-    Reasoning { profile: usize, selected: usize },
+    Reasoning {
+        profile: usize,
+        reasoning: usize,
+        service_tier: Option<ServiceTier>,
+    },
+    ServiceTier {
+        profile: usize,
+        reasoning: usize,
+        service_tier: Option<ServiceTier>,
+    },
+}
+
+impl SelectionStep {
+    /// The staged settings for the selected model, regardless of view layout.
+    pub fn settings(self) -> Option<(usize, usize, Option<ServiceTier>)> {
+        match self {
+            Self::Model => None,
+            Self::Reasoning {
+                profile,
+                reasoning,
+                service_tier,
+            }
+            | Self::ServiceTier {
+                profile,
+                reasoning,
+                service_tier,
+            } => Some((profile, reasoning, service_tier)),
+        }
+    }
+}
+
+pub fn service_tier_label(tier: Option<ServiceTier>) -> &'static str {
+    tier.map_or("unset (omit)", ServiceTier::as_str)
 }
 
 #[derive(Default)]
@@ -91,6 +123,19 @@ impl ModelPicker {
             .collect()
     }
 
+    pub fn service_tier_options(&self, profile: usize) -> Vec<Option<ServiceTier>> {
+        let Some(candidate) = self
+            .profiles
+            .get(profile)
+            .filter(|candidate| candidate.supports_service_tier())
+        else {
+            return Vec::new();
+        };
+        std::iter::once(None)
+            .chain(candidate.service_tiers.iter().copied().map(Some))
+            .collect()
+    }
+
     pub fn is_open(&self) -> bool {
         !matches!(self.phase, ModelPhase::Settled)
     }
@@ -161,7 +206,7 @@ impl ModelPicker {
         if candidate.reasoning_levels.is_empty() {
             return false;
         }
-        let selected = self
+        let reasoning = self
             .current
             .as_ref()
             .and_then(|current| {
@@ -171,15 +216,31 @@ impl ModelPicker {
                     .position(|level| *level == current.reasoning_level)
             })
             .unwrap_or(0);
-        self.phase = ModelPhase::Selecting(SelectionStep::Reasoning { profile, selected });
+        let service_tier = self
+            .current
+            .as_ref()
+            .and_then(|current| current.service_tier)
+            .filter(|tier| candidate.service_tiers.contains(tier));
+        self.phase = ModelPhase::Selecting(SelectionStep::Reasoning {
+            profile,
+            reasoning,
+            service_tier,
+        });
         true
     }
     pub fn choose_effort(&mut self, selected: usize) -> bool {
         if self.pending() || self.preview().is_some() {
             return false;
         }
-        let SelectionStep::Reasoning { profile, .. } = self.phase.step() else {
-            return false;
+        let mut step = self.phase.step();
+        let (profile, reasoning) = match &mut step {
+            SelectionStep::Model => return false,
+            SelectionStep::Reasoning {
+                profile, reasoning, ..
+            }
+            | SelectionStep::ServiceTier {
+                profile, reasoning, ..
+            } => (*profile, reasoning),
         };
         if self
             .profiles
@@ -188,12 +249,78 @@ impl ModelPicker {
         {
             return false;
         }
-        self.phase = ModelPhase::Selecting(SelectionStep::Reasoning { profile, selected });
+        *reasoning = selected;
+        self.phase = ModelPhase::Selecting(step);
+        true
+    }
+    pub fn advance_to_service_tier(&mut self) -> bool {
+        if self.pending() || self.preview().is_some() {
+            return false;
+        }
+        let SelectionStep::Reasoning {
+            profile,
+            reasoning,
+            service_tier,
+        } = self.phase.step()
+        else {
+            return false;
+        };
+        if !self
+            .profiles
+            .get(profile)
+            .is_some_and(ModelCandidate::supports_service_tier)
+        {
+            return false;
+        }
+        self.phase = ModelPhase::Selecting(SelectionStep::ServiceTier {
+            profile,
+            reasoning,
+            service_tier,
+        });
+        true
+    }
+    pub fn choose_service_tier(&mut self, tier: Option<ServiceTier>) -> bool {
+        if self.pending() || self.preview().is_some() {
+            return false;
+        }
+        let mut step = self.phase.step();
+        let (profile, service_tier) = match &mut step {
+            SelectionStep::Model => return false,
+            SelectionStep::Reasoning {
+                profile,
+                service_tier,
+                ..
+            }
+            | SelectionStep::ServiceTier {
+                profile,
+                service_tier,
+                ..
+            } => (*profile, service_tier),
+        };
+        if !self.profiles.get(profile).is_some_and(|candidate| {
+            candidate.supports_service_tier()
+                && tier.is_none_or(|t| candidate.service_tiers.contains(&t))
+        }) {
+            return false;
+        }
+        *service_tier = tier;
+        self.phase = ModelPhase::Selecting(step);
         true
     }
     pub fn back(&mut self) {
         if self.is_open() && !self.pending() && self.preview().is_none() {
-            self.phase = ModelPhase::Selecting(SelectionStep::Model);
+            self.phase = ModelPhase::Selecting(match self.phase.step() {
+                SelectionStep::ServiceTier {
+                    profile,
+                    reasoning,
+                    service_tier,
+                } => SelectionStep::Reasoning {
+                    profile,
+                    reasoning,
+                    service_tier,
+                },
+                _ => SelectionStep::Model,
+            });
         }
     }
     /// Effort selection is always explicit. A real conversion needs its own
@@ -202,19 +329,21 @@ impl ModelPicker {
         if self.pending() || self.preview().is_some() {
             return false;
         }
-        let SelectionStep::Reasoning { profile, selected } = self.phase.step() else {
+        let back = self.phase.step();
+        let Some((profile, reasoning, service_tier)) = back.settings() else {
             return false;
         };
         let Some(candidate) = self.profiles.get(profile) else {
             return false;
         };
-        let Some(level) = candidate.reasoning_levels.get(selected) else {
+        let Some(level) = candidate.reasoning_levels.get(reasoning) else {
             return false;
         };
-        let target = ModelSelection::new(candidate.context.profile.clone(), *level);
+        let target = ModelSelection::new(candidate.context.profile.clone(), *level)
+            .with_service_tier(service_tier);
         self.phase = ModelPhase::PendingChange {
             target: target.clone(),
-            back: SelectionStep::Reasoning { profile, selected },
+            back,
         };
         self.send(Request::Select {
             mode: self.mode.expect("open mode"),
@@ -265,6 +394,7 @@ impl ModelPicker {
                 scope,
                 context,
                 reasoning_level,
+                service_tier,
                 ..
             } => {
                 matches!(
@@ -275,6 +405,7 @@ impl ModelPicker {
                     && self.phase.target().is_some_and(|target| {
                         target.profile == context.profile
                             && target.reasoning_level == *reasoning_level
+                            && target.service_tier == *service_tier
                     })
             }
             Result::Cancelled | Result::Rejected { .. } => true,

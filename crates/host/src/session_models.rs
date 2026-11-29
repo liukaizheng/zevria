@@ -2,7 +2,7 @@
 use zevria_foundation::SessionMode;
 use zevria_model::CompactionPolicy;
 use zevria_model::models::SessionModels;
-use zevria_provider::{ModelAssignment, ModelRouting};
+use zevria_provider::{ModelAssignment, ModelRouting, validate_service_tier};
 use zevria_transcript::transcript::TranscriptLoadOutcome;
 
 use crate::config::Config;
@@ -57,24 +57,36 @@ pub(crate) fn resolve_selections(
         let model = global
             .providers
             .get(&profile.provider)
-            .and_then(|provider| provider.reasoning_levels(&profile.model));
+            .and_then(|provider| {
+                provider
+                    .reasoning_levels(&profile.model)
+                    .map(|levels| (provider, levels))
+            });
+        let Some((provider, levels)) = model else {
+            anyhow::bail!(
+                "session {session_id:?} {mode:?} {origin} selection is unavailable: provider {:?}, model {:?}. Restore this exact case-sensitive provider/model catalog entry in models.jsonc or launch an independent new session with valid defaults (not an inheriting /new); no fallback is applied",
+                profile.provider,
+                profile.model
+            );
+        };
         anyhow::ensure!(
-            model.is_some(),
-            "session {session_id:?} {mode:?} {origin} selection is unavailable: provider {:?}, model {:?}. Restore this exact case-sensitive provider/model catalog entry in models.jsonc or launch an independent new session with valid defaults (not an inheriting /new); no fallback is applied",
-            profile.provider,
-            profile.model
-        );
-        anyhow::ensure!(
-            model
-                .expect("checked model")
-                .contains(&selection.reasoning_level),
+            levels.contains(&selection.reasoning_level),
             "session {session_id:?} {mode:?} {origin} reasoning level {} is unavailable for {profile}. Restore this supported level in models.jsonc or launch an independent new session with valid defaults (not an inheriting /new); no fallback is applied",
             selection.reasoning_level
         );
+        validate_service_tier(
+            profile,
+            provider.service_tiers(),
+            selection.service_tier,
+            &format!("session {session_id:?} {mode:?} {origin} selection:"),
+        ).map_err(|error| anyhow::anyhow!(
+            "{error}. Restore this tier in models.jsonc, explicitly repair the selection, or launch an independent new session with valid defaults (not an inheriting /new); no fallback is applied"
+        ))?;
         *assignment = ModelAssignment {
             provider: profile.provider.clone(),
             model: profile.model.clone(),
             reasoning_level: selection.reasoning_level,
+            service_tier: selection.service_tier,
         };
     }
     let routing = ModelRouting::resolve(
@@ -96,7 +108,7 @@ pub(crate) fn resolve_selections(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zevria_foundation::{ModelProfileRef, ModelRole, ReasoningLevel as Level};
+    use zevria_foundation::{ModelProfileRef, ModelRole, ReasoningLevel as Level, ServiceTier};
     use zevria_model::models::ModelSelection;
     use zevria_transcript::transcript::{self, TranscriptItem, TranscriptWriter};
 
@@ -114,8 +126,11 @@ mod tests {
         alternate.input_token_limit = Some(40000);
         alternate.retained_user_tokens = 1000;
         provider.models.insert("alternate".into(), alternate);
+        provider.service_tiers = vec![ServiceTier::Flex, ServiceTier::Priority];
+        config.modes.plan.service_tier = Some(ServiceTier::Flex);
         let inherited = SessionModels::new(
-            ModelSelection::new(ModelProfileRef::new("test", "alternate"), Level::High),
+            ModelSelection::new(ModelProfileRef::new("test", "alternate"), Level::High)
+                .with_service_tier(Some(ServiceTier::Priority)),
             ModelSelection::new(ModelProfileRef::new("test", "test-model"), Level::Low),
         )
         .unwrap();
@@ -126,12 +141,8 @@ mod tests {
             (SessionMode::Plan, ModelRole::Plan),
         ] {
             assert_eq!(
-                &resolved.routing.for_role(role).profile,
-                &inherited.for_mode(mode).profile
-            );
-            assert_eq!(
-                resolved.routing.selection_for_role(role).reasoning_level,
-                inherited.reasoning_for_mode(mode)
+                resolved.routing.selection_for_role(role),
+                inherited.for_mode(mode)
             );
             assert_eq!(
                 resolved.compaction.for_role(role),
@@ -189,6 +200,39 @@ mod tests {
         )
         .unwrap();
         assert_eq!(resumed.selections, inherited);
+        assert_eq!(
+            resumed
+                .routing
+                .selection_for_role(ModelRole::Build)
+                .service_tier,
+            Some(ServiceTier::Priority)
+        );
+        assert_eq!(
+            resumed
+                .routing
+                .selection_for_role(ModelRole::Plan)
+                .service_tier,
+            None
+        );
+
+        config
+            .providers
+            .get_mut("test")
+            .unwrap()
+            .as_responses_mut()
+            .unwrap()
+            .service_tiers
+            .retain(|tier| *tier != ServiceTier::Priority);
+        let error = resolve(&config, "resumed-root", Some(&loaded), None)
+            .err()
+            .unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("saved selection: service_tier priority is unsupported"),
+            "{error}"
+        );
+        assert!(error.to_string().contains("no fallback"));
     }
 
     #[test]
@@ -198,6 +242,8 @@ mod tests {
         for target in [
             ModelSelection::new(ModelProfileRef::new("test", "removed"), Level::High),
             ModelSelection::new(ModelProfileRef::new("test", "test-model"), Level::Max),
+            ModelSelection::new(ModelProfileRef::new("test", "test-model"), Level::High)
+                .with_service_tier(Some(ServiceTier::Flex)),
         ] {
             for mode in SessionMode::ALL {
                 let selections = defaults.with_selection(mode, target.clone()).unwrap();

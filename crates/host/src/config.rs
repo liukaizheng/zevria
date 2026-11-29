@@ -10,7 +10,7 @@ use zevria_acp::AcpConfig;
 use zevria_ensemble::config::EnsembleConfig;
 use zevria_foundation::config::LogConfig;
 use zevria_foundation::config::{create_default_file, models_path_for};
-use zevria_foundation::{ModelProfileRef, ReasoningLevel};
+use zevria_foundation::{ModelProfileRef, ReasoningLevel, ServiceTier};
 use zevria_instructions::skill::SkillsConfig;
 use zevria_model::CompactionPolicy;
 use zevria_provider::{
@@ -22,11 +22,13 @@ use zevria_provider::{
 /// remain useful, and tests pin its intentionally incomplete, non-secret shape.
 pub(crate) const DEFAULT_CONFIG: &str = r#"# zevria configuration.
 #
-# Provider catalogs and supported reasoning_levels live in sibling models.jsonc.
+# Provider catalogs, supported reasoning_levels and service_tiers live in sibling models.jsonc.
 # All five mode assignments belong here, with an explicit supported reasoning_level.
 # ZEVRIA_CONFIG selects this file and its sibling models.jsonc.
 
 [modes]
+# Optionally add service_tier = "priority" inside an assignment if its provider lists it.
+# Omit the field to let the upstream project choose its default.
 plan = { provider = "openai", model = "gpt-6.2-astra", reasoning_level = "max" }
 build = { provider = "openai", model = "gpt-6.2-astra", reasoning_level = "max" }
 review = { provider = "openai", model = "gpt-6.2-sol", reasoning_level = "max" }
@@ -42,6 +44,7 @@ builder = { provider = "openai", model = "gpt-6-luna", reasoning_level = "max" }
 # provider = "openai"
 # model = "gpt-6-luna"
 # reasoning_level = "low"
+# service_tier = "default"
 # external_web_access = true
 # search_context_size = "medium"   # standard depth: low | medium | high
 # return_token_budget = "default"  # default | unlimited
@@ -162,6 +165,9 @@ pub(crate) const DEFAULT_MODELS: &str = r#"// Zevria model configuration. JSON w
   //     // "api_key": { "command": "auth", "args": ["--key"],
   //     //   "timeout_seconds": 30, "refresh_interval_seconds": 300 },
   //     "supports_websockets": true,
+  //     // All legal tiers: auto, default, flex, scale, priority, fast, ultrafast.
+  //     // Shared by all models below. Omit (or use []) if the provider does not support tiers.
+  //     "service_tiers": ["auto", "default", "flex", "scale", "priority"],
   //     // Optional early authenticated handshake while idle (off by default):
   //     // "network": { "prewarm": false, "websocket_keepalive_seconds": 30 },
   //     // Optional provider-specific routing header (OpenCode Go example):
@@ -185,7 +191,6 @@ pub(crate) const DEFAULT_MODELS: &str = r#"// Zevria model configuration. JSON w
   //     "models": {
   //       // Exact model ID sent on the wire.
   //       "gpt-6-luna": {
-  //         // "service_tier": "fast", // generation only; omit to inherit, null to suppress
   //         "context_window_tokens": 272000,
   //         "input_token_limit": 272000, // omit to use the physical context window
   //         "retained_user_tokens": 20000,
@@ -262,6 +267,7 @@ struct WebSearchSettings {
     provider: Option<String>,
     model: Option<String>,
     reasoning_level: Option<ReasoningLevel>,
+    service_tier: Option<ServiceTier>,
     external_web_access: Option<bool>,
     search_context_size: Option<SearchContextSize>,
     return_token_budget: Option<SearchReturnTokenBudget>,
@@ -287,7 +293,7 @@ impl WebSearchSettings {
             filters: self.filters,
             user_location: self.user_location,
         };
-        if !self.enabled {
+        if !self.enabled && self.service_tier.is_none() {
             options.validate()?;
             return Ok(None);
         }
@@ -295,16 +301,13 @@ impl WebSearchSettings {
             value
                 .filter(|value| !value.trim().is_empty())
                 .with_context(|| {
-                    format!("web_search.{field} is required when web search is enabled")
+                    format!("web_search.{field} is required when web search is enabled or service_tier is configured")
                 })
         };
         let profile = ModelProfileRef::new(
             required(self.provider, "provider")?,
             required(self.model, "model")?,
         );
-        let reasoning_level = self
-            .reasoning_level
-            .context("web_search.reasoning_level is required when web search is enabled")?;
         let target = routing
             .catalog()
             .find(|target| target.profile == profile)
@@ -312,9 +315,23 @@ impl WebSearchSettings {
             .with_context(|| {
                 format!("web_search target {profile} is not defined in models.jsonc")
             })?;
+        if !self.enabled {
+            zevria_provider::validate_service_tier(
+                &target.profile,
+                &target.service_tiers,
+                self.service_tier,
+                "web_search",
+            )?;
+            options.validate()?;
+            return Ok(None);
+        }
+        let reasoning_level = self
+            .reasoning_level
+            .context("web_search.reasoning_level is required when web search is enabled")?;
         Ok(Some(ResolvedWebSearchConfig::new(
             target,
             reasoning_level,
+            self.service_tier,
             options,
         )?))
     }

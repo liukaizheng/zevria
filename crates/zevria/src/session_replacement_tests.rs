@@ -25,6 +25,7 @@ fn tui_models(restoration: &runtime::RestoredSession) -> SessionModels {
             .collect(),
         contexts: restoration.model_snapshots.clone(),
         reasoning: restoration.reasoning_levels,
+        service_tiers: restoration.service_tiers,
         persistence_error: None,
     });
     root.session_models().unwrap()

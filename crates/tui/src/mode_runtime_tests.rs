@@ -297,6 +297,7 @@ fn pending_mode_selection_blocks_model_picker_cancellation_and_repeated_switches
             profiles: vec![zevria_model::models::ModelCandidate {
                 context: context.clone(),
                 reasoning_levels: vec![zevria_foundation::ReasoningLevel::Medium],
+                service_tiers: Vec::new(),
             }],
             revision: "old".into(),
         }),
@@ -311,6 +312,7 @@ fn pending_mode_selection_blocks_model_picker_cancellation_and_repeated_switches
             context: context.clone(),
             snapshot: None,
             reasoning_level: zevria_foundation::ReasoningLevel::Medium,
+            service_tier: None,
             revision: "new".into(),
             unchanged: false,
         }),

@@ -1,6 +1,6 @@
 use super::*;
 use tokio::sync::{mpsc, oneshot};
-use zevria_foundation::{RequestBehavior, SideChatId, ToolCallOutcome};
+use zevria_foundation::{RequestBehavior, ServiceTier, SideChatId, ToolCallOutcome};
 use zevria_session_api::{ControlCommand, SideChatCommand, SideChatEvent};
 use zevria_transcript::transcript::{self, TranscriptItem, TranscriptWriter};
 
@@ -128,11 +128,17 @@ async fn side_chat_busy_fork_keeps_the_responses_prefix_and_restores_without_the
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let config = crate::test_support::write_fixture(
         &workspace.join("config.toml"),
-        &responses_config(listener.local_addr().unwrap()).replacen(
-            "[session]\n",
-            "[session]\nmax_concurrent_subtasks = 4\n",
-            1,
-        ),
+        &responses_config(listener.local_addr().unwrap())
+            .replacen("[session]\n", "[session]\nmax_concurrent_subtasks = 4\n", 1)
+            .replace(
+                "supports_websockets = false",
+                "supports_websockets = false\nservice_tiers = ['flex', 'priority']",
+            )
+            .replacen(
+                "reasoning_level = \"medium\" }",
+                "reasoning_level = \"medium\", service_tier = 'priority' }",
+                1,
+            ),
     )
     .unwrap();
     let (sender, mut requests) = mpsc::unbounded_channel();
@@ -189,7 +195,9 @@ async fn side_chat_busy_fork_keeps_the_responses_prefix_and_restores_without_the
         unreachable!()
     };
     let id = descriptor.id;
+    assert_eq!(descriptor.forked_service_tier, Some(ServiceTier::Priority));
     let first = next_request(&mut requests).await;
+    assert_eq!(first.body["service_tier"], "priority");
     side(
         &root.running,
         SideChatCommand::Submit {
@@ -203,6 +211,7 @@ async fn side_chat_busy_fork_keeps_the_responses_prefix_and_restores_without_the
         "instructions",
         "tools",
         "reasoning",
+        "service_tier",
         "include",
         "store",
         "prompt_cache_key",
@@ -275,7 +284,7 @@ async fn side_chat_busy_fork_keeps_the_responses_prefix_and_restores_without_the
     let saved = transcript::load(&side_path).unwrap();
     assert!(matches!(
         saved.first(),
-        Some(TranscriptItem::SideChatOrigin(_))
+        Some(TranscriptItem::SideChatOrigin(fork)) if fork.origin.forked_service_tier == Some(ServiceTier::Priority)
     ));
     assert!(
         saved
@@ -313,6 +322,7 @@ async fn side_chat_busy_fork_keeps_the_responses_prefix_and_restores_without_the
         },
     );
     let continued = next_request(&mut requests).await;
+    assert_eq!(continued.body["service_tier"], "priority");
     let input = continued.body["input"].as_array().unwrap();
     assert_eq!(
         input.get(..parent_input.len()),

@@ -1,6 +1,11 @@
 //! Strict provider-owned Responses and Anthropic Messages configuration.
 
-use std::{collections::BTreeMap, fmt, path::Path, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    path::Path,
+    sync::Arc,
+};
 
 use crate::credential::ApiKeySource;
 
@@ -8,7 +13,8 @@ use reqwest::header::HeaderName;
 use serde::{Deserialize, Serialize};
 use zevria_foundation::ModelContextPolicy;
 use zevria_foundation::ModelProfileRef;
-use zevria_foundation::{ModelRole, ReasoningLevel};
+pub use zevria_foundation::config::validate_service_tier;
+use zevria_foundation::{ModelRole, ReasoningLevel, ServiceTier};
 use zevria_model::openai::ReasoningSummaryLevel;
 
 /// One Responses-compatible endpoint and its complete model catalog.
@@ -30,6 +36,9 @@ pub struct ResponsesProviderConfig {
     pub session_id_header: Option<String>,
     /// The map key is the exact case-sensitive model ID sent on the wire.
     pub models: BTreeMap<String, ModelConfig>,
+    /// Supported tiers shared by all models. Omit or leave empty if unsupported.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub service_tiers: Vec<ServiceTier>,
     #[serde(default)]
     pub compatibility: ResponsesCompatibilityConfig,
     /// Gateway-specific top-level Responses request fields. Structural fields
@@ -55,6 +64,7 @@ impl fmt::Debug for ResponsesProviderConfig {
             .field("network", &self.network)
             .field("session_id_header", &self.session_id_header)
             .field("models", &self.models)
+            .field("service_tiers", &self.service_tiers)
             .field("compatibility", &self.compatibility)
             .field("additional_params", &self.additional_params)
             .field("compaction", &self.compaction)
@@ -76,6 +86,10 @@ impl ResponsesProviderConfig {
             }
             config.validate(provider, model, auto_trigger_percent)?;
         }
+        anyhow::ensure!(
+            self.service_tiers.iter().collect::<BTreeSet<_>>().len() == self.service_tiers.len(),
+            "providers.{provider}.service_tiers must not contain duplicates"
+        );
         parse_session_id_header(provider, self.session_id_header.as_deref())?;
         validate_additional_params(provider, &self.additional_params)?;
         self.network.validate(provider)?;
@@ -87,17 +101,7 @@ impl ResponsesProviderConfig {
         crate::connection::redacted_url_for_logging(&self.base_url)
     }
 
-    fn resolved_endpoint(&self, service_tier: ModelServiceTier) -> ProviderEndpoint {
-        let mut additional_params = self.additional_params.clone();
-        match service_tier {
-            ModelServiceTier::Inherit => {}
-            ModelServiceTier::Omit => {
-                additional_params.remove("service_tier");
-            }
-            ModelServiceTier::Set(tier) => {
-                additional_params.insert("service_tier".into(), tier.as_str().into());
-            }
-        }
+    fn resolved_endpoint(&self) -> ProviderEndpoint {
         ProviderEndpoint {
             base_url: self.base_url.clone(),
             api_key: self.api_key.clone(),
@@ -105,7 +109,7 @@ impl ResponsesProviderConfig {
             network: self.network.clone(),
             session_id_header: self.session_id_header.clone(),
             compatibility: self.compatibility.clone(),
-            additional_params,
+            additional_params: self.additional_params.clone(),
             compaction: self.compaction.clone(),
             input_token_count: self.input_token_count.clone(),
         }
@@ -208,6 +212,12 @@ impl ProviderConfig {
                 .map(|m| m.reasoning_levels.as_slice()),
         }
     }
+    pub fn service_tiers(&self) -> &[ServiceTier] {
+        match self {
+            Self::Responses(config) => &config.service_tiers,
+            Self::Anthropic(_) => &[],
+        }
+    }
     fn model_names(&self) -> Vec<String> {
         match self {
             Self::Responses(config) => config.models.keys().cloned().collect(),
@@ -217,18 +227,14 @@ impl ProviderConfig {
     fn resolved_profiles(&self, provider: &str) -> Vec<ResolvedModelProfile> {
         match self {
             Self::Responses(config) => {
-                let mut endpoints = std::collections::HashMap::new();
+                let endpoint = Arc::new(config.resolved_endpoint());
                 config
                     .models
                     .iter()
                     .map(|(key, model)| ResolvedModelProfile {
                         profile: ModelProfileRef::new(provider, key),
                         protocol: ProfileProtocol::Responses {
-                            endpoint: Arc::clone(
-                                endpoints.entry(model.service_tier).or_insert_with(|| {
-                                    Arc::new(config.resolved_endpoint(model.service_tier))
-                                }),
-                            ),
+                            endpoint: Arc::clone(&endpoint),
                             reasoning_summary_level: model.reasoning_summary_level,
                         },
                         context_window_tokens: model.context_window_tokens,
@@ -245,6 +251,7 @@ impl ProviderConfig {
                             )
                             .expect("validated accounting policy"),
                         reasoning_levels: model.reasoning_levels.clone(),
+                        service_tiers: config.service_tiers.clone(),
                     })
                     .collect()
             }
@@ -398,88 +405,6 @@ impl NetworkConfig {
     }
 }
 
-/// A service tier for Responses creation. The spelling is kept on the wire.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ServiceTier {
-    Auto,
-    Default,
-    Flex,
-    Scale,
-    Priority,
-    Fast,
-    Ultrafast,
-}
-
-impl ServiceTier {
-    const ALL: [Self; 7] = [
-        Self::Auto,
-        Self::Default,
-        Self::Flex,
-        Self::Scale,
-        Self::Priority,
-        Self::Fast,
-        Self::Ultrafast,
-    ];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::Default => "default",
-            Self::Flex => "flex",
-            Self::Scale => "scale",
-            Self::Priority => "priority",
-            Self::Fast => "fast",
-            Self::Ultrafast => "ultrafast",
-        }
-    }
-}
-
-/// Omission inherits the provider setting; an explicit null suppresses it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub enum ModelServiceTier {
-    #[default]
-    Inherit,
-    Omit,
-    Set(ServiceTier),
-}
-
-impl ModelServiceTier {
-    fn is_inherit(&self) -> bool {
-        matches!(self, Self::Inherit)
-    }
-}
-
-impl Serialize for ModelServiceTier {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match self {
-            Self::Set(tier) => serializer.serialize_str(tier.as_str()),
-            Self::Inherit | Self::Omit => serializer.serialize_none(),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for ModelServiceTier {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        use serde::de::Error as _;
-
-        let invalid = || {
-            let choices = ServiceTier::ALL.map(ServiceTier::as_str).join(", ");
-            D::Error::custom(format_args!(
-                "service_tier must be null or one of: {choices}"
-            ))
-        };
-        let Some(value) = Option::<String>::deserialize(deserializer).map_err(|_| invalid())?
-        else {
-            return Ok(Self::Omit);
-        };
-        ServiceTier::ALL
-            .into_iter()
-            .find(|tier| tier.as_str() == value)
-            .map(Self::Set)
-            .ok_or_else(invalid)
-    }
-}
-
 /// Model-owned context, reasoning, and generation settings for Responses.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -492,8 +417,6 @@ pub struct ModelConfig {
     pub retained_user_tokens: u64,
     pub reasoning_levels: Vec<ReasoningLevel>,
     pub reasoning_summary_level: ReasoningSummaryLevel,
-    #[serde(default, skip_serializing_if = "ModelServiceTier::is_inherit")]
-    pub service_tier: ModelServiceTier,
 }
 
 fn automatic_image_accounting() -> zevria_foundation::image_accounting::ImageAccountingPolicy {
@@ -564,11 +487,14 @@ pub struct ModelAssignment {
     pub provider: String,
     pub model: String,
     pub reasoning_level: ReasoningLevel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<ServiceTier>,
 }
 
 impl ModelAssignment {
     pub fn selection(&self) -> zevria_model::models::ModelSelection {
         zevria_model::models::ModelSelection::new(self.profile_ref(), self.reasoning_level)
+            .with_service_tier(self.service_tier)
     }
 
     pub fn profile_ref(&self) -> ModelProfileRef {
@@ -727,7 +653,7 @@ impl InputTokenCountConfig {
     }
 }
 
-pub(crate) const RESERVED_ADDITIONAL_PARAM_KEYS: [&str; 11] = [
+pub(crate) const RESERVED_ADDITIONAL_PARAM_KEYS: [&str; 12] = [
     "model",
     "input",
     "instructions",
@@ -738,6 +664,7 @@ pub(crate) const RESERVED_ADDITIONAL_PARAM_KEYS: [&str; 11] = [
     "store",
     "background",
     "reasoning",
+    "service_tier",
     "prompt_cache_key",
 ];
 
@@ -842,6 +769,7 @@ pub struct ResolvedModelProfile {
     pub input_token_limit: u64,
     pub retained_user_tokens: u64,
     pub reasoning_levels: Vec<ReasoningLevel>,
+    pub service_tiers: Vec<ServiceTier>,
 }
 
 impl ResolvedModelProfile {
@@ -921,7 +849,14 @@ impl ModelRouting {
                     .collect::<Vec<_>>()
                     .join(", ")
             );
-            routes.push(assignment.selection());
+            let selection = assignment.selection();
+            validate_service_tier(
+                &selection.profile,
+                provider.service_tiers(),
+                selection.service_tier,
+                &format!("modes.{}", role.name()),
+            )?;
+            routes.push(selection);
         }
         let routes = routes.try_into().map_err(|_| {
             anyhow::anyhow!("internal error while resolving the five required model roles")
@@ -1069,7 +1004,6 @@ mod tests {
                 ReasoningLevel::High,
             ],
             reasoning_summary_level: ReasoningSummaryLevel::Detailed,
-            service_tier: ModelServiceTier::Inherit,
         }
     }
 
@@ -1084,6 +1018,7 @@ mod tests {
                 ("gpt-5.6-sol".to_string(), model(272_000)),
                 ("vendor.model.v2".to_string(), model(128_000)),
             ]),
+            service_tiers: Vec::new(),
             compatibility: ResponsesCompatibilityConfig::default(),
             additional_params: BTreeMap::new(),
             compaction: RemoteCompactionConfig::default(),
@@ -1097,26 +1032,31 @@ mod tests {
                 provider: "openai".to_string(),
                 model: "gpt-5.6-sol".to_string(),
                 reasoning_level: ReasoningLevel::Medium,
+                service_tier: None,
             },
             plan: ModelAssignment {
                 provider: "gateway".to_string(),
                 model: "vendor.model.v2".to_string(),
                 reasoning_level: ReasoningLevel::Medium,
+                service_tier: None,
             },
             review: ModelAssignment {
                 provider: "openai".to_string(),
                 model: "gpt-5.6-sol".to_string(),
                 reasoning_level: ReasoningLevel::Medium,
+                service_tier: None,
             },
             explore: ModelAssignment {
                 provider: "gateway".to_string(),
                 model: "vendor.model.v2".to_string(),
                 reasoning_level: ReasoningLevel::Medium,
+                service_tier: None,
             },
             builder: ModelAssignment {
                 provider: "openai".to_string(),
                 model: "gpt-5.6-sol".to_string(),
                 reasoning_level: ReasoningLevel::Medium,
+                service_tier: None,
             },
         }
     }
@@ -1283,6 +1223,7 @@ mod tests {
             provider: provider.to_string(),
             model: "gpt-5.6-sol".to_string(),
             reasoning_level: ReasoningLevel::Medium,
+            service_tier: None,
         };
         let modes = ModeAssignments {
             build: assignment("a"),

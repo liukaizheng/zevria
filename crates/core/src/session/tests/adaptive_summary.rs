@@ -53,6 +53,7 @@ impl ModelProvider for PrefixProvider {
             vec![zevria_model::models::ModelCandidate {
                 context: self.context.clone(),
                 reasoning_levels: zevria_foundation::ReasoningLevel::ALL.to_vec(),
+                service_tiers: Vec::new(),
             }]
         } else {
             Vec::new()

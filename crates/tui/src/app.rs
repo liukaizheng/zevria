@@ -551,13 +551,16 @@ impl App {
         self
     }
 
-    pub(crate) fn with_inspect_reasoning_from(mut self, root: &App) -> Self {
+    pub(crate) fn with_inspect_model_settings_from(mut self, root: &App) -> Self {
         // Children retain their configured defaults, never the mutable root
         // Build/Plan choices. External agents without a local role omit them.
         for role in [ModelRole::Review, ModelRole::Explore, ModelRole::Builder] {
             if let Some(level) = root.model.session.reasoning(role) {
                 self.model.session.install_reasoning(role, level);
             }
+            self.model
+                .session
+                .install_service_tier(role, root.model.session.service_tier(role));
         }
         self
     }

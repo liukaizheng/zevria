@@ -179,6 +179,7 @@ pub struct RestoredSession {
     pub side_chats: Vec<crate::RestoredSideChat>,
     pub model_contexts: [zevria_foundation::ModelContextPolicy; ModelRole::COUNT],
     pub reasoning_levels: [zevria_foundation::ReasoningLevel; ModelRole::COUNT],
+    pub service_tiers: [Option<zevria_foundation::ServiceTier>; ModelRole::COUNT],
     pub model_snapshots: Vec<zevria_model::ContextTokenSnapshot>,
     pub sessions_dir: PathBuf,
     pub session_id: String,

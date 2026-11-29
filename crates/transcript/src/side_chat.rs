@@ -150,6 +150,7 @@ mod tests {
                 forked_model_role: ModelRole::Build,
                 forked_profile: ModelProfileRef::new("fixture", "profile"),
                 forked_reasoning: ReasoningLevel::Medium,
+                forked_service_tier: None,
                 inherited_turn_count: 1,
                 quoted_excerpt: None,
             },

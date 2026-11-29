@@ -18,6 +18,7 @@ fn created(id: SideChatId, request_id: String, awaiting_initial_turn: bool) -> E
             forked_mode: SessionMode::Build,
             forked_profile: ModelProfileRef::new("fixture", "model"),
             forked_reasoning: ReasoningLevel::Medium,
+            forked_service_tier: None,
             inherited_turn_count: 0,
             turn_count: 0,
             status: SideChatStatus::Idle,
