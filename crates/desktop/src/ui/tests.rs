@@ -22,15 +22,20 @@ mod web;
 mod windows;
 #[path = "thread_tests.rs"]
 mod working_thread;
-use super::{style::COPY_FEEDBACK_DURATION, theme, window::DesktopWindow};
+use super::{
+    style::{self, COPY_FEEDBACK_DURATION},
+    theme,
+    window::DesktopWindow,
+};
 use crate::{
     actions::{self, Shortcut},
     controller::SessionController,
 };
 use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
 use gpui_kit::{
-    App, AppContext as _, Bounds, Context, Entity, Point, TestAppContext, Window as NativeWindow,
-    WindowBounds, WindowHandle, WindowOptions, px, size,
+    App, AppContext as _, Bounds, Context, ElementId, Entity, Pixels, Point, TestAppContext,
+    Window as NativeWindow, WindowBounds, WindowHandle, WindowOptions, base::test_support, px,
+    size,
 };
 use rig_core::message::Message;
 use zevria_foundation::{
@@ -1728,6 +1733,165 @@ fn completion_keyboard_selection_has_a_rendered_selected_state(cx: &mut TestAppC
     assert!(receiver.try_recv().is_err());
 }
 
+fn code_block_scope(path: &[ElementId]) -> ElementId {
+    path.iter()
+        .rfind(|id| matches!(id, ElementId::NamedInteger(name, _) if name.as_ref() == "codeblock"))
+        .unwrap_or_else(|| panic!("missing Kit code block scope in {path:?}"))
+        .clone()
+}
+
+#[track_caller]
+fn assert_code_block_clearance(
+    window: &mut NativeWindow,
+    surface: impl Into<ElementId>,
+    code: &str,
+    language: Option<&str>,
+) -> (ElementId, Bounds<Pixels>) {
+    let surface = surface.into();
+    let surface_path = window.find(surface.clone());
+    // Use Kit's painted text bounds rather than inferring the first line from the padding.
+    let texts = test_support::texts(window);
+    let code_text = texts
+        .iter()
+        .find(|text| text.path().starts_with(surface_path.path()) && text.text() == code)
+        .unwrap_or_else(|| panic!("missing rendered code {code:?} in {surface:?}"));
+    assert!(code_text.visible(), "{code_text:?}");
+    let scope = code_block_scope(code_text.path());
+    let code_bounds = code_text.bounds();
+    let mut surface = window.within(surface);
+    let block = surface.within(scope.clone());
+    let header = block.find("code-block-header");
+    let copy = block.find("copy-code");
+    assert!(header.visible() && copy.visible());
+    for control in [header.bounds(), copy.bounds()] {
+        assert!(
+            control.bottom() < code_bounds.top(),
+            "{control:?} vs {code_bounds:?}"
+        );
+    }
+    let label = block.try_find("code-block-lang");
+    if let Some(language) = language {
+        let label = label.expect("language label");
+        assert!(label.visible() && label.bounds().bottom() < code_bounds.top());
+        assert!(texts.iter().any(|text| {
+            text.path().starts_with(label.path()) && text.visible() && text.text() == language
+        }));
+    } else {
+        assert!(label.is_none());
+        assert_eq!(header.bounds().size.width, copy.bounds().size.width);
+    }
+    (scope, code_bounds)
+}
+
+#[track_caller]
+fn assert_code_copy(
+    window: &mut NativeWindow,
+    cx: &mut App,
+    surface: impl Into<ElementId>,
+    scope: ElementId,
+    code: &str,
+) {
+    let mut surface = window.within(surface);
+    let mut block = surface.within(scope);
+    assert_copy_label(&block.find("copy-code"), "Copy code");
+    block.click("copy-code", cx);
+    assert_copy_label(&block.find("copy-code"), "Copied code");
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some(code)
+    );
+}
+
+#[gpui_kit::test]
+fn code_block_header_clears_first_line_and_answer_copy_never_overlaps_code(
+    cx: &mut TestAppContext,
+) {
+    const LEAN: &str = "theorem concatenate_empty_preserves_original_sequence (xs : List Nat) : xs ++ [] = xs := by\n  simp";
+    const UNTAGGED: &str = "plain fenced code";
+    const LONG_LANGUAGE: &str = "an-unusually-long-language-tag-that-would-wrap-without-truncation";
+    const LONG_TAG_CODE: &str = "code with a long language tag";
+    let markdown = format!(
+        "```lean\n{LEAN}\n```\n\n```\n{UNTAGGED}\n```\n\n```{LONG_LANGUAGE}\n{LONG_TAG_CODE}\n```"
+    );
+    for width in [1240., 720.] {
+        let (window, _, controller, _) = setup_at_size(cx, width, 840.);
+        controller.update(cx, |c, cx| {
+            c.model.root.conversation.restore(vec![
+                zevria_transcript::transcript::TranscriptItem::Message(Message::assistant(
+                    markdown.clone(),
+                )),
+            ]);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        interact(window, cx, |window, cx| {
+            let answer = window.find("answer").bounds();
+            if width == 1240. {
+                assert_eq!(answer.size.width, px(style::COLUMN));
+            }
+            let (lean, lean_code) =
+                assert_code_block_clearance(window, "answer", LEAN, Some("lean"));
+            let (untagged, _) = assert_code_block_clearance(window, "answer", UNTAGGED, None);
+            let (long_tag, long_tag_code) =
+                assert_code_block_clearance(window, "answer", LONG_TAG_CODE, Some(LONG_LANGUAGE));
+            let long_label = window
+                .within("answer")
+                .within(long_tag)
+                .find("code-block-lang")
+                .bounds();
+            assert!(long_label.size.width <= px(180.), "{long_label:?}");
+            assert_eq!(long_label.size.height, px(style::META.leading));
+
+            // The first fence starts at the top of the answer, with a 1 px border.
+            assert_eq!(
+                lean_code.top(),
+                answer.top() + px(1. + style::CODE_BLOCK_TOP_PADDING)
+            );
+            assert!(lean_code.size.height >= px(2. * style::CODE.leading));
+            let code_copy = window
+                .within("answer")
+                .within(lean.clone())
+                .find("copy-code")
+                .bounds();
+            let footer = window.within("answer").find("answer-footer").bounds();
+            let answer_copy = window
+                .within("answer")
+                .within("answer-footer")
+                .find("copy")
+                .bounds();
+            let last_block_bottom = long_tag_code.bottom() + px(style::CODE_BLOCK_PADDING + 1.);
+            assert!(footer.top() >= last_block_bottom);
+            assert_eq!(footer.left(), answer.left());
+            // The hidden copy button already reserves its natural height.
+            assert_eq!(footer.size.height, answer_copy.size.height);
+            assert!(answer_copy.top() >= footer.top() && answer_copy.bottom() <= footer.bottom());
+            assert!(!answer_copy.intersects(&code_copy));
+
+            window.hover("answer", cx);
+            assert_eq!(
+                window.within("answer").find("answer-footer").bounds(),
+                footer
+            );
+            assert_code_copy(window, cx, "answer", lean, LEAN);
+            assert_code_copy(window, cx, "answer", untagged, UNTAGGED);
+
+            let mut answer = window.within("answer");
+            let mut footer = answer.within("answer-footer");
+            footer.click("copy", cx);
+            assert_copy_label(&footer.find("copy"), "Copied text");
+            assert_eq!(footer.find("copy").bounds(), answer_copy);
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some(markdown.as_str())
+            );
+        });
+    }
+}
+
 #[gpui_kit::test]
 fn code_copy_feedback_is_reclickable_and_scoped_to_each_block(cx: &mut TestAppContext) {
     let (window, _, controller, _) = setup(cx);
@@ -1747,12 +1911,7 @@ fn code_copy_feedback_is_reclickable_and_scoped_to_each_block(cx: &mut TestAppCo
             buttons.map(|button| {
                 assert_copy_label(&button, "Copy code");
                 // Find the Kit's code block ancestor, outside the RenderOnce wrappers.
-                button
-                    .path()
-                    .iter()
-                    .find(|id| matches!(id, gpui_kit::ElementId::NamedInteger(name, _) if name.as_ref() == "codeblock"))
-                    .unwrap_or_else(|| panic!("missing code block scope in {button:?}"))
-                    .clone()
+                code_block_scope(button.path())
             })
         })
         .unwrap();
@@ -1843,6 +2002,73 @@ fn ask_multi_select_with_previews(controller: &Entity<SessionController>, cx: &m
         }),
         cx,
     );
+}
+
+#[gpui_kit::test]
+fn thought_question_and_plan_code_blocks_reserve_header_clearance_and_copy(
+    cx: &mut TestAppContext,
+) {
+    use rig_core::message::{AssistantContent, AssistantMessage, Reasoning};
+    use zevria_transcript::transcript::TranscriptItem;
+
+    let (window, _, controller, _) = setup(cx);
+    const THOUGHT: &str = "let remaining = pending.len();";
+    controller.update(cx, |c, cx| {
+        c.model.root.conversation.restore(vec![
+            TranscriptItem::Message(Message::user("How should we count pending work?")),
+            TranscriptItem::Message(Message::Assistant(AssistantMessage::new(vec![
+                AssistantContent::Reasoning(Reasoning::new(format!("```rust\n{THOUGHT}\n```"))),
+            ]))),
+            TranscriptItem::Message(Message::assistant("Use the pending list.")),
+        ]);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    interact(window, cx, |window, cx| {
+        window.within("thought").click("block-disclosure", cx);
+    });
+    interact(window, cx, |window, cx| {
+        let (scope, _) = assert_code_block_clearance(window, "thought", THOUGHT, Some("rust"));
+        assert_code_copy(window, cx, "thought", scope, THOUGHT);
+    });
+
+    // The question dock and Plan review are independent surfaces.
+    let (window, _, controller, _) = setup(cx);
+    ask_multi_select_with_previews(&controller, cx);
+    interact(window, cx, |window, cx| {
+        let preview = ("question-preview-pane", 0usize);
+        let code = "fn validate_core() {}";
+        let (scope, _) = assert_code_block_clearance(window, preview, code, Some("rust"));
+        assert_code_copy(window, cx, preview, scope, code);
+    });
+    assert!(controller.read_with(cx, |c, _| {
+        let form = c.model.controls.question.as_ref().unwrap();
+        form.answers[0].selected.is_empty()
+    }));
+
+    let (window, _, controller, _) = setup(cx);
+    const PLAN: &str = "fn validate_plan() {}";
+    event(
+        &controller,
+        E::Plan(PlanEvent::StateChanged {
+            state: Box::new(PlanWorkflowState::Ready {
+                artifact: PlanArtifact {
+                    version: PlanVersion {
+                        id: PlanId::new(),
+                        revision: 1,
+                    },
+                    title: "Validation plan".into(),
+                    markdown: format!("```rust\n{PLAN}\n```"),
+                    source_turn_id: TurnId::new(1),
+                },
+            }),
+        }),
+        cx,
+    );
+    interact(window, cx, |window, cx| {
+        let (scope, _) = assert_code_block_clearance(window, "plan-review", PLAN, Some("rust"));
+        assert_code_copy(window, cx, "plan-review", scope, PLAN);
+    });
 }
 
 #[gpui_kit::test]

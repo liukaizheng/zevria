@@ -1,4 +1,5 @@
 use super::{
+    blocks::code_block_header,
     math, style,
     theme::{palette, tones},
     window::DesktopWindow,
@@ -126,6 +127,7 @@ impl DesktopWindow {
                             .markdown_extensions(math::extensions())
                             .size_full()
                             .style(style::markdown(cx, true))
+                            .code_block_actions(code_block_header)
                             .font_family(style::DOCUMENT_FONT)
                             .map(|view| style::DOCUMENT.apply(view)),
                     )

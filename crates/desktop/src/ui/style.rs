@@ -463,6 +463,20 @@ pub fn status_glyph(status: StatusIcon, ink: Hsla, cx: &App) -> Div {
         .child(status.glyph(frame(cx)))
 }
 
+/// Keep the first line below Kit's top-right actions (`top_2()` + an xsmall button).
+pub const CODE_BLOCK_TOP_PADDING: f32 = 32.;
+pub const CODE_BLOCK_PADDING: f32 = 12.;
+
+fn code_block_style(bg: Hsla) -> StyleRefinement {
+    CODE.apply(StyleRefinement::default())
+        .bg(bg)
+        .rounded(px(8.))
+        .px(px(CODE_BLOCK_PADDING))
+        .pt(px(CODE_BLOCK_TOP_PADDING))
+        .pb(px(CODE_BLOCK_PADDING))
+        .font_family(MONO_FONT)
+}
+
 pub fn markdown(cx: &App, is_document: bool) -> TextViewStyle {
     let t = palette(cx);
     let tone = tones(cx);
@@ -486,13 +500,7 @@ pub fn markdown(cx: &App, is_document: bool) -> TextViewStyle {
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(t.content.heading)
         })
-        .with_code_block(
-            CODE.apply(StyleRefinement::default())
-                .bg(t.surfaces.panel)
-                .rounded(px(8.))
-                .p(px(12.))
-                .font_family(MONO_FONT),
-        )
+        .with_code_block(code_block_style(t.surfaces.panel))
         .with_inline_code_style(
             CODE.apply(StyleRefinement::default())
                 .font_family(MONO_FONT)
@@ -542,14 +550,7 @@ pub fn thought_markdown(cx: &App) -> TextViewStyle {
                 .rounded(px(4.))
                 .px(px(4.)),
         )
-        .with_code_block(
-            CODE.apply(StyleRefinement::default())
-                .font_family(MONO_FONT)
-                .text_color(tone.pencil)
-                .bg(t.surfaces.panel)
-                .rounded(px(8.))
-                .p(px(12.)),
-        )
+        .with_code_block(code_block_style(t.surfaces.panel).text_color(tone.pencil))
         .with_blockquote_style(
             StyleRefinement::default()
                 .border_l_2()
@@ -577,8 +578,8 @@ pub fn shell_ink(token: ShellToken, t: &ZevriaTheme<Hsla>) -> Hsla {
 #[cfg(test)]
 mod tests {
     use super::{
-        CODE, DOCUMENT_FONT, HEADINGS, PENCIL, focus_ring, glyph_color, markdown, palette, pencil,
-        shell_ink, thought_markdown, tones,
+        CODE, CODE_BLOCK_PADDING, CODE_BLOCK_TOP_PADDING, DOCUMENT_FONT, HEADINGS, PENCIL,
+        focus_ring, glyph_color, markdown, palette, pencil, shell_ink, thought_markdown, tones,
     };
     use gpui_kit::{FontWeight, Styled, TestAppContext, px};
     use zevria_presentation::{shell::ShellToken, status_icon::StatusIcon};
@@ -617,6 +618,13 @@ mod tests {
                 assert_eq!(note.text.line_height, Some(px(PENCIL.leading).into()));
                 assert_eq!(note.text.font_weight, Some(FontWeight::SEMIBOLD));
                 assert_eq!(note.text.font_style, None);
+            }
+            for code in [answer.code_block(), thought.code_block()] {
+                let pad = Some(px(CODE_BLOCK_PADDING).into());
+                assert_eq!(code.padding.top, Some(px(CODE_BLOCK_TOP_PADDING).into()));
+                assert_eq!(code.padding.bottom, pad);
+                assert_eq!(code.padding.left, pad);
+                assert_eq!(code.padding.right, pad);
             }
             for code in [thought.code_block(), thought.inline_code_style()] {
                 assert_eq!(code.text.color, Some(pencil_ink));

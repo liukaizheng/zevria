@@ -388,10 +388,12 @@ fn side_answer_actions_and_reference_preview_are_available_only_in_the_correct_p
         cx,
     );
     interact(window, cx, |window, cx| {
-        assert_eq!(
-            window.find("quote-side-answer").label(),
-            Some("Quote in main")
-        );
+        let quote = window.find("quote-side-answer");
+        let reference = window.find("reference-side-answer");
+        let footer = ElementId::from("answer-footer");
+        assert_eq!(quote.label(), Some("Quote in main"));
+        assert!(quote.path().contains(&footer) && reference.path().contains(&footer));
+        assert!(quote.bounds().right() <= reference.bounds().left());
         window.click("reference-side-answer", cx);
     });
     let token = format!("@side:{}#1 ", id.short());

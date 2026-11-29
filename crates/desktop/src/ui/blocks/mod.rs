@@ -1628,7 +1628,7 @@ impl BlockView {
         )
     }
 
-    fn side_answer_actions(&self, cx: &mut Context<Self>) -> Option<Div> {
+    fn side_answer_buttons(&self, cx: &mut Context<Self>) -> Option<[Button; 2]> {
         let id = self.side_chat?;
         let (index, block) = self.data.source?;
         let model = self.target_model(cx)?;
@@ -1646,32 +1646,34 @@ impl BlockView {
         if answer.trim().is_empty() {
             return None;
         }
+        Some([
+            Button::new("quote-side-answer")
+                .ghost()
+                .xsmall()
+                .label("Quote in main")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.controller
+                        .update(cx, |c, cx| c.quote_side_answer(id, &answer, cx))
+                })),
+            Button::new("reference-side-answer")
+                .ghost()
+                .xsmall()
+                .label("Insert reference")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.controller
+                        .update(cx, |c, cx| c.insert_side_reference(id, turn.0, cx))
+                })),
+        ])
+    }
+
+    fn side_answer_actions(&self, cx: &mut Context<Self>) -> Option<Div> {
         Some(
             div()
                 .flex()
                 .flex_wrap()
                 .gap(px(4.))
                 .mt(px(5.))
-                .child(
-                    Button::new("quote-side-answer")
-                        .ghost()
-                        .xsmall()
-                        .label("Quote in main")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.controller
-                                .update(cx, |c, cx| c.quote_side_answer(id, &answer, cx))
-                        })),
-                )
-                .child(
-                    Button::new("reference-side-answer")
-                        .ghost()
-                        .xsmall()
-                        .label("Insert reference")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.controller
-                                .update(cx, |c, cx| c.insert_side_reference(id, turn.0, cx))
-                        })),
-                ),
+                .children(self.side_answer_buttons(cx)?),
         )
     }
 
@@ -1935,18 +1937,32 @@ fn tool_icon(name: &str) -> Lucide {
     }
 }
 
-pub(super) fn code_block_header(code: &CodeBlock, _: &mut Window, cx: &mut App) -> Div {
+pub(super) fn code_block_header(
+    code: &CodeBlock,
+    _: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement + use<> {
     div()
-        .w_full()
+        .id("code-block-header")
+        .test_support()
         .flex()
         .items_center()
-        .gap(px(8.))
-        .child(
-            style::meta()
-                .text_color(palette(cx).text.muted)
-                .child(code.lang().unwrap_or_default()),
+        .gap(px(6.))
+        .when_some(
+            code.lang().filter(|lang| !lang.trim().is_empty()),
+            |header, lang| {
+                header.pl(px(4.)).child(
+                    style::meta()
+                        .id("code-block-lang")
+                        .test_support()
+                        .font_family(style::UI_FONT)
+                        .max_w(px(180.))
+                        .truncate()
+                        .text_color(palette(cx).text.muted)
+                        .child(style::observed_text(lang)),
+                )
+            },
         )
-        .child(div().flex_1())
         .child(style::KeyedCopyButton::new(
             "copy-code",
             code.code(),
@@ -1981,27 +1997,32 @@ impl Render for BlockView {
                 self.thought(thought, window, cx).into_any_element()
             }
             BlockKind::Step(step) => self.step(step, window, cx).into_any_element(),
-            BlockKind::Prose { .. } => div()
-                .id("answer")
-                .test_support()
-                .group("timeline-block")
-                .flex()
-                .flex_col()
-                .gap(px(5.))
-                .child(self.rich_text(false, cx))
-                .children(web::sources_footer(self, cx))
-                .when_some(phase_label(self.row.phase), |answer, phase| {
-                    answer.child(style::step_badge(phase, t.feedback.warning))
-                })
-                .relative()
-                .child(
-                    div().absolute().top_0().right_0().child(
-                        self.actions(window, cx)
-                            .bg(t.surfaces.canvas)
-                            .rounded(px(4.)),
-                    ),
-                )
-                .into_any_element(),
+            BlockKind::Prose { .. } => {
+                let footer = div()
+                    .id("answer-footer")
+                    .test_support()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.))
+                    .children(
+                        phase_label(self.row.phase)
+                            .map(|phase| style::step_badge(phase, t.feedback.warning)),
+                    )
+                    .children(self.side_answer_buttons(cx).into_iter().flatten())
+                    .child(self.actions(window, cx));
+                div()
+                    .id("answer")
+                    .test_support()
+                    .group("timeline-block")
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .child(self.rich_text(false, cx))
+                    .children(web::sources_footer(self, cx))
+                    .child(footer)
+                    .into_any_element()
+            }
             BlockKind::Document {
                 title,
                 version,
@@ -2145,7 +2166,9 @@ impl Render for BlockView {
             .min_w_0()
             .w_full()
             .child(contents)
-            .children(self.side_answer_actions(cx));
+            .when(!matches!(data.kind, BlockKind::Prose { .. }), |row| {
+                row.children(self.side_answer_actions(cx))
+            });
         if self.side_chat.is_none() && !data.primary_copy().trim().is_empty() {
             use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
             let block = cx.entity().downgrade();
