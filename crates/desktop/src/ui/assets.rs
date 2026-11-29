@@ -3,7 +3,10 @@
 use gpui_kit::{AssetSource, SharedString};
 use std::borrow::Cow;
 
-gpui_kit::assets::icon_assets!(ExtraIcons, [Pencil, X, MessageSquare, Paperclip]);
+gpui_kit::assets::icon_assets!(
+    ExtraIcons,
+    [Pencil, X, MessageSquare, Paperclip, Maximize2, Minimize2]
+);
 
 #[derive(Clone, Copy)]
 pub struct AppAssets;

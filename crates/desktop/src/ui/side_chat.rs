@@ -6,15 +6,84 @@ use super::{
     transcript::TranscriptView,
     window::DesktopWindow,
 };
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::component::{
     Disableable, Sizable,
     button::{Button, ButtonVariants},
     input::{InputEvent, Textarea, TextareaState},
+    resizable::{HandleEdge, resize_handle},
 };
 use gpui_kit::{prelude::*, *};
 use zevria_foundation::{
     SIDE_CHAT_EXCERPT_BYTES, SideChatId, SideChatStatus, bound_side_chat_text,
 };
+
+const SIDE_CHAT_MIN_WIDTH: f32 = 360.;
+const SIDE_CHAT_DEFAULT_RATIO: f32 = 0.40;
+const SIDE_CHAT_DEFAULT_MIN: f32 = 420.;
+const SIDE_CHAT_DEFAULT_MAX: f32 = 600.;
+const SIDE_CHAT_MIN_MAIN_DOCKED: f32 = 440.;
+const SIDE_CHAT_EXPANDED_RATIO: f32 = 0.88;
+const SIDE_CHAT_EXPANDED_MAX: f32 = 880.;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct SideChatLayout {
+    pub width: f32,
+    pub overlay: bool,
+    pub min_drag: f32,
+    pub max_drag: f32,
+    pub expanded_width: f32,
+}
+
+pub(super) fn compute_side_chat_layout(
+    main_width: f32,
+    custom_width: Option<f32>,
+    expanded: bool,
+) -> SideChatLayout {
+    let main_width = main_width.max(0.);
+    let min_drag = SIDE_CHAT_MIN_WIDTH.min(main_width);
+    let can_dock = main_width >= SIDE_CHAT_MIN_WIDTH + SIDE_CHAT_MIN_MAIN_DOCKED;
+    // Keep the normal mode fixed throughout a drag: if it fits docked, leave
+    // the main pane its minimum width. Otherwise resize the overlay in place.
+    let max_drag = if can_dock {
+        main_width - SIDE_CHAT_MIN_MAIN_DOCKED
+    } else {
+        main_width
+    }
+    .min(SIDE_CHAT_EXPANDED_MAX);
+    let default_width =
+        (main_width * SIDE_CHAT_DEFAULT_RATIO).clamp(SIDE_CHAT_DEFAULT_MIN, SIDE_CHAT_DEFAULT_MAX);
+    let normal_width = custom_width
+        .unwrap_or(default_width)
+        .clamp(min_drag, max_drag);
+    let expanded_width = (main_width * SIDE_CHAT_EXPANDED_RATIO)
+        .max(normal_width)
+        .min(SIDE_CHAT_EXPANDED_MAX)
+        .min(main_width);
+    let width = if expanded {
+        expanded_width
+    } else {
+        normal_width
+    };
+    let overlay = main_width - width < SIDE_CHAT_MIN_MAIN_DOCKED;
+
+    SideChatLayout {
+        width,
+        overlay,
+        min_drag,
+        max_drag,
+        expanded_width,
+    }
+}
+
+struct SideChatResize;
+
+impl Render for SideChatResize {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
 
 #[derive(Default)]
 pub(super) struct SideChatPanelView {
@@ -23,11 +92,18 @@ pub(super) struct SideChatPanelView {
     focus: Option<FocusHandle>,
     transcripts: std::collections::HashMap<SideChatId, Entity<TranscriptView>>,
     input_subscription: Option<Subscription>,
+    pub(super) custom_width: Option<f32>,
+    pub(super) expanded: bool,
+    pub(super) layout: SideChatLayout,
+    drag_grab_offset: Pixels,
 }
 
 impl DesktopWindow {
     pub(super) fn sync_side_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let controller = self.controller.read(cx);
+        if !controller.model.controls.side_chat_open {
+            self.side_ui.expanded = false;
+        }
         let selected = controller
             .model
             .controls
@@ -150,6 +226,29 @@ impl DesktopWindow {
         });
     }
 
+    pub(super) fn restore_expanded_side_chat(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.side_ui.expanded {
+            self.side_ui.expanded = false;
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn resize_side_chat(&mut self, pointer_from_right: Pixels, cx: &mut Context<Self>) {
+        if self.side_ui.expanded {
+            return;
+        }
+        let layout = self.side_ui.layout;
+        let desired = f32::from(pointer_from_right + self.side_ui.drag_grab_offset);
+        let width = desired.clamp(layout.min_drag, layout.max_drag);
+        if self.side_ui.custom_width != Some(width) {
+            self.side_ui.custom_width = Some(width);
+            cx.notify();
+        }
+    }
+
     pub(super) fn stop_side_if_focused(
         &mut self,
         close_if_idle: bool,
@@ -177,8 +276,10 @@ impl DesktopWindow {
                     .update(cx, |controller, cx| controller.cancel_side_chat(id, cx));
                 true
             } else if close_if_idle {
-                self.controller
-                    .update(cx, |controller, cx| controller.close_side_chat_panel(cx));
+                if !self.restore_expanded_side_chat(cx) {
+                    self.controller
+                        .update(cx, |controller, cx| controller.close_side_chat_panel(cx));
+                }
                 true
             } else {
                 false
@@ -236,6 +337,14 @@ impl DesktopWindow {
             .and_then(|pane| pane.quoted_excerpt.as_ref())
             .map(|text| bound_side_chat_text(text, 360).to_owned());
         let error = current.and_then(|pane| pane.error.clone());
+        let layout = self.side_ui.layout;
+        let expanded = self.side_ui.expanded;
+        let can_expand = expanded || layout.expanded_width - layout.width >= 16.;
+        let (expand_icon, expand_label) = if expanded {
+            (Lucide::Minimize2, "Restore Side Chat width")
+        } else {
+            (Lucide::Maximize2, "Expand Side Chat")
+        };
         let header = div()
             .h(px(46.))
             .px(px(14.))
@@ -257,6 +366,14 @@ impl DesktopWindow {
                     })),
             )
             .child(
+                style::icon_button("side-chat-expand", expand_icon, expand_label)
+                    .disabled(!can_expand)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.side_ui.expanded = !this.side_ui.expanded;
+                        cx.notify();
+                    })),
+            )
+            .child(
                 Button::new("side-chat-close")
                     .ghost()
                     .small()
@@ -268,18 +385,24 @@ impl DesktopWindow {
             );
         let mut panel = div()
             .id("side-chat-panel")
-            .w(px(self.plan_width))
+            .test_support()
+            .relative()
+            .w(px(layout.width))
             .h_full()
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .border_l_1()
-            .border_color(tone.hairline)
+            .when(expanded, |d| d.border_l_1().border_color(tone.hairline))
             .bg(t.surfaces.canvas)
             .when_some(self.side_ui.focus.clone(), |d, focus| d.track_focus(&focus))
-            .when(self.plan_overlay, |d| {
+            .when(layout.overlay, |d| {
                 d.absolute().right_0().top_0().occlude().shadow_lg()
             })
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<SideChatResize>, _, cx| {
+                    this.resize_side_chat(event.bounds.right() - event.event.position.x, cx);
+                }),
+            )
             .child(header);
         let mut thread_list = div()
             .id("side-chat-threads")
@@ -416,6 +539,37 @@ impl DesktopWindow {
                             )
                             .child(send),
                     ),
+            );
+        }
+        if !expanded {
+            let view = cx.entity().downgrade();
+            // The panel is flush with the viewport's right edge. If it moves inward,
+            // use its actual right edge for press and drag start, as on_drag_move does.
+            panel = panel.child(
+                resize_handle("side-chat-resize", Axis::Horizontal)
+                    .inside(HandleEdge::Leading)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, window, _| {
+                            // The handle hugs the left edge of the right-aligned panel.
+                            // GPUI's on_drag offset is sampled only after the drag threshold.
+                            let left = window.viewport_size().width - px(layout.width);
+                            this.side_ui.drag_grab_offset = event.position.x - left;
+                        }),
+                    )
+                    .on_drag(SideChatResize, move |_, _, window, cx| {
+                        // This first move starts the drag; on_drag_move sees later moves.
+                        let pointer_from_right =
+                            window.viewport_size().width - window.mouse_position().x;
+                        let _ = view
+                            .update(cx, |this, cx| this.resize_side_chat(pointer_from_right, cx));
+                        cx.new(|_| SideChatResize)
+                    })
+                    .on_double_click(cx.listener(|this, _, _, cx| {
+                        if this.side_ui.custom_width.take().is_some() {
+                            cx.notify();
+                        }
+                    })),
             );
         }
         Some(panel.into_any_element())

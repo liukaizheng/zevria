@@ -704,9 +704,14 @@ impl TranscriptView {
             _ => None,
         }
         .cloned();
+        let inset = if self.side.is_some() {
+            12.
+        } else {
+            style::COLUMN_INSET
+        };
         div()
             .w_full()
-            .px(px(style::COLUMN_INSET))
+            .px(px(inset))
             .pt(px(f32::from(row.gap)))
             .when(row.last, |r| r.pb(px(16.)))
             .child(style::Measure::column().child(self.retained(row, window, cx)))

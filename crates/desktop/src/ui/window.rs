@@ -1,5 +1,6 @@
 use super::{
     question::ChoiceNoteEditor,
+    side_chat::compute_side_chat_layout,
     style,
     theme::{palette, tones},
     transcript::{LocalFold, TranscriptView},
@@ -472,8 +473,10 @@ impl DesktopWindow {
             return;
         }
         if controller.model.controls.side_chat_open && !controller.edit.is_awaiting_acceptance() {
-            self.controller
-                .update(cx, |this, cx| this.close_side_chat_panel(cx));
+            if !self.restore_expanded_side_chat(cx) {
+                self.controller
+                    .update(cx, |this, cx| this.close_side_chat_panel(cx));
+            }
             return;
         }
         self.controller.update(cx, |this, cx| this.cancel(cx));
@@ -682,26 +685,33 @@ impl Render for DesktopWindow {
         let t = palette(cx);
         let width = f32::from(window.viewport_size().width);
         let visible = self.sidebar_visible(width);
-        self.plan_width = (width * 0.36).clamp(400., 560.);
-        let model = &self.controller.read(cx).model;
         let main_width = width - if visible { style::SIDEBAR } else { 0. };
-        if model.controls.side_chat_open {
-            self.plan_width = (main_width * 0.36).clamp(400., 560.);
-        }
-        let panel_open = model.root.workflow.dialog().is_some()
+        let model = &self.controller.read(cx).model;
+        let side_open = model.controls.side_chat_open;
+        let other_panel_open = model.root.workflow.dialog().is_some()
             || model.jobs_panel_visible()
-            || model.subtasks_panel_visible()
-            || model.controls.side_chat_open;
-        self.plan_overlay = panel_open && main_width - self.plan_width < 560.;
+            || model.subtasks_panel_visible();
+        self.plan_width = (width * 0.36).clamp(400., 560.);
+        self.plan_overlay = other_panel_open && main_width - self.plan_width < 560.;
         self.plan_width = self.plan_width.min(main_width);
-        let compact = main_width
-            - if panel_open && !self.plan_overlay {
-                self.plan_width
-            } else {
+
+        let docked_right = if side_open {
+            self.side_ui.layout = compute_side_chat_layout(
+                main_width,
+                self.side_ui.custom_width,
+                self.side_ui.expanded,
+            );
+            if self.side_ui.layout.overlay {
                 0.
+            } else {
+                self.side_ui.layout.width
             }
-            < 760.;
-        self.compact = compact;
+        } else if other_panel_open && !self.plan_overlay {
+            self.plan_width
+        } else {
+            0.
+        };
+        self.compact = main_width - docked_right < 760.;
         let mut root = div()
             .id("zevria-desktop")
             .test_support()

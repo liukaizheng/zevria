@@ -896,8 +896,13 @@ impl BlockView {
                 cx,
             )))
             .when(self.row.expanded, |panel| {
+                let (pl, pr) = if self.side_chat.is_some() {
+                    (20., 8.)
+                } else {
+                    (32., 12.)
+                };
                 panel.child(
-                    div().pl(px(32.)).pr(px(12.)).py(px(5.)).child(
+                    div().pl(px(pl)).pr(px(pr)).py(px(5.)).child(
                         self.rich_text(false, cx)
                             .style(style::thought_markdown(cx))
                             .font_family(style::DOCUMENT_FONT)
