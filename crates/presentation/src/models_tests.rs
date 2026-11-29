@@ -68,13 +68,12 @@ fn captures_assignment_requires_supported_effort_and_rejects_duplicate_activatio
             let id = picker.request_id.clone();
             assert!(!picker.show(SessionMode::Build, SessionOnly));
             assert_eq!(picker.request_id, id);
-            assert!(!picker.apply());
+            assert_eq!(picker.staged_selection(), Some(selection(0)));
+            assert!(!picker.has_changes());
             assert!(!picker.choose_model(99));
             assert!(picker.choose_model(1));
-            assert!(matches!(
-                picker.phase.step(),
-                SelectionStep::Reasoning { reasoning: 1, .. }
-            ));
+            assert_eq!(picker.staged_selection(), Some(selection(1)));
+            assert!(picker.has_changes());
             assert!(!picker.choose_effort(99));
             assert!(picker.choose_effort(2));
             assert!(picker.apply());
@@ -150,50 +149,153 @@ fn request_mode_scope_role_target_and_revision_must_correlate() {
     assert!(!picker.is_open());
 }
 #[test]
-fn service_tier_is_optional_ordered_and_survives_back_with_staged_effort() {
+fn catalog_stages_current_even_when_it_is_not_first_and_can_save_it_as_default() {
+    let mut picker = ModelPicker::default();
+    picker.show(SessionMode::Build, SessionAndDefault);
+    assert!(!picker.apply());
+    let mut result = catalog(&mut picker);
+    let Result::Catalog {
+        current, profiles, ..
+    } = &mut result
+    else {
+        unreachable!()
+    };
+    *current = selection(1).with_service_tier(Some(ServiceTier::Priority));
+    profiles[1].service_tiers = vec![ServiceTier::Priority];
+    let current = current.clone();
+    assert!(picker.accept(&picker.request_id.clone(), &result));
+    assert_eq!(picker.staged().unwrap().profile, 1);
+    assert_eq!(picker.staged_selection().as_ref(), Some(&current));
+    assert!(!picker.has_changes());
+    assert!(picker.apply());
+    assert_eq!(picker.phase.target(), Some(&current));
+}
+
+#[test]
+fn catalog_falls_back_to_first_selectable_profile_or_stages_nothing() {
+    for (given_current, selectable) in [(0, true), (99, true), (0, false), (99, false)] {
+        let mut picker = ModelPicker::default();
+        picker.show(SessionMode::Build, SessionOnly);
+        let mut first = candidate(0);
+        first.reasoning_levels.clear();
+        let mut second = candidate(1);
+        second.reasoning_levels = vec![Level::Low];
+        let profiles = if selectable {
+            vec![first, second]
+        } else if given_current == 0 {
+            vec![first]
+        } else {
+            vec![]
+        };
+        let result = Result::Catalog {
+            mode: SessionMode::Build,
+            scope: SessionOnly,
+            current: selection(given_current).with_service_tier(Some(ServiceTier::Priority)),
+            profiles,
+            revision: "r1".into(),
+        };
+        assert!(picker.accept(&picker.request_id.clone(), &result));
+        assert!(!picker.choose_model(0));
+        assert!(!picker.step_effort(1));
+        assert!(!picker.step_service_tier(1));
+        if selectable {
+            assert_eq!(picker.filter_indices(""), [1]);
+            assert_eq!(
+                picker.staged_selection(),
+                Some(ModelSelection::new(
+                    candidate(1).context.profile,
+                    Level::Low
+                ))
+            );
+        } else {
+            assert!(matches!(picker.phase, ModelPhase::Selecting(None)));
+            assert!(picker.filter_indices("").is_empty());
+            assert!(!picker.has_changes());
+            assert!(!picker.apply());
+        }
+    }
+}
+
+#[test]
+fn settings_wrap_and_remember_independent_profile_drafts() {
     use ServiceTier::{Flex, Priority, Scale};
     let mut picker = loaded(SessionMode::Build, SessionOnly);
     picker.profiles[0].service_tiers = vec![Priority, Flex];
+    picker.profiles[1].service_tiers = vec![Priority];
     picker.current.as_mut().unwrap().service_tier = Some(Flex);
     assert_eq!(
         picker.service_tier_options(0),
         [None, Some(Priority), Some(Flex)]
     );
-    assert!(picker.service_tier_options(1).is_empty());
     assert!(picker.choose_model(0));
-    assert_eq!(picker.phase.step().settings(), Some((0, 1, Some(Flex))));
-    assert!(picker.choose_service_tier(Some(Priority))); // Desktop can stay on Reasoning.
+    assert!(!picker.has_changes());
+    assert!(picker.step_effort(-1)); // medium → low
+    assert!(picker.has_changes());
+    assert!(picker.step_effort(-1)); // low → high
+    assert_eq!(picker.staged().unwrap().reasoning, 2);
+    assert!(picker.step_effort(1)); // high → low
+    assert_eq!(picker.staged().unwrap().reasoning, 0);
+    assert!(picker.step_effort(1));
+    assert!(!picker.has_changes());
+    assert!(picker.step_service_tier(1)); // flex → unset
+    assert_eq!(picker.staged().unwrap().service_tier, None);
+    assert!(picker.has_changes());
+    assert!(picker.step_service_tier(-1)); // unset → flex
+    assert!(!picker.has_changes());
     assert!(!picker.choose_service_tier(Some(Scale)));
-    assert!(picker.advance_to_service_tier());
-    assert!(matches!(
-        picker.phase.step(),
-        SelectionStep::ServiceTier { .. }
-    ));
+    assert!(picker.choose_service_tier(Some(Priority)));
     assert!(picker.choose_effort(2));
-    assert!(picker.choose_service_tier(None));
-    picker.back();
-    assert_eq!(
-        picker.phase.step(),
-        SelectionStep::Reasoning {
-            profile: 0,
-            reasoning: 2,
-            service_tier: None
-        }
-    );
-    assert!(picker.advance_to_service_tier());
-    assert_eq!(picker.phase.step().settings(), Some((0, 2, None)));
-    assert!(picker.apply());
-    assert_eq!(picker.phase.target().unwrap().service_tier, None);
-    assert_eq!(picker.phase.target().unwrap().reasoning_level, Level::High);
+    let first = picker.staged().unwrap();
 
-    let mut picker = loaded(SessionMode::Build, SessionOnly);
-    picker.current.as_mut().unwrap().service_tier = Some(Priority);
     assert!(picker.choose_model(1));
-    assert_eq!(picker.phase.step().settings(), Some((1, 1, None)));
-    assert!(!picker.advance_to_service_tier());
-    assert!(!picker.choose_service_tier(None));
+    assert_eq!(picker.staged_selection(), Some(selection(1))); // Active tier not supported.
+    assert!(picker.choose_effort(0));
+    assert!(picker.choose_service_tier(Some(Priority)));
+    let second = picker.staged().unwrap();
+    assert!(picker.choose_model(0));
+    assert_eq!(picker.staged(), Some(first));
+    assert!(picker.choose_model(1));
+    assert_eq!(picker.staged(), Some(second));
     assert!(picker.apply());
-    assert_eq!(picker.phase.target(), Some(&selection(1)));
+    assert_eq!(picker.phase.target(), picker.staged_selection().as_ref());
+    assert!(!picker.step_effort(1));
+    assert!(!picker.step_service_tier(1));
+}
+
+#[test]
+fn unchanged_choices_preserve_a_rejection_until_retry_or_edit() {
+    let mut picker = loaded(SessionMode::Build, SessionOnly);
+    picker.profiles[0].service_tiers = vec![ServiceTier::Priority];
+    assert!(picker.choose_service_tier(Some(ServiceTier::Priority)));
+    let staged = picker.staged().unwrap();
+    let id = picker.request_id.clone();
+    let rejected = Result::rejected("save_failed", "Fix transcript persistence and retry");
+    assert!(picker.apply());
+    assert!(picker.accept(&id, &rejected));
+    assert!(!picker.choose_model(staged.profile));
+    assert!(!picker.choose_effort(staged.reasoning));
+    assert!(!picker.choose_service_tier(staged.service_tier));
+    assert!(!picker.step_effort(0));
+    assert!(!picker.step_service_tier(2)); // A full cycle is also a no-op.
+    assert_eq!(picker.error(), Some("Fix transcript persistence and retry"));
+    assert_eq!(picker.staged(), Some(staged));
+    assert!(picker.apply(), "an unchanged draft can still be retried");
+    assert!(picker.accept(&id, &rejected));
+    assert!(picker.step_effort(1));
+    assert!(picker.error().is_none());
+}
+
+#[test]
+fn stepping_effort_is_inert_when_the_staged_profile_has_no_alternatives() {
+    let mut picker = loaded(SessionMode::Build, SessionOnly);
+    let staged = picker.staged();
+    for len in [1, 0] {
+        picker.profiles[0].reasoning_levels.truncate(len);
+        assert!(!picker.step_effort(1));
+        assert_eq!(picker.staged(), staged);
+    }
+    picker.profiles.clear();
+    assert!(!picker.step_effort(-1));
 }
 
 #[test]
@@ -239,6 +341,7 @@ fn partial_save_error_and_disconnect_new_session_retire_old_identity() {
             }
         ));
         assert!(picker.error().is_some());
+        assert_eq!(picker.staged_selection(), Some(selection(1)));
         assert_eq!(
             picker.revision,
             if scope == SessionOnly {

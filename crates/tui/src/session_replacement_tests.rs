@@ -116,10 +116,12 @@ fn pending_selection(views: &mut SessionViews) -> (String, Result) {
             revision: "catalog-revision".into(),
         }),
     }));
-    views.workspace.controls.models.handle_key(KeyCode::Enter);
-    views.workspace.controls.models.handle_key(KeyCode::End);
-    views.workspace.controls.models.handle_key(KeyCode::Enter);
-    views.workspace.controls.models.handle_key(KeyCode::End);
+    views.workspace.controls.models.handle_key(KeyCode::Right);
+    views
+        .workspace
+        .controls
+        .models
+        .handle_key(KeyCode::Char('L'));
     views.workspace.controls.models.handle_key(KeyCode::Enter);
     assert!(
         matches!(views.workspace.controls.models.commands.pop_front(), Some(SessionCommand::Manage(ManagementCommand::Models { request: Request::Select { target, .. }, .. })) if target == ModelSelection::new(context.profile.clone(), Level::High).with_service_tier(Some(ServiceTier::Priority)))

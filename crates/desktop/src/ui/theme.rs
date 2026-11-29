@@ -70,6 +70,17 @@ impl Tones {
                 .all(|ink| contrast(ink, background) >= 4.5)
             })
         };
+        let mode_tint = |ink: Hsla| {
+            seek(
+                t.surfaces.panel.mix_oklab(ink, 0.86),
+                t.surfaces.panel,
+                |bg| {
+                    [ink, t.text.primary, t.text.secondary]
+                        .into_iter()
+                        .all(|fg| contrast(fg, bg) >= 4.5)
+                },
+            )
+        };
         Self {
             pencil,
             thread: seek(t.surfaces.border, t.surfaces.border_strong, |ink| {
@@ -79,16 +90,8 @@ impl Tones {
             hairline: t.surfaces.border.mix_oklab(t.surfaces.canvas, 0.55),
             hover: transcript_surface(t.surfaces.overlay.mix_oklab(t.surfaces.border, 0.65)),
             pressed: transcript_surface(t.surfaces.overlay.mix_oklab(t.surfaces.border, 0.45)),
-            build_tint: seek(
-                t.surfaces.panel.mix_oklab(t.workflow.build, 0.86),
-                t.surfaces.panel,
-                |bg| contrast(t.workflow.build, bg) >= 4.5,
-            ),
-            plan_tint: seek(
-                t.surfaces.panel.mix_oklab(t.workflow.plan, 0.86),
-                t.surfaces.panel,
-                |bg| contrast(t.workflow.plan, bg) >= 4.5,
-            ),
+            build_tint: mode_tint(t.workflow.build),
+            plan_tint: mode_tint(t.workflow.plan),
             list_active: t.surfaces.selection_background.alpha(0.14),
             selection: t.surfaces.selection_background.alpha(0.40),
             scrim: t.surfaces.canvas.alpha(0.72),
@@ -484,28 +487,34 @@ mod tests {
     }
     #[test]
     fn derived_reading_thread_and_focus_tones_meet_their_constraints() {
-        let generated = zevria_theme::generate_theme("#1E1E2E".parse().unwrap())
-            .unwrap()
-            .palette
-            .tokens();
+        let generated = ["#1E1E2E", "#F5EEDF"].map(|seed| {
+            zevria_theme::generate_theme(seed.parse().unwrap())
+                .unwrap()
+                .palette
+                .tokens()
+        });
         let built_ins = [
             zevria_theme::ZEVRIA_GRAPHITE,
             zevria_theme::ZEVRIA_GRAPHITE_LIGHT,
             zevria_theme::ZEVRIA_DARK,
         ];
-        for tokens in built_ins.into_iter().chain([generated]) {
+        for tokens in built_ins.into_iter().chain(generated) {
             let t = tokens.map(color);
             let tones = Tones::new(t);
-            // Model sheet: normal/selected rows, supporting copy, errors and
-            // keyboard focus use the existing semantic overlay/selection tokens.
+            // Model sheet and status: verify copy on both neutral and staged surfaces.
             for background in [
                 t.surfaces.overlay,
+                t.surfaces.panel,
                 t.surfaces.overlay.blend(tones.list_active),
+                tones.build_tint,
+                tones.plan_tint,
             ] {
                 assert!(contrast(t.text.primary, background) >= 4.5);
                 assert!(contrast(t.text.secondary, background) >= 4.5);
             }
             assert!(contrast(t.feedback.error, t.surfaces.overlay) >= 4.5);
+            assert!(contrast(t.feedback.warning, t.surfaces.panel) >= 4.5);
+            assert!(contrast(t.text.secondary, t.surfaces.canvas) >= 4.5);
             assert!(contrast(tones.focus, t.surfaces.overlay) >= 3.);
             assert!(apca(tones.pencil, t.surfaces.canvas).abs() >= 75.);
             if built_ins.contains(&tokens) {
@@ -517,6 +526,8 @@ mod tests {
             assert!(contrast(tones.thread, t.surfaces.canvas) >= 3.);
             assert!(contrast(t.workflow.build, tones.build_tint) >= 4.5);
             assert!(contrast(t.workflow.plan, tones.plan_tint) >= 4.5);
+            assert!(contrast(t.surfaces.canvas, t.workflow.build) >= 4.5);
+            assert!(contrast(t.surfaces.canvas, t.workflow.plan) >= 4.5);
             for interaction in [
                 tones.build,
                 tones.plan,

@@ -152,18 +152,22 @@ mod native {
                         ("light", light),
                         ("configured", configured),
                     ] {
-                        capture(
-                            scene,
-                            width,
-                            height,
-                            tokens,
-                            &directory.join(format!(
-                                "{}-{name}-{}x{}.png",
-                                scene.name(),
-                                width as u32,
-                                height as u32
-                            )),
-                        )?;
+                        let output = directory.join(format!(
+                            "{}-{name}-{}x{}.png",
+                            scene.name(),
+                            width as u32,
+                            height as u32,
+                        ));
+                        capture(scene, width, height, tokens, &output)?;
+                        // Refresh the standard gallery names as well as the
+                        // size-qualified baselines when running the focused set.
+                        if width == 1240. && name != "configured" {
+                            let suffix = if name == "light" { "-light" } else { "" };
+                            std::fs::copy(
+                                output,
+                                directory.join(format!("{}{suffix}-1240.png", scene.name())),
+                            )?;
+                        }
                     }
                 }
             }
@@ -880,25 +884,67 @@ mod native {
         conversion: bool,
         cx: &mut gpui_kit::App,
     ) {
-        use zevria_foundation::{ModelContextPolicy, ReasoningLevel as Level};
+        use zevria_foundation::{
+            ModelContextPolicy, ReasoningLevel as Level,
+            ServiceTier::{Flex, Priority},
+        };
         use zevria_model::models::{
             ModelCandidate, ModelManagementResult, ModelSelection, ModelSelectionPreview,
             ModelSelectionScope,
         };
+        use zevria_transcript::transcript::TranscriptItem;
         controller.update(cx, |c, cx| {
-            let context = ModelContextPolicy { profile: ModelProfileRef::new("configured-provider", "model-with-a-long-configured-profile-name"), context_window_tokens: 128000, input_token_limit: 100000, retained_user_tokens: 10000, image_accounting: Default::default() };
-            let mut other = context.clone();
-            other.profile = ModelProfileRef::new("other-provider", "different-model");
-            for role in ModelRole::ALL { c.model.root.install_model(role, &context, None); c.model.root.install_reasoning(role, Level::Medium); }
-            c.model.root.conversation.restore(vec![zevria_transcript::transcript::TranscriptItem::Message(Message::user("Keep the saved thinking and adjust effort for this session.")), zevria_transcript::transcript::TranscriptItem::Message(thinking_message())]);
+            let context = ModelContextPolicy {
+                profile: ModelProfileRef::new("configured-provider", "model-with-a-long-configured-profile-name"),
+                context_window_tokens: 128_000,
+                input_token_limit: 100_000,
+                retained_user_tokens: 10_000,
+                image_accounting: Default::default(),
+            };
+            let other = ModelContextPolicy {
+                profile: ModelProfileRef::new("other-provider", "different-model"),
+                ..context.clone()
+            };
+            let current = ModelSelection::new(context.profile.clone(), Level::Medium).with_service_tier(Some(Priority));
+            for role in ModelRole::ALL {
+                c.model.root.install_model(role, &context, None);
+                c.model.root.install_reasoning(role, Level::Medium);
+            }
+            c.model.root.session.install_service_tier(ModelRole::Build, Some(Priority));
+            c.model.root.conversation.restore(vec![
+                TranscriptItem::Message(Message::user("Check the restored context before switching models.")),
+                TranscriptItem::Message(thinking_message()),
+            ]);
             c.draft = "Keep this draft while choosing a model.".into();
-            c.open_model_picker(ModelSelectionScope::SessionOnly, cx);
+            let mode = SessionMode::Build;
+            let scope = ModelSelectionScope::SessionOnly;
+            c.open_model_picker(scope, cx);
             let request_id = c.model.controls.models.request_id.clone();
-            c.fixture_event(E::Manage(ManagementEvent::ModelsResult { request_id: request_id.clone(), result: Box::new(ModelManagementResult::Catalog { mode: SessionMode::Build, scope: ModelSelectionScope::SessionOnly, current: ModelSelection::new(context.profile.clone(), Level::Medium), profiles: vec![ModelCandidate { context: context.clone(), reasoning_levels: vec![Level::Low, Level::Medium, Level::High], service_tiers: Vec::new() }, ModelCandidate { context: other.clone(), reasoning_levels: vec![Level::Medium, Level::High], service_tiers: Vec::new() }], revision: "gallery-revision".into() }) }), cx);
-            c.select_model(usize::from(conversion), cx);
+            let profiles = [context, other].into_iter().map(|context| ModelCandidate {
+                context,
+                reasoning_levels: vec![Level::Low, Level::Medium, Level::High],
+                service_tiers: vec![Flex, Priority],
+            }).collect();
+            c.fixture_event(E::Manage(ManagementEvent::ModelsResult {
+                request_id: request_id.clone(),
+                result: Box::new(ModelManagementResult::Catalog {
+                    mode, scope, profiles, current: current.clone(), revision: "gallery-revision".into(),
+                }),
+            }), cx);
+            c.select_model(1, cx);
+            c.select_model_effort(2, cx);
+            c.select_model_service_tier(Some(Flex), cx);
             if conversion {
+                let target = c.model.controls.models.staged_selection().expect("fixture stages a target");
                 c.apply_model_selection(cx);
-                c.fixture_event(E::Manage(ManagementEvent::ModelsResult { request_id: request_id.clone(), result: Box::new(ModelManagementResult::ConfirmationRequired(ModelSelectionPreview { request_id, session_generation: "gallery-runtime".into(), generation: 1, mode: SessionMode::Build, scope: ModelSelectionScope::SessionOnly, source: ModelSelection::new(context.profile, Level::Medium), target: ModelSelection::new(other.profile, Level::Medium), revision: "gallery-revision".into(), reason: "The effective checkpoint contains source-model-only opaque context. The destination cannot replay it without a portable source-model summary.".into() })) }), cx);
+                c.fixture_event(E::Manage(ManagementEvent::ModelsResult {
+                    request_id: request_id.clone(),
+                    result: Box::new(ModelManagementResult::ConfirmationRequired(ModelSelectionPreview {
+                        request_id, session_generation: "gallery-runtime".into(), generation: 1,
+                        mode, scope, source: current, target, revision: "gallery-revision".into(),
+                        reason: "The effective checkpoint contains source-model-only opaque context. The destination cannot replay it without a portable source-model summary.".into(),
+                    })),
+                }), cx);
             }
             cx.notify();
         });

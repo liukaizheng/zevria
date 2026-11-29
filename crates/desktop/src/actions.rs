@@ -33,7 +33,6 @@ gpui_kit::actions!(
         ModelPrevious,
         ModelNext,
         ModelAccept,
-        ModelBack,
         ModelFocusNext,
         ModelFocusPrevious
     ]
@@ -136,7 +135,6 @@ fn bindings() -> impl IntoIterator<Item = KeyBinding> {
         Shortcut::TOGGLE_MODE.bind(ToggleMode, desktop),
         Shortcut::OPEN_MODELS.bind(OpenModels, desktop),
         Shortcut::OPEN_MODELS.bind(OpenModels, input),
-        KeyBinding::new("alt-left", ModelBack, Some("ZevriaModels")),
         KeyBinding::new("up", ModelPrevious, Some("ZevriaModels > Input")),
         KeyBinding::new("down", ModelNext, Some("ZevriaModels > Input")),
         KeyBinding::new("enter", ModelAccept, Some("ZevriaModels > Input")),

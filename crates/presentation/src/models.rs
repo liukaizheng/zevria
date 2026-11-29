@@ -14,37 +14,15 @@ use zevria_session_api::{ManagementCommand, SessionCommand};
 mod tests;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SelectionStep {
-    Model,
-    Reasoning {
-        profile: usize,
-        reasoning: usize,
-        service_tier: Option<ServiceTier>,
-    },
-    ServiceTier {
-        profile: usize,
-        reasoning: usize,
-        service_tier: Option<ServiceTier>,
-    },
+pub struct StagedSelection {
+    pub profile: usize,
+    pub reasoning: usize,
+    pub service_tier: Option<ServiceTier>,
 }
 
-impl SelectionStep {
-    /// The staged settings for the selected model, regardless of view layout.
-    pub fn settings(self) -> Option<(usize, usize, Option<ServiceTier>)> {
-        match self {
-            Self::Model => None,
-            Self::Reasoning {
-                profile,
-                reasoning,
-                service_tier,
-            }
-            | Self::ServiceTier {
-                profile,
-                reasoning,
-                service_tier,
-            } => Some((profile, reasoning, service_tier)),
-        }
-    }
+// Reduce the signed delta before adding so even isize::MIN/MAX are safe.
+fn wrap_index(index: usize, delta: isize, len: usize) -> usize {
+    (index + delta.rem_euclid(len as isize) as usize) % len
 }
 
 pub fn service_tier_label(tier: Option<ServiceTier>) -> &'static str {
@@ -56,33 +34,24 @@ pub enum ModelPhase {
     #[default]
     Settled,
     Loading,
-    Selecting(SelectionStep),
+    Selecting(Option<StagedSelection>),
     Conversion {
         preview: ModelSelectionPreview,
-        back: SelectionStep,
+        staged: Option<StagedSelection>,
     },
     PendingChange {
         target: ModelSelection,
-        back: SelectionStep,
+        staged: Option<StagedSelection>,
     },
     Cancelling {
         target: Option<ModelSelection>,
     },
     Error {
         message: String,
-        back: SelectionStep,
+        staged: Option<StagedSelection>,
     },
 }
 impl ModelPhase {
-    pub fn step(&self) -> SelectionStep {
-        match self {
-            Self::Selecting(step) => *step,
-            Self::Conversion { back, .. }
-            | Self::PendingChange { back, .. }
-            | Self::Error { back, .. } => *back,
-            _ => SelectionStep::Model,
-        }
-    }
     fn target(&self) -> Option<&ModelSelection> {
         match self {
             Self::Conversion { preview, .. } => Some(&preview.target),
@@ -103,14 +72,17 @@ pub struct ModelPicker {
     pub profiles: Vec<ModelCandidate>,
     pub current: Option<ModelSelection>,
     pub revision: String,
+    profile_drafts: Vec<Option<(usize, Option<ServiceTier>)>>,
     settlement_notice: Option<String>,
 }
 impl ModelPicker {
+    /// Selectable profiles matching the query, in catalog order.
     pub fn filter_indices(&self, query: &str) -> Vec<usize> {
         let query = query.to_lowercase();
         self.profiles
             .iter()
             .enumerate()
+            .filter(|(_, profile)| !profile.reasoning_levels.is_empty())
             .filter_map(|(index, profile)| {
                 profile
                     .context
@@ -196,154 +168,144 @@ impl ModelPicker {
     pub fn reset(&mut self) {
         *self = Self::default();
     }
-    pub fn choose_model(&mut self, profile: usize) -> bool {
-        if !self.is_open() || self.pending() || self.preview().is_some() {
-            return false;
+    pub fn staged(&self) -> Option<StagedSelection> {
+        match self.phase {
+            ModelPhase::Selecting(staged)
+            | ModelPhase::Conversion { staged, .. }
+            | ModelPhase::PendingChange { staged, .. }
+            | ModelPhase::Error { staged, .. } => staged,
+            _ => None,
         }
-        let Some(candidate) = self.profiles.get(profile) else {
-            return false;
-        };
+    }
+    pub fn staged_selection(&self) -> Option<ModelSelection> {
+        let staged = self.staged()?;
+        let candidate = self.profiles.get(staged.profile)?;
+        let level = *candidate.reasoning_levels.get(staged.reasoning)?;
+        Some(
+            ModelSelection::new(candidate.context.profile.clone(), level)
+                .with_service_tier(staged.service_tier),
+        )
+    }
+    pub fn has_changes(&self) -> bool {
+        self.staged_selection()
+            .is_some_and(|staged| self.current.as_ref() != Some(&staged))
+    }
+    fn editing(&self) -> bool {
+        matches!(
+            self.phase,
+            ModelPhase::Selecting(_) | ModelPhase::Error { .. }
+        )
+    }
+    fn stage_profile(&self, profile: usize) -> Option<StagedSelection> {
+        let candidate = self.profiles.get(profile)?;
         if candidate.reasoning_levels.is_empty() {
-            return false;
+            return None;
         }
-        let reasoning = self
-            .current
-            .as_ref()
-            .and_then(|current| {
-                candidate
-                    .reasoning_levels
-                    .iter()
-                    .position(|level| *level == current.reasoning_level)
-            })
-            .unwrap_or(0);
-        let service_tier = self
-            .current
-            .as_ref()
-            .and_then(|current| current.service_tier)
-            .filter(|tier| candidate.service_tiers.contains(tier));
-        self.phase = ModelPhase::Selecting(SelectionStep::Reasoning {
+        let (reasoning, service_tier) = self.profile_drafts[profile].unwrap_or_else(|| {
+            let reasoning = self
+                .current
+                .as_ref()
+                .and_then(|current| {
+                    candidate
+                        .reasoning_levels
+                        .iter()
+                        .position(|level| *level == current.reasoning_level)
+                })
+                .unwrap_or(0);
+            let service_tier = self
+                .current
+                .as_ref()
+                .and_then(|current| current.service_tier)
+                .filter(|tier| candidate.service_tiers.contains(tier));
+            (reasoning, service_tier)
+        });
+        Some(StagedSelection {
             profile,
             reasoning,
             service_tier,
-        });
+        })
+    }
+    pub fn choose_model(&mut self, profile: usize) -> bool {
+        if !self.editing() {
+            return false;
+        }
+        let Some(staged) = self.stage_profile(profile) else {
+            return false;
+        };
+        if self.staged() == Some(staged) {
+            return false;
+        }
+        self.phase = ModelPhase::Selecting(Some(staged));
+        true
+    }
+    fn save_draft(&mut self, staged: StagedSelection) -> bool {
+        if self.staged() == Some(staged) {
+            return false;
+        }
+        self.profile_drafts[staged.profile] = Some((staged.reasoning, staged.service_tier));
+        self.phase = ModelPhase::Selecting(Some(staged));
         true
     }
     pub fn choose_effort(&mut self, selected: usize) -> bool {
-        if self.pending() || self.preview().is_some() {
+        let Some(mut staged) = self.staged().filter(|_| self.editing()) else {
             return false;
-        }
-        let mut step = self.phase.step();
-        let (profile, reasoning) = match &mut step {
-            SelectionStep::Model => return false,
-            SelectionStep::Reasoning {
-                profile, reasoning, ..
-            }
-            | SelectionStep::ServiceTier {
-                profile, reasoning, ..
-            } => (*profile, reasoning),
         };
         if self
             .profiles
-            .get(profile)
-            .is_none_or(|p| selected >= p.reasoning_levels.len())
+            .get(staged.profile)
+            .is_none_or(|candidate| selected >= candidate.reasoning_levels.len())
         {
             return false;
         }
-        *reasoning = selected;
-        self.phase = ModelPhase::Selecting(step);
-        true
-    }
-    pub fn advance_to_service_tier(&mut self) -> bool {
-        if self.pending() || self.preview().is_some() {
-            return false;
-        }
-        let SelectionStep::Reasoning {
-            profile,
-            reasoning,
-            service_tier,
-        } = self.phase.step()
-        else {
-            return false;
-        };
-        if !self
-            .profiles
-            .get(profile)
-            .is_some_and(ModelCandidate::supports_service_tier)
-        {
-            return false;
-        }
-        self.phase = ModelPhase::Selecting(SelectionStep::ServiceTier {
-            profile,
-            reasoning,
-            service_tier,
-        });
-        true
+        staged.reasoning = selected;
+        self.save_draft(staged)
     }
     pub fn choose_service_tier(&mut self, tier: Option<ServiceTier>) -> bool {
-        if self.pending() || self.preview().is_some() {
+        let Some(mut staged) = self.staged().filter(|_| self.editing()) else {
             return false;
-        }
-        let mut step = self.phase.step();
-        let (profile, service_tier) = match &mut step {
-            SelectionStep::Model => return false,
-            SelectionStep::Reasoning {
-                profile,
-                service_tier,
-                ..
-            }
-            | SelectionStep::ServiceTier {
-                profile,
-                service_tier,
-                ..
-            } => (*profile, service_tier),
         };
-        if !self.profiles.get(profile).is_some_and(|candidate| {
-            candidate.supports_service_tier()
-                && tier.is_none_or(|t| candidate.service_tiers.contains(&t))
-        }) {
+        if !self.service_tier_options(staged.profile).contains(&tier) {
             return false;
         }
-        *service_tier = tier;
-        self.phase = ModelPhase::Selecting(step);
-        true
+        staged.service_tier = tier;
+        self.save_draft(staged)
     }
-    pub fn back(&mut self) {
-        if self.is_open() && !self.pending() && self.preview().is_none() {
-            self.phase = ModelPhase::Selecting(match self.phase.step() {
-                SelectionStep::ServiceTier {
-                    profile,
-                    reasoning,
-                    service_tier,
-                } => SelectionStep::Reasoning {
-                    profile,
-                    reasoning,
-                    service_tier,
-                },
-                _ => SelectionStep::Model,
-            });
+    pub fn step_effort(&mut self, delta: isize) -> bool {
+        let Some(staged) = self.staged().filter(|_| self.editing()) else {
+            return false;
+        };
+        let Some(candidate) = self.profiles.get(staged.profile) else {
+            return false;
+        };
+        let len = candidate.reasoning_levels.len();
+        if len < 2 {
+            return false;
         }
+        self.choose_effort(wrap_index(staged.reasoning, delta, len))
     }
-    /// Effort selection is always explicit. A real conversion needs its own
-    /// subsequent confirmation using the exact engine-issued preview.
+    pub fn step_service_tier(&mut self, delta: isize) -> bool {
+        let Some(staged) = self.staged().filter(|_| self.editing()) else {
+            return false;
+        };
+        let options = self.service_tier_options(staged.profile);
+        let Some(index) = options.iter().position(|tier| *tier == staged.service_tier) else {
+            return false;
+        };
+        let next = wrap_index(index, delta, options.len());
+        self.choose_service_tier(options[next])
+    }
+    /// A real conversion needs its own subsequent confirmation using the
+    /// exact engine-issued preview.
     pub fn apply(&mut self) -> bool {
-        if self.pending() || self.preview().is_some() {
+        if !self.editing() {
             return false;
         }
-        let back = self.phase.step();
-        let Some((profile, reasoning, service_tier)) = back.settings() else {
+        let Some(target) = self.staged_selection() else {
             return false;
         };
-        let Some(candidate) = self.profiles.get(profile) else {
-            return false;
-        };
-        let Some(level) = candidate.reasoning_levels.get(reasoning) else {
-            return false;
-        };
-        let target = ModelSelection::new(candidate.context.profile.clone(), *level)
-            .with_service_tier(service_tier);
         self.phase = ModelPhase::PendingChange {
             target: target.clone(),
-            back,
+            staged: self.staged(),
         };
         self.send(Request::Select {
             mode: self.mode.expect("open mode"),
@@ -359,7 +321,7 @@ impl ModelPicker {
         };
         self.phase = ModelPhase::PendingChange {
             target: preview.target.clone(),
-            back: self.phase.step(),
+            staged: self.staged(),
         };
         self.send(Request::Confirm { preview });
         true
@@ -422,17 +384,27 @@ impl ModelPicker {
                 ..
             } => {
                 self.profiles = profiles.clone();
+                self.profile_drafts = vec![None; profiles.len()];
                 self.current = Some(current.clone());
                 self.revision = revision.clone();
                 if !cancelling {
-                    self.phase = ModelPhase::Selecting(SelectionStep::Model);
+                    let mut selectable = profiles
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, candidate)| !candidate.reasoning_levels.is_empty());
+                    let first = selectable.clone().next();
+                    let staged = selectable
+                        .find(|(_, candidate)| candidate.context.profile == current.profile)
+                        .or(first)
+                        .and_then(|(profile, _)| self.stage_profile(profile));
+                    self.phase = ModelPhase::Selecting(staged);
                 }
             }
             Result::ConfirmationRequired(preview) => {
                 if !cancelling {
                     self.phase = ModelPhase::Conversion {
                         preview: preview.clone(),
-                        back: self.phase.step(),
+                        staged: self.staged(),
                     };
                 }
             }
@@ -456,7 +428,7 @@ impl ModelPicker {
                 } else {
                     ModelPhase::Error {
                         message: message.clone(),
-                        back: self.phase.step(),
+                        staged: self.staged(),
                     }
                 };
             }

@@ -1,5 +1,7 @@
 //! Semantic pane status views and width-safe one-row rendering.
 
+use std::ops::Range;
+
 use ratatui::{
     Frame,
     layout::Rect,
@@ -85,6 +87,7 @@ enum ResponseDetail {
 enum ModelDetail {
     Full,
     ModelOnly,
+    Compact(usize),
     Omitted,
 }
 
@@ -115,6 +118,7 @@ impl Default for RenderOptions {
 struct StatusCandidate {
     primary: String,
     tail: String,
+    tier: Option<Range<usize>>,
     right: String,
 }
 
@@ -158,7 +162,18 @@ pub(crate) fn render_status_bar(frame: &mut Frame, area: Rect, view: &StatusBarV
     let right_width = candidate.right_width();
     let padding = width.saturating_sub(left_width.saturating_add(right_width));
     let mut spans = vec![Span::styled(candidate.primary, primary)];
-    if !candidate.tail.is_empty() {
+    if let Some(tier) = candidate.tier {
+        spans.extend([
+            Span::styled(candidate.tail[..tier.start].to_owned(), secondary),
+            Span::styled(
+                candidate.tail[tier.clone()].to_owned(),
+                Style::new()
+                    .fg(theme().text.primary)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(candidate.tail[tier.end..].to_owned(), secondary),
+        ]);
+    } else if !candidate.tail.is_empty() {
         spans.push(Span::styled(candidate.tail, secondary));
     }
     if padding > 0 {
@@ -210,6 +225,23 @@ fn select_candidate(view: &StatusBarView, width: usize) -> StatusCandidate {
         return candidate;
     }
 
+    if let Some(candidate) = compact_model_candidate(view, options, width) {
+        return candidate;
+    }
+    // Keep explicit request settings before telemetry when they cannot coexist.
+    if view.service_tier.is_some()
+        && let Some(candidate) = compact_model_candidate(
+            view,
+            RenderOptions {
+                context: false,
+                ..options
+            },
+            width,
+        )
+    {
+        return candidate;
+    }
+
     options.model = ModelDetail::Omitted;
     if let Some(candidate) = fitting_candidate(view, options, width) {
         return candidate;
@@ -223,8 +255,26 @@ fn select_candidate(view: &StatusBarView, width: usize) -> StatusCandidate {
     StatusCandidate {
         primary: truncate_display_width(&view.primary, width),
         tail: String::new(),
+        tier: None,
         right: String::new(),
     }
+}
+
+fn compact_model_candidate(
+    view: &StatusBarView,
+    mut options: RenderOptions,
+    width: usize,
+) -> Option<StatusCandidate> {
+    let model = &view.profile.as_ref()?.model;
+    options.model = ModelDetail::Compact(0);
+    let fixed_width = build_candidate(view, options).minimum_width();
+    let model_width = width.checked_sub(fixed_width)?;
+    // Reserve space for a recognizable prefix instead of an orphaned ellipsis.
+    if model_width < display_width(model).min(3) {
+        return None;
+    }
+    options.model = ModelDetail::Compact(model_width);
+    fitting_candidate(view, options, width)
 }
 
 fn fitting_candidate(
@@ -236,45 +286,57 @@ fn fitting_candidate(
     candidate.fits(width).then_some(candidate)
 }
 
+fn push_segment(tail: &mut String, label: &str) {
+    tail.push_str(SEPARATOR);
+    tail.push_str(label);
+}
+
 fn build_candidate(view: &StatusBarView, options: RenderOptions) -> StatusCandidate {
-    let mut left = Vec::new();
+    let mut tail = String::new();
+    let mut tier = None;
     if options.work_counts {
         if view.jobs > 0 {
-            left.push(format!(
-                "{} {}",
-                view.jobs,
-                if view.jobs == 1 { "job" } else { "jobs" }
-            ));
+            push_segment(
+                &mut tail,
+                &format!(
+                    "{} {}",
+                    view.jobs,
+                    if view.jobs == 1 { "job" } else { "jobs" }
+                ),
+            );
         }
         if view.subtasks > 0 {
-            left.push(zevria_presentation::subtasks::chip_label(view.subtasks));
+            push_segment(
+                &mut tail,
+                &zevria_presentation::subtasks::chip_label(view.subtasks),
+            );
         }
         if view.side_chats > 0 {
-            left.push(format!("{} side", view.side_chats));
+            push_segment(&mut tail, &format!("{} side", view.side_chats));
         }
     }
-    if options.optional_left {
-        left.extend(
-            view.detail
-                .iter()
-                .filter(|value| !value.is_empty())
-                .cloned(),
-        );
+    if options.optional_left
+        && let Some(detail) = view.detail.as_deref().filter(|value| !value.is_empty())
+    {
+        push_segment(&mut tail, detail);
     }
     if let Some(profile) = &view.profile {
         let model = match options.model {
             ModelDetail::Full => Some(profile.to_string()),
             ModelDetail::ModelOnly => Some(profile.model.clone()),
+            ModelDetail::Compact(width) => Some(truncate_display_width(&profile.model, width)),
             ModelDetail::Omitted => None,
         };
-        if let Some(mut model) = model {
+        if let Some(model) = model {
+            push_segment(&mut tail, &model);
             if let Some(level) = view.reasoning {
-                model.push_str(&format!(" · {level}"));
+                push_segment(&mut tail, level.as_str());
             }
-            if let Some(tier) = view.service_tier {
-                model.push_str(&format!(" · {tier}"));
+            if let Some(active) = view.service_tier {
+                let start = tail.len() + SEPARATOR.len();
+                push_segment(&mut tail, active.as_str());
+                tier = Some(start..tail.len());
             }
-            left.push(model);
         }
     }
     if options.optional_left {
@@ -283,7 +345,9 @@ fn build_candidate(view: &StatusBarView, options: RenderOptions) -> StatusCandid
         } else {
             view.controls.as_ref()
         };
-        left.extend(controls.filter(|value| !value.is_empty()).cloned());
+        if let Some(controls) = controls.filter(|value| !value.is_empty()) {
+            push_segment(&mut tail, controls);
+        }
     }
 
     let mut right = Vec::new();
@@ -332,11 +396,8 @@ fn build_candidate(view: &StatusBarView, options: RenderOptions) -> StatusCandid
 
     StatusCandidate {
         primary: view.primary.clone(),
-        tail: if left.is_empty() {
-            String::new()
-        } else {
-            format!("{SEPARATOR}{}", left.join(SEPARATOR))
-        },
+        tail,
+        tier,
         right: right.join(SEPARATOR),
     }
 }
@@ -437,7 +498,7 @@ mod tests {
     }
 
     #[test]
-    fn request_settings_stay_with_model_and_disappear_with_it_at_narrow_widths() {
+    fn request_settings_stay_with_model_including_the_compact_label() {
         let mut view = complete_view();
         view.reasoning = Some(zevria_foundation::ReasoningLevel::High);
         for tier in [None, Some(zevria_foundation::ServiceTier::Priority)] {
@@ -445,6 +506,7 @@ mod tests {
             for (detail, expected) in [
                 (ModelDetail::Full, "provider/model-wide · high"),
                 (ModelDetail::ModelOnly, "model-wide · high"),
+                (ModelDetail::Compact(4), "mod… · high"),
             ] {
                 let candidate = build_candidate(
                     &view,
@@ -469,11 +531,51 @@ mod tests {
         assert!(!omitted.tail.contains("priority"));
         for width in 1..160 {
             let text = compact_text(&view, width);
-            assert!(
-                !text.contains(" · high") || text.contains("model-wide"),
+            assert_eq!(
+                text.contains(" · high"),
+                text.contains(" · priority"),
                 "{width}: {text}"
             );
         }
+    }
+
+    #[test]
+    fn long_model_names_leave_room_for_an_emphasized_tier_at_narrow_widths() {
+        use zevria_foundation::{ReasoningLevel, ServiceTier};
+        let mut view = complete_view();
+        view.primary = "Build · idle".into();
+        view.profile = Some(ModelProfileRef::new(
+            "configured-provider",
+            "model-界-with-a-long-configured-profile-name",
+        ));
+        view.reasoning = Some(ReasoningLevel::High);
+        view.service_tier = Some(ServiceTier::Priority);
+        for width in [36, 38, 48, 62] {
+            let candidate = select_candidate(&view, width);
+            let tier = candidate.tier.clone().expect("tier fits");
+            assert_eq!(&candidate.tail[tier.clone()], "priority");
+            assert!(
+                candidate.tail.contains("… · high · priority"),
+                "{width}: {candidate:?}"
+            );
+            let mut terminal = Terminal::new(TestBackend::new(width as u16, 1)).unwrap();
+            terminal
+                .draw(|frame| render_status_bar(frame, frame.area(), &view))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let start = (display_width(&candidate.primary)
+                + display_width(&candidate.tail[..tier.start])) as u16;
+            assert_eq!(buffer[(start - 1, 0)].fg, theme().text.muted);
+            for (offset, ch) in "priority".char_indices() {
+                let cell = &buffer[(start + offset as u16, 0)];
+                assert_eq!(cell.symbol(), ch.to_string());
+                assert_eq!(cell.fg, theme().text.primary);
+                assert!(cell.modifier.contains(Modifier::BOLD));
+            }
+        }
+        view.service_tier = None;
+        let text = compact_text(&view, 100);
+        assert!(!text.contains("priority") && !text.contains("unset"));
     }
 
     #[test]
@@ -571,6 +673,12 @@ mod tests {
             RenderOptions {
                 response: ResponseDetail::Omitted,
                 optional_left: false,
+                model: ModelDetail::Compact(3),
+                ..RenderOptions::default()
+            },
+            RenderOptions {
+                response: ResponseDetail::Omitted,
+                optional_left: false,
                 model: ModelDetail::Omitted,
                 ..RenderOptions::default()
             },
@@ -596,10 +704,13 @@ mod tests {
                 *candidate
             );
             if let Some(next) = candidates.get(index + 1) {
-                assert_eq!(
-                    select_candidate(&view, candidate.minimum_width() - 1),
-                    *next
-                );
+                let compressed = select_candidate(&view, candidate.minimum_width() - 1);
+                if matches!(options[index + 1].model, ModelDetail::Compact(_)) {
+                    assert!(compressed.tail.ends_with('…'));
+                    assert_eq!(compressed.right, candidate.right);
+                } else {
+                    assert_eq!(compressed, *next);
+                }
             }
         }
 
@@ -613,9 +724,11 @@ mod tests {
         assert!(candidates[3].tail.contains("provider/model-wide"));
         assert!(candidates[4].tail.contains("model-wide"));
         assert!(!candidates[4].tail.contains("provider/"));
-        assert!(!candidates[5].tail.contains("model-wide"));
+        assert!(candidates[5].tail.contains("mo…"));
         assert!(candidates[5].right.contains("next"));
-        assert!(candidates[6].right.is_empty());
+        assert!(candidates[6].tail.is_empty());
+        assert!(candidates[6].right.contains("next"));
+        assert!(candidates[7].right.is_empty());
     }
 
     #[test]

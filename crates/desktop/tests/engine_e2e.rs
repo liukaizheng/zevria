@@ -113,14 +113,16 @@ async fn native_thinking_effort_selection_shutdown_resume_and_new_through_deskto
         model_result(&mut model, &mut events).await,
         Result::Catalog { .. }
     ));
-    assert!(model.controls.models.choose_model(0));
-    let high = model.controls.models.profiles[0]
+    let picker = &mut model.controls.models;
+    assert_eq!(picker.staged_selection().as_ref(), picker.current.as_ref());
+    let staged = picker.staged().expect("catalog stages the current model");
+    let high = picker.profiles[staged.profile]
         .reasoning_levels
         .iter()
         .position(|level| *level == Level::High)
         .unwrap();
-    assert!(model.controls.models.choose_effort(high));
-    assert!(model.controls.models.apply());
+    assert!(picker.choose_effort(high));
+    assert!(picker.apply());
     while let Some(command) = model.controls.models.commands.pop_front() {
         sender.send(command).unwrap();
     }

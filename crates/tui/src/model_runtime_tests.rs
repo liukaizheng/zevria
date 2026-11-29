@@ -196,7 +196,6 @@ fn model_telemetry_changes_only_after_matching_scope_mode_and_request_success() 
         }));
         // A later composer mode cannot redirect this picker selection.
         views.workspace.root.set_mode_for_test(SessionMode::Build);
-        views.workspace.controls.models.handle_key(KeyCode::Enter);
         assert!(views.workspace.controls.models.commands.is_empty());
         views.workspace.controls.models.handle_key(KeyCode::Enter);
         assert!(

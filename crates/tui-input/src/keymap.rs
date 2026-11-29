@@ -19,8 +19,6 @@ pub enum KeyContext {
     JobsInspect,
     SubtasksList,
     ModelList,
-    ModelReasoning,
-    ModelServiceTier,
     ModelConfirm,
     PlanDecision,
     Question,
@@ -41,10 +39,7 @@ impl KeyContext {
             Self::SkillsList | Self::SkillsInspect => "Skills",
             Self::JobsList | Self::JobsInspect => "Jobs",
             Self::SubtasksList => "Subtasks",
-            Self::ModelList
-            | Self::ModelReasoning
-            | Self::ModelServiceTier
-            | Self::ModelConfirm => "Models",
+            Self::ModelList | Self::ModelConfirm => "Models",
             Self::PlanDecision => "Plan decision",
             Self::Question => "Question",
             Self::TextEntry => "Text entry",
@@ -81,6 +76,12 @@ const fn ctrl(code: KeyCode) -> Key {
         code,
         modifiers: KeyModifiers::CONTROL,
         prefix: None,
+    }
+}
+const fn shift(code: KeyCode) -> Key {
+    Key {
+        modifiers: KeyModifiers::SHIFT,
+        ..key(code)
     }
 }
 const fn chord(prefix: char, next: char) -> Key {
@@ -233,6 +234,40 @@ const LIST: &[Binding] = &[
 ];
 const CONFIRM: &[Binding] = &[b!(Confirm, "confirm", 1, "Actions", key(Enter))];
 const FILTER: &[Binding] = &[b!(Filter, "filter", 4, "Actions", key(Char('/')))];
+const MODEL_CONTROLS: &[Binding] = &[
+    b!(
+        EffortPrevious,
+        "previous effort",
+        0,
+        "Settings",
+        key(Char('h')),
+        key(Left)
+    ),
+    b!(
+        EffortNext,
+        "effort",
+        2,
+        "Settings",
+        key(Char('l')),
+        key(Right)
+    ),
+    b!(
+        ServiceTierPrevious,
+        "previous tier",
+        0,
+        "Settings",
+        key(Char('H')),
+        shift(Left)
+    ),
+    b!(
+        ServiceTierNext,
+        "tier",
+        3,
+        "Settings",
+        key(Char('L')),
+        shift(Right)
+    ),
+];
 const INSPECT: &[Binding] = &[b!(
     Back,
     "back",
@@ -730,8 +765,7 @@ pub fn bindings(context: KeyContext) -> impl Iterator<Item = &'static Binding> {
         SkillsInspect => &[INSPECT, SKILLS, FILTER, LIST, PAGES, GLOBAL, HELP],
         JobsList => &[CONFIRM, JOBS, LIST, PAGES, GLOBAL, HELP],
         JobsInspect => &[INSPECT, JOBS, LIST, PAGES, GLOBAL, HELP],
-        ModelList => &[CONFIRM, FILTER, LIST, PAGES, GLOBAL, HELP],
-        ModelReasoning | ModelServiceTier => &[CONFIRM, INSPECT, LIST, PAGES, GLOBAL, HELP],
+        ModelList => &[CONFIRM, MODEL_CONTROLS, FILTER, LIST, PAGES, GLOBAL, HELP],
         ModelConfirm => &[CONFIRM, LIST, PAGES, GLOBAL, HELP],
         PlanDecision => &[CONFIRM, PLAN, LIST, PHYSICAL_PAGES, GLOBAL, HELP],
         Question => &[QUESTION, PAGES, GLOBAL, HELP],
@@ -911,6 +945,36 @@ mod tests {
         );
     }
     #[test]
+    fn model_controls_distinguish_effort_and_tier_without_capturing_filter_text() {
+        let mut map = ChordState::default();
+        for (code, mods, action) in [
+            (Char('h'), KeyModifiers::NONE, Action::EffortPrevious),
+            (Left, KeyModifiers::NONE, Action::EffortPrevious),
+            (Char('l'), KeyModifiers::NONE, Action::EffortNext),
+            (Right, KeyModifiers::NONE, Action::EffortNext),
+            (Char('H'), KeyModifiers::NONE, Action::ServiceTierPrevious),
+            (Char('H'), KeyModifiers::SHIFT, Action::ServiceTierPrevious),
+            (Left, KeyModifiers::SHIFT, Action::ServiceTierPrevious),
+            (Char('L'), KeyModifiers::NONE, Action::ServiceTierNext),
+            (Char('L'), KeyModifiers::SHIFT, Action::ServiceTierNext),
+            (Right, KeyModifiers::SHIFT, Action::ServiceTierNext),
+        ] {
+            assert_eq!(
+                map.resolve(KeyContext::ModelList, KeyEvent::new(code, mods)),
+                Some(action)
+            );
+        }
+        for ch in ['h', 'l', 'H', 'L'] {
+            assert_eq!(
+                map.resolve(
+                    KeyContext::TextEntry,
+                    KeyEvent::new(Char(ch), KeyModifiers::NONE)
+                ),
+                Some(Action::Type(ch))
+            );
+        }
+    }
+    #[test]
     fn chords_are_context_scoped_and_intervening_keys_consume_them() {
         let mut map = ChordState::default();
         let event = |ch| KeyEvent::new(Char(ch), KeyModifiers::NONE);
@@ -958,8 +1022,6 @@ mod tests {
             KeyContext::JobsInspect,
             KeyContext::SubtasksList,
             KeyContext::ModelList,
-            KeyContext::ModelReasoning,
-            KeyContext::ModelServiceTier,
             KeyContext::ModelConfirm,
             KeyContext::Help,
         ] {
@@ -1024,8 +1086,6 @@ mod tests {
             KeyContext::JobsInspect,
             KeyContext::SubtasksList,
             KeyContext::ModelList,
-            KeyContext::ModelReasoning,
-            KeyContext::ModelServiceTier,
             KeyContext::ModelConfirm,
             KeyContext::PlanDecision,
             KeyContext::Question,
@@ -1083,8 +1143,6 @@ mod tests {
                 KeyContext::JobsInspect,
                 KeyContext::SubtasksList,
                 KeyContext::ModelList,
-                KeyContext::ModelReasoning,
-                KeyContext::ModelServiceTier,
                 KeyContext::ModelConfirm,
                 KeyContext::PlanDecision,
                 KeyContext::Question,

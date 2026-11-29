@@ -143,6 +143,54 @@ impl StatusLine {
         label
     }
 }
+fn model_segments(status: &StatusLine, cx: &App) -> Div {
+    let t = palette(cx);
+    div()
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .min_w_0()
+        .max_w_full()
+        .child(
+            div()
+                .id("status-model-profile")
+                .test_support()
+                .min_w_0()
+                .truncate()
+                .text_color(t.text.secondary)
+                .child(style::observed_text(status.profile.clone())),
+        )
+        .when_some(status.reasoning.as_ref(), |row, reasoning| {
+            row.child(
+                div()
+                    .id("status-reasoning")
+                    .test_support()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .text_color(t.text.secondary)
+                    .child(style::observed_text(format!("· {reasoning}"))),
+            )
+        })
+        .when_some(status.service_tier.as_ref(), |row, tier| {
+            row.child(
+                div()
+                    .id("status-service-tier")
+                    .test_support()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .bg(t.surfaces.panel)
+                    .border_1()
+                    .border_color(tones(cx).hairline)
+                    .rounded(px(4.))
+                    .px(px(5.))
+                    .py(px(1.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.text.secondary)
+                    .child(style::observed_text(tier.clone())),
+            )
+        })
+}
+
 fn activity(
     failed: bool,
     fresh: bool,
@@ -367,6 +415,8 @@ impl DesktopWindow {
             .font_features(style::tnum())
             .overflow_hidden();
         let label = status.model_label();
+        let model_segments = model_segments(&status, cx);
+        let model_max_w = px(if self.compact { 220. } else { 420. });
         let mut activity = div()
             .id("status-activity")
             .test_support()
@@ -406,18 +456,12 @@ impl DesktopWindow {
                     .ghost()
                     .small()
                     .h(px(22.))
-                    .min_w(px(64.))
-                    .max_w(px(if self.compact { 160. } else { 300. }))
+                    .min_w_0()
+                    .max_w(model_max_w)
                     .accessibility_label(format!("Change session model settings: {label}"))
                     .tooltip(tooltip)
                     .disabled(unavailable.is_some())
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(t.text.secondary)
-                            .child(label),
-                    )
+                    .child(model_segments)
                     .on_click(cx.listener(|this, _, _, cx| this.open_models(cx))),
             );
             let jobs = controller.model.root.jobs_inspector().jobs();
@@ -454,11 +498,14 @@ impl DesktopWindow {
             row = row.child(
                 div()
                     .id("status-child-model")
+                    .test_support()
+                    .role(Role::Group)
+                    .aria_label(label)
+                    .flex()
+                    .flex_shrink_0()
                     .min_w_0()
-                    .max_w(px(200.))
-                    .truncate()
-                    .text_color(t.text.secondary)
-                    .child(label),
+                    .max_w(model_max_w)
+                    .child(model_segments),
             );
         }
         if controller.phase == crate::controller::Phase::Live

@@ -82,12 +82,13 @@ fn fixture(mode: SessionMode) -> WorkspaceModel {
 fn load(model: &mut WorkspaceModel, mode: SessionMode, scope: Scope) -> String {
     assert!(model.open_model_picker(scope));
     let id = model.controls.models.request_id.clone();
+    let current = ModelSelection::new(context().profile, Level::Medium);
     model.apply(U::Lifecycle(E::Manage(ManagementEvent::ModelsResult {
         request_id: id.clone(),
         result: Box::new(Result::Catalog {
             mode,
             scope,
-            current: ModelSelection::new(context().profile, Level::Medium),
+            current: current.clone(),
             profiles: vec![ModelCandidate {
                 context: context(),
                 reasoning_levels: vec![Level::Medium, Level::High],
@@ -96,7 +97,7 @@ fn load(model: &mut WorkspaceModel, mode: SessionMode, scope: Scope) -> String {
             revision: "r".into(),
         }),
     })));
-    assert!(model.controls.models.choose_model(0));
+    assert_eq!(model.controls.models.staged_selection(), Some(current));
     assert!(model.controls.models.choose_effort(1));
     assert!(
         model

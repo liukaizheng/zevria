@@ -65,11 +65,13 @@ fn request_settings_update_only_matching_role_without_touching_profiles_history_
                 revision: "r".into(),
             }),
         }));
-        views.workspace.controls.models.handle_key(KeyCode::Enter);
+        views.workspace.controls.models.handle_key(KeyCode::Right);
+        views
+            .workspace
+            .controls
+            .models
+            .handle_key(KeyCode::Char('L'));
         assert!(views.workspace.controls.models.commands.is_empty());
-        views.workspace.controls.models.handle_key(KeyCode::End);
-        views.workspace.controls.models.handle_key(KeyCode::Enter);
-        views.workspace.controls.models.handle_key(KeyCode::End);
         views.workspace.controls.models.handle_key(KeyCode::Enter);
         assert_eq!(
             views.workspace.root.status_for_test().reasoning,

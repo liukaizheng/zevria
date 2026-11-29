@@ -303,7 +303,6 @@ fn pending_mode_selection_blocks_model_picker_cancellation_and_repeated_switches
         }),
     }));
     views.workspace.controls.models.handle_key(KeyCode::Enter);
-    views.workspace.controls.models.handle_key(KeyCode::Enter);
     views.apply(SessionEvent::Manage(ManagementEvent::ModelsResult {
         request_id,
         result: Box::new(zevria_model::models::ModelManagementResult::Changed {

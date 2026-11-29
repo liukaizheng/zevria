@@ -696,14 +696,29 @@ Plan changes Plan, not Build, Review or child assignments. Both session-owned
 selections survive `/new`, fresh implementation and resume. Independent sessions
 still start from configuration defaults.
 
-The sheet uses the existing theme-aware sheet/scrim, system UI type and focus
-styles. Search filters configured profiles. Select a model to see its thinking
-efforts and, only if its provider declares `service_tiers`, its service tiers.
-Choose `unset (omit)` to leave the tier out, or select an allowed tier, then
-choose Apply. Tab/Shift-Tab cycle through search, model, effort and tier controls
-and the footer actions. The model button shows the active tier when set. A real
-history conversion has its own explanation and Convert/Cancel confirmation.
-Loading, applying, cancelling, empty and error states stay in the same sheet.
+The sheet opens with the current model and settings staged. The **Current** card
+shows what's running; the target card says **No changes** or **Switching to** and
+shows exactly what Apply will use. The current row has a neutral badge, while
+only the selected row gets the role-colored border and checkmark. The segmented
+settings use a checkmark for the staged option and a dot for the current setting
+when editing the active model. If the selected model supports tiers, choose
+`unset (omit)` to leave the tier out of requests.
+
+Search filters configured profiles without clearing the staged selection. `↑`/`↓`
+stage a model from the results. Enter in search moves focus to the sheet without
+applying. Outside search, `←`/`→` cycle effort and `Shift+←`/`Shift+→` cycle tier,
+even when a button has focus. Enter applies from the sheet itself or the Apply
+button; other buttons keep their normal Enter/Space behavior. Tab/Shift-Tab stay
+within the sheet, including the pinned footer actions. Apply is highlighted when settings differ; in `/model`, Apply
+can also save the unchanged session selection as the global default. If the
+engine requires conversion, the sheet compares source and target again and asks
+for confirmation with Convert/Cancel. Loading, applying, cancelling, empty and
+error states stay in the same sheet.
+
+The status bar shows the active tier as a separate pill only when explicitly set.
+Long model names shorten independently, so they cannot cut off the effort or
+service tier.
+
 Escape cancels the picker before completion or turn cancellation and focus returns
 to the previous valid control on authoritative settlement. Cancellation racing an
 already-committed update still installs that acknowledged selection.

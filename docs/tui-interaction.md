@@ -136,12 +136,20 @@ Repeated activation cannot start another lifecycle. Admission uses the same idle
 writable interactive-root capability as `/model-session`, including recall,
 pending operation and hidden Ready Plan guards; child panes cannot retarget roots.
 The captured current mode alone changes. `/model` uses the same picker but saves
-the global default too. Choose a model, then a thinking effort. If the provider
-declares `service_tiers`, Enter advances to a third step with `unset (omit)`
-followed by the configured tiers in order; otherwise Enter applies on step 2.
-Back from the tier step keeps both staged choices. The status bar shows the
-active tier only when one is set. Selection and conversion confirmation use the
-shared presentation lifecycle; navigation and filtering remain terminal-local.
+the global default too. The picker starts on the active model and shows models,
+thinking effort, and service tier together. Move between models with `j`/`k` or
+`↓`/`↑`; `g`/`G`, `PgUp`/`PgDn`, and `Ctrl+U`/`Ctrl+D` jump through the list.
+Use `h`/`l` or `←`/`→` to cycle effort, and `H`/`L` or `Shift+←`/`Shift+→`
+to cycle tier. Both settings wrap and keep their drafts as you browse. `*`
+marks the active model and settings. A model with configured tiers includes
+`unset (omit)`, followed by those tiers in order.
+
+Type `/` to filter. Enter or Escape leaves the filter input without applying or
+clearing the query. Then Enter applies the staged model, effort, and tier; a
+filter with no matches cannot be applied. Only a required context conversion
+opens a separate confirmation. `?` shows the bindings from the picker. The
+status bar emphasizes the active tier only when explicitly set; at narrow
+widths it shortens the model name before dropping the settings.
 Same-profile effort and tier changes preserve all history and telemetry
 without counting, compaction or a synthetic waiting-for-model row. Ordinary next
 turn capacity admission still runs.

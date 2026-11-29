@@ -537,6 +537,16 @@ impl SessionController {
             cx.notify();
         }
     }
+    pub fn step_model_effort(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.model.controls.models.step_effort(delta) {
+            cx.notify();
+        }
+    }
+    pub fn step_model_service_tier(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.model.controls.models.step_service_tier(delta) {
+            cx.notify();
+        }
+    }
     pub fn apply_model_selection(&mut self, cx: &mut Context<Self>) {
         if self.phase == Phase::Live && self.model.controls.models.apply() {
             self.flush_model_commands(cx);
