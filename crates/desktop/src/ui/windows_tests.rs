@@ -110,6 +110,43 @@ fn stock_ctrl_editing_keys_still_reach_the_composer(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn windows_menu_is_inside_the_same_title_bar_as_the_caption_buttons(cx: &mut TestAppContext) {
+    for (width, sidebar) in [(1240., true), (720., false)] {
+        let (window, _, _, _) = setup_at_size(cx, width, 520.);
+        interact(window, cx, |window, _| {
+            let bar = window.find("title-bar").bounds();
+            assert_eq!(bar.size.height, px(style::TITLE_BAR));
+            let title = window.find("workspace-title").bounds();
+            let mut strip = window.within("title-bar");
+            let close = strip.find("close").bounds();
+            let toggle = strip.find("toggle-sidebar").bounds();
+            let mut menu = strip.within("app-menu-bar");
+            for i in 0..4_usize {
+                let item = menu.within(i).find("menu");
+                assert!(item.visible());
+                assert!(item.bounds().top() >= bar.top() && item.bounds().bottom() <= bar.bottom());
+                assert!(
+                    item.bounds().left() >= toggle.right() && item.bounds().right() <= title.left()
+                );
+            }
+            assert!(close.bottom() <= bar.bottom());
+            if sidebar {
+                // There is no intervening 30 px menu row before the window body.
+                assert_eq!(window.find("sidebar").bounds().top(), bar.bottom());
+                assert_painted(window, "New session");
+            } else {
+                assert!(window.try_find("sidebar").is_none());
+                assert!(
+                    test_support::texts(window).iter().any(|text| {
+                        text.visible() && text.text().ends_with(" › New session")
+                    })
+                );
+            }
+        });
+    }
+}
+
+#[gpui_kit::test]
 fn windows_view_menu_dispatches_to_the_window_and_restores_focus(cx: &mut TestAppContext) {
     let (window, view, _, _) = setup(cx);
     cx.update_window(window.into(), |_, window, cx| {
@@ -118,7 +155,11 @@ fn windows_view_menu_dispatches_to_the_window_and_restores_focus(cx: &mut TestAp
         assert_painted(window, "Ctrl+N");
         assert!(view.read(cx).sidebar_visible(1240.));
         // The fourth top-level menu is View.
-        window.within(3_usize).click("menu", cx);
+        window
+            .within("title-bar")
+            .within("app-menu-bar")
+            .within(3_usize)
+            .click("menu", cx);
         assert!(window.find("popup-menu").visible());
         assert_painted(window, "Ctrl+Shift+S");
         let mut menu = window.within("popup-menu");
@@ -142,7 +183,11 @@ fn windows_quit_shortcut_and_menu_stop_the_controller(cx: &mut TestAppContext) {
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
             if menu {
-                window.within(0_usize).click("menu", cx);
+                window
+                    .within("title-bar")
+                    .within("app-menu-bar")
+                    .within(0_usize)
+                    .click("menu", cx);
                 assert_painted(window, "Ctrl+Q");
                 window.press("down", cx);
                 window.press("enter", cx);

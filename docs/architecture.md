@@ -178,7 +178,7 @@ tools         -> session-api + lower values
 acp           -> session-api + transcript + lower values
 theme         -> external color/serialization dependencies only (no terminal types)
 presentation  -> session-api + transcript + lower values
-tui-widgets   -> theme + lower values
+tui-widgets   -> presentation + theme + lower values
 tui-input     -> presentation + tui-widgets + theme + lower values
 tui           -> presentation + tui-input + tui-widgets + theme + session-api + transcript
                  + lower values
@@ -3816,7 +3816,8 @@ The Ratatui implementation demonstrates the separation:
   gutters, accents, brackets, prompt chrome, and the horizontally inset status
   rectangle;
 - [`workspace_header.rs`](../crates/tui-widgets/src/workspace_header.rs) — startup-path
-  state, direct Git `HEAD` discovery/refresh, and adaptive one-row rendering;
+  state, shared display-only path formatting from `zevria-presentation`, direct
+  Git `HEAD` discovery/refresh, and adaptive one-row rendering;
 - [`zevria-theme`](../crates/theme/src/lib.rs) and its [modules](../crates/theme/src/) —
   immutable selected semantic tokens, strict concrete documents, deterministic
   OKLCH generation, contrast/CVD validation, and the unchanged built-in fallback;

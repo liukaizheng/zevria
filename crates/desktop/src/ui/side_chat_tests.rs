@@ -180,11 +180,11 @@ fn running_failed_and_idle_tabs_use_icons_and_clean_accessible_titles(cx: &mut T
             assert_eq!(titles, ["Parser investigation"]);
         }
         assert!(window.find("status-side-chat").visible());
-        // Running tab and chip, failed tab, idle tab plus idle root chrome.
+        // Running tab and chip, failed tab, and idle tab. Root idle chrome is text-only.
         for (icon, count) in [
             (IconName::LoaderCircle, 2),
             (IconName::CircleX, 1),
-            (IconName::Circle, 3),
+            (IconName::Circle, 1),
         ] {
             let path = icon.path();
             assert_eq!(

@@ -16,22 +16,6 @@ use zevria_foundation::SessionMode;
 use zevria_model::models::{ModelCandidate, ModelSelection, ModelSelectionScope};
 use zevria_presentation::models::{ModelPhase, ModelPicker, service_tier_label};
 
-const PICKER_HEADLINE: style::Type = style::Type {
-    size: 24.,
-    leading: 32.,
-};
-const PICKER_BODY: style::Type = style::Type {
-    size: 14.,
-    leading: 20.,
-};
-const PICKER_SUPPORT: style::Type = style::Type {
-    size: 12.,
-    leading: 16.,
-};
-const PICKER_LABEL: style::Type = style::Type {
-    size: 13.,
-    leading: 20.,
-};
 const EFFORT_LABEL: &str = "Thinking effort";
 const TIER_LABEL: &str = "Service tier";
 
@@ -368,7 +352,7 @@ impl DesktopWindow {
             .max_w(relative(0.92))
             .max_h((window.viewport_size().height - px(36.)).max(px(0.)))
             .min_h_0()
-            .rounded(px(28.))
+            .rounded(px(style::RADIUS_L))
             .border_0()
             .p(px(24.))
             .pb(px(20.))
@@ -400,13 +384,13 @@ impl DesktopWindow {
                     .flex_shrink_0()
                     .gap(px(4.))
                     .child(
-                        PICKER_HEADLINE
+                        style::HEADINGS[0]
                             .apply(div())
                             .font_weight(FontWeight::NORMAL)
                             .child(title),
                     )
                     .child(
-                        PICKER_BODY
+                        style::CHROME
                             .apply(div())
                             .text_color(t.text.secondary)
                             .child(scope_description),
@@ -441,14 +425,14 @@ impl DesktopWindow {
                                 .text_color(t.feedback.warning),
                         )
                         .child(
-                            PICKER_BODY.apply(div())
+                            style::CHROME.apply(div())
                                 .flex()
                                 .flex_col()
                                 .flex_1()
                                 .min_w_0()
                                 .gap(px(4.))
                                 .text_color(t.text.secondary)
-                                .child(PICKER_LABEL.apply(div())
+                                .child(style::SECONDARY.apply(div())
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(t.text.primary)
                                     .child("Source-model call required"))
@@ -457,7 +441,7 @@ impl DesktopWindow {
                         ),
                 );
         } else if pending {
-            body = body.child(PICKER_BODY.apply(div()).child(if cancelling {
+            body = body.child(style::CHROME.apply(div()).child(if cancelling {
                 "Cancelling model selection…"
             } else if matches!(picker.phase, ModelPhase::Loading) {
                 "Loading configured models…"
@@ -534,7 +518,7 @@ impl DesktopWindow {
                 }
                 let switching = picker.current.is_some() && current.is_none();
                 body = body.child(settings).when(switching, |body| {
-                        body.child(PICKER_LABEL.apply(div())
+                        body.child(style::SECONDARY.apply(div())
                             .id("model-context-hint")
                             .test_support()
                             .text_color(t.text.secondary)
@@ -547,7 +531,7 @@ impl DesktopWindow {
         sheet = sheet.child(body);
         if let Some(error) = picker.error() {
             sheet = sheet.child(
-                PICKER_BODY
+                style::CHROME
                     .apply(div())
                     .id("model-error")
                     .test_support()
@@ -601,7 +585,9 @@ impl DesktopWindow {
                 ),
         );
         if view.focus.is_focused(window) {
-            sheet = sheet.relative().child(style::focus_ring(28., cx));
+            sheet = sheet
+                .relative()
+                .child(style::focus_ring(style::RADIUS_L, cx));
         }
         Some(
             style::scrim(cx)
@@ -659,7 +645,7 @@ impl DesktopWindow {
             ));
         }
         div().flex().flex_col().flex_shrink_0().child(list).when(filtered.is_empty(), |this| {
-            this.child(PICKER_BODY.apply(div()).text_color(palette(cx).text.secondary).child(
+            this.child(style::CHROME.apply(div()).text_color(palette(cx).text.secondary).child(
                 if view.search.read(cx).value().is_empty() { "No selectable models. Check your model configuration, then reopen this picker." } else { "No models match. Try another search." }
             ))
         })
@@ -701,7 +687,7 @@ fn model_search_field(view: &ModelPickerView, mode: SessionMode, window: &Window
         .pr(px(16.) - editor_padding)
         .gap(px(12.) - editor_padding)
         .bg(t.surfaces.panel)
-        .rounded_full()
+        .rounded(px(style::RADIUS_M))
         .border_2()
         .border_color(border)
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -714,7 +700,7 @@ fn model_search_field(view: &ModelPickerView, mode: SessionMode, window: &Window
                 .flex_shrink_0(),
         )
         .child(
-            PICKER_BODY
+            style::CHROME
                 .apply(
                     Textarea::new(&view.search)
                         .with_size(editor_size)
@@ -758,13 +744,9 @@ fn model_comparison(
             .px(px(16.))
             .py(px(8.))
             .text_color(t.text.secondary)
+            .child(style::LABEL.apply(div()).child(style::observed_text(title)))
             .child(
-                PICKER_SUPPORT
-                    .apply(div())
-                    .child(style::observed_text(title)),
-            )
-            .child(
-                PICKER_BODY
+                style::CHROME
                     .apply(div())
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(t.text.primary)
@@ -772,13 +754,13 @@ fn model_comparison(
                     .child(style::observed_text(selection.profile.model.clone())),
             )
             .child(
-                PICKER_SUPPORT
+                style::LABEL
                     .apply(div())
                     .truncate()
                     .child(style::observed_text(selection.profile.provider.clone())),
             )
             .child(
-                PICKER_SUPPORT
+                style::LABEL
                     .apply(div())
                     .child(style::observed_text(settings)),
             )
@@ -787,7 +769,7 @@ fn model_comparison(
         .flex()
         .flex_col()
         .flex_shrink_0()
-        .rounded(px(12.))
+        .rounded(px(style::RADIUS_M))
         .border_1()
         .border_color(hairline)
         .child(row("model-summary-current", "Current", current, target))
@@ -845,7 +827,7 @@ fn model_option(
                 .flex_col()
                 .text_left()
                 .child(
-                    PICKER_BODY
+                    style::CHROME
                         .apply(div())
                         .truncate()
                         .text_color(t.text.primary)
@@ -857,7 +839,7 @@ fn model_option(
                         .child(style::observed_text(profile.model.clone())),
                 )
                 .child(
-                    PICKER_SUPPORT
+                    style::LABEL
                         .apply(div())
                         .truncate()
                         .text_color(t.text.secondary)
@@ -866,7 +848,7 @@ fn model_option(
         )
         .when(current, |this| {
             this.child(
-                PICKER_SUPPORT
+                style::LABEL
                     .apply(div())
                     .id(("model-option-badge", index))
                     .test_support()
@@ -877,7 +859,7 @@ fn model_option(
             )
         })
         .child(
-            PICKER_SUPPORT
+            style::LABEL
                 .apply(div())
                 .font_features(style::tnum())
                 .whitespace_nowrap()
@@ -896,14 +878,14 @@ fn model_option(
         .aria_label(label.clone())
         .aria_selected(chosen)
         .flex_shrink_0()
-        .rounded(px(12.))
+        .rounded(px(style::RADIUS_M))
         .when(chosen, |row| row.bg(tint))
         .child(
             Button::new(("choose-model", index))
                 .ghost()
                 // Keep the chosen row's mode tint even on pointer hover.
                 .when(chosen, |button| button.text())
-                .rounded(ButtonRounded::Size(px(12.)))
+                .rounded(ButtonRounded::Size(px(style::RADIUS_M)))
                 .w_full()
                 .h(px(52.))
                 .px(px(16.))
@@ -934,7 +916,7 @@ fn setting_track(
         .flex_shrink_0()
         .gap(px(4.))
         .child(
-            PICKER_LABEL
+            style::SECONDARY
                 .apply(div())
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(t.text.primary)
@@ -948,7 +930,7 @@ fn setting_track(
                 .aria_label(label)
                 .flex()
                 .h(px(32.))
-                .rounded_full()
+                .rounded(px(style::RADIUS_M))
                 .border_1()
                 .border_color(t.surfaces.border)
                 .overflow_hidden()
@@ -978,7 +960,7 @@ impl RenderOnce for ModelSegment {
             .clone();
         // GPUI clips overflow to a rectangle, so round the ends explicitly.
         // Kit's outside focus halo would also be clipped; draw it inside instead.
-        let radius = px(15.); // Half of the 30 px inner height.
+        let radius = px(style::RADIUS_M) - px(1.); // Inset from the track border.
         let button = button
             .track_focus(&focus)
             .focus_ring(false)
@@ -1006,7 +988,7 @@ impl RenderOnce for ModelSegment {
                         .inset(inset)
                         .border_2()
                         .border_color(tones(cx).focus)
-                        .rounded(inset)
+                        .rounded(px(style::RADIUS_S))
                         .when(first, |ring| ring.rounded_tl(radius).rounded_bl(radius))
                         .when(last, |ring| ring.rounded_tr(radius).rounded_br(radius)),
                 )
@@ -1017,7 +999,7 @@ impl RenderOnce for ModelSegment {
 fn model_action(id: &'static str) -> Button {
     Button::new(id)
         .ghost()
-        .rounded(ButtonRounded::Size(px(20.)))
+        .rounded(ButtonRounded::Size(px(style::RADIUS_M)))
         .h(px(40.))
         .px(px(12.))
 }
@@ -1062,7 +1044,7 @@ fn model_setting(
             button.bg(tint).icon(style::step_icon(IconName::Check, ink))
         })
         .child(
-            PICKER_LABEL
+            style::SECONDARY
                 .apply(div())
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if selected {

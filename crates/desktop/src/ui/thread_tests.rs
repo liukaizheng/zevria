@@ -68,6 +68,153 @@ fn render(window: Window, cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn work_thread_line_runs_only_between_nodes(cx: &mut TestAppContext) {
+    let (window, _, controller, _) = setup(cx);
+    controller.update(cx, |controller, cx| {
+        let conversation = &mut controller.model.root.conversation;
+        conversation.restore(vec![
+            TranscriptItem::Message(Message::user("One answer")),
+            TranscriptItem::Message(Message::assistant("Done.")),
+            TranscriptItem::Message(Message::user("Think it through")),
+            TranscriptItem::Message(Message::Assistant(AssistantMessage::new(vec![
+                AssistantContent::Reasoning(Reasoning::new("Check the layout")),
+                AssistantContent::text("The nodes are connected."),
+            ]))),
+        ]);
+        conversation.push_compaction_divider();
+        conversation.push_error("After compaction".into());
+        cx.notify();
+    });
+    interact(window, cx, |window, _| {
+        for index in [0, 2, 5] {
+            let row = window.within(("transcript-row", index as usize));
+            assert!(row.try_find("thread-node").is_none());
+            assert!(row.try_find("thread-line").is_none());
+        }
+        for index in [1, 6] {
+            let row = window.within(("transcript-row", index as usize));
+            assert!(row.find("thread-node").visible());
+            assert!(row.try_find("thread-line").is_none());
+        }
+        let thought = window.within(("transcript-row", 3_usize));
+        let first = thought.find("thread-line");
+        assert_eq!(
+            first.bounds().top(),
+            thought.find("thread-node").bounds().center().y
+        );
+        let answer = window.within(("transcript-row", 4_usize));
+        let last = answer.find("thread-line");
+        assert_eq!(last.bounds().top(), first.bounds().bottom());
+        assert_eq!(
+            last.bounds().bottom(),
+            answer.find("thread-node").bounds().center().y
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn status_rows_align_the_first_line_and_keep_one_running_indicator(cx: &mut TestAppContext) {
+    use zevria_presentation::status_icon::StatusIcon;
+    use zevria_workflow::{
+        AgentRunDescriptor, AgentRunId, AgentRunStatus, EnsembleRunId, EnsembleStart,
+        EnsembleWorkflow,
+    };
+
+    let (window, view, controller, _) = setup(cx);
+    let run_id = EnsembleRunId::from_string("review");
+    let worker_id = AgentRunId::from_string("reviewer");
+    controller.update(cx, |controller, cx| {
+        let conversation = &mut controller.model.root.conversation;
+        conversation.push_error("A long warning about the current session. ".repeat(12));
+        conversation.add_ensemble(
+            EnsembleStart {
+                run_id: run_id.clone(),
+                workflow: EnsembleWorkflow::Review,
+                prompt: "Check the layout".into(),
+                agents: vec![AgentRunDescriptor {
+                    id: worker_id.clone(),
+                    agent: "fixture".into(),
+                    label: "Reviewer".into(),
+                    safe_mode: "read-only".into(),
+                }],
+            },
+            AgentRunStatus::Running,
+            None,
+        );
+        cx.notify();
+    });
+    let rows = data(&view, cx);
+    assert!(matches!(rows[0].data.kind, BlockKind::Notice(_)));
+    assert!(matches!(
+        rows[2].data.kind,
+        BlockKind::Ensemble {
+            status: Some(StatusIcon::Running)
+        }
+    ));
+    let assert_first_line = |window: &mut NativeWindow, index, leading| {
+        let row = window.within(("transcript-row", index));
+        let text = row.find("thread-status-text").bounds();
+        let node_y = row.find("thread-node").bounds().center().y;
+        assert!((text.top() + px(leading / 2.) - node_y).abs() <= px(1.));
+        text
+    };
+    let mut running_x = px(0.);
+    interact(window, cx, |window, _| {
+        let notice = assert_first_line(window, 0_usize, style::SECONDARY.leading);
+        assert!(notice.size.height > px(style::SECONDARY.leading));
+        running_x = assert_first_line(window, 2_usize, style::READING.leading).left();
+        assert!(window.try_find("ensemble-inline-status").is_none());
+    });
+    controller.update(cx, |controller, cx| {
+        controller.model.root.conversation.update_ensemble_worker(
+            &run_id,
+            &worker_id,
+            AgentRunStatus::Completed,
+            None,
+        );
+        cx.notify();
+    });
+    interact(window, cx, |window, _| {
+        let finished = assert_first_line(window, 2_usize, style::READING.leading);
+        assert_eq!(finished.left(), running_x);
+        assert!(window.find("ensemble-inline-status").visible());
+    });
+}
+
+#[gpui_kit::test]
+fn thought_disclosure_shows_a_focus_ring_only_with_keyboard_navigation(cx: &mut TestAppContext) {
+    let (window, view, controller, _) = setup(cx);
+    let id = TurnId::new(100);
+    start(&controller, id, cx);
+    stream(&controller, id, thinking("Follow the rail"), cx);
+    let row = thoughts(&view, cx).remove(0);
+    interact(window, cx, |window, cx| {
+        let mut thought = window.within(row.data.key.clone());
+        assert_eq!(thought.find("block-disclosure").label(), Some("Thinking"));
+        thought.click("block-disclosure", cx);
+    });
+    interact(window, cx, |window, cx| {
+        let thought = window.within(row.data.key.clone());
+        assert_eq!(thought.find("block-disclosure").focused(), Some(true));
+        assert!(thought.try_find("disclosure-focus-ring").is_none());
+
+        // Approach the disclosure from the sidebar, before the composer in
+        // the tab order, rather than cycling through an input's own bindings.
+        let sidebar_focus = view.read(cx).sidebar_focus[0].clone();
+        window.focus(&sidebar_focus, cx);
+        for _ in 0..16 {
+            window.press("tab", cx);
+            let thought = window.within(row.data.key.clone());
+            if thought.find("block-disclosure").focused() == Some(true) {
+                assert!(thought.find("disclosure-focus-ring").visible());
+                return;
+            }
+        }
+        panic!("Tab navigation did not reach the thought disclosure");
+    });
+}
+
+#[gpui_kit::test]
 fn first_thought_retains_its_renderer_and_auto_collapses_on_prose(cx: &mut TestAppContext) {
     let (window, view, controller, _receiver) = setup(cx);
     let id = TurnId::new(100);
@@ -112,6 +259,15 @@ fn first_thought_retains_its_renderer_and_auto_collapses_on_prose(cx: &mut TestA
             .test_identity(&committed.data.key, cx)
             .unwrap())
     );
+    interact(window, cx, |window, _| {
+        assert_eq!(
+            window
+                .within(committed.data.key.clone())
+                .find("block-disclosure")
+                .label(),
+            Some("Thought")
+        );
+    });
 }
 
 #[gpui_kit::test]

@@ -313,7 +313,7 @@ fn chip(domain: SourceDomain, cx: &App) -> impl IntoElement {
         .ghost()
         .px(px(6.))
         .h(px(22.))
-        .rounded(px(4.))
+        .rounded(px(style::RADIUS_S))
         .bg(palette(cx).surfaces.panel)
         .text_color(ink)
         .max_w_full();

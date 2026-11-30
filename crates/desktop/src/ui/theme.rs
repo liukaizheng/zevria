@@ -1,6 +1,10 @@
 //! The only desktop color boundary: shared tokens plus once-computed OKLab tones.
+use gpui_kit::base::{Root, RootPlugin};
 use gpui_kit::component::{Colorize, Theme, ThemeMode};
-use gpui_kit::{App, Hsla, Window, WindowAppearance, px, rgb};
+use gpui_kit::{
+    App, Context, Div, Hsla, IntoElement, Render, Stateful, Styled, Window, WindowAppearance, div,
+    px, rgb,
+};
 use zevria_theme::{Rgb, ZevriaTheme};
 
 #[derive(Clone, Copy, Debug)]
@@ -181,7 +185,26 @@ pub fn mode(tokens: ZevriaTheme) -> ThemeMode {
         ThemeMode::Dark
     }
 }
+// Kit mounts menus and tooltips as siblings of DesktopWindow. Set their font
+// defaults on the shared surface, not on each individual overlay.
+struct OverlayFont;
+
+impl Render for OverlayFont {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+impl RootPlugin for OverlayFont {
+    fn style(&self, surface: &mut Stateful<Div>, _: &mut Window, _: &mut App) {
+        surface.style().text.font_fallbacks = super::style::ui_font().fallbacks;
+    }
+}
+
 pub fn apply(tokens: ZevriaTheme, cx: &mut App) {
+    if !cx.has_global::<Palette>() {
+        Root::register_plugin(cx, |_, _| OverlayFont);
+    }
     let t = tokens.map(color);
     let tones = Tones::new(t);
     Theme::change(mode(tokens), None, cx);
@@ -276,11 +299,11 @@ pub fn apply(tokens: ZevriaTheme, cx: &mut App) {
         c.chart_5 = t.roles.tools;
         theme.font_family = super::style::UI_FONT.into();
         // Kit Root uses this as the window's rem base, not the reading size.
-        theme.font_size = px(14.);
+        theme.font_size = px(super::style::CHROME.size);
         theme.mono_font_family = super::style::MONO_FONT.into();
         theme.mono_font_size = px(super::style::CODE.size);
-        theme.radius = px(6.);
-        theme.radius_lg = px(10.);
+        theme.radius = px(super::style::RADIUS_M);
+        theme.radius_lg = px(super::style::RADIUS_L);
         theme.shadow = true;
         theme.focus_ring = true;
         let highlight = std::sync::Arc::make_mut(&mut theme.highlight_theme);

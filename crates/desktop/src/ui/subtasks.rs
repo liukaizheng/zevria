@@ -139,30 +139,34 @@ impl DesktopWindow {
             };
             let controller = self.controller.clone();
             let focus = focus.clone();
+            let marker = (active || focus.is_focused(window)).then(|| {
+                style::selection_marker(SharedString::from(format!("{element_id}-marker")), ink)
+            });
             list = list.child(
-                Button::new(SharedString::from(element_id))
-                    .ghost()
-                    .w_full()
-                    .h_auto()
+                div()
+                    .relative()
                     .flex_shrink_0()
-                    .justify_start()
-                    .px(px(8.))
-                    .py(px(6.))
-                    .track_focus(&focus)
-                    .accessibility_label(accessible)
-                    .border_l_2()
-                    .border_color(if active || focus.is_focused(window) {
-                        ink
-                    } else {
-                        t.surfaces.overlay
-                    })
-                    .when(active, |row| row.bg(tone.list_active))
-                    .child(row)
-                    .on_click(move |_, window, cx| {
-                        window.focus(&focus, cx);
-                        controller
-                            .update(cx, |controller, cx| controller.select_pane(id.clone(), cx));
-                    }),
+                    .child(
+                        Button::new(SharedString::from(element_id))
+                            .ghost()
+                            .w_full()
+                            .h_auto()
+                            .justify_start()
+                            .pl(px(10.))
+                            .pr(px(8.))
+                            .py(px(6.))
+                            .track_focus(&focus)
+                            .accessibility_label(accessible)
+                            .when(active, |row| row.bg(tone.list_active))
+                            .child(row)
+                            .on_click(move |_, window, cx| {
+                                window.focus(&focus, cx);
+                                controller.update(cx, |controller, cx| {
+                                    controller.select_pane(id.clone(), cx)
+                                });
+                            }),
+                    )
+                    .children(marker),
             );
         }
         Some(

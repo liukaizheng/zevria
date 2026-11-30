@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 zevria-theme = { workspace = true }
 zevria-foundation = { workspace = true }
+zevria-presentation = { workspace = true }
 ratatui = { workspace = true }
 diffy = { workspace = true }
 pulldown-cmark = { workspace = true }

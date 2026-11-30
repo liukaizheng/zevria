@@ -268,16 +268,14 @@ impl DesktopWindow {
                 .flex_col()
                 .gap_2()
                 .child(
-                    div()
-                        .text_size(px(14.))
-                        .line_height(px(20.))
+                    style::CHROME
+                        .apply(div())
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(question.header.clone()),
                 )
                 .child(
-                    div()
-                        .text_size(px(14.))
-                        .line_height(px(20.))
+                    style::CHROME
+                        .apply(div())
                         .text_color(t.text.secondary)
                         .child(question.question.clone()),
                 );
@@ -299,16 +297,14 @@ impl DesktopWindow {
                     .items_start()
                     .gap(px(4.))
                     .child(
-                        div()
-                            .text_size(px(14.))
-                            .line_height(px(20.))
+                        style::CHROME
+                            .apply(div())
                             .font_weight(FontWeight::MEDIUM)
                             .child(option.label.clone()),
                     )
                     .child(
-                        div()
-                            .text_size(px(12.))
-                            .line_height(px(16.))
+                        style::LABEL
+                            .apply(div())
                             .text_color(t.text.muted)
                             .child(option.description.clone()),
                     );
@@ -352,7 +348,7 @@ impl DesktopWindow {
                         .items_center()
                         .gap(px(4.))
                         .px(px(6.))
-                        .rounded(px(6.))
+                        .rounded(px(style::RADIUS_M))
                         .when(preview == Some(option_index), |row| {
                             row.bg(tones(cx).list_active)
                         })
@@ -514,9 +510,8 @@ impl DesktopWindow {
             .p(px(16.))
             .track_focus(&self.question_focus)
             .child(
-                div()
-                    .text_size(px(18.))
-                    .line_height(px(24.))
+                style::HEADINGS[0]
+                    .apply(div())
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(if count == 1 {
                         "Zevria has a question".into()
@@ -534,9 +529,8 @@ impl DesktopWindow {
         dialog = dialog.child(fields);
         if let Some(error) = &form.error {
             dialog = dialog.child(
-                div()
-                    .text_size(px(12.))
-                    .line_height(px(16.))
+                style::LABEL
+                    .apply(div())
                     .text_color(t.feedback.error)
                     .child(error.clone()),
             );

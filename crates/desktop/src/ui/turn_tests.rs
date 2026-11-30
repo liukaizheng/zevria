@@ -333,7 +333,7 @@ fn disclosure_tails_align_and_overlay_clicks_do_not_toggle_expansion(cx: &mut Te
             let card = reference.find("timeline-step").bounds();
             let status = reference.find("step-status").bounds();
             let tolerance = px(0.5);
-            assert!((status.right() - (card.right() - px(11.))).abs() <= tolerance);
+            assert!((status.right() - (card.right() - px(10.))).abs() <= tolerance);
             let stop = reference.find("job-stop").bounds();
             let move_to_background = reference.find("job-background").bounds();
             let hover = reference.find("floating-actions").bounds();
@@ -594,6 +594,35 @@ fn command_copy_feedback_switches_icons_restarts_and_is_exclusive(cx: &mut TestA
     })
     .unwrap();
     assert_feedback(true, false, cx);
+}
+
+#[gpui_kit::test]
+fn prompt_cards_shrink_to_short_text_and_wrap_at_the_column_edge(cx: &mut TestAppContext) {
+    let (window, _, controller, _) = setup(cx);
+    restore(
+        &controller,
+        vec![
+            TranscriptItem::Message(Message::user("Check this.")),
+            TranscriptItem::Message(Message::assistant("Done.")),
+            TranscriptItem::Message(Message::user(
+                "Check the layout of the reading column. ".repeat(24),
+            )),
+        ],
+        cx,
+    );
+    interact(window, cx, |window, _| {
+        let cards = window.find_all("prompt-card");
+        let [short, long] = cards.as_slice() else {
+            panic!("expected two prompt cards, got {cards:?}");
+        };
+        assert!(short.visible() && long.visible());
+        assert_eq!(short.bounds().left(), long.bounds().left());
+        assert!(short.bounds().size.width < long.bounds().size.width);
+        assert_eq!(long.bounds().size.width, px(style::COLUMN));
+        let texts = window.find_all("prompt-text");
+        assert_eq!(texts[0].bounds().size.height, px(style::READING.leading));
+        assert!(texts[1].bounds().size.height > px(style::READING.leading));
+    });
 }
 
 #[gpui_kit::test]

@@ -59,9 +59,8 @@ impl DesktopWindow {
             }
         };
         block = block.child(indicator).child(
-            div()
-                .text_size(px(24.))
-                .line_height(px(30.))
+            style::DISPLAY
+                .apply(div())
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(title),
         );
@@ -74,7 +73,7 @@ impl DesktopWindow {
                     .w_full()
                     .max_h(px(180.))
                     .p(px(12.))
-                    .rounded(px(10.))
+                    .rounded(px(style::RADIUS_M))
                     .bg(t.surfaces.panel)
                     .child(
                         TextView::new(text)
@@ -113,7 +112,7 @@ impl DesktopWindow {
                 Button::new("choose-workspace")
                     .primary()
                     .label("Open workspace…")
-                    .child(style::kbd_hint(Shortcut::OPEN_WORKSPACE.label(), cx))
+                    .child(style::key_hint(Shortcut::OPEN_WORKSPACE, "", cx))
                     .on_click(cx.listener(|this, _, _, cx| this.open_workspace(cx))),
             );
         } else {
@@ -157,8 +156,8 @@ impl DesktopWindow {
         let side_running = self.controller.read(cx).side_chat_running();
         style::scrim(cx).id("confirm-replacement")
             .child(style::sheet(cx).w(px(420.))
-                .child(div().text_size(px(18.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).child(if side_running { "Stop active work?" } else { "Stop the current turn?" }))
-                .child(div().text_size(px(14.)).line_height(px(20.)).text_color(palette(cx).text.secondary)
+                .child(style::HEADINGS[0].apply(div()).font_weight(FontWeight::SEMIBOLD).child(if side_running { "Stop active work?" } else { "Stop the current turn?" }))
+                .child(style::CHROME.apply(div()).text_color(palette(cx).text.secondary)
                     .child(if side_running {
                         "Switching sessions stops active Side Chats and any running main turn. Saved threads stay with this session."
                     } else {

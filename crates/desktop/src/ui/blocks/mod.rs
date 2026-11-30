@@ -10,8 +10,7 @@ use crate::{
     controller::SessionController,
     disclosure::Phase,
     timeline::{
-        Attachment, BlockData, BlockKind, NoticeLevel, Step, StepPosition, ThoughtGroup,
-        TimelineRow,
+        Attachment, BlockData, BlockKind, NoticeLevel, Step, ThoughtGroup, TimelineRow,
         command::{CommandOutput, is_redundant_input},
         tools::{self, ToolDetail, ToolPresentation},
     },
@@ -84,7 +83,7 @@ fn image_preview(image: Arc<Image>, (width, height): (u32, u32), cx: &App) -> Di
         .h(px(height * scale))
         .max_w_full()
         .overflow_hidden()
-        .rounded(px(6.))
+        .rounded(px(style::RADIUS_M))
         .border_1()
         .border_color(tones(cx).hairline)
         .child(img(image).size_full().object_fit(ObjectFit::Contain))
@@ -211,7 +210,8 @@ impl BlockView {
             preview_task: None,
             _text: watch,
             block_focus: cx.focus_handle(),
-            disclosure_focus: cx.focus_handle(),
+            // GPUI reads tab participation from the explicit handle passed to track_focus.
+            disclosure_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             action_focus: std::array::from_fn(|_| cx.focus_handle()),
             copy_feedback: style::CopyFeedback::default(),
             job_action_focus: std::array::from_fn(|_| cx.focus_handle()),
@@ -548,22 +548,21 @@ impl BlockView {
         let owner = cx.entity();
         let focus = self.disclosure_focus.clone();
         let open = self.row.expanded;
-        let focused = focus.is_focused(window);
+        let focus_visible = focus.is_focused(window) && window.last_input_was_keyboard();
         AccordionTrigger::new("block-disclosure")
             .open(open)
             .key_context("ZevriaDisclosure")
             .track_focus(&focus)
-            .tab_stop(true)
             .aria_label(label)
             .relative()
             .flex_1()
             .min_w_0()
-            .min_h(px(32.))
+            .min_h(px(style::ROW_HEADER))
             .flex()
             .items_center()
             .gap(px(8.))
             .px(px(10.))
-            .rounded(px(6.))
+            .rounded(px(style::RADIUS_M))
             .cursor_pointer()
             .hover(|s| s.bg(tones(cx).hover))
             .active(|s| s.bg(tones(cx).pressed))
@@ -586,12 +585,14 @@ impl BlockView {
                 palette(cx).text.muted,
             )))
             .child(contents)
-            .when(focused, |trigger| {
+            .when(focus_visible, |trigger| {
                 trigger.child(
                     div()
+                        .id("disclosure-focus-ring")
+                        .test_support()
                         .absolute()
                         .inset_0()
-                        .rounded(px(6.))
+                        .rounded(px(style::RADIUS_M))
                         .border_2()
                         .border_color(tones(cx).focus),
                 )
@@ -761,7 +762,7 @@ impl BlockView {
                 self.actions(window, cx)
                     .px(px(3.))
                     .py(px(1.))
-                    .rounded(px(6.))
+                    .rounded(px(style::RADIUS_M))
                     .bg(palette(cx).surfaces.overlay)
                     .border_1()
                     .border_color(tones(cx).hairline),
@@ -833,6 +834,11 @@ impl BlockView {
         let t = palette(cx);
         let pencil = tones(cx).pencil;
         let count = thought.segments.len();
+        let label = if thought.is_live {
+            "Thinking"
+        } else {
+            "Thought"
+        };
         let contents = div()
             .flex_1()
             .min_w_0()
@@ -843,11 +849,7 @@ impl BlockView {
                 style::label()
                     .flex_shrink_0()
                     .text_color(t.text.secondary)
-                    .child(if thought.is_live {
-                        "Thinking"
-                    } else {
-                        "Thought"
-                    }),
+                    .child(label),
             )
             .when(count > 1, |row| {
                 row.child(style::tag(count.to_string(), t.text.muted, cx))
@@ -889,17 +891,12 @@ impl BlockView {
             .group("timeline-block")
             .flex()
             .flex_col()
-            .child(div().px(px(1.)).child(self.disclosure_header(
-                "Thought details".into(),
-                contents,
-                window,
-                cx,
-            )))
+            .child(self.disclosure_header(label.into(), contents, window, cx))
             .when(self.row.expanded, |panel| {
                 let (pl, pr) = if self.side_chat.is_some() {
-                    (20., 8.)
+                    (8., 8.)
                 } else {
-                    (32., 12.)
+                    (12., 12.)
                 };
                 panel.child(
                     div().pl(px(pl)).pr(px(pr)).py(px(5.)).child(
@@ -916,8 +913,7 @@ impl BlockView {
     fn step(&self, step: &Step, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = palette(cx);
         let tool_status = step.status();
-        let background_status = self.background_job_status(cx);
-        let status = background_status.map_or(tool_status, job_status_icon);
+        let status = self.display_step_status(tool_status, cx);
         let (icon, label, target) = match step {
             Step::Tool(tool) => (
                 tool_icon(&tool.name),
@@ -989,7 +985,7 @@ impl BlockView {
             let text_style = TextStyle {
                 font_family: style::MONO_FONT.into(),
                 color: t.text.primary,
-                ..Default::default()
+                ..window.text_style()
             };
             let width = window
                 .text_system()
@@ -1079,9 +1075,12 @@ impl BlockView {
                     .test_support()
                     .flex()
                     .flex_shrink_0()
-                    .child(style::step_status(status, t.text.muted, cx)),
+                    .size(px(14.))
+                    // Running steps already have a spinner in the rail.
+                    .when(status != StatusIcon::Running, |slot| {
+                        slot.child(style::step_status(status, t.text.muted, cx))
+                    }),
             );
-        let pos = self.row.position.unwrap_or(StepPosition::Only);
         div()
             .id("timeline-step")
             .test_support()
@@ -1089,12 +1088,6 @@ impl BlockView {
             .flex()
             .flex_col()
             .min_w_0()
-            .border_x_1()
-            .border_b_1()
-            .border_color(tones(cx).hairline)
-            .when(pos.starts(), |card| card.border_t_1().rounded_t(px(10.)))
-            .when(pos.ends(), |card| card.rounded_b(px(10.)))
-            .bg(t.surfaces.panel)
             .child(self.disclosure_header(title, header, window, cx))
             .when(self.row.expanded, |card| {
                 let details = match step {
@@ -1118,13 +1111,21 @@ impl BlockView {
                 card.child(
                     div()
                         .min_w_0()
-                        .pl(px(32.))
-                        .pr(px(12.))
-                        .pt(px(4.))
-                        .pb(px(10.))
+                        .ml(px(24.))
+                        .mr(px(4.))
+                        .mb(px(6.))
+                        .px(px(8.))
+                        .py(px(4.))
+                        .rounded(px(style::RADIUS_M))
+                        .bg(t.surfaces.panel)
                         .child(details),
                 )
             })
+    }
+
+    pub(super) fn display_step_status(&self, projected: StatusIcon, cx: &App) -> StatusIcon {
+        self.background_job_status(cx)
+            .map_or(projected, job_status_icon)
     }
 
     fn background_job_status<'a>(&'a self, cx: &'a App) -> Option<&'a CommandJobStatus> {
@@ -1512,7 +1513,7 @@ impl BlockView {
                         .flex_col()
                         .gap(px(3.))
                         .bg(t.surfaces.canvas)
-                        .rounded(px(6.))
+                        .rounded(px(style::RADIUS_M))
                         .px(px(10.))
                         .py(px(7.))
                         .when(!stdout.is_empty(), |panel| {
@@ -1827,22 +1828,63 @@ impl BlockView {
         )
     }
 
+    fn thread_status_row(
+        &self,
+        text_type: style::Type,
+        ink: Hsla,
+        leading: Option<Div>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let header_slot = || {
+            div()
+                .h(px(style::ROW_HEADER))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+        };
+        div()
+            .group("timeline-block")
+            .min_h(px(style::ROW_HEADER))
+            .flex()
+            .items_start()
+            .gap(px(8.))
+            .when_some(leading, |row, icon| row.child(header_slot().child(icon)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    // Align the first line, even when a long status wraps.
+                    .pt(px((style::ROW_HEADER - text_type.leading) / 2.))
+                    .child(
+                        text_type
+                            .apply(div())
+                            .id("thread-status-text")
+                            .test_support()
+                            .text_color(ink)
+                            .child(self.data.body.to_string()),
+                    ),
+            )
+            .child(header_slot().child(self.actions(window, cx)))
+    }
+
     fn prompt(&self, preparing: bool, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = palette(cx);
         let tone = tones(cx);
         let editing = self.is_active_edit_target(cx);
-        div()
+        let card = div()
             .id("prompt-card")
             .test_support()
             .group("timeline-block")
             .flex()
             .flex_col()
+            .max_w_full()
+            .min_w_0()
             .gap(px(8.))
             .px(px(16.))
             .py(px(12.))
-            .rounded(px(12.))
-            .border_1()
-            .border_color(if editing { tone.focus } else { tone.hairline })
+            .rounded(px(style::RADIUS_L))
+            .when(editing, |card| card.border_1().border_color(tone.focus))
             .bg(t.surfaces.panel)
             .child(
                 div()
@@ -1853,7 +1895,7 @@ impl BlockView {
                         style::body()
                             .id("prompt-text")
                             .test_support()
-                            .flex_1()
+                            .flex_auto()
                             .min_w_0()
                             .child(self.data.body.to_string()),
                     )
@@ -1884,7 +1926,8 @@ impl BlockView {
                         .id("prompt-preparing")
                         .test_support(),
                 )
-            })
+            });
+        div().flex().child(card)
     }
 }
 
@@ -1945,26 +1988,23 @@ pub(super) fn code_block_header(
     _: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
+    let lang = code.lang().filter(|lang| !lang.trim().is_empty());
     div()
         .id("code-block-header")
         .test_support()
         .flex()
         .items_center()
         .gap(px(6.))
-        .when_some(
-            code.lang().filter(|lang| !lang.trim().is_empty()),
-            |header, lang| {
-                header.pl(px(4.)).child(
-                    style::meta()
-                        .id("code-block-lang")
-                        .test_support()
-                        .font_family(style::UI_FONT)
-                        .max_w(px(180.))
-                        .truncate()
-                        .text_color(palette(cx).text.muted)
-                        .child(style::observed_text(lang)),
-                )
-            },
+        .pl(px(4.))
+        .child(
+            style::meta()
+                .id("code-block-lang")
+                .test_support()
+                .font_family(style::UI_FONT)
+                .max_w(px(180.))
+                .truncate()
+                .text_color(palette(cx).text.muted)
+                .child(style::observed_text(lang.unwrap_or_else(|| "text".into()))),
         )
         .child(style::KeyedCopyButton::new(
             "copy-code",
@@ -2032,7 +2072,7 @@ impl Render for BlockView {
                 handoff,
             } => div()
                 .bg(t.surfaces.overlay)
-                .rounded(px(12.))
+                .rounded(px(style::RADIUS_L))
                 .border_1()
                 .border_color(tones(cx).hairline)
                 .p(px(16.))
@@ -2088,37 +2128,35 @@ impl Render for BlockView {
                     NoticeLevel::Error => (Lucide::CircleX, t.feedback.error),
                     NoticeLevel::Warning => (Lucide::TriangleAlert, t.feedback.warning),
                 };
-                div()
-                    .group("timeline-block")
-                    .flex()
-                    .items_start()
-                    .gap(px(8.))
-                    .child(div().pt(px(3.)).child(style::step_icon(icon, ink)))
-                    .child(
-                        style::SECONDARY
-                            .apply(div())
-                            .flex_1()
-                            .min_w_0()
-                            .text_color(t.text.secondary)
-                            .child(data.body.to_string()),
-                    )
-                    .child(self.actions(window, cx))
+                self.thread_status_row(
+                    style::SECONDARY,
+                    t.text.secondary,
+                    Some(div().flex().child(style::step_icon(icon, ink))),
+                    window,
+                    cx,
+                )
+                .into_any_element()
+            }
+            BlockKind::Ensemble { status } => {
+                let leading = status.map(|status| {
+                    // The rail owns the spinner; keep the text in place when
+                    // a finished worker gains a static status icon.
+                    div()
+                        .w(px(14.))
+                        .flex()
+                        .when(status != StatusIcon::Running, |slot| {
+                            slot.child(
+                                div()
+                                    .id("ensemble-inline-status")
+                                    .test_support()
+                                    .flex()
+                                    .child(style::step_status(status, t.text.muted, cx)),
+                            )
+                        })
+                });
+                self.thread_status_row(style::READING, t.text.primary, leading, window, cx)
                     .into_any_element()
             }
-            BlockKind::Ensemble { status } => div()
-                .group("timeline-block")
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .children(status.map(|status| style::step_status(status, t.text.muted, cx)))
-                .child(
-                    style::body()
-                        .flex_1()
-                        .min_w_0()
-                        .child(data.body.to_string()),
-                )
-                .child(self.actions(window, cx))
-                .into_any_element(),
             BlockKind::Image(_) => div()
                 .flex()
                 .flex_col()
@@ -2144,10 +2182,9 @@ impl Render for BlockView {
                     data.body.to_string()
                 };
                 div()
+                    .min_h(px(style::ROW_HEADER))
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .child(style::step_status(StatusIcon::Running, t.text.muted, cx))
                     .child(style::label().text_color(t.text.secondary).child(text))
                     .into_any_element()
             }

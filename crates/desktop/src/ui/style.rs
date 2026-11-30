@@ -14,10 +14,24 @@ use zevria_presentation::{shell::ShellToken, status_icon::StatusIcon};
 use zevria_theme::ZevriaTheme;
 
 pub const SIDEBAR: f32 = 256.;
-pub const TITLE: f32 = 40.;
+pub const TITLE_BAR: f32 = 40.;
 pub const COLUMN: f32 = 800.;
 pub const COLUMN_INSET: f32 = 16.;
+pub const THREAD_RAIL: f32 = 20.;
+pub const ROW_HEADER: f32 = 32.;
+pub const RADIUS_S: f32 = 4.;
+pub const RADIUS_M: f32 = 8.;
+pub const RADIUS_L: f32 = 12.;
 pub const UI_FONT: &str = ".SystemUIFont";
+#[cfg(windows)]
+const CJK_FALLBACKS: &[&str] = &[
+    "Microsoft YaHei UI",
+    "Microsoft JhengHei UI",
+    "Yu Gothic UI",
+    "Malgun Gothic",
+];
+#[cfg(target_os = "macos")]
+const CJK_FALLBACKS: &[&str] = &["PingFang SC", "Hiragino Sans", "Apple SD Gothic Neo"];
 #[cfg(target_os = "macos")]
 pub const MONO_FONT: &str = "Menlo";
 #[cfg(windows)]
@@ -27,7 +41,17 @@ pub const DOCUMENT_FONT: &str = "Charter";
 #[cfg(windows)]
 pub const DOCUMENT_FONT: &str = "Georgia";
 
-/// Transcript typography in physical pixels; Kit's 14 px rem base is separate.
+pub fn ui_font() -> Font {
+    static FALLBACKS: std::sync::LazyLock<FontFallbacks> = std::sync::LazyLock::new(|| {
+        FontFallbacks::from_fonts(CJK_FALLBACKS.iter().map(|name| (*name).into()).collect())
+    });
+    Font {
+        fallbacks: Some(FALLBACKS.clone()),
+        ..font(UI_FONT)
+    }
+}
+
+/// Desktop typography in pixels; Kit also uses the chrome size as its rem base.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Type {
     pub size: f32,
@@ -40,6 +64,14 @@ impl Type {
             .line_height(px(self.leading))
     }
 }
+pub const CHROME: Type = Type {
+    size: 14.,
+    leading: 20.,
+};
+pub const DISPLAY: Type = Type {
+    size: 24.,
+    leading: 30.,
+};
 pub const READING: Type = Type {
     size: 14.,
     leading: 23.,
@@ -145,10 +177,6 @@ pub fn running_spinner(size: Pixels, ink: Hsla, cx: &App) -> Svg {
         .with_timed_transformation(spinner_transformation())
 }
 
-pub fn idle_indicator(size: Pixels, ink: Hsla) -> Icon {
-    Icon::new(Lucide::Circle).size(size).text_color(ink)
-}
-
 pub fn status_icon(status: StatusIcon, size: Pixels, ink: Hsla, cx: &App) -> AnyElement {
     let color = status_color(status, ink, cx);
     let icon = match status {
@@ -188,8 +216,11 @@ pub(super) fn key_hint(shortcut: Shortcut, label: &'static str, cx: &App) -> Div
         .items_center()
         .gap(px(4.))
         .text_color(palette(cx).text.muted)
-        .child(gpui_kit::component::kbd::Kbd::new(shortcut.keystroke()))
-        .child(label)
+        .child(
+            META.apply(gpui_kit::component::kbd::Kbd::new(shortcut.keystroke()))
+                .rounded(px(RADIUS_S)),
+        )
+        .when(!label.is_empty(), |hint| hint.child(label))
 }
 pub fn document() -> Div {
     DOCUMENT.apply(div()).font_family(DOCUMENT_FONT)
@@ -197,24 +228,42 @@ pub fn document() -> Div {
 pub fn tnum() -> FontFeatures {
     FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
 }
-pub fn kbd_hint(text: impl Into<SharedString>, cx: &App) -> Div {
-    meta().text_color(palette(cx).text.muted).child(text.into())
-}
 pub fn group_label(text: impl Into<SharedString>, cx: &App) -> Div {
     label()
         .text_color(palette(cx).text.muted)
         .px(px(8.))
         .pt(px(16.))
         .pb(px(8.))
-        .child(text.into())
+        .child(observed_text(text))
 }
+
+/// A straight marker, independent of the list row's rounded fill.
+pub(super) fn selection_marker(id: impl Into<ElementId>, ink: Hsla) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left_0()
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .id(id)
+                .test_support()
+                .w(px(2.))
+                .h(px(16.))
+                .rounded_full()
+                .bg(ink),
+        )
+}
+
 pub fn tag(text: impl Into<SharedString>, ink: Hsla, cx: &App) -> Div {
     label()
         .text_color(ink)
         .bg(palette(cx).surfaces.panel)
         .px(px(6.))
         .py(px(2.))
-        .rounded(px(4.))
+        .rounded(px(RADIUS_S))
         .child(text.into())
 }
 /// Icon controls always carry both a tooltip and an accessible name.
@@ -383,7 +432,7 @@ pub(super) fn inspector_panel(
         .flex()
         .flex_col()
         .bg(palette(cx).surfaces.overlay)
-        .rounded(px(14.))
+        .rounded(px(RADIUS_L))
         .border_l_1()
         .border_color(tones(cx).hairline)
 }
@@ -407,9 +456,8 @@ pub(super) fn inspector_header(
                 .flex_col()
                 .gap(px(2.))
                 .child(
-                    div()
-                        .text_size(px(18.))
-                        .line_height(px(24.))
+                    HEADINGS[0]
+                        .apply(div())
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(title),
                 )
@@ -438,7 +486,7 @@ pub fn sheet(cx: &App) -> Div {
         .flex_col()
         .gap(px(16.))
         .p(px(24.))
-        .rounded(px(14.))
+        .rounded(px(RADIUS_L))
         .bg(palette(cx).surfaces.overlay)
         .border_1()
         .border_color(tones(cx).hairline)
@@ -473,11 +521,18 @@ pub const CODE_BLOCK_PADDING: f32 = 12.;
 fn code_block_style(bg: Hsla) -> StyleRefinement {
     CODE.apply(StyleRefinement::default())
         .bg(bg)
-        .rounded(px(8.))
+        .rounded(px(RADIUS_M))
         .px(px(CODE_BLOCK_PADDING))
         .pt(px(CODE_BLOCK_TOP_PADDING))
         .pb(px(CODE_BLOCK_PADDING))
         .font_family(MONO_FONT)
+}
+
+fn table_head_style(ink: Hsla) -> StyleRefinement {
+    StyleRefinement::default()
+        .bg(transparent_black())
+        .text_color(ink)
+        .font_weight(FontWeight::MEDIUM)
 }
 
 pub fn markdown(cx: &App, is_document: bool) -> TextViewStyle {
@@ -491,7 +546,7 @@ pub fn markdown(cx: &App, is_document: bool) -> TextViewStyle {
         .with_selection(tone.selection)
         .with_code_background(t.surfaces.panel)
         .with_border(tone.hairline)
-        .with_paragraph_gap(rems(12. / 14.))
+        .with_paragraph_gap(rems(12. / CHROME.size))
         .with_heading(move |level| {
             HEADINGS[match level {
                 1 => 0,
@@ -509,7 +564,7 @@ pub fn markdown(cx: &App, is_document: bool) -> TextViewStyle {
                 .font_family(MONO_FONT)
                 .text_color(t.content.code)
                 .bg(t.surfaces.overlay)
-                .rounded(px(4.))
+                .rounded(px(RADIUS_S))
                 .px(px(4.)),
         )
         .with_blockquote_style(
@@ -520,15 +575,12 @@ pub fn markdown(cx: &App, is_document: bool) -> TextViewStyle {
         )
         .with_table(
             StyleRefinement::default()
-                .border_1()
-                .border_color(tone.hairline),
+                .border_0()
+                .bg(transparent_black()),
         )
-        .with_table_head(
-            StyleRefinement::default()
-                .bg(t.surfaces.panel)
-                .text_color(t.text.secondary),
-        )
-        .with_table_cell(StyleRefinement::default().border_color(tone.hairline))
+        .with_table_head(table_head_style(t.text.secondary))
+        // Kit takes horizontal rules from with_border and column rules from cells.
+        .with_table_cell(StyleRefinement::default().border_color(transparent_black()))
 }
 
 /// Reasoning is an indented graphite note, never answer-colored Markdown.
@@ -550,19 +602,15 @@ pub fn thought_markdown(cx: &App) -> TextViewStyle {
                 .font_family(MONO_FONT)
                 .text_color(tone.pencil)
                 .bg(t.surfaces.panel)
-                .rounded(px(4.))
+                .rounded(px(RADIUS_S))
                 .px(px(4.)),
         )
         .with_code_block(code_block_style(t.surfaces.panel).text_color(tone.pencil))
+        .with_table_head(table_head_style(tone.pencil))
         .with_blockquote_style(
             StyleRefinement::default()
                 .border_l_2()
                 .border_color(tone.hairline)
-                .text_color(tone.pencil),
-        )
-        .with_table_head(
-            StyleRefinement::default()
-                .bg(t.surfaces.panel)
                 .text_color(tone.pencil),
         )
 }
@@ -663,6 +711,14 @@ mod tests {
             assert_eq!(thought.foreground(), pencil_ink);
             assert_eq!(thought.muted_foreground(), pencil_ink);
             assert_eq!(thought.link(), t.content.link);
+            for (style, ink) in [
+                (answer.table_head(), t.text.secondary),
+                (thought.table_head(), pencil_ink),
+            ] {
+                assert_eq!(style.text.color, Some(ink));
+                assert_eq!(style.text.font_weight, Some(FontWeight::MEDIUM));
+                assert_eq!(style.background, Some(gpui_kit::transparent_black().into()));
+            }
             for level in 1..=6 {
                 let heading = answer.heading(level);
                 assert_eq!(heading.text.color, Some(t.content.heading));

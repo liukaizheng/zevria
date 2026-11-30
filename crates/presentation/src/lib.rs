@@ -12,6 +12,7 @@ pub mod jobs;
 pub mod mcp;
 pub mod models;
 pub mod outbox;
+pub mod paths;
 pub mod projection;
 mod prompt_preview;
 pub mod session;

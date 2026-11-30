@@ -8,6 +8,7 @@ use crate::actions::Shortcut;
 use gpui_kit::component::{
     Disableable, Selectable, Sizable,
     button::{Button, ButtonVariants},
+    tooltip::Tooltip,
 };
 use gpui_kit::{prelude::*, *};
 use std::time::Instant;
@@ -22,7 +23,8 @@ pub(super) const HEIGHT: f32 = 28.;
 
 #[derive(Debug, PartialEq)]
 pub struct ContextGauge {
-    pub label: String,
+    pub percent_label: String,
+    pub detail: String,
     pub fraction: Option<f32>,
     pub warning: bool,
 }
@@ -30,35 +32,38 @@ impl ContextGauge {
     fn new(input: u64, window: u64) -> Self {
         let fraction = zevria_presentation::status::StatusSnapshot::context_fraction(input, window);
         Self {
-            label: format!("{} of {}", compact_number(input), compact_number(window)),
+            percent_label: format!("Context {:.0}%", fraction * 100.),
+            detail: format!("{} of {}", compact_number(input), compact_number(window)),
             fraction: Some(fraction),
             warning: fraction > 0.8,
         }
     }
+    fn unknown(detail: impl Into<String>) -> Self {
+        Self {
+            percent_label: "Context —".into(),
+            detail: detail.into(),
+            fraction: None,
+            warning: false,
+        }
+    }
+
     fn from_snapshot(context: &zevria_model::ContextTokenSnapshot) -> Self {
         match context.projected_input_tokens {
             Some(tokens) => {
                 let mut gauge = Self::new(tokens, context.context_window_tokens);
-                gauge.label = format!(
-                    "next {}{}",
-                    if context.source.is_estimated() {
-                        "~"
-                    } else {
-                        ""
-                    },
-                    gauge.label
-                );
+                let prefix = if context.source.is_estimated() {
+                    "next ~"
+                } else {
+                    "next "
+                };
+                gauge.detail.insert_str(0, prefix);
                 gauge
             }
-            None => Self {
-                label: format!(
-                    "estimated known portion: {}; {}",
-                    compact_number(context.known_input_tokens),
-                    context.unresolved_media.description()
-                ),
-                fraction: None,
-                warning: false,
-            },
+            None => Self::unknown(format!(
+                "estimated known portion: {}; {}",
+                compact_number(context.known_input_tokens),
+                context.unresolved_media.description()
+            )),
         }
     }
 }
@@ -72,8 +77,6 @@ pub struct StatusLine {
     pub reasoning: Option<String>,
     pub service_tier: Option<String>,
     pub context: Option<ContextGauge>,
-    pub cache: Option<String>,
-    pub total: Option<String>,
     pub network: Option<String>,
 }
 impl StatusLine {
@@ -97,7 +100,18 @@ impl StatusLine {
             &model.model_profiles,
             role,
         );
-        let response_usage = snapshot.response;
+        let mut context = snapshot.context.map(ContextGauge::from_snapshot);
+        if let Some(usage) = snapshot.response {
+            context
+                .get_or_insert_with(|| ContextGauge::unknown("Next context is not available"))
+                .detail
+                .push_str(&format!(
+                    "\ncached {} ({:.0}%)\ntotal {}",
+                    compact_number(usage.cached_tokens),
+                    usage.cached_percent(),
+                    compact_number(usage.total_tokens),
+                ));
+        }
         Self {
             status: if persistence_failed {
                 StatusIcon::Failed
@@ -120,16 +134,7 @@ impl StatusLine {
                 .map_or_else(|| "No model".into(), ToString::to_string),
             reasoning: snapshot.reasoning.map(|level| level.to_string()),
             service_tier: snapshot.service_tier.map(|tier| tier.to_string()),
-            context: snapshot.context.map(ContextGauge::from_snapshot),
-            cache: response_usage.map(|usage| {
-                format!(
-                    "cached {} ({:.0}%)",
-                    compact_number(usage.cached_tokens),
-                    usage.cached_percent(),
-                )
-            }),
-            total: response_usage
-                .map(|usage| format!("total {}", compact_number(usage.total_tokens))),
+            context,
             network: model.session.network_message().map(|(m, _)| m),
         }
     }
@@ -181,7 +186,7 @@ fn model_segments(status: &StatusLine, cx: &App) -> Div {
                     .bg(t.surfaces.panel)
                     .border_1()
                     .border_color(tones(cx).hairline)
-                    .rounded(px(4.))
+                    .rounded(px(style::RADIUS_S))
                     .px(px(5.))
                     .py(px(1.))
                     .font_weight(FontWeight::MEDIUM)
@@ -398,7 +403,7 @@ impl DesktopWindow {
             status.activity = "Editing message".into();
         }
         let t = palette(cx);
-        let mut row = div()
+        let mut row = style::meta()
             .id("status-bar")
             .test_support()
             .h(px(HEIGHT))
@@ -410,9 +415,6 @@ impl DesktopWindow {
             .bg(t.surfaces.canvas)
             .border_t_1()
             .border_color(tones(cx).hairline)
-            .text_size(px(11.))
-            .line_height(px(14.))
-            .font_features(style::tnum())
             .overflow_hidden();
         let label = status.model_label();
         let model_segments = model_segments(&status, cx);
@@ -427,11 +429,13 @@ impl DesktopWindow {
             .items_center()
             .gap(px(8.))
             .min_w_0()
-            .child(match status.status {
-                StatusIcon::Pending => {
-                    style::idle_indicator(px(12.), t.text.muted).into_any_element()
-                }
-                other => style::status_icon(other, px(12.), accent(model, cx), cx),
+            .when(status.status != StatusIcon::Pending, |activity| {
+                activity.child(style::status_icon(
+                    status.status,
+                    px(12.),
+                    accent(model, cx),
+                    cx,
+                ))
             });
         if !status.persistence_failed {
             activity = activity.child(div().font_weight(FontWeight::MEDIUM).child(status.mode));
@@ -569,26 +573,39 @@ impl DesktopWindow {
                 div()
                     .id("status-context")
                     .test_support()
+                    .role(Role::Group)
+                    .aria_label(format!("{}\n{}", context.percent_label, context.detail))
                     .flex()
                     .items_center()
                     .gap(px(8.))
                     .min_w_0()
                     .text_color(t.text.muted)
-                    .when(!self.compact && context.fraction.is_some(), |d| {
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(context.detail.clone()).build(window, cx)
+                    })
+                    .child(
+                        div()
+                            .id("status-context-label")
+                            .test_support()
+                            .truncate()
+                            .child(style::observed_text(context.percent_label)),
+                    )
+                    .when_some(context.fraction, |d, fraction| {
                         d.child(
                             div()
                                 .id("status-context-gauge")
                                 .test_support()
-                                // Let the gauge shrink with the context group so the label stays visible.
-                                .w(px(64.))
-                                .h(px(4.))
+                                // Let the track shrink before squeezing the label.
+                                .w(px(if self.compact { 32. } else { 64. }))
+                                .min_w_0()
+                                .h(px(3.))
                                 .rounded_full()
                                 .bg(tones(cx).hairline)
                                 .child(
                                     div()
                                         .id("status-context-fill")
                                         .test_support()
-                                        .w(relative(context.fraction.expect("complete gauge")))
+                                        .w(relative(fraction))
                                         .h_full()
                                         .rounded_full()
                                         .bg(if context.warning {
@@ -598,37 +615,8 @@ impl DesktopWindow {
                                         }),
                                 ),
                         )
-                    })
-                    .child(
-                        div()
-                            .id("status-context-label")
-                            .test_support()
-                            .truncate()
-                            .child(context.label),
-                    ),
+                    }),
             );
-        }
-        if !self.compact {
-            if let Some(cache) = status.cache {
-                row = row.child(
-                    div()
-                        .id("status-cache")
-                        .test_support()
-                        .flex_shrink_0()
-                        .text_color(t.text.muted)
-                        .child(cache),
-                );
-            }
-            if let Some(total) = status.total {
-                row = row.child(
-                    div()
-                        .id("status-total")
-                        .test_support()
-                        .flex_shrink_0()
-                        .text_color(t.text.muted)
-                        .child(total),
-                );
-            }
         }
         if let Some(network) = status.network {
             row = row.child(
@@ -744,6 +732,14 @@ mod tests {
         }
     }
 
+    fn usage_details(status: &StatusLine) -> Vec<&str> {
+        status
+            .context
+            .iter()
+            .flat_map(|gauge| gauge.detail.lines().skip(1))
+            .collect()
+    }
+
     #[::core::prelude::v1::test]
     fn cache_count_and_rate_match_last_response_rounding() {
         let mut model = running_model();
@@ -760,15 +756,14 @@ mod tests {
         ] {
             model.reduce(response_event(input, cached, 2_100));
             let status = StatusLine::new(&model, false);
-            assert_eq!(status.cache.as_deref(), Some(expected_cache));
-            assert_eq!(status.total.as_deref(), Some(expected_total));
+            assert_eq!(usage_details(&status), [expected_cache, expected_total]);
         }
     }
 
     #[::core::prelude::v1::test]
-    fn absent_response_usage_has_no_cache_or_total_segment() {
+    fn absent_response_usage_has_no_cache_or_total_in_tooltip() {
         let mut model = running_model();
-        assert_eq!(StatusLine::new(&model, false).cache, None);
+        assert!(StatusLine::new(&model, false).context.is_none());
         model.reduce(context_event(
             ModelProfileRef::new("test", "model"),
             ModelRole::Build,
@@ -776,8 +771,7 @@ mod tests {
         ));
         let status = StatusLine::new(&model, false);
         assert!(status.context.is_some());
-        assert_eq!(status.cache, None);
-        assert_eq!(status.total, None);
+        assert!(usage_details(&status).is_empty());
     }
 
     #[::core::prelude::v1::test]
@@ -803,14 +797,17 @@ mod tests {
             41_000,
         ));
         let status = StatusLine::new(&model, false);
-        assert_eq!(status.cache.as_deref(), Some("cached 10.2k (83%)"));
-        assert_eq!(status.total.as_deref(), Some("total 14.4k"));
-        assert_eq!(status.context.unwrap().label, "next 41k of 128k");
+        assert_eq!(
+            usage_details(&status),
+            ["cached 10.2k (83%)", "total 14.4k"]
+        );
+        let gauge = status.context.unwrap();
+        assert_eq!(gauge.detail.lines().next(), Some("next 41k of 128k"));
+        assert_eq!(gauge.percent_label, "Context 32%");
 
         model.reduce(response_event(20_000, 10_000, 3_000));
         let status = StatusLine::new(&model, false);
-        assert_eq!(status.cache.as_deref(), Some("cached 10k (50%)"));
-        assert_eq!(status.total.as_deref(), Some("total 23k"));
+        assert_eq!(usage_details(&status), ["cached 10k (50%)", "total 23k"]);
         model.reduce(E::Turn(TurnEvent::Completed {
             turn_id: TURN,
             message: Message::assistant("Done"),
@@ -819,8 +816,8 @@ mod tests {
         // Late usage cannot replace the most recently accepted response.
         model.reduce(response_event(1_000, 0, 1));
         assert_eq!(
-            StatusLine::new(&model, false).cache.as_deref(),
-            Some("cached 10k (50%)")
+            usage_details(&StatusLine::new(&model, false)),
+            ["cached 10k (50%)", "total 23k"]
         );
     }
 
@@ -834,8 +831,8 @@ mod tests {
             5_000,
         ));
         assert_eq!(
-            StatusLine::new(&model, false).cache.as_deref(),
-            Some("cached 10.2k (83%)")
+            usage_details(&StatusLine::new(&model, false)),
+            ["cached 10.2k (83%)", "total 14.4k"]
         );
 
         // A new authoritative profile clears the old response even if only
@@ -847,8 +844,7 @@ mod tests {
         ));
         let status = StatusLine::new(&model, false);
         assert_eq!(status.profile, "test/replacement");
-        assert_eq!(status.cache, None);
-        assert_eq!(status.total, None);
+        assert!(usage_details(&status).is_empty());
         model.reduce(response_event(12_300, 10_200, 2_100));
         model.reduce(E::Turn(TurnEvent::Completed {
             turn_id: TURN,
@@ -862,8 +858,7 @@ mod tests {
         assert_eq!(status.mode, "Plan");
         assert_eq!(status.profile, "test/plan");
         assert!(status.context.is_some());
-        assert_eq!(status.cache, None);
-        assert_eq!(status.total, None);
+        assert!(usage_details(&status).is_empty());
     }
 
     #[::core::prelude::v1::test]
@@ -882,7 +877,12 @@ mod tests {
         assert!(ContextGauge::new(81, 100).warning);
         assert_eq!(ContextGauge::new(150, 100).fraction, Some(1.));
         assert_eq!(ContextGauge::new(10, 0).fraction, Some(0.));
-        assert_eq!(ContextGauge::new(41000, 200000).label, "41k of 200k");
+        let gauge = ContextGauge::new(41_000, 200_000);
+        assert_eq!(gauge.detail, "41k of 200k");
+        assert_eq!(
+            ContextGauge::new(7_900, 272_000).percent_label,
+            "Context 3%"
+        );
     }
     #[::core::prelude::v1::test]
     fn context_labels_only_mark_estimates() {
@@ -904,7 +904,8 @@ mod tests {
                 context_window_tokens: 128_000,
             };
             let gauge = ContextGauge::from_snapshot(&context);
-            assert_eq!(gauge.label, expected, "{source:?}");
+            assert_eq!(gauge.detail, expected, "{source:?}");
+            assert_eq!(gauge.percent_label, "Context 14%");
             assert_eq!(gauge.fraction, ContextGauge::new(17_800, 128_000).fraction);
             assert!(!gauge.warning);
         }
@@ -929,8 +930,9 @@ mod tests {
         let gauge = ContextGauge::from_snapshot(&context);
         assert_eq!(gauge.fraction, None);
         assert!(!gauge.warning);
+        assert_eq!(gauge.percent_label, "Context —");
         assert_eq!(
-            gauge.label,
+            gauge.detail,
             "estimated known portion: 90k; 3 unmeasured images"
         );
     }

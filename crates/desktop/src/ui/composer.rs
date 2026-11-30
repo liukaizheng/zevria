@@ -8,7 +8,6 @@ use gpui_kit::component::{
     Disableable, Icon, IconName, Sizable, ThemeStyled,
     button::{Button, ButtonVariants, Toggle, ToggleGroup},
     input::Textarea,
-    switch::Switch,
 };
 use gpui_kit::{assets::IconName as Lucide, prelude::*, *};
 use zevria_foundation::SessionMode;
@@ -197,6 +196,7 @@ impl DesktopWindow {
         let recovery = controller.edit.is_none() && !controller.draft_slot.recovery().is_empty();
         let has_images = !controller.draft_images.is_empty();
         let empty = controller.draft.is_empty() && !has_images;
+        let empty_send = !recalling && controller.draft.trim().is_empty() && !has_images;
         let send_label = if recalling { "Resend" } else { "Send" };
         let mut completions = div()
             .id("completions")
@@ -208,7 +208,7 @@ impl DesktopWindow {
             .left_0()
             .w_full()
             .p(px(4.))
-            .rounded(px(10.))
+            .rounded(px(style::RADIUS_M))
             .bg(t.surfaces.overlay)
             .shadow_lg()
             .occlude()
@@ -235,12 +235,11 @@ impl DesktopWindow {
                         .gap(px(12.))
                         .child(style::mono().child(name.clone()))
                         .child(
-                            div()
+                            style::LABEL
+                                .apply(div())
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(12.))
-                                .line_height(px(16.))
                                 .text_color(if index == selected {
                                     t.text.secondary
                                 } else {
@@ -259,14 +258,22 @@ impl DesktopWindow {
                     .test_support()
                     .role(Role::ListBoxOption)
                     .aria_selected(index == selected)
-                    .rounded(px(6.))
+                    .rounded(px(style::RADIUS_M))
                     .when(index == selected, |d| d.bg(tone.list_active))
                     .child(row),
             );
         }
         let focus = self.composer.focus_handle(cx);
         let focused = focus.contains_focused(window, cx);
-        let hints = !applying_edit && (focused || empty);
+        let hints = self.transcript.read(cx).is_empty().then(|| {
+            div()
+                .id("composer-shortcut-hints")
+                .test_support()
+                .flex()
+                .gap(px(12.))
+                .child(style::key_hint(Shortcut::ENTER, send_label, cx))
+                .child(style::key_hint(Shortcut::SHIFT_ENTER, "New line", cx))
+        });
         let picture_target = self.controller.clone();
         let drop_target = self.controller.clone();
         let mut field = div()
@@ -284,7 +291,7 @@ impl DesktopWindow {
             .flex_col()
             .gap(px(12.))
             .bg(t.surfaces.panel)
-            .rounded(px(12.))
+            .rounded(px(style::RADIUS_L))
             .border_1()
             .border_color(tone.hairline)
             .track_focus(&focus)
@@ -303,21 +310,17 @@ impl DesktopWindow {
                 ))
             })
             .child(
-                div()
-                    .id("composer")
-                    .text_size(px(14.))
-                    .line_height(px(20.))
-                    .child(
+                div().id("composer").child(
+                    style::CHROME.apply(
                         Textarea::new(&self.composer)
                             .appearance(false)
                             .disabled(!editable)
                             .aria_label("Message to Zevria")
                             .on_paste(move |clip, _, cx| {
                                 editable && images::paste(&picture_target, None, clip, cx)
-                            })
-                            .text_size(px(14.))
-                            .line_height(px(20.)),
+                            }),
                     ),
+                ),
             );
         if !matches.is_empty() {
             field = field.child(completions);
@@ -350,11 +353,11 @@ impl DesktopWindow {
             ),
         ] {
             group = group.child(
-                Toggle::new(id)
+                style::LABEL
+                    .apply(Toggle::new(id))
                     .label(label)
                     .checked(mode == value)
                     .tooltip(format!("Next turn runs in {label} mode"))
-                    .text_size(px(12.))
                     .when(mode == value, |b| b.bg(tint).text_color(ink)),
             );
         }
@@ -374,16 +377,17 @@ impl DesktopWindow {
         )));
         if mode == SessionMode::Build {
             footer = footer.child(
-                Switch::new("orchestrate")
+                Toggle::new("orchestrate")
                     .small()
-                    .label(if self.compact {
-                        "Orchestrate"
-                    } else {
-                        "Orchestrate subtasks"
-                    })
+                    .icon(Icon::new(Lucide::Workflow).size(px(14.)))
+                    // Kit also uses an icon-only Toggle's tooltip as its accessible name.
+                    .tooltip("Orchestrate subtasks")
                     .checked(orchestrate)
                     .disabled(mode_disabled)
-                    .on_change(cx.listener(|this, value, _, cx| {
+                    .when(orchestrate, |button| {
+                        button.bg(tone.build_tint).text_color(t.workflow.build)
+                    })
+                    .on_click(cx.listener(|this, value, _, cx| {
                         this.controller.update(cx, |this, cx| {
                             if this.edit.is_none() {
                                 this.orchestrate = *value;
@@ -394,14 +398,12 @@ impl DesktopWindow {
             );
         }
         footer = footer.child(div().flex_1());
-        if !self.compact && hints {
-            footer = footer
-                .child(style::key_hint(Shortcut::ENTER, send_label, cx))
-                .child(style::key_hint(Shortcut::SHIFT_ENTER, "New line", cx))
-                .when(recalling, |d| {
-                    d.child(style::key_hint(Shortcut::ESCAPE, "Cancel", cx))
-                });
-        }
+        let (inline_hints, stacked_hints) = if self.compact {
+            (None, hints)
+        } else {
+            (hints, None)
+        };
+        footer = footer.children(inline_hints);
         if recovery {
             footer = footer.child(
                 Button::new("recover-draft")
@@ -431,27 +433,26 @@ impl DesktopWindow {
         } else {
             footer = footer.child(
                 Button::new("send")
-                    .custom(style::mode_button(mode, cx))
+                    .map(|button| {
+                        if empty_send {
+                            button.outline()
+                        } else {
+                            button.custom(style::mode_button(mode, cx))
+                        }
+                    })
                     .small()
                     .label(send_label)
-                    .disabled(!editable)
+                    .tooltip(format!(
+                        "{send_label} {}\nNew line {}",
+                        Shortcut::ENTER.label(),
+                        Shortcut::SHIFT_ENTER.label()
+                    ))
+                    .disabled(!editable || empty_send)
                     .when(!editable, |b| b.opacity(0.5))
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
             );
         }
-        field = field.child(footer);
-        if self.compact && hints {
-            field = field.child(
-                div()
-                    .flex()
-                    .gap(px(12.))
-                    .child(style::key_hint(Shortcut::ENTER, send_label, cx))
-                    .child(style::key_hint(Shortcut::SHIFT_ENTER, "New line", cx))
-                    .when(recalling, |d| {
-                        d.child(style::key_hint(Shortcut::ESCAPE, "Cancel", cx))
-                    }),
-            );
-        }
+        field = field.child(footer).children(stacked_hints);
         if focused {
             field = field.focus_ring_style(window, cx);
         }
@@ -503,7 +504,7 @@ pub(super) fn attachments(
                 .items_center()
                 .gap(px(2.))
                 .pl(px(6.))
-                .rounded(px(4.))
+                .rounded(px(style::RADIUS_S))
                 .border_1()
                 .border_color(tones(cx).hairline)
                 .child(

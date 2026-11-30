@@ -174,17 +174,7 @@ fn absolute_workspace(workspace: PathBuf) -> PathBuf {
 }
 
 fn abbreviate_home(path: &Path, home: Option<&Path>) -> String {
-    let display = if let Some(home) = home.filter(|home| home.is_absolute())
-        && let Ok(relative) = path.strip_prefix(home)
-    {
-        if relative.as_os_str().is_empty() {
-            "~".to_string()
-        } else {
-            format!("~/{}", relative.display())
-        }
-    } else {
-        path.display().to_string()
-    };
+    let display = zevria_presentation::paths::display_path(path, home);
     // Normalize only presentation, after component-aware home matching. A
     // backslash is a filename character on Unix, not a path separator.
     if cfg!(windows) {

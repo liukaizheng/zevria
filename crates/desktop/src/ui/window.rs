@@ -79,7 +79,7 @@ impl DesktopWindow {
         });
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .auto_grow(2, 10)
+                .auto_grow(1, 10)
                 .placeholder("Ask Zevria to make a change")
                 .submit_on_enter(true)
         });
@@ -129,8 +129,10 @@ impl DesktopWindow {
             cx.notify();
         });
         let window_focus = cx.focus_handle();
-        let transcript =
-            cx.new(|cx| TranscriptView::new(controller.clone(), window_focus.clone(), window, cx));
+        let owner = cx.weak_entity();
+        let transcript = cx.new(|cx| {
+            TranscriptView::new(controller.clone(), owner, window_focus.clone(), window, cx)
+        });
         let transcript_watch = cx.observe(&transcript, |_, _, cx| cx.notify());
         let weak = controller.downgrade();
         // Kit's Windows caption button posts WM_CLOSE, so both it and OS close
@@ -521,13 +523,7 @@ impl DesktopWindow {
     fn title_strip(&self, visible: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = palette(cx);
         let tone = tones(cx);
-        let path = self
-            .controller
-            .read(cx)
-            .workspace
-            .as_ref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_default();
+        let path = self.workspace_display(cx).unwrap_or_default();
         let mut main = div()
             .flex_1()
             .min_w_0()
@@ -536,9 +532,7 @@ impl DesktopWindow {
             .items_center()
             .gap(px(8.))
             .px(px(16.))
-            .bg(t.surfaces.canvas)
-            .border_b_1()
-            .border_color(tone.hairline);
+            .bg(t.surfaces.canvas);
         let transcript_shown = self.screen(cx).is_none();
         let controller = self.controller.read(cx);
         let model = &controller.model;
@@ -560,22 +554,37 @@ impl DesktopWindow {
                         })),
                 )
                 .child(style::label().text_color(t.text.muted).child("›"))
-                .child(div().min_w_0().truncate().text_size(px(14.)).child(format!(
-                    "{}: {}",
-                    style::kind_label(child.kind),
-                    child.title
-                )))
+                .child(
+                    style::CHROME
+                        .apply(div())
+                        .min_w_0()
+                        .truncate()
+                        .child(format!(
+                            "{}: {}",
+                            style::kind_label(child.kind),
+                            child.title
+                        )),
+                )
                 .child(style::tag("Read-only", t.text.secondary, cx));
         } else {
+            let title = self.session_title(cx);
+            let title = if visible {
+                title
+            } else {
+                format!("{} › {title}", super::sidebar::workspace_name(controller))
+            };
             main = main.child(
-                div()
+                style::CHROME
+                    .apply(div())
                     .id("workspace-title")
+                    .test_support()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(14.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .tooltip(move |w, cx| Tooltip::new(path.clone()).build(w, cx))
-                    .child(self.workspace_name(cx)),
+                    .when(!path.is_empty(), |title| {
+                        title.tooltip(move |w, cx| Tooltip::new(path.clone()).build(w, cx))
+                    })
+                    .child(style::observed_text(title)),
             );
         }
         main = main.child(div().flex_1());
@@ -616,7 +625,12 @@ impl DesktopWindow {
                 Button::new("review-plan")
                     .ghost()
                     .small()
-                    .child(div().size(px(5.)).rounded_full().bg(t.workflow.plan))
+                    .child(
+                        div()
+                            .size(px(5.))
+                            .rounded(px(style::RADIUS_S))
+                            .bg(t.workflow.plan),
+                    )
                     .label("Review plan")
                     .disabled(controller.edit.is_active())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -629,53 +643,52 @@ impl DesktopWindow {
                     })),
             );
         }
-        let title_sidebar_width = if visible {
-            style::SIDEBAR
-        } else if cfg!(windows) {
-            44.
-        } else {
-            120.
-        };
-        TitleBar::new()
-            .h(px(style::TITLE))
-            .pl_0()
-            .border_b_0()
-            .bg(t.surfaces.canvas)
+        let left = div()
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .when(visible, |d| {
+                d.w(px(style::SIDEBAR))
+                    .bg(t.surfaces.panel)
+                    .border_r_1()
+                    .border_color(tone.hairline)
+            })
+            .when(cfg!(target_os = "macos"), |d| {
+                d.child(div().w(px(80.)).flex_shrink_0())
+                    .when(!visible, |d| d.w(px(120.)))
+            })
+            .when(cfg!(windows), |d| d.pl(px(8.)).gap(px(4.)))
             .child(
-                div()
-                    .w(px(title_sidebar_width))
-                    .h_full()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .bg(if visible {
-                        t.surfaces.panel
-                    } else {
-                        t.surfaces.canvas
-                    })
-                    .when(visible, |d| d.border_r_1().border_color(tone.hairline))
-                    .when(cfg!(target_os = "macos"), |d| {
-                        d.child(div().w(px(80.)).flex_shrink_0())
-                    })
-                    .when(cfg!(windows), |d| d.pl(px(8.)))
-                    .child(
-                        style::icon_button(
-                            "toggle-sidebar",
-                            IconName::PanelLeft,
-                            format!(
-                                "{} sidebar {}",
-                                if visible { "Hide" } else { "Show" },
-                                Shortcut::TOGGLE_SIDEBAR.label(),
-                            ),
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.sidebar_override = Some(
-                                !this.sidebar_visible(f32::from(window.viewport_size().width)),
-                            );
-                            cx.notify();
-                        })),
+                style::icon_button(
+                    "toggle-sidebar",
+                    IconName::PanelLeft,
+                    format!(
+                        "{} sidebar {}",
+                        if visible { "Hide" } else { "Show" },
+                        Shortcut::TOGGLE_SIDEBAR.label(),
                     ),
-            )
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.sidebar_override =
+                        Some(!this.sidebar_visible(f32::from(window.viewport_size().width)));
+                    cx.notify();
+                })),
+            );
+        #[cfg(windows)]
+        let left = left.child(
+            div()
+                .h_full()
+                .when(visible, |d| d.flex_1().min_w_0())
+                .child(self.menu_bar.clone()),
+        );
+        TitleBar::new()
+            .h(px(style::TITLE_BAR))
+            .pl_0()
+            .border_b_1()
+            .border_color(tone.hairline)
+            .bg(t.surfaces.canvas)
+            .child(left)
             .child(main)
             .into_any_element()
     }
@@ -726,6 +739,7 @@ impl Render for DesktopWindow {
             .flex()
             .flex_col()
             .bg(t.surfaces.canvas)
+            .font(style::ui_font())
             .text_color(t.text.primary)
             .on_action(cx.listener(|this, _: &actions::Quit, _, cx| {
                 this.controller.update(cx, |this, cx| this.quit(cx))
@@ -862,18 +876,6 @@ impl Render for DesktopWindow {
                 cx.notify();
             }));
         root = root.child(self.title_strip(visible, cx));
-        #[cfg(windows)]
-        {
-            root = root.child(
-                div()
-                    .h(px(30.))
-                    .px(px(8.))
-                    .flex_shrink_0()
-                    .border_b_1()
-                    .border_color(tones(cx).hairline)
-                    .child(self.menu_bar.clone()),
-            );
-        }
         if let Some(screen) = self.screen(cx) {
             root = root.child(div().flex_1().min_h_0().child(screen));
         } else {

@@ -426,7 +426,10 @@ impl DesktopWindow {
                     .size(px(12.))
                     .text_color(ink)
                     .into_any_element(),
-                SideChatStatus::Idle => style::idle_indicator(px(12.), ink).into_any_element(),
+                SideChatStatus::Idle => Icon::new(Lucide::Circle)
+                    .size(px(12.))
+                    .text_color(ink)
+                    .into_any_element(),
             };
             let button = Button::new(SharedString::from(format!("side-tab-{id}")))
                 .small()
@@ -459,19 +462,24 @@ impl DesktopWindow {
                     .border_t_1()
                     .border_b_1()
                     .border_color(tone.hairline)
-                    .child(div().text_sm().truncate().child(title))
-                    .child(div().text_xs().text_color(t.text.muted).child(banner)),
+                    .child(style::CHROME.apply(div()).truncate().child(title))
+                    .child(
+                        style::META
+                            .apply(div())
+                            .text_color(t.text.muted)
+                            .child(banner),
+                    ),
             );
         }
         if let Some(excerpt) = excerpt {
             panel = panel.child(
-                div()
+                style::SECONDARY
+                    .apply(div())
                     .mx(px(14.))
                     .my(px(10.))
                     .pl(px(9.))
                     .border_l_1()
                     .border_color(tone.hairline)
-                    .text_sm()
                     .text_color(t.text.muted)
                     .child(excerpt),
             );
@@ -485,17 +493,17 @@ impl DesktopWindow {
                 .min_h_0()
                 .when_some(transcript, |div, view| div.child(view))
                 .when(selected.is_none(), |d| {
-                    d.p(px(20.))
-                        .text_sm()
+                    style::CHROME
+                        .apply(d.p(px(20.)))
                         .text_color(t.text.muted)
                         .child("Start a side chat without interrupting the main conversation.")
                 }),
         );
         if let Some(error) = error {
             panel = panel.child(
-                div()
+                style::SECONDARY
+                    .apply(div())
                     .px(px(14.))
-                    .text_sm()
                     .text_color(t.feedback.error)
                     .child(error),
             );
@@ -541,7 +549,8 @@ impl DesktopWindow {
                         ))
                     })
                     .child(
-                        Textarea::new(input)
+                        style::CHROME
+                            .apply(Textarea::new(input))
                             .disabled(!editable)
                             .aria_label("Side Chat message")
                             .on_paste(move |clip, _, cx| {

@@ -131,7 +131,11 @@ fn production_domain_graph_has_only_approved_edges() {
             "presentation",
             [lower.as_slice(), &["session-api", "transcript"]].concat(),
         ),
-        ("tui-widgets", [lower.as_slice(), &["theme"]].concat()),
+        // The terminal workspace header shares presentation's display-only path formatter.
+        (
+            "tui-widgets",
+            [lower.as_slice(), &["theme", "presentation"]].concat(),
+        ),
         (
             "tui-input",
             [lower.as_slice(), &["theme", "tui-widgets", "presentation"]].concat(),

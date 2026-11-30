@@ -44,6 +44,37 @@ fn launch(
 }
 
 #[gpui_kit::test]
+fn selected_sidebar_row_uses_an_independent_marker_without_a_left_border(cx: &mut TestAppContext) {
+    let (window, _, controller, _) = setup(cx);
+    let id = launch(
+        &controller,
+        "reader",
+        SubtaskKind::Explore,
+        SubtaskStatus::Completed,
+        cx,
+    );
+    let title_x = cx
+        .update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let row = window.find("root-pane");
+            let marker = window.find("root-pane-marker");
+            assert!(marker.visible());
+            assert!(!marker.path().starts_with(row.path()));
+            assert_eq!(marker.bounds().size, size(px(2.), px(16.)));
+            assert_eq!(marker.bounds().left(), row.bounds().left());
+            assert_eq!(marker.bounds().center().y, row.bounds().center().y);
+            window.find("root-pane-title").bounds().left()
+        })
+        .unwrap();
+    controller.update(cx, |controller, cx| controller.select_pane(Some(id), cx));
+    interact(window, cx, |window, _| {
+        assert!(window.try_find("root-pane-marker").is_none());
+        // Selecting the root changes its fill and marker, never its text inset.
+        assert_eq!(window.find("root-pane-title").bounds().left(), title_x);
+    });
+}
+
+#[gpui_kit::test]
 fn chip_counts_live_subtasks_and_the_compact_panel_stays_open_when_switching(
     cx: &mut TestAppContext,
 ) {
@@ -105,6 +136,8 @@ fn chip_counts_live_subtasks_and_the_compact_panel_stays_open_when_switching(
             window.find("status-subtasks").label(),
             Some("Hide subtasks: 1 subtask")
         );
+        assert!(window.find("subtask-conversation-marker").visible());
+        assert!(window.try_find("subtask-row-reader-marker").is_none());
         window.click("subtask-row-reader", cx);
     })
     .unwrap();
@@ -128,6 +161,13 @@ fn chip_counts_live_subtasks_and_the_compact_panel_stays_open_when_switching(
             window.find("status-subtasks").label(),
             Some("Hide subtasks: Subtasks")
         );
+        let row = window.find("subtask-row-reader");
+        let marker = window.find("subtask-row-reader-marker");
+        assert!(marker.visible());
+        assert!(!marker.path().starts_with(row.path()));
+        assert_eq!(marker.bounds().size, size(px(2.), px(16.)));
+        assert_eq!(marker.bounds().left(), row.bounds().left());
+        assert_eq!(marker.bounds().center().y, row.bounds().center().y);
         window.click("subtask-conversation", cx);
     })
     .unwrap();

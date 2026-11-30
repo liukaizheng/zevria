@@ -11,19 +11,61 @@ use gpui_kit::component::{
 };
 use gpui_kit::{prelude::*, *};
 use std::time::SystemTime;
+use zevria_host::sessions::SessionSummary;
 use zevria_presentation::{
     blocks::{PresentationBlockKind, PresentationRole},
     conversation::HistoryEntry,
+    paths::display_path,
 };
+pub(super) fn workspace_name(controller: &crate::controller::SessionController) -> String {
+    controller
+        .workspace
+        .as_deref()
+        .and_then(|p| p.file_name())
+        .map_or_else(|| "Zevria".into(), |n| n.to_string_lossy().into_owned())
+}
+
+pub(super) fn session_preview(session: &SessionSummary) -> &str {
+    session
+        .preview
+        .as_deref()
+        .filter(|title| !title.is_empty())
+        .unwrap_or("Untitled session")
+}
+
 impl DesktopWindow {
-    pub(super) fn workspace_name(&self, cx: &App) -> String {
+    pub(super) fn workspace_display(&self, cx: &App) -> Option<String> {
+        let path = self.controller.read(cx).workspace.as_deref()?;
+        let home = zevria_foundation::runtime_paths::home_dir().ok();
+        Some(display_path(path, home.as_deref()))
+    }
+
+    pub(super) fn session_title(&self, cx: &App) -> String {
         self.controller
             .read(cx)
-            .workspace
-            .as_deref()
-            .and_then(|p| p.file_name())
-            .map_or_else(|| "Zevria".into(), |n| n.to_string_lossy().into_owned())
+            .model
+            .root
+            .conversation
+            .history()
+            .iter()
+            .find_map(|entry| {
+                let HistoryEntry::Conversation(entry) = entry else {
+                    return None;
+                };
+                entry.blocks.iter().find_map(|block| match &block.kind {
+                    PresentationBlockKind::Text { text, .. }
+                        if block.role == Some(PresentationRole::User) =>
+                    {
+                        text.lines()
+                            .find(|line| !line.trim().is_empty())
+                            .map(|line| line.trim().to_owned())
+                    }
+                    _ => None,
+                })
+            })
+            .unwrap_or_else(|| "New session".into())
     }
+
     pub(super) fn sidebar(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let count = 1 + self.controller.read(cx).sessions.len();
         self.sidebar_focus.resize_with(count, || cx.focus_handle());
@@ -36,13 +78,13 @@ impl DesktopWindow {
                 controller.phase,
                 crate::controller::Phase::Starting | crate::controller::Phase::Stopping
             );
-        let workspace = controller
-            .workspace
-            .as_ref()
-            .map_or_else(|| "No workspace".into(), |p| p.display().to_string());
+        let workspace = self
+            .workspace_display(cx)
+            .unwrap_or_else(|| "No workspace".into());
         let full_path = workspace.clone();
         let side = div()
             .id("sidebar")
+            .test_support()
             .w(px(style::SIDEBAR))
             .h_full()
             .flex_shrink_0()
@@ -66,12 +108,11 @@ impl DesktopWindow {
                             .flex_col()
                             .gap(px(4.))
                             .child(
-                                div()
-                                    .text_size(px(14.))
-                                    .line_height(px(20.))
+                                style::CHROME
+                                    .apply(div())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .truncate()
-                                    .child(self.workspace_name(cx)),
+                                    .child(workspace_name(controller)),
                             )
                             .child(
                                 style::meta()
@@ -110,28 +151,7 @@ impl DesktopWindow {
                         cx.listener(|this, _, _, cx| this.request_replace(Replacement::New, cx)),
                     ),
             );
-        let title = controller
-            .model
-            .root
-            .conversation
-            .history()
-            .iter()
-            .find_map(|entry| {
-                let HistoryEntry::Conversation(entry) = entry else {
-                    return None;
-                };
-                entry.blocks.iter().find_map(|block| match &block.kind {
-                    PresentationBlockKind::Text { text, .. }
-                        if block.role == Some(PresentationRole::User) =>
-                    {
-                        text.lines()
-                            .find(|line| !line.trim().is_empty())
-                            .map(|line| line.trim().to_owned())
-                    }
-                    _ => None,
-                })
-            })
-            .unwrap_or_else(|| "New session".into());
+        let title = self.session_title(cx);
         let selected = controller.model.controls.selected_child.is_none();
         let mode_ink = super::status::accent(&controller.model.root, cx);
         let mut listing = div()
@@ -166,40 +186,55 @@ impl DesktopWindow {
             }))
             .child(style::group_label("This session", cx))
             .child(
-                Button::new("root-pane")
-                    .ghost()
-                    .small()
-                    .w_full()
-                    .justify_start()
-                    .track_focus(&self.sidebar_focus[0])
-                    .disabled(model_management)
-                    .accessibility_label(format!("This session: {title}"))
-                    .border_l_2()
-                    .border_color(if selected { mode_ink } else { t.surfaces.panel })
-                    .when(selected, |b| b.bg(tone.list_active))
-                    .child(if controller.model.root.is_busy() {
-                        style::running_spinner(px(14.), mode_ink, cx).into_any_element()
-                    } else {
-                        style::idle_indicator(px(14.), t.text.muted).into_any_element()
-                    })
-                    .child(div().min_w_0().truncate().text_size(px(14.)).child(title))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.controller
-                            .update(cx, |controller, cx| controller.select_pane(None, cx))
-                    })),
+                div()
+                    .relative()
+                    .child(
+                        Button::new("root-pane")
+                            .ghost()
+                            .small()
+                            .w_full()
+                            .justify_start()
+                            .track_focus(&self.sidebar_focus[0])
+                            .disabled(model_management)
+                            .accessibility_label(format!("This session: {title}"))
+                            .when(selected, |b| b.bg(tone.list_active))
+                            .when(controller.model.root.is_busy(), |b| {
+                                b.child(style::running_spinner(px(14.), mode_ink, cx))
+                            })
+                            .child(
+                                style::CHROME
+                                    .apply(div())
+                                    .id("root-pane-title")
+                                    .test_support()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(title),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.controller
+                                    .update(cx, |controller, cx| controller.select_pane(None, cx))
+                            })),
+                    )
+                    .when(selected, |row| {
+                        row.child(style::selection_marker("root-pane-marker", mode_ink))
+                    }),
             );
-        listing = listing.child(
-            style::group_label(
-                if controller.show_sessions {
-                    "Choose a session to resume"
-                } else {
-                    "Earlier sessions"
-                },
-                cx,
-            )
-            .when(controller.show_sessions, |l| l.text_color(t.workflow.plan)),
-        );
-        if controller.sessions.is_empty() {
+        if controller.show_sessions || !controller.sessions.is_empty() {
+            listing = listing.child(
+                style::group_label(
+                    if controller.show_sessions {
+                        "Choose a session to resume"
+                    } else {
+                        "Earlier sessions"
+                    },
+                    cx,
+                )
+                .id("earlier-sessions-heading")
+                .test_support()
+                .when(controller.show_sessions, |l| l.text_color(t.workflow.plan)),
+            );
+        }
+        if controller.show_sessions && controller.sessions.is_empty() {
             listing = listing.child(
                 style::meta()
                     .px(px(8.))
@@ -209,11 +244,7 @@ impl DesktopWindow {
         }
         for (index, session) in controller.sessions.iter().enumerate() {
             let path = session.path.clone();
-            let title = session
-                .preview
-                .clone()
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "Untitled session".into());
+            let title = session_preview(session).to_owned();
             listing = listing.child(
                 Button::new(("resume", index))
                     .ghost()
@@ -234,12 +265,11 @@ impl DesktopWindow {
                             .items_center()
                             .gap(px(8.))
                             .child(
-                                div()
+                                style::CHROME
+                                    .apply(div())
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(14.))
-                                    .line_height(px(20.))
                                     .child(title),
                             )
                             .child(

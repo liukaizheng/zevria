@@ -152,6 +152,21 @@ fn job_copy_feedback_times_out_and_clears_on_selection_change(cx: &mut TestAppCo
         .unwrap();
         cx.run_until_parked();
     };
+    interact(window, cx, |window, _| {
+        let id = format!("job-row-{}", first.id);
+        let row = window.find(id.clone()).bounds();
+        let marker = window.within(id).find("job-row-marker");
+        assert!(marker.visible());
+        assert_eq!(marker.bounds().size, size(px(2.), px(16.)));
+        assert_eq!(marker.bounds().left(), row.left());
+        assert_eq!(marker.bounds().center().y, row.center().y);
+        assert!(
+            window
+                .within(format!("job-row-{}", second.id))
+                .try_find("job-row-marker")
+                .is_none()
+        );
+    });
     load_output(first, "first output", cx);
     copy_output("first output\nstderr", cx);
     cx.executor().advance_clock(COPY_FEEDBACK_DURATION);

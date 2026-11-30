@@ -11694,6 +11694,7 @@ dependencies = [
  "unicode-segmentation",
  "unicode-width",
  "zevria-foundation",
+ "zevria-presentation",
  "zevria-theme",
 ]
 

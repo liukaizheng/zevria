@@ -37,15 +37,34 @@ impl StepPosition {
     pub fn starts(self) -> bool {
         matches!(self, Self::Only | Self::First)
     }
-    pub fn ends(self) -> bool {
-        matches!(self, Self::Only | Self::Last)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoticeLevel {
     Error,
     Warning,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum ThreadLine {
+    Solid,
+    Dashed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum ThreadNode {
+    Hollow,
+    Dot,
+    Status(StatusIcon),
+    Running,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct ThreadPart {
+    pub line: ThreadLine,
+    pub node: ThreadNode,
+    pub starts: bool,
+    pub ends: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -150,6 +169,40 @@ pub enum BlockKind {
     Live,
 }
 
+impl BlockKind {
+    fn breaks_thread(&self) -> bool {
+        matches!(self, Self::Prompt { .. } | Self::Divider)
+    }
+
+    fn thread_node(&self) -> Option<ThreadNode> {
+        Some(match self {
+            Self::Prompt { .. } | Self::Divider => return None,
+            Self::ThoughtGroup(_) => ThreadNode::Hollow,
+            Self::Step(step) => ThreadNode::Status(step.status()),
+            Self::Jobs { finished, .. } => ThreadNode::Status(job_notice_status(finished)),
+            Self::Notice(NoticeLevel::Error) => ThreadNode::Status(StatusIcon::Failed),
+            Self::Notice(NoticeLevel::Warning) => ThreadNode::Status(StatusIcon::Interrupted),
+            Self::Ensemble {
+                status: Some(status),
+            } => ThreadNode::Status(*status),
+            Self::Prose { .. } | Self::Image(_) | Self::Document { .. } | Self::Ensemble { .. } => {
+                ThreadNode::Dot
+            }
+            Self::Live => ThreadNode::Running,
+        })
+    }
+}
+
+pub(super) fn job_notice_status(finished: &[NoticeJobRow]) -> StatusIcon {
+    if finished.iter().any(|row| row.icon == StatusIcon::Failed) {
+        StatusIcon::Failed
+    } else if finished.iter().any(|row| row.icon != StatusIcon::Done) {
+        StatusIcon::Interrupted
+    } else {
+        StatusIcon::Done
+    }
+}
+
 pub type Anchor = (usize, PresentationBlockId);
 
 #[derive(Clone, Debug)]
@@ -230,6 +283,7 @@ pub struct TimelineRow {
     pub data: Arc<BlockData>,
     pub turn_start: bool,
     pub position: Option<StepPosition>,
+    pub(super) thread: Option<ThreadPart>,
     pub phase: Phase,
     pub expanded: bool,
     pub gap: u8,
@@ -243,6 +297,7 @@ impl TimelineRow {
             phase,
             turn_start: false,
             position: None,
+            thread: None,
             expanded: false,
             gap: 0,
             last: false,
@@ -295,6 +350,7 @@ impl TimelineRow {
             self.data.source,
             self.turn_start,
             self.position,
+            self.thread,
             self.phase,
             self.expanded,
             self.gap,
@@ -1153,12 +1209,11 @@ impl<'a> Timeline<'a> {
                 .checked_sub(1)
                 .and_then(|p| self.rows.get(p))
                 .or(previous_row);
+            let next = self.rows.get(i + 1);
             let position = step(row).then(|| {
                 match (
                     !row.turn_start && previous.is_some_and(step),
-                    self.rows
-                        .get(i + 1)
-                        .is_some_and(|next| !next.turn_start && step(next)),
+                    next.is_some_and(|next| !next.turn_start && step(next)),
                 ) {
                     (false, false) => StepPosition::Only,
                     (false, true) => StepPosition::First,
@@ -1177,8 +1232,19 @@ impl<'a> Timeline<'a> {
             } else {
                 10
             };
+            let thread = row.data.kind.thread_node().map(|node| ThreadPart {
+                line: if matches!(node, ThreadNode::Hollow) {
+                    ThreadLine::Dashed
+                } else {
+                    ThreadLine::Solid
+                },
+                node,
+                starts: row.turn_start || previous.is_none_or(|p| p.data.kind.breaks_thread()),
+                ends: next.is_none_or(|n| n.turn_start || n.data.kind.breaks_thread()),
+            });
             let row = &mut self.rows[i];
             row.position = position;
+            row.thread = thread;
             row.gap = gap;
             row.last = i == last;
         }
@@ -1765,6 +1831,105 @@ mod tests {
         assert_eq!(rows[2].gap, 0);
         assert_eq!(rows[3].gap, 0);
         assert!(rows.last().unwrap().turn_start);
+    }
+
+    #[test]
+    fn work_thread_connects_thought_steps_and_answer_until_compaction_or_next_turn() {
+        let mut conv = ConversationState::default();
+        conv.push_user_turn(Message::user("Inspect"), DisplayTurn(1));
+        conv.push_entry(entry(thought("Look at the source")));
+        conv.push_entry(entry(tool("first")));
+        conv.push_entry(entry(Message::assistant("Found it.")));
+        conv.push_error(zevria_presentation::TURN_CANCELLED.into());
+        conv.push_compaction_divider();
+        conv.push_entry(entry(Message::assistant("After compaction")));
+        conv.push_user_turn(Message::user("Continue"), DisplayTurn(2));
+        let rows = Projector::default()
+            .project(
+                &conv,
+                "epoch",
+                None,
+                true,
+                None,
+                None,
+                &HashSet::new(),
+                Some("Waiting for the model"),
+                None,
+            )
+            .rows;
+        let [
+            prompt,
+            thought,
+            step,
+            answer,
+            warning,
+            divider,
+            after,
+            next,
+            live,
+        ] = rows.as_slice()
+        else {
+            panic!("unexpected thread rows: {rows:?}");
+        };
+        for row in [prompt, divider, next] {
+            assert_eq!(row.thread, None);
+        }
+        let expected = |line, node, starts, ends| {
+            Some(ThreadPart {
+                line,
+                node,
+                starts,
+                ends,
+            })
+        };
+        use ThreadLine::{Dashed, Solid};
+        use ThreadNode::{Dot, Hollow, Running, Status};
+        assert_eq!(thought.thread, expected(Dashed, Hollow, true, false));
+        let BlockKind::Step(work) = &step.data.kind else {
+            panic!("expected tool step")
+        };
+        assert_eq!(
+            step.thread,
+            expected(Solid, Status(work.status()), false, false)
+        );
+        assert_eq!(answer.thread, expected(Solid, Dot, false, false));
+        assert_eq!(
+            warning.thread,
+            expected(Solid, Status(StatusIcon::Interrupted), false, true)
+        );
+        assert_eq!(after.thread, expected(Solid, Dot, true, true));
+        assert_eq!(live.thread, expected(Solid, Running, true, true));
+    }
+
+    #[test]
+    fn changing_only_the_next_rows_thread_boundary_invalidates_a_retained_row() {
+        let project = |next| {
+            let mut timeline = Timeline::new("epoch");
+            timeline.push_row(
+                Arc::new(BlockData::new(
+                    "first".into(),
+                    0,
+                    BlockKind::Prose { plain: false },
+                    "First",
+                )),
+                Phase::Finished,
+            );
+            timeline.push_row(
+                Arc::new(BlockData::new("next".into(), 1, next, "Next")),
+                Phase::Finished,
+            );
+            let mut row = timeline.finish(None).rows.remove(0);
+            row.apply_disclosure(&DisclosureState::default());
+            row
+        };
+        let continuous = project(BlockKind::Prose { plain: false });
+        let interrupted = project(BlockKind::Divider);
+        assert!(!continuous.thread.unwrap().ends);
+        assert!(interrupted.thread.unwrap().ends);
+        assert_eq!(continuous.data.key, interrupted.data.key);
+        assert_eq!(continuous.gap, interrupted.gap);
+        assert_eq!(continuous.last, interrupted.last);
+        assert_ne!(continuous.fingerprint, interrupted.fingerprint);
     }
 
     #[test]

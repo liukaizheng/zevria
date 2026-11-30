@@ -5,7 +5,7 @@
 
 const RUNNING_FRAMES: [&str; 4] = ["◐", "◓", "◑", "◒"];
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum StatusIcon {
     Pending,
     Running,

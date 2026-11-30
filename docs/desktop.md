@@ -99,68 +99,97 @@ installer, published release or CLI distribution changes.
 
 ### One working thread, three voices
 
-The transcript is one left-aligned working thread within a centered column, not
-message bubbles or a stack of cards. Its line and nodes record what happened,
-in provider order:
+The transcript, composer and question dock share a centered **800 px** column
+with a 16 px inset on narrow panes. Text is left-aligned. A prompt sits on a
+borderless panel sized to its content, wraps at the column edge, and gains a
+focus-colored border only while being edited. Below it, a **20 px rail** ties
+thinking, work and answers together in display order. Side Chat uses the same
+rail. The thin line is solid except through thoughts, where it is dashed. Nodes
+sit 16 px from the top of the row, in line with a 32 px disclosure header.
+Thoughts have hollow nodes; tools, web activity and subtasks have solid nodes.
+Running work uses a spinner in the rail; failures and warnings use feedback
+colors. Notices and ensemble statuses align their first line with the node.
+The line starts at the first node and ends at the last, with no line for a
+single node. A new turn or a compaction divider breaks the connection.
 
-- **Pencil:** a dashed thread and upright serif 13/21 in theme-derived pencil
-  ink, quieter than answer text, for provider-supplied thinking. Expanded notes
-  stay indented under the **Thinking** label. Thought previews are single-line
-  plain text, whether the thought or its message is folded. Plan documents use
-  the larger upright serif 15/24.
-- **Carbon:** lifecycle nodes and monospace 12/18 for commands, paths, code, literal
-  output and diffs. Expanded tools use recessed 8 px wells, with input before
-  output and then the native diff. Output opens at 16 lines; **Show all N lines**
-  expands in the transcript rather than creating another output scroll trap.
-  Provider-hosted web work uses the same thread nodes, not a globe in the
-  gutter. Adjacent actions in an entry share one row; expand it to see each
-  search, page open or find in provider order.
-- **Ink:** the solid thread and Kit's system UI font 14/22 for answers;
-  prompts use the same size with medium weight and a hanging **You** label.
-  You/Task, Zevria and System labels use their semantic role inks; the Plan
-  label uses the Plan workflow ink. Lavender belongs to the Zevria answer label,
-  not thoughts; answer headings use `content.heading`.
+- **Pencil:** upright serif thinking in theme-derived pencil ink. A folded note
+  shows a single plain-text preview. An expanded note stays indented below
+  **Thinking** or **Thought**.
+- **Carbon:** monospace commands, paths, code, literal output and diffs. A tool
+  step is a row, not a card, with a hover fill and an 8 px-radius detail well
+  when expanded. Input comes before output and the native diff. Output opens
+  at 16 lines; **Show all N lines** expands in place. Adjacent hosted web
+  actions share a row that expands to each action in provider order.
+- **Ink:** the system UI family for prompts and answers, with headings in
+  `content.heading`. Plan documents use upright serif. Markdown tables use
+  horizontal rules only, with transparent backgrounds and medium-weight
+  secondary-ink headers. Code blocks keep a 32 px header for the language and
+  Copy action; an unlabeled block displays a muted **text** label.
 
-Build mint and Plan blue mark live work, mode controls and Send. Desktop uses
-Lucide `Check` for completed or updated work, `CircleX` for failure, and
-`TriangleAlert` for denied or interrupted work. Icons and labels convey status
-alongside color. Tool labels remain secondary ink; shell syntax, not the label,
-carries color. Background tags use info ink and appear only for commands
-started in or moved to the background; a live foreground command snapshot
-alone never adds the tag.
+Build mint and Plan blue mark mode controls and Send. Status icons and labels
+convey state alongside color. Tool labels stay in secondary ink; shell syntax,
+not the label, carries color. Background tags appear only for commands started
+in or moved to the background, not for live foreground snapshots.
 
 The serif and mono families are Charter and Menlo on macOS, Georgia and
-Consolas on Windows. Transcript typography is centralized as `Type { size, leading }` in
-`ui/style.rs` (all values below are size/line height in pixels):
+Consolas on Windows. Sans, serif and mono share the window's CJK fallback order,
+including in Kit overlays: Microsoft YaHei UI, Microsoft JhengHei UI, Yu Gothic
+UI and Malgun Gothic on Windows; PingFang SC, Hiragino Sans and Apple SD Gothic
+Neo on macOS. Kit can still use system fallback when a family isn't installed.
+Desktop typography uses `Type { size, leading }` in `ui/style.rs` (in pixels):
 
 | Role | Size/leading | Use |
 | --- | --- | --- |
-| `READING` | 14/22 | Answers, prompts, empty-state and screen body text |
-| `DOCUMENT` | 15/24 | Serif Plan documents, in the thread and review sheet |
-| `PENCIL` | 13/21 | Serif thinking previews and expanded notes, upright by default |
-| `CODE` | 12/18 | Monospace command headers, wells, code, web URLs, completions and errors |
-| `SECONDARY` | 13/20 | In-thread notices, live tail, web queries and patterns, ensemble text, subtask titles |
-| `HEADINGS` | 18/24, 16/22, 15/21 | Markdown h1, h2, h3+; Plan card title uses h2 |
-| `LABEL`, `META` | 12/16, 11/14 | Gutter/tool labels and tabular metadata (unchanged) |
+| `CHROME` | 14/20 | Title and sidebar text, composer, question and confirmation body |
+| `DISPLAY` | 24/30 | Screen and empty-state titles |
+| `READING` | 14/23 | Answers, prompts and screen body |
+| `DOCUMENT` | 15/24 | Serif Plan documents |
+| `PENCIL` | 13/21 | Serif thinking previews and expanded notes |
+| `CODE` | 12/18 | Monospace commands, wells, code and web URLs |
+| `SECONDARY` | 13/20 | Dense reading such as notices, tool summaries and web activity |
+| `HEADINGS` | 18/24, 16/22, 15/21 | Markdown h1/h2/h3+; use h1 for sheet titles and h2 for Plan cards |
+| `LABEL` | 12/16 | Tool labels, tags and supporting text |
+| `META` | 11/14 | Status bar, compact metadata and shortcut hints |
 
-Kit's window/rem base remains 14 px; its mono size follows `CODE`. Sidebar,
-title/status bars, composer text (14/20), question dock, sheets and Kit controls
-keep their chrome sizes. Prose and thinking measure up to 680 px; machine work
-measures up to 880 px. The 1000 px column (96 px gutter plus 24 px gap and content)
-centers on wide panes and fills narrower ones with a 16 px inset. The gutter,
-thread and composer share one axis at every width. Spacing follows a 4 px grid;
-turn boundaries add a 32 px gap and a hairline. Tags, controls, carbon wells, the
-composer and decision sheets have distinct 4/6/8/12/14 px radii. The model
-picker follows Material 3 shapes instead: a 28 px dialog, a pill search field
-and segmented tracks, and 12 px list items.
+Kit's rem base follows `CHROME`; its mono size follows `CODE`. Corner roles are
+**4 px** for tags, inline code and keycaps; **8 px** for controls, hover rows,
+wells, code blocks, model rows, search and segmented tracks; and **12 px** for
+prompts, composer, Plan document cards, sheets and the model dialog. Fully
+rounded ends are reserved for switches, radio marks, progress and rail markers.
 
-The sidebar pins **This session** using its first prompt. That row returns to the
-root conversation; subtasks are listed in the Subtasks panel instead. Earlier
-sessions are single-line titles with aligned relative times. Arrow keys navigate
-the rows; Enter opens one. Below a 900 px window the sidebar auto-hides; **⌃⌘S** on
-macOS or **Ctrl+Shift+S** on Windows overrides it. Below a 760 px main column the
-gutter labels move above content. A Plan sheet overlays instead of squeezing the
-main column below 560 px. The minimum window is 720×520.
+### Window and session chrome
+
+Windows places the menu immediately after the sidebar toggle in the same 40 px
+title bar as the caption buttons. A single rule runs below the full bar. macOS
+keeps native menus. The title bar shows the first prompt line or **New session**;
+when the sidebar is hidden it prefixes `workspace ›`. The sidebar path and the
+caption tooltip hide Windows verbatim prefixes and abbreviate the home directory
+as `~`, retaining native backslashes on Windows. This only formats display text;
+it never changes a host workspace path or the provider prompt prefix.
+
+The sidebar pins **This session** with a mode-colored selection marker independent
+of the rounded row. It shows a spinner only while busy. That row returns to the
+root conversation; subtasks stay in the Subtasks panel. Earlier sessions are
+single-line titles with relative times. The group is hidden when empty unless
+choosing a session to resume. Arrow keys navigate; Enter opens a session. Below
+900 px the sidebar auto-hides; **⌃⌘S** on macOS or **Ctrl+Shift+S** on Windows
+overrides it. A Plan sheet overlays instead of squeezing the main column below
+560 px. The minimum window is 720×520.
+
+A new session shows the workspace name, one line of guidance and keyboard
+hints. With history, **Resume last session** shows the newest title and relative
+time, followed by up to three other recent sessions. They use the same resume
+flow as the sidebar. The composer starts at one line and grows to ten. It shows
+shortcut hints only on an empty transcript; Send and Stop carry shortcuts in
+their tooltips. Send is disabled and outlined for an empty draft, not for an
+image-only draft or Resend. The icon-only **Orchestrate subtasks** toggle sits
+beside Build/Plan and takes the Build tint when selected.
+
+The status bar shows **Build Ready** without an idle glyph; running and error
+states keep their icons. **Context** shows a percentage and a thin progress
+track when the next request can be estimated. Hover for the token estimate,
+last-response cache hits and total usage. When the estimate is incomplete, the
+tooltip explains what is missing instead of showing a percentage.
 
 Questions **dock at the end of the thread in place of the composer**, without a
 scrim. The transcript stays scrollable, and the dock scrolls internally above
@@ -180,10 +209,9 @@ neither a heading nor placeholder thoughts. Anthropic `thinking_display =
 "omitted"`, Responses `send_reasoning = false` and models without readable
 summaries can therefore show no section. The UI does not infer missing thoughts.
 
-- New and restored thinking starts **expanded**. A fold is explicit and shows
-  the first non-empty supplied line (without Markdown styling) and a word count.
-  In-place revisions to folded history retain their folds. A separate streaming
-  preview is always open and has no disclosure until it becomes history.
+- Live thinking starts open; completed and restored thoughts start collapsed.
+  The collapsed row shows a plain-text preview and a word count. A manual fold
+  or expansion survives in-place revisions and a compatible streaming commit.
 - For message-only streams such as Anthropic, a correlated Stop or failure keeps
   the readable partial **in this window only**, labeled **Stopped, not saved to
   this session**. It is not engine history, is not persisted and is absent after
@@ -194,19 +222,19 @@ summaries can therefore show no section. The UI does not infer missing thoughts.
   Copy payloads are unchanged.
 
 Thinking Markdown stays pencil-toned and upright by default, preserving authored
-italics and bold. Headings are semibold at the pencil size, inline code and
-unhighlighted code blocks use pencil on the panel, and only links retain
-`content.link` for affordance. No extra vertical rule is added beside the
+italics and bold. Headings are semibold at the pencil size, table headers keep
+pencil ink, and inline code and unhighlighted code blocks use pencil on the
+panel. Links retain `content.link` for affordance. No extra vertical rule is added beside the
 existing dashed thread.
 
 In the TUI, reasoning Markdown inherits its
 muted italic tone throughout, including bold titles, headings, inline/fenced
 code and underlined links; ordinary answer Markdown keeps its accents.
 
-Thinking disclosures are at least 28 px tall, focusable native Button
-roles with an expanded state, the accessible name **Thinking**, and the preview
-as their description. Enter and Space activate them. Copy and text selection
-remain available; answer code fences also have a language label and Copy action.
+Thinking disclosures are at least 32 px tall and expose an expanded state.
+Their accessible name matches the visible label: **Thinking** while live,
+**Thought** once complete. Enter and Space activate them. Copy and text selection
+remain available.
 
 The thread's live tip and the status bar share one vocabulary: **Waiting for the
 model**, **Thinking**, **Writing**, **Running command** (or another tool name),
@@ -245,56 +273,21 @@ and omit a leading `www.`.
 
 ### Transcript folding and turn navigation
 
-Folds are explicit and pane-local. The title strip's **Fold earlier content**
-button is a one-shot action, not a reading mode. New and restored messages,
-thoughts, and tool blocks start expanded. Finishing a turn, scrolling, or
-switching panes never adds folds. A replacement transcript starts without
-folds; inspecting another pane leaves the original pane's folds in place.
-Folds do not edit the draft or affect what's saved or sent to the model.
-
-| TUI | Desktop View action | Effect |
-| --- | --- | --- |
-| `za` | **Toggle fold** (or click/Enter/Space on the disclosure) | Toggle the focused message, block/item, or folded range. |
-| `zc` / `zo` | **Fold** / **Unfold** (⌥⌘← / ⌥⌘→) | Fold the target or open the whole summary, preserving nested folds. |
-| `zm` | **Fold earlier content** (⇧⌘R) | Preview prompts and summarize activity; keep each final output expanded. |
-| `zM` | **Fold older turns** (⌥⇧⌘R) | Preview older prompts and answers with activity counts; keep only the last final output expanded. |
-| `zR` | **Unfold all** (⌥⌘R) | Clear every fold in the current pane. |
-
-Both bulk actions reopen the final outputs they protect, including a manually
-folded answer or submitted Plan. **Fold earlier content** after **Fold older
-turns** restores older answers without unfolding their activity. The composer
-also accepts these shortcuts. **Expand all thinking** and **Collapse all
-thinking** change just the individual Thinking folds, including in folded
-messages.
-
-Desktop and the TUI group folding by numbered prompt headers, including Plan
-handoffs, job continuations, and ensemble prompts. Headerless entries join the
-current turn, or form a leading turn if there's no prompt yet. A trailing
-notice does not displace a final answer. If the last turn has no final output,
-**Fold older turns** leaves no answer expanded. Compaction dividers split
-ranges and stay visible. Hidden diagnostics aren't fold targets. Bulk folds
-hide the current provisional bodies without hiding live progress or stop
-controls; new snapshots and newly committed answers are not folded by them.
-
-The chevron in the speaker gutter controls the whole message. A folded prompt
-shows its first line, just like a local fold. Chevrons in the content column
-control blocks, activity rows, and ranges. Adjacent folded activity uses one row,
-such as **2 thoughts · 3 searches · 1 page** with a status icon, even across the
-boundary between earlier calls and the answer. An older turn's range previews
-the answer's first line alongside muted counts, or just counts if it has no
-final output. Web queries, page details, and cards stay hidden until opened.
-
-Opening a summary restores all the content it represents without clearing
-nested manual folds. If a fold covers the focused target or the reader's anchor,
-that location moves to the visible representative. An expanded answer retains
-its Sources chips. Copy uses the original content, not the summary or preview.
+Thinking, tool activity and job notices have pane-local disclosures. Prompts,
+answers and Plan documents remain readable when details are folded. Click a
+chevron or focus it and press Enter/Space. **Fold** and **Unfold** act on the
+focused disclosure. The title bar toggles between **Collapse details** and
+**Expand details**; the View menu also offers those actions separately, plus
+**Collapse all thinking** and **Expand all thinking**. Switching panes preserves
+choices; replacing a transcript resets them to their defaults. Folding does not
+change the draft, persisted history or model input, and Copy uses the original
+content rather than the preview.
 
 **Previous turn** (⌥⌘↑) goes to the nearest start strictly above the live viewport
 top, or the current start if the top is mid-turn/mid-prompt. **Next turn** (⌥⌘↓)
 goes to the nearest start strictly below. Exact-boundary presses skip that start;
 there is no wraparound. These actions align the row top, detach tail following,
-preserve all folds and leave composer draft, cursor and focus alone. Turn stops
-covered by a folded range land on its summary, without duplicate stops.
+preserve disclosures and leave composer draft, cursor and focus alone.
 **Jump to beginning** (⌥⇧⌘↑) targets row 0;
 **Jump to latest** (⌥⇧⌘↓, formerly ⌥⌘↓) resumes following. The Kit Jump to latest
 button is unchanged. The stops match TUI **[/]**, at Desktop entry-row granularity.
@@ -404,28 +397,19 @@ Reference palettes retain the shared 27-reference schema and validation contract
 Native appearance changes update Kit, Markdown, syntax/diff colors and the
 color-keyed math raster inputs, without changing transcript or provider data.
 
-Desktop uses Lucide icons for status: `Circle` for idle session controls,
-`Clock` for queued work, and `LoaderCircle` for running work. GPUI rotates all
-running spinners together, linearly once every 750 ms on its shared scene clock,
-without re-rendering views. Native **Reduce Motion** freezes the spinners at
-their starting angle and makes Plan-sheet opening instant; disclosures are
-instant in either setting. Text fields use Kit's tinted border
-plus one concentric 3 px halo at 50% alpha, touching the border and accounting for
-its width. The composer has a uniform 1 px border with a 12 px radius, no mode
-stripe and no second focus outline; mode stays on the gutter selector/compact
-toggle and Send. Custom disclosures use a concentric 2 px selection-ink ring
-with a 2 px offset (outer radius = control radius + 4 px). Ancestors leave room
-for the halo instead of clipping it. Icon controls have accessible names;
-thinking, tool and web headers expose their expanded state. GPUI Kit has no Increase Contrast signal,
-so that separate macOS preference is not implemented.
+GPUI rotates `LoaderCircle` spinners together on its scene clock, once every
+750 ms, without re-rendering views. Native **Reduce Motion** freezes them at
+their starting angle. Disclosures are instant in either setting. A disclosure
+shows its 2 px selection-colored ring only when focus comes from keyboard
+navigation; a mouse click still opens it. Text inputs, including the composer,
+keep their focus treatment on click. Icon controls have accessible names and
+disclosures expose their expanded state. Kit does not expose an Increase
+Contrast signal.
 
-Clicking blank space moves focus to the window, clearing disclosure, Copy,
-sidebar and Kit button focus indicators and blurring the composer. Window
-shortcuts keep working. Clicking anywhere inside the composer panel focuses it
-again; typing alone does not. Focus rings still appear on clicked controls, not
-only during keyboard navigation. The window also holds resting focus while the
-session is not Live, so shortcuts and menu actions work on start, stop and
-no-workspace screens and during session switches.
+Clicking blank space clears control focus and blurs the composer without
+stopping window shortcuts. A click inside the composer focuses it again. The
+window also holds resting focus while the session is not Live, so shortcuts and
+menus work on start, stop and no-workspace screens and during session switches.
 
 ### Screenshot gallery
 
@@ -464,10 +448,9 @@ inline citations and Sources chips, and the running **Searching the web** tip.
 They render in Graphite at both widths and in Graphite Light at 1240×840.
 The `math` scene restores
 the shared Hölder proof fixture at 1240×3200 and 720×3200, plus a light-palette
-1240×3200 capture. The `transcript-folds` scene restores three turns, then
-invokes **Fold earlier content**. Its 1240×1600 and 720×1600 Graphite captures
-and 1240×1600 Graphite Light capture show the message and range summaries,
-including two collapsed thoughts with the most recent answer still readable.
+1240×3200 capture. The `transcript-folds` scene restores three turns and
+shows collapsed details. Its 1240×1600 and 720×1600 Graphite captures and
+1240×1600 Graphite Light capture show thought previews with answers left readable.
 The math scene contains all 15 inline and 11 display formulas, including
 large delimiters, boxes and an aligned derivation with a 2 mm row gap.
 
@@ -622,7 +605,7 @@ parser boundary separately from the fully covered proof fixture.
   editing, mode and model changes and built-in commands are unavailable. In
   Build mode, use `/orchestrate <prompt>` in the recalled text to orchestrate.
   Any images on the recalled message stay attached unless you remove them.
-- Build/Plan selection, next-Build-prompt Orchestrate subtasks switch, and Stop.
+- Build/Plan selection, an Orchestrate subtasks icon toggle for the next Build prompt, and Stop.
   Esc first belongs to an open model picker, question, review panel or completion. Cancellation
   targets the pending operation or the learned active turn, never a guessed ID.
 - Plan review: Implement, Implement in fresh session, Revise / recovery Close,
@@ -663,7 +646,7 @@ in the Zevria menu on both platforms.
 | Jump to beginning / latest | ⌥⇧⌘↑ / ⌥⇧⌘↓ | `Ctrl+Shift+K` / `Ctrl+Shift+J` |
 | Fold / unfold focused item | ⌥⌘← / ⌥⌘→ | `Ctrl+Shift+F` / `Ctrl+Shift+U` |
 | Collapse / expand thinking | ⌥⇧⌘← / ⌥⇧⌘→ | `Ctrl+Shift+H` / `Ctrl+Shift+E` |
-| Fold earlier content / fold older turns / unfold all | ⇧⌘R / ⌥⇧⌘R / ⌥⌘R | `Ctrl+Shift+R` / `Ctrl+Shift+B` / `Ctrl+Shift+A` |
+| Collapse details / expand details | ⇧⌘R / ⌥⌘R | `Ctrl+Shift+R` / `Ctrl+Shift+A` |
 
 Enter sends a draft, Shift+Enter adds a line, and Shift+Tab remains reverse focus
 traversal. Confirm sends the open question answer or implements the open Plan;
@@ -705,7 +688,7 @@ Plan changes Plan, not Build, Review or child assignments. Both session-owned
 selections survive `/new`, fresh implementation and resume. Independent sessions
 still start from configuration defaults.
 
-The sheet opens with the current model and settings staged. The Material list
+The sheet opens with the current model and settings staged. The model list
 marks the staged model with a radio and labels the active model **Current**.
 Segmented settings use a checkmark for the staged option and a dot for the
 current setting when it differs from the staged option on the active model.
@@ -724,7 +707,7 @@ as the global default. If the engine requires conversion, nothing switches until
 you confirm with Convert. Loading, applying, cancelling, empty and error states
 stay in the same sheet.
 
-The status bar shows the active tier as a separate pill only when explicitly set.
+The status bar shows the active tier as a separate tag only when explicitly set.
 Long model names shorten independently, so they cannot cut off the effort or
 service tier.
 
@@ -772,7 +755,7 @@ GPUI window + native components
 | Desktop `WorkspaceModel` | GPUI-free root/child/question routing, shared correlated model-picker lifecycle and command metadata; each pane is the shared `SessionModel`. |
 | Desktop `SessionController` | Starting/live/stopping/failed ownership, replacement, event/exit tasks, commands, desktop drafts, session catalog and graceful quit. |
 | Desktop `ui/math/` | Source-faithful math plugins, bounded in-process em layout, direct KaTeX rasterization and evictable images; no provider/persistence dependencies. |
-| Desktop `ui/` | Native retained Markdown/plain text, gutter-led tool/diff/image rows, virtualized list invalidation, composer, sidebar, Plan/question surfaces and status. |
+| Desktop `ui/` | Native retained Markdown/plain text, threaded tool/diff/image rows, virtualized list invalidation, composer, sidebar, Plan/question surfaces and status. |
 
 `zevria-host` was previously the workspace's `zevria-app` package; it is not the
 renamed desktop. The desktop is a leaf workspace frontend: no package may depend
@@ -822,7 +805,7 @@ cacheable prompt prefixes remain under the existing regression tests.
   splices and remeasurement. Markdown state is retained and updated cumulatively;
   asynchronous parser and diff-completion notifications remeasure the correct row.
   Ordinary transcript text is not truncated by the tool-preview display bounds.
-  Turn-continuation flags participate in structural fingerprints; clock-only
+  Thread style, node and boundaries participate in structural fingerprints; clock-only
   redraws do not scan history. Tail BlockData is cached per data update, plan
   Markdown clones only when its version changes, and removed block views are
   pruned. Tail keys include epoch, call header, kind and non-tool ordinal;
@@ -831,18 +814,11 @@ cacheable prompt prefixes remain under the existing regression tests.
   replacement retires them. Ambiguous/mismatched boundaries fall back to policy,
   not another block's state.
   Switching width class remeasures rows so labels and virtualized heights agree.
-- Steps keys are `{epoch}-steps-{start_row}` and belong to a separate pane-local
-  `DisclosureStore`, never the thinking/tool store. Truncations retaining a run's
-  start retain its choice; projection replacement and either mode toggle retire
-  choices. Mode survives replacement without a new config/persistence schema.
-  Runs/counts are rebuilt for history, busy/call or mode changes, never tail-only
-  deltas. Every block consumer uses the same presented-block accessor.
-- Hidden entries remain logical list items with zero height. Inter-row spacing
-  is row-local: Kit's wrapper `pb_8` is disabled, and non-final, non-hidden rows
-  use `pb(rems(2.))`, preserving the ordinary gap without hidden-row spacing.
-  Role changes remeasure affected rows; summary choices remeasure their run.
-  Navigation reads `logical_scroll_top()` and calls `scroll_to_item`, never
-  reconciles stored turn targets or invents within-row ACP stops.
+- Inter-row spacing belongs to the projected row. Consecutive tool steps have
+  zero gap; the rail extends into the spacing between other connected rows.
+  Its absolute line and nodes do not contribute to row height. Navigation
+  reads `logical_scroll_top()` and calls `scroll_to_item`, never reconciling
+  stored turn targets or inventing within-row ACP stops.
 - Desktop styling never enters request construction, tool registration, prompts
   or transcript envelopes. The provider's cacheable prompt prefix is unchanged.
 
@@ -884,7 +860,7 @@ the wasm-only `gpui-pre-reqwest` dependency can use it.
 
 For the same disk limits as CI, set `CARGO_INCREMENTAL=0`,
 `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_PROFILE_TEST_DEBUG=0` before validation.
-The five individually non-empty default-feature provider-prefix release gates
+The six individually non-empty default-feature provider-prefix release gates
 are listed in `.github/workflows/release.yml` and must still pass independently
 of desktop feature unification.
 
@@ -927,8 +903,22 @@ native window launch, human visual acceptance or a configured GUI session.
 - [ ] With a disposable home, verify **Show config in File Explorer**, then
   **Try again**. Open a folder containing spaces and non-ASCII characters with
   the picker and from a terminal.
-- [ ] Inspect system UI, monospace and serif text; minimize, maximize, restore
-  and close using the caption controls. Open the File/Session/View/Zevria menus.
+- [ ] At 1550×1050 and 720×520 in dark and light themes, confirm the Windows
+  menus share one title bar with the sidebar toggle and caption controls, and
+  its bottom rule continues under the controls. Open each menu, drag from
+  empty bar space, double-click to maximize and restore, and try the caption
+  buttons. Toggle the sidebar: the title shows the first prompt, prefixed by
+  `workspace ›` only when hidden. Sidebar and title tooltips use native paths
+  without `\\?\` and abbreviate home as `~`.
+- [ ] Check mixed CJK/Latin text in prose, thoughts, code and tooltips. Check a
+  short and long prompt, tables without vertical rules, the `text` fallback
+  code header, and the rail through thought, tool, answer and compaction rows.
+  Click a disclosure, then Tab back to it: the focus ring appears only from
+  the keyboard. The composer still shows focus on click.
+- [ ] Check an empty session with and without history. Resume the latest entry
+  and another recent entry. Check the standalone sidebar selection marker,
+  first-prompt shortcuts, disabled empty Send, image-only Send, icon toggle
+  and the status Context tooltip.
 - [ ] On a real keyboard layout, try the shortcut table (including `Ctrl+.`),
   the focused question editor and ordinary copy/paste/undo/select all. Verify
   that turn navigation leaves the draft, caret and composer focus alone.
@@ -944,12 +934,13 @@ Check these on a scratch workspace:
 - [ ] First-run config error, Show config in Finder and Try again.
 - [ ] Drag the title strip; double-click to zoom; check traffic-light placement.
 - [ ] Maximize and full screen keep one centered axis.
-- [ ] Click a chevron, then empty space: the ring clears and ⇧⌘M still works.
+- [ ] Click a chevron: it changes state without a focus ring. Tab back to it:
+  the ring appears. Click empty space to clear it; ⇧⌘M still works.
 - [ ] Toggle the sidebar with ⌃⌘S; resize to 720×520; inspect Graphite Light and
   a generated named theme. Change macOS appearance while streaming; the default
   pair must switch live and a named theme must stay pinned.
 - [ ] Keyboard-only pass: sidebar arrows/Enter; Tab and reverse Shift-Tab;
-  Enter/Space on message, block, and range disclosures; ⌥⌘→/←; ⇧⌘R; ⌥⇧⌘R; ⌥⌘R;
+  Enter/Space on thinking and work disclosures; ⌥⌘→/←; ⇧⌘R; ⌥⌘R;
   ⌥⌘↑/↓ from the focused composer; ⌥⇧⌘↑/↓; ⇧⌘M; ⌘↩ decisions.
   Check every visible focus ring, including virtualized and narrow-window rows.
 - [ ] Open model selection from the status control, ⌃⌘M with composer/search focus,
@@ -958,9 +949,9 @@ Check these on a scratch workspace:
   errors, loading/cancelling states, Tab containment and Escape/focus restoration
   in light, dark and a configured theme. Compare nonempty thinking disclosures,
   scroll, draft and telemetry before/after effort-only Apply; verify no model turn.
-- [ ] VoiceOver spot check: thinking, message, block, and range disclosures
-  announce meaningful Button names and expanded state. Thinking includes the
-  supplied preview description. The title button announces Fold earlier content.
+- [ ] VoiceOver spot check: disclosures announce names and expanded state;
+  **Thinking** becomes **Thought** when work finishes. The title button
+  announces **Collapse details** or **Expand details** as appropriate.
 - [ ] Test Reduce Motion on and off: running indicators rotate in sync when off
   and stay at their starting angle when on. Plan opening is instant when on.
 - [ ] Open workspace (including ⌘O on the no-workspace screen), new session,
@@ -970,7 +961,8 @@ Check these on a scratch workspace:
   before a neutral Stopped node. Restore and confirm it is absent.
 - [ ] Real Responses session: live summary thinking is visible, not Waiting.
   Fold a projected history thought, then verify it stays folded on revision.
-  Stop mid-thinking and restore the saved interrupted output: it starts open.
+  Stop mid-thinking and restore the saved interrupted output: expand it to
+  inspect the supplied text.
   Test a model without readable thoughts; expect no empty Thinking header.
 - [ ] Real Responses session with web search enabled: watch the live tip as web
   work runs, fold a growing group and verify it stays folded. Expand it and open
@@ -980,14 +972,12 @@ Check these on a scratch workspace:
   with Reduce Motion on and off, and verify keyboard focus and VoiceOver names
   for **Web activity details**, **Copy web activity**, Open and the source tags.
 - [ ] Complete a turn while scrolled up. Nothing folds or jumps; Jump to latest
-  and another turn don't create new folds. Check that both bulk actions keep the
-  newest answer readable and fold only its Thinking blocks.
-- [ ] Fold with focus or the top anchor inside an earlier range. Verify the
-  summary takes focus and the anchor, then reopen it without losing inner
-  folds or the reader's place. Check turn jumps and full copy payloads.
-- [ ] Inspect a child, use Unfold all, and return to a folded root. Replace or
-  resume the root: the new transcript opens expanded and the draft is unchanged
-  by fold actions.
+  and another turn preserve explicit disclosure choices. Check that bulk
+  collapse leaves answers readable. Close a detail while its contents have
+  focus; check focus, the scroll anchor, turn jumps and full copy payloads.
+- [ ] Inspect a child, use Expand details, and return to a collapsed root.
+  Replace or resume the root: default disclosure states return, and folding
+  does not alter the draft.
 - [ ] Plan → Ready → Implement; repeat with Implement in fresh session.
 - [ ] Text/select/Other/multi-select/optional questions in the dock: transcript
   scroll stays available, ⌘↩ sends, Esc only dismisses when allowed, and the
@@ -1027,16 +1017,14 @@ No external provider credentials were exercised for this acceptance checklist.
 
 ## Explicit limitations
 
-- Final outputs mode is window-local, not persisted across launches. The
-  final-response heuristic is based on visible assistant roles; unusual mixed-role
-  ACP entries group coarsely. Multiple user groups in one entry share one stop.
-  Navigation aligns rows, not positions inside a row. The final screenful clamps
-  rather than adding trailing blank extent and may resume tail following.
-- Kit's ⌥⌘↑/↓ multi-cursor shortcuts are overridden in Desktop inputs. Jump to
-  latest moved to ⌥⇧⌘↓. Turn-end automatic fold flushing has no Window access,
-  so it cannot rescue focus from a live step folded at that point; explicit
-  collapses and mode changes do rescue it. Real-provider, VoiceOver and native
-  keyboard-only checks above remain manual acceptance, not gallery claims.
+- Markdown tables still fill the reading width; Kit does not expose an
+  intrinsic table-width setting.
+- Multiple ACP user groups in one entry share one navigation stop. Navigation
+  aligns rows, not positions inside a row. The final screenful clamps rather
+  than adding trailing blank extent and may resume tail following.
+- Kit's ⌥⌘↑/↓ multi-cursor shortcuts are overridden in Desktop inputs. Real-provider,
+  VoiceOver and native keyboard-only checks remain manual acceptance, not
+  gallery claims.
 - Math is KaTeX-compatible, not a TeX engine: unsupported commands show source,
   not an approximation. Only the screenshot gallery requires macOS and Metal. Raster
   overhang, device dimensions and caches have the budgets listed above; Unicode

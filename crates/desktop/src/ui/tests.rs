@@ -94,6 +94,112 @@ fn setup_at_size(
     });
     (window, view, controller, receiver)
 }
+#[gpui_kit::test]
+fn empty_transcript_offers_the_latest_and_three_other_sessions(cx: &mut TestAppContext) {
+    use crate::{
+        controller::{
+            Phase,
+            tests::{config, until},
+        },
+        engine::EngineRuntime,
+    };
+    use std::time::{Duration, SystemTime};
+    use zevria_host::sessions::SessionSummary;
+    use zevria_model::models::SessionModels;
+    use zevria_transcript::transcript::{TranscriptItem, TranscriptWriter, sessions_dir};
+
+    cx.executor().allow_parking(); // Resuming opens a real local transcript on Tokio.
+    let (window, _, controller, _) = setup(cx);
+    let directory = tempfile::tempdir().unwrap();
+    let workspace = std::fs::canonicalize(directory.path()).unwrap();
+    let config = config(&workspace, "127.0.0.1:1");
+    let latest = {
+        let mut writer = TranscriptWriter::create(&sessions_dir(&workspace)).unwrap();
+        let models = SessionModels::new(
+            config.modes().build.selection(),
+            config.modes().plan.selection(),
+        )
+        .unwrap();
+        for item in [
+            TranscriptItem::SessionModels(Box::new(models)),
+            TranscriptItem::SessionMode(SessionMode::Build),
+            TranscriptItem::Message(Message::user("Earlier work 0")),
+            TranscriptItem::Message(Message::assistant("Saved answer")),
+        ] {
+            writer.append(&item).unwrap();
+        }
+        writer.path().to_owned()
+    };
+    cx.update(|cx| cx.set_global(EngineRuntime::new().unwrap()));
+    interact(window, cx, |window, _| {
+        assert!(window.try_find("resume-last-session").is_none());
+        assert!(window.try_find("earlier-sessions-heading").is_none());
+    });
+    controller.update(cx, |c, cx| {
+        c.show_sessions = true;
+        cx.notify();
+    });
+    interact(window, cx, |window, _| {
+        let heading = window.find("earlier-sessions-heading");
+        assert!(test_support::texts(window).iter().any(|text| {
+            text.visible()
+                && text.path().starts_with(heading.path())
+                && text.text() == "Choose a session to resume"
+        }));
+        assert!(window.try_find("resume-last-session").is_none());
+    });
+    controller.update(cx, |c, cx| {
+        c.config = Some(config.into());
+        c.workspace = Some(workspace.clone());
+        c.show_sessions = false;
+        let now = SystemTime::now();
+        c.sessions = (0..5)
+            .map(|i| SessionSummary {
+                id: format!("session-{i}"),
+                path: if i == 0 {
+                    latest.clone()
+                } else {
+                    workspace.join(format!("session-{i}.jsonl"))
+                },
+                preview: Some(format!("Earlier work {i}")),
+                modified: now - Duration::from_secs(i * 60),
+            })
+            .collect();
+        cx.notify();
+    });
+    interact(window, cx, |window, cx| {
+        let resume = window.find("resume-last-session");
+        assert!(resume.visible());
+        assert!(
+            resume
+                .label()
+                .unwrap()
+                .starts_with("Resume last session: Earlier work 0,")
+        );
+        assert!(window.find("earlier-sessions-heading").visible());
+        for index in 1..=3 {
+            assert!(window.find(("recent-session", index as usize)).visible());
+        }
+        assert!(window.try_find(("recent-session", 4_usize)).is_none());
+        window.click("resume-last-session", cx);
+    });
+    until(cx, |cx| {
+        controller.read_with(cx, |c, _| {
+            if let Phase::Failed(error) = &c.phase {
+                panic!("resume failed: {error}");
+            }
+            c.phase == Phase::Live && c.model.transcript_path == latest
+        })
+    });
+    interact(window, cx, |window, _| {
+        assert!(window.find("prompt-text").visible());
+        assert!(window.find("answer").visible());
+        assert!(window.try_find("resume-last-session").is_none());
+    });
+    controller.update(cx, |c, cx| c.quit(cx));
+    until(cx, |_| !latest.with_extension("jsonl.lock").exists());
+}
+
 fn event(
     controller: &Entity<SessionController>,
     event: impl Into<zevria_session_api::SessionUpdate>,
@@ -278,26 +384,29 @@ mod status {
         total: Option<&str>,
         cx: &mut TestAppContext,
     ) {
-        controller.read_with(cx, |c, _| {
-            let status = StatusLine::new(c.model.visible(), c.cancelling);
-            assert_eq!(status.cache.as_deref(), cache);
-            assert_eq!(status.total.as_deref(), total);
+        let gauge = controller.read_with(cx, |c, _| {
+            StatusLine::new(c.model.visible(), c.cancelling).context
         });
+        assert_eq!(gauge.as_ref().and_then(|g| g.detail.lines().nth(1)), cache);
+        assert_eq!(gauge.as_ref().and_then(|g| g.detail.lines().nth(2)), total);
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
-            assert_eq!(window.try_find("status-cache").is_some(), cache.is_some());
-            assert_eq!(window.try_find("status-total").is_some(), total.is_some());
+            if let Some(gauge) = gauge {
+                let label = format!("{}\n{}", gauge.percent_label, gauge.detail);
+                assert_eq!(window.find("status-context").label(), Some(label.as_str()));
+            } else {
+                assert!(window.try_find("status-context").is_none());
+            }
+            assert!(window.try_find("status-cache").is_none());
+            assert!(window.try_find("status-total").is_none());
         })
         .unwrap();
     }
 
     #[gpui_kit::test]
-    fn cache_segment_obeys_compact_policy_and_keeps_status_inside_viewport(
-        cx: &mut TestAppContext,
-    ) {
+    fn context_label_and_gauge_stay_inside_the_status_bar_at_all_widths(cx: &mut TestAppContext) {
         // At 1016px the sidebar leaves exactly 760px: the first expanded width.
         let mut activity_width = None;
-        let mut response_widths = None;
         for width in [1920., 1240., 1016., 720.] {
             let (window, view, controller, _) = setup_at_size(cx, width, 840.);
             start(&controller, cx);
@@ -320,8 +429,12 @@ mod status {
             );
             controller.read_with(cx, |c, _| {
                 let status = StatusLine::new(c.model.visible(), c.cancelling);
-                assert_eq!(status.cache.as_deref(), Some("cached 10.2k (83%)"));
-                assert_eq!(status.total.as_deref(), Some("total 14.4k"));
+                let context = status.context.unwrap();
+                assert_eq!(context.percent_label, "Context 10%");
+                assert_eq!(
+                    context.detail,
+                    "next ~12.3k of 128k\ncached 10.2k (83%)\ntotal 14.4k"
+                );
                 assert!(status.network.unwrap().starts_with("No response progress"));
             });
             cx.update_window(window.into(), |_, window, cx| {
@@ -337,37 +450,21 @@ mod status {
                     activity,
                     "{width}px activity"
                 );
-                let mut segments = vec![
+                assert!(window.try_find("status-cache").is_none());
+                assert!(window.try_find("status-total").is_none());
+                let gauge = window.find("status-context-gauge").bounds();
+                let fill = window.find("status-context-fill").bounds();
+                assert!(gauge.size.width <= px(if compact { 32. } else { 64. }));
+                assert!(fill.origin.x >= gauge.origin.x && fill.right() <= gauge.right());
+                assert!(window.find("status-context-label").bounds().right() <= gauge.left());
+                for id in [
                     "status-activity",
                     "status-context",
                     "status-context-label",
+                    "status-context-gauge",
+                    "status-context-fill",
                     "status-network",
-                ];
-                if compact {
-                    assert!(window.try_find("status-cache").is_none());
-                    assert!(window.try_find("status-total").is_none());
-                } else {
-                    segments.extend([
-                        "status-context-gauge",
-                        "status-context-fill",
-                        "status-cache",
-                        "status-total",
-                    ]);
-                    let gauge = window.find("status-context-gauge").bounds();
-                    let fill = window.find("status-context-fill").bounds();
-                    assert!(gauge.size.width <= px(64.), "{width}px gauge {gauge:?}");
-                    assert!(fill.origin.x >= gauge.origin.x && fill.right() <= gauge.right());
-                    let cache = window.find("status-cache").bounds();
-                    let total = window.find("status-total").bounds();
-                    let widths = (cache.size.width, total.size.width);
-                    assert_eq!(
-                        *response_widths.get_or_insert(widths),
-                        widths,
-                        "{width}px response"
-                    );
-                    assert!(cache.right() <= total.origin.x);
-                }
-                for id in segments {
+                ] {
                     let segment = window.find(id);
                     let bounds = segment.bounds();
                     assert!(
@@ -391,9 +488,7 @@ mod status {
     }
 
     #[gpui_kit::test]
-    fn cache_segment_tracks_responses_without_context_profile_or_role_leaks(
-        cx: &mut TestAppContext,
-    ) {
+    fn context_tooltip_tracks_responses_without_profile_or_role_leaks(cx: &mut TestAppContext) {
         let (window, _, controller, _receiver) = setup(cx);
         start(&controller, cx);
         event(&controller, context_event("model", 12_300), cx);
@@ -1871,17 +1966,12 @@ fn assert_code_block_clearance(
             "{control:?} vs {code_bounds:?}"
         );
     }
-    let label = block.try_find("code-block-lang");
-    if let Some(language) = language {
-        let label = label.expect("language label");
-        assert!(label.visible() && label.bounds().bottom() < code_bounds.top());
-        assert!(texts.iter().any(|text| {
-            text.path().starts_with(label.path()) && text.visible() && text.text() == language
-        }));
-    } else {
-        assert!(label.is_none());
-        assert_eq!(header.bounds().size.width, copy.bounds().size.width);
-    }
+    let label = block.find("code-block-lang");
+    let language = language.unwrap_or("text");
+    assert!(label.visible() && label.bounds().bottom() < code_bounds.top());
+    assert!(texts.iter().any(|text| {
+        text.path().starts_with(label.path()) && text.visible() && text.text() == language
+    }));
     (scope, code_bounds)
 }
 
@@ -1931,7 +2021,7 @@ fn code_block_header_clears_first_line_and_answer_copy_never_overlaps_code(
         interact(window, cx, |window, cx| {
             let answer = window.find("answer").bounds();
             if width == 1240. {
-                assert_eq!(answer.size.width, px(style::COLUMN));
+                assert_eq!(answer.size.width, px(style::COLUMN - style::THREAD_RAIL));
             }
             let (lean, lean_code) =
                 assert_code_block_clearance(window, "answer", LEAN, Some("lean"));

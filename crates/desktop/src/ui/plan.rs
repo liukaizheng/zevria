@@ -56,7 +56,7 @@ impl DesktopWindow {
             .flex()
             .flex_col()
             .bg(t.surfaces.overlay)
-            .rounded(px(14.))
+            .rounded(px(style::RADIUS_L))
             .border_l_1()
             .border_color(tones(cx).hairline)
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -101,11 +101,10 @@ impl DesktopWindow {
                             ),
                     )
                     .child(
-                        div()
+                        style::HEADINGS[0]
+                            .apply(div())
                             .max_h(px(48.))
                             .overflow_hidden()
-                            .text_size(px(18.))
-                            .line_height(px(24.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )

@@ -1,9 +1,12 @@
 //! A completion notice is a record; only the current inspector can make an
 //! "also running" row live or actionable.
 use super::{BlockKind, BlockView, Phase, jobs, settled_job_badge, style};
-use crate::ui::{
-    status,
-    theme::{palette, tones},
+use crate::{
+    timeline::job_notice_status,
+    ui::{
+        status,
+        theme::{palette, tones},
+    },
 };
 use gpui_kit::{
     assets::IconName as Lucide,
@@ -143,13 +146,7 @@ impl BlockView {
             .iter()
             .filter(|row| row.icon == StatusIcon::Failed)
             .count();
-        let outcome = if failed > 0 {
-            StatusIcon::Failed
-        } else if finished.iter().any(|row| row.icon != StatusIcon::Done) {
-            StatusIcon::Interrupted
-        } else {
-            StatusIcon::Done
-        };
+        let outcome = job_notice_status(finished);
         let (label, summary) = if let [job] = finished {
             ("Background job", jobs::job_command(&job.command, cx))
         } else {
@@ -237,7 +234,7 @@ impl BlockView {
             .min_w_0()
             .flex()
             .flex_col()
-            .rounded(px(10.))
+            .rounded(px(style::RADIUS_M))
             .border_1()
             .border_color(tones(cx).hairline)
             .bg(t.surfaces.panel)
@@ -452,7 +449,7 @@ impl BlockView {
             .items_center()
             .gap(px(4.))
             .min_w_0()
-            .rounded(px(4.))
+            .rounded(px(style::RADIUS_M))
             .py(px(2.))
             .when(can_inspect, |item| item.hover(|s| s.bg(tones(cx).hover)))
             .child(selector)
@@ -525,7 +522,7 @@ fn captured_output(output: &NoticeJobOutput, budget: &mut usize, cx: &App) -> Op
             .flex()
             .flex_col()
             .gap(px(3.))
-            .rounded(px(6.))
+            .rounded(px(style::RADIUS_M))
             .bg(t.surfaces.canvas)
             .px(px(10.))
             .py(px(7.))

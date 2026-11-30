@@ -2,19 +2,30 @@ use super::{
     blocks::{BlockView, DetailResized, DisclosureChanged},
     rows::{self, RowChange},
     style,
-    theme::palette,
+    theme::{palette, tones},
+    window::{DesktopWindow, Replacement},
 };
 use crate::{
     actions::Shortcut,
     controller::SessionController,
     disclosure::DisclosureState,
-    timeline::{BlockKind, Projector, TimelineRow},
+    timeline::{BlockKind, Projector, ThreadLine, ThreadNode, ThreadPart, TimelineRow},
     turns::{self, TurnDirection},
 };
-use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
+use gpui_kit::component::{
+    Disableable,
+    button::{Button, ButtonVariants},
+    message_scroller::{MessageScroller, MessageScrollerState},
+};
 use gpui_kit::{prelude::*, *};
-use std::collections::{HashMap, HashSet};
-use zevria_presentation::blocks::{NativeHeader, ProjectionEpoch};
+use std::{
+    collections::{HashMap, HashSet},
+    time::SystemTime,
+};
+use zevria_presentation::{
+    blocks::{NativeHeader, ProjectionEpoch},
+    status_icon::StatusIcon,
+};
 
 struct RetainedBlock {
     view: Entity<BlockView>,
@@ -86,6 +97,7 @@ impl PaneView {
 
 pub struct TranscriptView {
     controller: Entity<SessionController>,
+    owner: Option<WeakEntity<DesktopWindow>>,
     side: Option<zevria_foundation::SideChatId>,
     pane: PaneView,
     selected: Option<zevria_foundation::SubtaskId>,
@@ -96,11 +108,12 @@ pub struct TranscriptView {
 impl TranscriptView {
     pub fn new(
         controller: Entity<SessionController>,
+        owner: WeakEntity<DesktopWindow>,
         window_focus: FocusHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::for_target(controller, window_focus, None, window, cx)
+        Self::for_target(controller, Some(owner), window_focus, None, window, cx)
     }
 
     pub fn new_side(
@@ -110,11 +123,12 @@ impl TranscriptView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::for_target(controller, window_focus, Some(id), window, cx)
+        Self::for_target(controller, None, window_focus, Some(id), window, cx)
     }
 
     fn for_target(
         controller: Entity<SessionController>,
+        owner: Option<WeakEntity<DesktopWindow>>,
         window_focus: FocusHandle,
         side: Option<zevria_foundation::SideChatId>,
         window: &mut Window,
@@ -127,6 +141,7 @@ impl TranscriptView {
         });
         let mut this = Self {
             controller,
+            owner,
             side,
             pane,
             selected,
@@ -151,6 +166,10 @@ impl TranscriptView {
                 .map(|pane| &pane.model),
             None => Some(controller.model.visible()),
         }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.pane.rows.is_empty()
     }
 
     pub(super) fn selected_diff(&self, window: &Window, cx: &App) -> Option<String> {
@@ -709,12 +728,25 @@ impl TranscriptView {
         } else {
             style::COLUMN_INSET
         };
+        let gap = f32::from(row.gap);
+        let last = row.last;
+        let thread = row.thread;
+        let block = self.retained(row, window, cx);
+        let column = style::Measure::column().flex();
+        #[cfg(test)]
+        let column = column.id(("transcript-row", index));
+        let column = column.when_some(thread, |column, mut part| {
+            if let ThreadNode::Status(status) = part.node {
+                part.node = ThreadNode::Status(block.read(cx).display_step_status(status, cx));
+            }
+            column.child(thread_rail(part, gap, cx))
+        });
         div()
             .w_full()
             .px(px(inset))
-            .pt(px(f32::from(row.gap)))
-            .when(row.last, |r| r.pb(px(16.)))
-            .child(style::Measure::column().child(self.retained(row, window, cx)))
+            .pt(px(gap))
+            .when(last, |r| r.pb(px(16.)))
+            .child(column.child(div().flex_1().min_w_0().child(block)))
             .when_some(paint, |row, paint| {
                 // List measurement and overscan are not visible paints.
                 row.relative().child(
@@ -732,6 +764,125 @@ impl TranscriptView {
                     .left_0(),
                 )
             })
+            .into_any_element()
+    }
+
+    fn empty_root(&self, cx: &App) -> AnyElement {
+        let controller = self.controller.read(cx);
+        let t = palette(cx);
+        let name = super::sidebar::workspace_name(controller);
+        let mut body = style::Measure::column()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    style::DISPLAY
+                        .apply(div())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(name),
+                )
+                .child(style::body().text_color(t.text.secondary).child(
+                    "Describe a change to build, or switch to Plan to work out an approach first.",
+                )),
+        );
+        if let Some(owner) = &self.owner
+            && !controller.sessions.is_empty()
+        {
+            let now = SystemTime::now();
+            let mut sessions = div().w_full().max_w(px(480.)).flex().flex_col().gap(px(4.));
+            for (index, session) in controller.sessions.iter().take(4).enumerate() {
+                let first = index == 0;
+                let title = super::sidebar::session_preview(session);
+                let time = super::time::relative(now, session.modified);
+                let path = session.path.clone();
+                let owner = owner.clone();
+                let label = if first {
+                    "Resume last session"
+                } else {
+                    "Resume"
+                };
+                let contents = div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .when(first, |row| {
+                        row.child(style::label().text_color(t.text.primary).child(label))
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                style::CHROME
+                                    .apply(div())
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(t.text.secondary)
+                                    .child(title.to_owned()),
+                            )
+                            .child(
+                                style::meta()
+                                    .flex_shrink_0()
+                                    .text_color(t.text.muted)
+                                    .child(time.clone()),
+                            ),
+                    );
+                let id: ElementId = if first {
+                    "resume-last-session".into()
+                } else {
+                    ("recent-session", index).into()
+                };
+                sessions = sessions.child(
+                    Button::new(id)
+                        .ghost()
+                        .w_full()
+                        .h_auto()
+                        .px(px(10.))
+                        .py(px(6.))
+                        .when(first, |button| button.bg(t.surfaces.panel))
+                        .disabled(controller.model.controls.models.is_open())
+                        .accessibility_label(format!("{label}: {title}, {time}"))
+                        .child(contents)
+                        .on_click(move |_, _, cx| {
+                            let _ = owner.update(cx, |this, cx| {
+                                this.request_replace(Replacement::Resume(path.clone()), cx);
+                            });
+                        }),
+                );
+            }
+            body = body.child(sessions);
+        }
+        div()
+            .id("transcript")
+            .size_full()
+            .overflow_y_scroll()
+            .px(px(style::COLUMN_INSET))
+            .pt(px(40.))
+            .pb(px(16.))
+            .child(
+                body.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(12.))
+                        .child(style::key_hint(
+                            Shortcut::OPEN_WORKSPACE,
+                            "Open workspace",
+                            cx,
+                        ))
+                        .child(style::key_hint(Shortcut::NEW_SESSION, "New session", cx))
+                        .child(style::key_hint(Shortcut::TOGGLE_MODE, "Switch mode", cx)),
+                ),
+            )
             .into_any_element()
     }
 
@@ -767,6 +918,68 @@ impl TranscriptView {
     }
 }
 
+fn thread_rail(part: ThreadPart, gap: f32, cx: &App) -> Div {
+    let t = palette(cx);
+    let thread = tones(cx).thread;
+    let center = style::ROW_HEADER / 2.;
+    let dot = |size: f32, ink| div().size(px(size)).rounded_full().bg(ink);
+    let node = match part.node {
+        ThreadNode::Running | ThreadNode::Status(StatusIcon::Running) => div()
+            .bg(t.surfaces.canvas)
+            .rounded(px(style::RADIUS_S))
+            .p(px(1.))
+            .flex()
+            .child(style::running_spinner(px(12.), thread, cx)),
+        ThreadNode::Hollow => dot(6., t.surfaces.canvas).border_1().border_color(thread),
+        ThreadNode::Dot => dot(4., thread),
+        ThreadNode::Status(status) => dot(
+            6.,
+            match status {
+                StatusIcon::Failed => t.feedback.error,
+                StatusIcon::Denied | StatusIcon::Interrupted => t.feedback.warning,
+                _ => thread,
+            },
+        ),
+    };
+    #[cfg(test)]
+    let node = node.id("thread-node").test_support();
+    div()
+        .relative()
+        .w(px(style::THREAD_RAIL))
+        .flex_shrink_0()
+        .when(!(part.starts && part.ends), |rail| {
+            // Only connected rows extend back through the gap to the previous
+            // row. The absolute line and node don't affect virtual row height.
+            let top = if part.starts { center } else { -gap };
+            let line = div()
+                .absolute()
+                .left(px((style::THREAD_RAIL - 1.) / 2.))
+                .top(px(top))
+                // Give the dashed-border shader an interior; a one-pixel quad can
+                // round to the unpainted half of a single-sided border on Windows.
+                .w(px(4.))
+                .border_l_1()
+                .border_color(thread)
+                .when(part.line == ThreadLine::Dashed, |line| line.border_dashed())
+                .when(part.ends, |line| line.h(px(center - top)))
+                .when(!part.ends, |line| line.bottom_0());
+            #[cfg(test)]
+            let line = line.id("thread-line").test_support();
+            rail.child(line)
+        })
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .w_full()
+                .h(px(style::ROW_HEADER))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(node),
+        )
+}
+
 impl Render for TranscriptView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let owner = cx.entity();
@@ -789,17 +1002,7 @@ impl Render for TranscriptView {
             && self.side.is_none()
             && self.pane.rows.is_empty()
         {
-            let name = controller
-                .workspace
-                .as_deref()
-                .and_then(|p| p.file_name())
-                .map_or_else(|| "Zevria".into(), |n| n.to_string_lossy().into_owned());
-            return div().id("transcript").size_full().px(px(style::COLUMN_INSET)).pt(px(64.))
-                .child(style::Measure::column().flex().flex_col().gap(px(12.))
-                    .child(div().text_size(px(30.)).line_height(px(36.)).font_weight(FontWeight::SEMIBOLD).child(name))
-                    .child(style::body().text_color(palette(cx).text.secondary).child("Describe a change to build, or switch to Plan to work through an approach."))
-                    .child(style::kbd_hint(format!("{}  Open workspace     {}  New session     {}  Switch mode", Shortcut::OPEN_WORKSPACE.label(), Shortcut::NEW_SESSION.label(), Shortcut::TOGGLE_MODE.label()), cx)))
-                .into_any_element();
+            return self.empty_root(cx);
         }
         div()
             .key_context("ZevriaTranscript")

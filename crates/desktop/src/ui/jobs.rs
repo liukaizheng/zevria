@@ -189,20 +189,16 @@ impl DesktopWindow {
                 .group("job-row")
                 .track_focus(&row_focus)
                 .tab_stop(true)
-                .rounded(px(5.))
-                .border_l_2()
-                .border_color(if focused || active {
-                    ink
-                } else {
-                    t.surfaces.overlay
-                })
+                .relative()
+                .rounded(px(style::RADIUS_M))
                 .when(active, |item| item.bg(tone.list_active))
                 .hover(|item| item.bg(tone.hover))
-                .focus_visible(|item| item.border_color(ink).bg(tone.hover))
+                .focus_visible(|item| item.bg(tone.hover))
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .px(px(8.))
+                .pl(px(10.))
+                .pr(px(8.))
                 .on_key_down(move |event, window, cx| {
                     if key_focus.is_focused(window)
                         && matches!(event.keystroke.key.as_str(), "enter" | "space")
@@ -241,7 +237,9 @@ impl DesktopWindow {
                         )),
                 );
             }
-            list = list.child(item);
+            list = list.child(item.when(focused || active, |item| {
+                item.child(style::selection_marker("job-row-marker", ink))
+            }));
         }
         // Compare with the old extent before laying out the new tail. If the
         // reader has scrolled up, leave their offset alone until they reach the end.

@@ -77,6 +77,45 @@ fn image(red: u8) -> PromptImage {
 }
 
 #[gpui_kit::test]
+fn empty_send_is_disabled_but_image_only_send_and_empty_resend_are_enabled(
+    cx: &mut TestAppContext,
+) {
+    let (window, _, controller, mut receiver) = setup(cx);
+    interact(window, cx, |window, _| {
+        assert_eq!(window.find("send").disabled(), Some(true));
+        assert!(window.find("composer-shortcut-hints").visible());
+        let orchestrate = window.find("orchestrate");
+        assert_eq!(orchestrate.role(), Some(gpui_kit::Role::Button));
+        assert_eq!(orchestrate.label(), Some("Orchestrate subtasks"));
+        assert_eq!(orchestrate.checked(), Some(false));
+    });
+    controller.update(cx, |controller, cx| {
+        controller.draft_images.push(image(1));
+        cx.notify();
+    });
+    interact(window, cx, |window, _| {
+        assert_ne!(window.find("send").disabled(), Some(true))
+    });
+    controller.update(cx, |controller, cx| {
+        controller.draft_images.clear();
+        cx.notify();
+    });
+    seed(&controller, &["first prompt".into()], cx);
+    interact(window, cx, |window, cx| {
+        assert!(window.try_find("composer-shortcut-hints").is_none());
+        assert_eq!(window.find("send").disabled(), Some(true));
+        click_first_edit(window, cx);
+    });
+    interact(window, cx, |window, cx| replace_text(window, "", cx));
+    interact(window, cx, |window, _| {
+        let resend = window.find("send");
+        assert_eq!(resend.label(), Some("Resend"));
+        assert_ne!(resend.disabled(), Some(true));
+    });
+    assert!(receiver.try_recv().is_err());
+}
+
+#[gpui_kit::test]
 fn recall_refocuses_identical_text_and_cancel_restores_the_composer(cx: &mut TestAppContext) {
     let (window, view, controller, mut receiver) = setup(cx);
     seed(&controller, &["same prompt".into()], cx);
@@ -382,6 +421,9 @@ fn recalling_blocks_plan_review_and_decisions(cx: &mut TestAppContext) {
 fn capturing_dialog_refreshes_retained_edit_actions(cx: &mut TestAppContext) {
     let (window, _, controller, _) = setup(cx);
     seed(&controller, &["first prompt".into()], cx);
+    controller.update(cx, |controller, cx| {
+        controller.edit_draft("A draft".into(), cx)
+    });
     interact(window, cx, |window, _| {
         assert!(window.find("edit-prompt").visible())
     });
