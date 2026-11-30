@@ -125,6 +125,7 @@ fn web_step(row: &TimelineRow) -> &WebRow {
 #[gpui_kit::test]
 fn web_actions_grow_in_place_then_auto_collapse_and_copy_exactly(cx: &mut TestAppContext) {
     let (window, view, controller, _) = setup_at_size(cx, 720., 520.);
+    let paths = record_icon_paths(cx);
     let mut attempt = start(&controller, cx);
     attempt.presentation.push(reasoning(0));
     attempt.hosted_activity = vec![
@@ -163,7 +164,10 @@ fn web_actions_grow_in_place_then_auto_collapse_and_copy_exactly(cx: &mut TestAp
             .test_identity(&first.data.key, cx)
             .unwrap())
     );
+    paths.borrow_mut().clear();
     cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(spinner_count(&paths), 1, "only the Web Activity rail spins");
         assert!(window.find("web-action-1").bounds().origin.y < window.find("web-action-2").bounds().origin.y);
         let mut row = window.within(first.data.key.clone());
         assert_eq!(row.find("block-disclosure").expanded(), Some(true));
@@ -183,6 +187,32 @@ fn web_actions_grow_in_place_then_auto_collapse_and_copy_exactly(cx: &mut TestAp
     assert_eq!(web_step(&completed).counts(), "2 searches");
     assert!(!completed.expanded);
     assert!(completed.data.primary_copy().ends_with("gpui components ✓"));
+
+    let projected = rows(&view, cx);
+    let tip = projected.last().unwrap();
+    assert!(matches!(tip.data.kind, BlockKind::Live));
+    assert_eq!(tip.data.body.as_ref(), "Waiting for the model");
+    paths.borrow_mut().clear();
+    interact(window, cx, |window, _| {
+        assert_eq!(
+            spinner_count(&paths),
+            1,
+            "the spinner moves to the wait tip"
+        );
+        assert_status_activity(window, "Waiting for the model", true);
+    });
+
+    attempt.presentation.push(part(
+        3,
+        AssistantPartIdentity::Content(0),
+        AssistantPresentationContent::answer("Start with a focusable link."),
+    ));
+    stream(&controller, &mut attempt, cx);
+    paths.borrow_mut().clear();
+    interact(window, cx, |window, _| {
+        assert_eq!(spinner_count(&paths), 0);
+        assert_status_activity(window, "Writing", true);
+    });
 }
 
 #[gpui_kit::test]

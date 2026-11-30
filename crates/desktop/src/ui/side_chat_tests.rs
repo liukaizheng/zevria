@@ -179,10 +179,21 @@ fn running_failed_and_idle_tabs_use_icons_and_clean_accessible_titles(cx: &mut T
                 .collect();
             assert_eq!(titles, ["Parser investigation"]);
         }
-        assert!(window.find("status-side-chat").visible());
-        // Running tab and chip, failed tab, and idle tab. Root idle chrome is text-only.
+        assert!(
+            window
+                .within("status-side-chat")
+                .find("panel-chip-active")
+                .visible()
+        );
+        assert!(
+            window
+                .within(format!("side-tab-{running}"))
+                .find("side-tab-active")
+                .visible()
+        );
+        // Running markers are static dots; failed and idle keep their distinct SVGs.
         for (icon, count) in [
-            (IconName::LoaderCircle, 2),
+            (IconName::LoaderCircle, 0),
             (IconName::CircleX, 1),
             (IconName::Circle, 1),
         ] {

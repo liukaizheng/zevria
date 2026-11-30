@@ -198,8 +198,12 @@ impl DesktopWindow {
                             .disabled(model_management)
                             .accessibility_label(format!("This session: {title}"))
                             .when(selected, |b| b.bg(tone.list_active))
-                            .when(controller.model.root.is_busy(), |b| {
-                                b.child(style::running_spinner(px(14.), mode_ink, cx))
+                            .when(controller.root_actively_working(), |b| {
+                                b.child(
+                                    style::active_dot(px(12.), mode_ink)
+                                        .id("root-pane-active")
+                                        .test_support(),
+                                )
                             })
                             .child(
                                 style::CHROME

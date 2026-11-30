@@ -429,8 +429,24 @@ impl SessionController {
         self.replace_draft(DraftContent::default());
     }
 
+    /// The root turn is paused while the question dock awaits an answer.
+    pub(crate) fn awaiting_user_question(&self) -> bool {
+        !self.cancelling
+            && self
+                .model
+                .controls
+                .question
+                .as_ref()
+                .is_some_and(|question| !question.pending)
+    }
+
+    /// Turn work, excluding local management and unanswered questions.
+    pub(crate) fn root_actively_working(&self) -> bool {
+        self.model.root.session.has_turn_work() && !self.awaiting_user_question()
+    }
+
     pub(crate) fn clock_required(&self) -> bool {
-        self.model.root.is_busy()
+        self.root_actively_working()
             || self.side_chat_running()
             || self.model.root.jobs_inspector().is_open()
             || self
@@ -442,7 +458,11 @@ impl SessionController {
                 .any(zevria_presentation::jobs::JobsInspector::can_terminate)
     }
     fn ensure_tick(&mut self, cx: &mut Context<Self>) {
-        if !self.clock_required() || self.tick.is_some() {
+        if !self.clock_required() {
+            self.tick = None;
+            return;
+        }
+        if self.tick.is_some() {
             return;
         }
         self.tick = Some(cx.spawn(async move |owner, cx| {

@@ -246,6 +246,27 @@ fn record_icon_paths(cx: &mut TestAppContext) -> Rc<RefCell<Vec<String>>> {
     paths
 }
 
+fn spinner_count(paths: &RefCell<Vec<String>>) -> usize {
+    let loader = gpui_kit::assets::IconName::LoaderCircle.path();
+    paths
+        .borrow()
+        .iter()
+        .filter(|path| path.as_str() == loader.as_ref())
+        .count()
+}
+
+#[track_caller]
+fn assert_status_activity(window: &NativeWindow, expected: &str, active: bool) {
+    let status = window.find("status-activity");
+    assert!(
+        test_support::texts(window).iter().any(|text| {
+            text.visible() && text.path().starts_with(status.path()) && text.text() == expected
+        }),
+        "missing activity: {expected}"
+    );
+    assert_eq!(window.try_find("status-active-dot").is_some(), active);
+}
+
 #[track_caller]
 fn assert_no_legacy_indicators(window: &NativeWindow) {
     for text in test_support::texts(window)
@@ -962,8 +983,13 @@ fn restored_math_and_plan_document_and_panel_render_at_both_widths(cx: &mut Test
     }
 }
 #[gpui_kit::test]
-fn question_dialog_emits_answer_question(cx: &mut TestAppContext) {
-    let (window, _, controller, mut receiver) = setup(cx);
+fn question_dialog_pauses_rail_and_clock_until_answer_is_sent(cx: &mut TestAppContext) {
+    use crate::timeline::{BlockKind, ThreadNode};
+    use rig_core::message::{AssistantContent, ToolCall, ToolFunction, ToolName};
+    use zevria_presentation::status_icon::StatusIcon;
+
+    let (window, view, controller, mut receiver) = setup(cx);
+    let paths = record_icon_paths(cx);
     let turn_id = TurnId::new(9);
     event(
         &controller,
@@ -972,6 +998,23 @@ fn question_dialog_emits_answer_question(cx: &mut TestAppContext) {
             mode: SessionMode::Build,
             message: Message::user("ask"),
             references: Vec::new(),
+        }),
+        cx,
+    );
+    event(
+        &controller,
+        E::Turn(TurnEvent::ModelCallStarted { turn_id, call: 1 }),
+        cx,
+    );
+    event(
+        &controller,
+        E::Turn(TurnEvent::Intermediate {
+            turn_id,
+            message: Message::from(vec![AssistantContent::ToolCall(ToolCall::from_wire(
+                "question-call",
+                ToolFunction::new(ToolName::new("question").unwrap(), serde_json::json!({})),
+            ))]),
+            attempt_id: None,
         }),
         cx,
     );
@@ -1001,6 +1044,32 @@ fn question_dialog_emits_answer_question(cx: &mut TestAppContext) {
         }),
         cx,
     );
+    let observed_at = controller.read_with(cx, |c, _| {
+        assert!(!c.clock_required());
+        c.model.root.session.observed_at()
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(
+        controller.read_with(cx, |c, _| c.model.root.session.observed_at()),
+        observed_at
+    );
+    view.read_with(cx, |view, cx| {
+        let rows = view.transcript.read(cx).test_data(cx);
+        let row = rows.last().unwrap();
+        assert!(matches!(row.data.kind, BlockKind::Step(_)));
+        assert_eq!(
+            row.thread.unwrap().node,
+            ThreadNode::Status(StatusIcon::Pending)
+        );
+    });
+    paths.borrow_mut().clear();
+    interact(window, cx, |window, _| {
+        assert_eq!(spinner_count(&paths), 0);
+        assert!(window.try_find("root-pane-active").is_none());
+        assert_status_activity(window, "Waiting for answer", false);
+    });
     controller.update(cx, |this, cx| {
         this.model.controls.question.as_mut().unwrap().answers[0].text = "Answer".into();
         cx.notify();
@@ -1015,6 +1084,13 @@ fn question_dialog_emits_answer_question(cx: &mut TestAppContext) {
     assert!(
         matches!(receiver.try_recv().unwrap(),SessionCommand::Control(ControlCommand::AnswerQuestion{request_id:id,..})if id==request_id)
     );
+    assert!(controller.read_with(cx, |c, _| c.clock_required()));
+    paths.borrow_mut().clear();
+    interact(window, cx, |window, _| {
+        assert_eq!(spinner_count(&paths), 1, "question tool resumes after Send");
+        assert!(window.find("root-pane-active").visible());
+        assert!(window.find("status-active-dot").visible());
+    });
 }
 #[gpui_kit::test]
 fn native_choice_note_editor_keeps_drafts_and_sends_the_chosen_note(cx: &mut TestAppContext) {

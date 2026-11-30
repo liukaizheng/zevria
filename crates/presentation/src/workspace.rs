@@ -19,6 +19,10 @@ use zevria_session_api::{
 };
 use zevria_workflow::{PlanHandoff, PlanWorkflowState};
 
+#[cfg(test)]
+#[path = "workspace_tests.rs"]
+mod tests;
+
 pub struct ChildPane {
     pub id: SubtaskId,
     pub title: String,
@@ -294,6 +298,9 @@ impl WorkspaceModel {
                 workspace.install_launch(&launch, None);
             }
         }
+        // Normalize after replay so a later terminal result beats an earlier
+        // in-flight launch snapshot for the same child.
+        workspace.cancel_unfinished_children();
         // Live ACP worker review/abandonment routing is intentionally not copied
         // from SessionViews. Root ensemble rows remain fully inspectable.
         workspace
@@ -337,6 +344,22 @@ impl WorkspaceModel {
             role: Some(launch.kind.model_role()),
         });
     }
+    fn cancel_unfinished_children(&mut self) {
+        for child in &mut self.children {
+            if child.model.session.has_turn_work() {
+                child.model.interrupt_turn();
+            }
+            if child.status.is_none_or(|status| !status.is_terminal()) {
+                child.status = Some(SubtaskStatus::Cancelled);
+                // Finished launch calls aren't in the executing-tool index,
+                // but their child descriptors still need to settle with the pane.
+                self.root
+                    .conversation
+                    .update_subtask_status(&child.id, SubtaskStatus::Cancelled);
+            }
+        }
+    }
+
     pub fn apply(&mut self, update: SessionUpdate) -> WorkspaceReduction {
         match update {
             SessionUpdate::Streams(batch) => {
@@ -490,6 +513,9 @@ impl WorkspaceModel {
                 }
                 self.root.retain_unsaved_partial(&event);
                 let root = self.root.reduce(event);
+                if terminal.is_some() {
+                    self.cancel_unfinished_children();
+                }
                 if root.plan_ready || self.root.workflow.dialog().is_some() {
                     self.controls.side_chat_open = false;
                 }
@@ -564,6 +590,10 @@ impl WorkspaceModel {
                 );
             }
         }
+        for child in &mut self.children {
+            child.model.disconnected();
+        }
+        self.cancel_unfinished_children();
         self.controls.question = None;
         self.controls.models.reset();
         self.controls.mcp = Default::default();

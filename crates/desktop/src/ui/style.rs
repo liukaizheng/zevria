@@ -177,10 +177,23 @@ pub fn running_spinner(size: Pixels, ink: Hsla, cx: &App) -> Svg {
         .with_timed_transformation(spinner_transformation())
 }
 
+/// Static active indicator centered in the same box as a status icon.
+pub fn active_dot(size: Pixels, ink: Hsla) -> Div {
+    let dot = if size <= px(12.) { px(5.) } else { px(6.) };
+    div()
+        .flex_shrink_0()
+        .size(size)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(div().size(dot).rounded_full().bg(ink))
+}
+
+/// Semantic status is static by default; focal motion opts in via `running_spinner`.
 pub fn status_icon(status: StatusIcon, size: Pixels, ink: Hsla, cx: &App) -> AnyElement {
     let color = status_color(status, ink, cx);
     let icon = match status {
-        StatusIcon::Running => return running_spinner(size, color, cx).into_any_element(),
+        StatusIcon::Running => return active_dot(size, color).into_any_element(),
         StatusIcon::Done | StatusIcon::Updated => Lucide::Check,
         StatusIcon::Failed => Lucide::CircleX,
         StatusIcon::Denied | StatusIcon::Interrupted => Lucide::TriangleAlert,
@@ -688,6 +701,41 @@ mod tests {
                 );
             });
         }
+    }
+
+    #[gpui_kit::test]
+    fn running_status_icons_use_no_svg_or_frame_callbacks(cx: &mut TestAppContext) {
+        use super::{status_icon, step_status};
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{Context, IntoElement, ParentElement, Render, Window, black, div};
+        use std::{cell::Cell, rc::Rc};
+
+        struct StatusDots;
+        impl Render for StatusDots {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .flex()
+                    .child(status_icon(StatusIcon::Running, px(12.), black(), cx))
+                    .child(step_status(StatusIcon::Running, black(), cx))
+            }
+        }
+
+        let resolved = Rc::new(Cell::new(0));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            super::super::theme::apply(zevria_theme::ZEVRIA_GRAPHITE, cx);
+            let resolved = resolved.clone();
+            gpui_kit::component::set_icon_resolver(cx, move |_, _| {
+                resolved.set(resolved.get() + 1);
+                None
+            });
+        });
+        let (_, visual) = cx.add_window_view(|_, _| StatusDots);
+        visual.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(resolved.get(), 0, "status dots do not load LoaderCircle");
+            assert_eq!(window.simulate_next_frame(cx), 0);
+        });
     }
 
     #[gpui_kit::test]

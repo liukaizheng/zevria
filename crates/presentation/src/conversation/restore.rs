@@ -358,5 +358,6 @@ impl ConversationState {
             }
         }
         self.interrupt_executing_tool_calls();
+        self.finalize_restored_non_terminal_items();
     }
 }

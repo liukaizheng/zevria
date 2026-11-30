@@ -174,21 +174,48 @@ impl BlockKind {
         matches!(self, Self::Prompt { .. } | Self::Divider)
     }
 
-    fn thread_node(&self) -> Option<ThreadNode> {
+    fn thread_node_for(&self, phase: Phase, awaiting_question: bool) -> Option<ThreadNode> {
+        let can_animate = matches!(phase, Phase::Live | Phase::Working) && !awaiting_question;
+        let static_status = |status| {
+            ThreadNode::Status(
+                if phase == Phase::Restored && status == StatusIcon::Running {
+                    StatusIcon::Interrupted
+                } else {
+                    status
+                },
+            )
+        };
         Some(match self {
             Self::Prompt { .. } | Self::Divider => return None,
             Self::ThoughtGroup(_) => ThreadNode::Hollow,
-            Self::Step(step) => ThreadNode::Status(step.status()),
+            Self::Step(Step::Tool(tool))
+                if tool.status == StatusIcon::Running
+                    && phase != Phase::Restored
+                    && awaiting_question
+                    && tool.name == "question" =>
+            {
+                ThreadNode::Status(StatusIcon::Pending)
+            }
+            Self::Step(Step::Tool(tool))
+                if can_animate && tool.status == StatusIcon::Running && !tool.background =>
+            {
+                ThreadNode::Running
+            }
+            Self::Step(Step::Web(web)) if can_animate && web.status() == StatusIcon::Running => {
+                ThreadNode::Running
+            }
+            Self::Step(step) => static_status(step.status()),
             Self::Jobs { finished, .. } => ThreadNode::Status(job_notice_status(finished)),
             Self::Notice(NoticeLevel::Error) => ThreadNode::Status(StatusIcon::Failed),
             Self::Notice(NoticeLevel::Warning) => ThreadNode::Status(StatusIcon::Interrupted),
             Self::Ensemble {
                 status: Some(status),
-            } => ThreadNode::Status(*status),
+            } => static_status(*status),
             Self::Prose { .. } | Self::Image(_) | Self::Document { .. } | Self::Ensemble { .. } => {
                 ThreadNode::Dot
             }
-            Self::Live => ThreadNode::Running,
+            Self::Live if can_animate => ThreadNode::Running,
+            Self::Live => static_status(StatusIcon::Running),
         })
     }
 }
@@ -272,7 +299,11 @@ impl BlockData {
     pub fn is_active_work(&self) -> bool {
         match &self.kind {
             BlockKind::ThoughtGroup(thought) => thought.is_live,
+            BlockKind::Step(Step::Tool(tool)) => {
+                !tool.background && tool.status == StatusIcon::Running
+            }
             BlockKind::Step(step) => step.status() == StatusIcon::Running,
+            BlockKind::Ensemble { status } => *status == Some(StatusIcon::Running),
             _ => false,
         }
     }
@@ -304,6 +335,15 @@ impl TimelineRow {
             fingerprint: 0,
         }
     }
+    fn shows_streaming_output(&self) -> bool {
+        self.phase == Phase::Live
+            && match &self.data.kind {
+                BlockKind::Prose { .. } => !self.data.body.trim().is_empty(),
+                BlockKind::ThoughtGroup(thought) => thought.is_live,
+                _ => false,
+            }
+    }
+
     pub fn needs_clock(&self) -> bool {
         // Spinners use the scene clock; only time-dependent text needs a row update.
         match &self.data.kind {
@@ -425,6 +465,7 @@ struct Checkpoint {
     structure: u64,
     call: Option<NativeHeader>,
     busy: bool,
+    awaiting_question: bool,
     live_attempt: Option<NativeHeader>,
 }
 
@@ -452,8 +493,8 @@ impl Projector {
         &mut self,
         model: &SessionModel,
         epoch: &str,
-        unsaved: &HashSet<(ProjectionEpoch, PresentationBlockId)>,
         activity: Option<&str>,
+        awaiting_question: bool,
         live_attempt: Option<NativeHeader>,
         old_rows: &[TimelineRow],
     ) -> Projection {
@@ -472,6 +513,7 @@ impl Projector {
                 && checkpoint.structure == conversation.structure_revision()
                 && checkpoint.call == call
                 && checkpoint.busy == busy
+                && checkpoint.awaiting_question == awaiting_question
                 && checkpoint.live_attempt == live_attempt
                 && conversation
                     .changed_entries_since(checkpoint.revision)
@@ -484,8 +526,9 @@ impl Projector {
             busy,
             streaming.as_ref(),
             model.pending_prompt(),
-            unsaved,
+            model.unsaved_blocks(),
             activity,
+            awaiting_question,
             live_attempt,
             checkpoint,
             old_rows,
@@ -515,6 +558,7 @@ impl Projector {
             pending,
             unsaved,
             activity,
+            false,
             live_attempt,
             None,
             &[],
@@ -532,6 +576,7 @@ impl Projector {
         pending: Option<&PromptPreview>,
         unsaved: &HashSet<(ProjectionEpoch, PresentationBlockId)>,
         activity: Option<&str>,
+        awaiting_question: bool,
         live_attempt: Option<NativeHeader>,
         checkpoint: Option<Checkpoint>,
         old_rows: &[TimelineRow],
@@ -592,6 +637,7 @@ impl Projector {
                     structure: conversation.structure_revision(),
                     call,
                     busy,
+                    awaiting_question,
                     live_attempt,
                 });
             }
@@ -663,17 +709,29 @@ impl Projector {
             timeline.push_entry(&entry, true, Some(&mut next_live), |_| Phase::Working);
         }
         timeline.flush_thoughts();
-        if let Some(activity) = activity {
-            // An active thought or any running step in the trailing run already
-            // signals work, whether or not its details are open.
+        if let Some(activity) = activity.filter(|_| !awaiting_question) {
+            // Visible output or a trailing active step already signals progress.
+            // Only silent waits (or an explicit transition) need a separate tip.
             let rows = &timeline.turn.rows;
-            let active = rows.last().is_some_and(|row| row.data.is_active_work())
+            let working =
+                |row: &TimelineRow| row.phase != Phase::Restored && row.data.is_active_work();
+            let active = rows
+                .last()
+                .is_some_and(|row| row.shows_streaming_output() || working(row))
                 || rows
                     .iter()
                     .rev()
-                    .take_while(|row| matches!(row.data.kind, BlockKind::Step(_)))
-                    .any(|row| row.data.is_active_work());
-            if !active || activity.starts_with("Stopping") || activity.starts_with("Reconnecting") {
+                    .take_while(|row| {
+                        matches!(
+                            row.data.kind,
+                            BlockKind::Step(_) | BlockKind::Ensemble { .. }
+                        )
+                    })
+                    .any(working);
+            if matches!(activity, "Compacting context" | "Stopping")
+                || activity.starts_with("Reconnecting")
+                || (activity == "Waiting for the model" && !active)
+            {
                 let mut data = BlockData::new(
                     format!("{epoch}-tip"),
                     history.len(),
@@ -689,7 +747,7 @@ impl Projector {
         }
         self.checkpoint = next_checkpoint;
         let previous = start_row.checked_sub(1).and_then(|i| old_rows.get(i));
-        let mut projection = timeline.finish(previous);
+        let mut projection = timeline.finish(previous, awaiting_question);
         projection.start_row = start_row;
         // Only rekey disappearing rows. Segments are bound in order, so the
         // first unambiguous match owns the transfer for the entire thought group.
@@ -1199,7 +1257,26 @@ impl<'a> Timeline<'a> {
         self.rows.append(&mut turn.rows);
     }
 
-    fn finish(mut self, previous_row: Option<&TimelineRow>) -> Projection {
+    fn finish(mut self, previous_row: Option<&TimelineRow>, awaiting_question: bool) -> Projection {
+        // The newest blocker alone owns motion on this rail. Streaming output
+        // needs no spinner; a reconnect/stop tip comes last and takes over.
+        let motion_owner = if self
+            .turn
+            .rows
+            .last()
+            .is_some_and(TimelineRow::shows_streaming_output)
+        {
+            None
+        } else {
+            self.turn
+                .rows
+                .iter()
+                .rposition(|row| {
+                    row.data.kind.thread_node_for(row.phase, awaiting_question)
+                        == Some(ThreadNode::Running)
+                })
+                .map(|index| self.rows.len() + index)
+        };
         self.finish_turn();
         let last = self.rows.len().saturating_sub(1);
         for i in 0..self.rows.len() {
@@ -1232,16 +1309,24 @@ impl<'a> Timeline<'a> {
             } else {
                 10
             };
-            let thread = row.data.kind.thread_node().map(|node| ThreadPart {
-                line: if matches!(node, ThreadNode::Hollow) {
-                    ThreadLine::Dashed
-                } else {
-                    ThreadLine::Solid
-                },
-                node,
-                starts: row.turn_start || previous.is_none_or(|p| p.data.kind.breaks_thread()),
-                ends: next.is_none_or(|n| n.turn_start || n.data.kind.breaks_thread()),
-            });
+            let thread = row
+                .data
+                .kind
+                .thread_node_for(row.phase, awaiting_question)
+                .map(|node| ThreadPart {
+                    line: if matches!(node, ThreadNode::Hollow) {
+                        ThreadLine::Dashed
+                    } else {
+                        ThreadLine::Solid
+                    },
+                    node: if node == ThreadNode::Running && motion_owner != Some(i) {
+                        ThreadNode::Status(StatusIcon::Running)
+                    } else {
+                        node
+                    },
+                    starts: row.turn_start || previous.is_none_or(|p| p.data.kind.breaks_thread()),
+                    ends: next.is_none_or(|n| n.turn_start || n.data.kind.breaks_thread()),
+                });
             let row = &mut self.rows[i];
             row.position = position;
             row.thread = thread;
@@ -1434,22 +1519,29 @@ mod tests {
                 Some(call(1)),
             );
             let mut projector = Projector::default();
-            let mut tip_visible = |conv: &ConversationState| {
-                projector
-                    .project(
-                        conv,
-                        "epoch",
-                        Some(call(1)),
-                        true,
-                        None,
-                        None,
-                        &HashSet::new(),
-                        Some("Working"),
-                        None,
-                    )
+            let mut tip_owns_motion = |conv: &ConversationState| {
+                let projection = projector.project(
+                    conv,
+                    "epoch",
+                    Some(call(1)),
+                    true,
+                    None,
+                    None,
+                    &HashSet::new(),
+                    Some("Waiting for the model"),
+                    None,
+                );
+                let [owner]: [_; 1] = projection
                     .rows
                     .iter()
-                    .any(|row| matches!(row.data.kind, BlockKind::Live))
+                    .filter(|row| {
+                        row.thread
+                            .is_some_and(|part| part.node == ThreadNode::Running)
+                    })
+                    .collect::<Vec<_>>()
+                    .try_into()
+                    .expect("one motion owner per rail");
+                matches!(owner.data.kind, BlockKind::Live)
             };
             let result = |id| {
                 Message::tool_result(
@@ -1458,14 +1550,204 @@ mod tests {
                     "exit_code: 0",
                 )
             };
-            assert!(!tip_visible(&conv));
+            assert!(!tip_owns_motion(&conv));
             if parallel {
                 conv.finish_tool_results(&result("last"), &[]);
-                assert!(!tip_visible(&conv), "an earlier step is still running");
+                assert!(!tip_owns_motion(&conv), "an earlier step is still running");
             }
             conv.finish_tool_results(&result("first"), &[]);
-            assert!(tip_visible(&conv), "all steps have settled");
+            assert!(tip_owns_motion(&conv), "all steps have settled");
         }
+    }
+
+    #[test]
+    fn a_finished_ensemble_row_does_not_hide_an_earlier_running_worker() {
+        use zevria_workflow::{
+            AgentRunDescriptor, AgentRunId, AgentRunStatus, EnsembleRunId, EnsembleStart,
+            EnsembleWorkflow,
+        };
+
+        let mut conv = ConversationState::default();
+        let run_id = EnsembleRunId::from_string("review");
+        let [first, last] = ["first", "last"].map(AgentRunId::from_string);
+        conv.add_ensemble(
+            EnsembleStart {
+                run_id: run_id.clone(),
+                workflow: EnsembleWorkflow::Review,
+                prompt: "Review the changes".into(),
+                agents: [&first, &last]
+                    .into_iter()
+                    .map(|id| AgentRunDescriptor {
+                        id: id.clone(),
+                        agent: "fixture".into(),
+                        label: "Reviewer".into(),
+                        safe_mode: "read-only".into(),
+                    })
+                    .collect(),
+            },
+            AgentRunStatus::Running,
+            Some(NativeHeader::Prompt(DisplayTurn(1))),
+        );
+        let mut projector = Projector::default();
+        for (worker, waiting) in [(&last, false), (&first, true)] {
+            conv.update_ensemble_worker(&run_id, worker, AgentRunStatus::Completed, None);
+            let rows = projector
+                .project(
+                    &conv,
+                    "epoch",
+                    None,
+                    true,
+                    None,
+                    None,
+                    &HashSet::new(),
+                    Some("Waiting for the model"),
+                    None,
+                )
+                .rows;
+            assert_eq!(
+                rows[1].thread.unwrap().node,
+                ThreadNode::Status(if waiting {
+                    StatusIcon::Done
+                } else {
+                    StatusIcon::Running
+                })
+            );
+            assert_eq!(
+                rows[2].thread.unwrap().node,
+                ThreadNode::Status(StatusIcon::Done)
+            );
+            assert_eq!(
+                matches!(rows.last().unwrap().data.kind, BlockKind::Live),
+                waiting
+            );
+            assert_eq!(
+                rows.iter()
+                    .filter(|row| row
+                        .thread
+                        .is_some_and(|part| part.node == ThreadNode::Running))
+                    .count(),
+                usize::from(waiting)
+            );
+        }
+    }
+
+    #[test]
+    fn a_reconnect_countdown_takes_motion_from_the_blocking_step() {
+        let mut conv = ConversationState::default();
+        conv.push_user_turn(Message::user("Run checks"), DisplayTurn(1));
+        conv.commit_response(
+            tool("check"),
+            None,
+            ToolCallStatus::Executing,
+            Some(call(1)),
+        );
+        let rows = Projector::default()
+            .project(
+                &conv,
+                "epoch",
+                Some(call(1)),
+                true,
+                None,
+                None,
+                &HashSet::new(),
+                Some("Reconnecting (attempt 2, next try in 1.0 s)"),
+                None,
+            )
+            .rows;
+        let [_, tool, tip] = rows.as_slice() else {
+            panic!("expected the prompt, command, and retry tip")
+        };
+        assert_eq!(
+            tool.thread.unwrap().node,
+            ThreadNode::Status(StatusIcon::Running)
+        );
+        assert!(matches!(tip.data.kind, BlockKind::Live));
+        assert!(tip.needs_clock());
+        assert_eq!(tip.thread.unwrap().node, ThreadNode::Running);
+    }
+
+    #[test]
+    fn parallel_subtask_rows_never_claim_rail_motion() {
+        use zevria_foundation::{SubtaskId, SubtaskKind, SubtaskStatus};
+
+        let name = zevria_foundation::LAUNCH_SUBTASKS_TOOL_NAME;
+        let mut conv = ConversationState::default();
+        conv.push_user_turn(Message::user("Inspect both files"), DisplayTurn(1));
+        conv.commit_response(
+            assistant([tool_call("launch", name, json!({}))]),
+            None,
+            ToolCallStatus::Executing,
+            Some(call(1)),
+        );
+        for (index, title) in ["First file", "Second file"].into_iter().enumerate() {
+            conv.attach_subtask_launch(
+                "launch",
+                index,
+                SubtaskDescriptor {
+                    id: SubtaskId::new(format!("child-{index}")),
+                    parent_session_id: "root".into(),
+                    title: title.into(),
+                    kind: SubtaskKind::Explore,
+                    workspace: None,
+                    status: SubtaskStatus::Running,
+                },
+            );
+        }
+        conv.finish_tool_results(
+            &Message::tool_result(
+                CallId::from_wire("launch"),
+                ToolName::new(name).unwrap(),
+                "Launched",
+            ),
+            &[],
+        );
+        let rows = Projector::default()
+            .project(
+                &conv,
+                "epoch",
+                Some(call(1)),
+                true,
+                None,
+                None,
+                &HashSet::new(),
+                Some("Waiting for the model"),
+                None,
+            )
+            .rows;
+        let children: Vec<_> = rows
+            .iter()
+            .filter(|row| matches!(row.data.kind, BlockKind::Step(Step::Subtask(_))))
+            .collect();
+        assert_eq!(children.len(), 2);
+        for row in children {
+            assert_eq!(
+                row.thread.unwrap().node,
+                ThreadNode::Status(StatusIcon::Running)
+            );
+        }
+        assert!(
+            rows.iter().all(|row| {
+                !matches!(row.data.kind, BlockKind::Live)
+                    && row
+                        .thread
+                        .is_none_or(|part| part.node != ThreadNode::Running)
+            }),
+            "no spinner or extra live tip"
+        );
+    }
+
+    #[test]
+    fn restored_running_tool_never_claims_rail_motion() {
+        let mut conv = ConversationState::default();
+        // Defense in depth: a restored projection may still encounter a
+        // nonterminal marker, even though restore normally normalizes it.
+        conv.push_message(tool("old"), ToolCallStatus::Executing);
+        let rows = projected(&mut Projector::default(), &conv, None).rows;
+        assert_eq!(rows[0].phase, Phase::Restored);
+        assert_eq!(
+            rows[0].thread.unwrap().node,
+            ThreadNode::Status(StatusIcon::Interrupted)
+        );
     }
 
     #[test]
@@ -1918,7 +2200,7 @@ mod tests {
                 Arc::new(BlockData::new("next".into(), 1, next, "Next")),
                 Phase::Finished,
             );
-            let mut row = timeline.finish(None).rows.remove(0);
+            let mut row = timeline.finish(None, false).rows.remove(0);
             row.apply_disclosure(&DisclosureState::default());
             row
         };

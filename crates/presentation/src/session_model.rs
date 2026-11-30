@@ -1001,9 +1001,12 @@ impl SessionModel {
     }
     /// Settle a stopped side actor without adding an unpersisted transcript row.
     pub fn stop_side_turn(&mut self) {
-        if !matches!(self.scope, PaneScope::SideChat { .. }) {
-            return;
+        if matches!(self.scope, PaneScope::SideChat { .. }) {
+            self.interrupt_turn();
         }
+    }
+
+    pub(crate) fn interrupt_turn(&mut self) {
         if self
             .finish_turn(self.active_turn_id().unwrap_or(TurnId::new(0)))
             .is_some()

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     disclosure::Phase,
-    timeline::{BlockKind, NoticeLevel, Step, TimelineRow},
+    timeline::{BlockKind, NoticeLevel, Step, ThreadNode, TimelineRow},
 };
 use rig_core::message::{AssistantContent, AssistantMessage, Reasoning};
 use zevria_content::{AssistantStreamSnapshot, ResponseAttempt, ResponseAttemptOutcome};
@@ -113,7 +113,7 @@ fn work_thread_line_runs_only_between_nodes(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn status_rows_align_the_first_line_and_keep_one_running_indicator(cx: &mut TestAppContext) {
+fn status_rows_align_the_first_line_and_keep_ensemble_activity_static(cx: &mut TestAppContext) {
     use zevria_presentation::status_icon::StatusIcon;
     use zevria_workflow::{
         AgentRunDescriptor, AgentRunId, AgentRunStatus, EnsembleRunId, EnsembleStart,
@@ -121,6 +121,7 @@ fn status_rows_align_the_first_line_and_keep_one_running_indicator(cx: &mut Test
     };
 
     let (window, view, controller, _) = setup(cx);
+    let paths = record_icon_paths(cx);
     let run_id = EnsembleRunId::from_string("review");
     let worker_id = AgentRunId::from_string("reviewer");
     controller.update(cx, |controller, cx| {
@@ -131,12 +132,18 @@ fn status_rows_align_the_first_line_and_keep_one_running_indicator(cx: &mut Test
                 run_id: run_id.clone(),
                 workflow: EnsembleWorkflow::Review,
                 prompt: "Check the layout".into(),
-                agents: vec![AgentRunDescriptor {
-                    id: worker_id.clone(),
+                agents: [
+                    worker_id.clone(),
+                    AgentRunId::from_string("second-reviewer"),
+                ]
+                .into_iter()
+                .map(|id| AgentRunDescriptor {
+                    id,
                     agent: "fixture".into(),
                     label: "Reviewer".into(),
                     safe_mode: "read-only".into(),
-                }],
+                })
+                .collect(),
             },
             AgentRunStatus::Running,
             None,
@@ -158,8 +165,16 @@ fn status_rows_align_the_first_line_and_keep_one_running_indicator(cx: &mut Test
         assert!((text.top() + px(leading / 2.) - node_y).abs() <= px(1.));
         text
     };
+    for row in &rows[2..] {
+        assert_eq!(
+            row.thread.unwrap().node,
+            ThreadNode::Status(StatusIcon::Running)
+        );
+    }
     let mut running_x = px(0.);
+    paths.borrow_mut().clear();
     interact(window, cx, |window, _| {
+        assert_eq!(spinner_count(&paths), 0);
         let notice = assert_first_line(window, 0_usize, style::SECONDARY.leading);
         assert!(notice.size.height > px(style::SECONDARY.leading));
         running_x = assert_first_line(window, 2_usize, style::READING.leading).left();
@@ -212,6 +227,196 @@ fn thought_disclosure_shows_a_focus_ring_only_with_keyboard_navigation(cx: &mut 
         }
         panic!("Tab navigation did not reach the thought disclosure");
     });
+}
+
+#[gpui_kit::test]
+fn streaming_thought_and_answer_do_not_spin_even_when_thinking_is_folded(cx: &mut TestAppContext) {
+    let (window, view, controller, _) = setup(cx);
+    let paths = record_icon_paths(cx);
+    let id = TurnId::new(100);
+    start(&controller, id, cx);
+    stream(&controller, id, thinking("Check the source"), cx);
+    for expanded in [true, false] {
+        let thought = thoughts(&view, cx).remove(0);
+        assert_eq!(thought.phase, Phase::Live);
+        assert_eq!(thought.expanded, expanded);
+        assert_eq!(thought.thread.unwrap().node, ThreadNode::Hollow);
+        paths.borrow_mut().clear();
+        interact(window, cx, |window, cx| {
+            assert_eq!(spinner_count(&paths), 0);
+            let mut block = window.within(thought.data.key.clone());
+            assert_eq!(block.find("block-disclosure").label(), Some("Thinking"));
+            assert!(block.find("thought-tail").visible());
+            if expanded {
+                block.click("block-disclosure", cx);
+            }
+        });
+        if expanded {
+            stream(&controller, id, thinking("Check the source again"), cx);
+            assert_eq!(thoughts(&view, cx)[0].data.thought().unwrap().word_count, 4);
+        }
+    }
+    stream(
+        &controller,
+        id,
+        Message::assistant("The answer is streaming."),
+        cx,
+    );
+    let rows = data(&view, cx);
+    let row = rows.last().unwrap();
+    assert!(matches!(row.data.kind, BlockKind::Prose { .. }));
+    assert_eq!(row.phase, Phase::Live);
+    paths.borrow_mut().clear();
+    interact(window, cx, |window, _| {
+        assert_eq!(spinner_count(&paths), 0);
+        assert_status_activity(window, "Writing", true);
+    });
+}
+
+#[gpui_kit::test]
+fn settled_tools_return_the_rail_to_waiting_without_a_new_model_call(cx: &mut TestAppContext) {
+    use rig_core::message::{CallId, ToolCall, ToolFunction, ToolName};
+
+    let (window, view, controller, _) = setup(cx);
+    let paths = record_icon_paths(cx);
+    let turn_id = TurnId::new(100);
+    start(&controller, turn_id, cx);
+    let name = ToolName::new("command").unwrap();
+    let command = |id, command| {
+        AssistantContent::ToolCall(ToolCall::from_wire(
+            id,
+            ToolFunction::new(name.clone(), serde_json::json!({"command": command})),
+        ))
+    };
+    event(
+        &controller,
+        E::Turn(TurnEvent::Intermediate {
+            turn_id,
+            message: Message::from(vec![
+                AssistantContent::text("I'll run both checks."),
+                command("first", "cargo check"),
+                command("last", "cargo fmt --check"),
+            ]),
+            attempt_id: None,
+        }),
+        cx,
+    );
+    for (call_id, waiting) in [("last", false), ("first", true)] {
+        event(
+            &controller,
+            E::Turn(TurnEvent::ToolResults {
+                turn_id,
+                message: Message::tool_result(
+                    CallId::from_wire(call_id),
+                    name.clone(),
+                    "exit_code: 0",
+                ),
+                metadata: vec![],
+            }),
+            cx,
+        );
+        let rows = data(&view, cx);
+        let owner = rows
+            .iter()
+            .find(|row| {
+                row.thread
+                    .is_some_and(|part| part.node == ThreadNode::Running)
+            })
+            .expect("the rail should keep one spinner");
+        assert_eq!(matches!(owner.data.kind, BlockKind::Live), waiting);
+        paths.borrow_mut().clear();
+        interact(window, cx, |window, _| {
+            assert_eq!(spinner_count(&paths), 1);
+            assert_status_activity(
+                window,
+                if waiting {
+                    "Waiting for the model"
+                } else {
+                    "Running command"
+                },
+                true,
+            );
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn restored_task_list_with_an_in_progress_item_stays_static_when_open(cx: &mut TestAppContext) {
+    use crate::timeline::tools::ToolDetail;
+    use rig_core::message::{CallId, ToolCall, ToolFunction, ToolName};
+    use zevria_presentation::status_icon::StatusIcon;
+
+    let (window, view, controller, _) = setup(cx);
+    let paths = record_icon_paths(cx);
+    let name = ToolName::new("task").unwrap();
+    controller.update(cx, |controller, cx| {
+        controller.model.root.restore_transcript(vec![
+            TranscriptItem::Message(Message::user("Inspect the source")),
+            TranscriptItem::Message(Message::from(vec![AssistantContent::ToolCall(
+                ToolCall::from_wire(
+                    "tasks",
+                    ToolFunction::new(
+                        name.clone(),
+                        serde_json::json!({
+                            "tasks": [{"step": "Read the files", "status": "in_progress"}],
+                        }),
+                    ),
+                ),
+            )])),
+            TranscriptItem::ToolResults {
+                message: Message::tool_result(
+                    CallId::from_wire("tasks"),
+                    name,
+                    "Task list updated",
+                ),
+                metadata: vec![],
+                skill_applications: vec![],
+            },
+        ]);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let row = data(&view, cx).remove(1);
+    assert_eq!(row.phase, Phase::Restored);
+    assert!(matches!(&row.data.kind, BlockKind::Step(Step::Tool(tool))
+        if matches!(&tool.detail, ToolDetail::List { items, .. } if items[0].status == Some(StatusIcon::Running))));
+    interact(window, cx, |window, cx| {
+        window.click("block-disclosure", cx)
+    });
+    paths.borrow_mut().clear();
+    interact(window, cx, |window, _| {
+        assert_eq!(window.find("block-disclosure").expanded(), Some(true));
+        assert_eq!(spinner_count(&paths), 0);
+    });
+}
+
+#[gpui_kit::test]
+fn replacement_confirmation_pauses_and_resumes_the_rail_spinner(cx: &mut TestAppContext) {
+    let (window, view, controller, _) = setup(cx);
+    let paths = record_icon_paths(cx);
+    start(&controller, TurnId::new(101), cx);
+    paths.borrow_mut().clear();
+    interact(window, cx, |_, _| assert_eq!(spinner_count(&paths), 1));
+
+    view.update(cx, |view, cx| {
+        view.request_replace(crate::ui::window::Replacement::New, cx)
+    });
+    paths.borrow_mut().clear();
+    interact(window, cx, |window, cx| {
+        assert_eq!(spinner_count(&paths), 0);
+        assert_eq!(
+            window
+                .within(("transcript-row", 1_usize))
+                .find("thread-node")
+                .bounds()
+                .size,
+            size(px(6.), px(6.))
+        );
+        assert!(window.find("cancel-replace").visible());
+        window.click("cancel-replace", cx);
+    });
+    paths.borrow_mut().clear();
+    interact(window, cx, |_, _| assert_eq!(spinner_count(&paths), 1));
 }
 
 #[gpui_kit::test]

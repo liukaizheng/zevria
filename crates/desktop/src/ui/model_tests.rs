@@ -1010,6 +1010,69 @@ fn compact_status_preserves_reasoning_and_explicit_tier_with_long_model_names(
     });
 }
 
+fn assert_quiet_management(
+    window: Window,
+    controller: &Entity<SessionController>,
+    paths: &RefCell<Vec<String>>,
+    expected: &str,
+    active: bool,
+    cx: &mut TestAppContext,
+) {
+    controller.read_with(cx, |c, _| {
+        assert!(c.model.root.is_busy());
+        assert!(!c.clock_required());
+    });
+    paths.borrow_mut().clear();
+    interact(window, cx, |window, _| {
+        assert!(window.try_find("root-pane-active").is_none());
+        assert_eq!(spinner_count(paths), 0);
+        assert_status_activity(window, expected, active);
+    });
+}
+
+#[gpui_kit::test]
+fn picker_browsing_and_mode_selection_do_not_animate_or_tick(cx: &mut TestAppContext) {
+    let (window, _, controller, mut receiver) = setup(cx);
+    let paths = record_icon_paths(cx);
+    seed(&controller, cx);
+    controller.update(cx, |c, cx| {
+        c.open_model_picker(Scope::SessionAndDefault, cx)
+    });
+    cx.run_until_parked();
+    let (id, scope) = list(&mut receiver);
+    assert_quiet_management(
+        window,
+        &controller,
+        &paths,
+        "Loading configured models…",
+        true,
+        cx,
+    );
+    catalog(&controller, &id, scope, cx);
+    assert_quiet_management(window, &controller, &paths, "Choosing a model", false, cx);
+    controller.update(cx, |c, cx| c.cancel_model_selection(cx));
+    cx.run_until_parked();
+    assert_quiet_management(
+        window,
+        &controller,
+        &paths,
+        "Cancelling model selection…",
+        true,
+        cx,
+    );
+    event(
+        &controller,
+        E::Manage(ManagementEvent::ModelsResult {
+            request_id: id,
+            result: Box::new(Result::Cancelled),
+        }),
+        cx,
+    );
+    controller.update(cx, |c, cx| c.select_mode(SessionMode::Plan, cx));
+    cx.run_until_parked();
+    assert_quiet_management(window, &controller, &paths, "Switching mode", false, cx);
+}
+
 #[gpui_kit::test]
 fn escape_before_catalog_keeps_cancellation_owned_until_acknowledged(cx: &mut TestAppContext) {
     let (window, view, controller, mut receiver) = setup(cx);
@@ -1065,6 +1128,7 @@ fn conversion_and_partial_save_errors_keep_native_controls_visible_at_minimum_si
         (false, zevria_theme::ZEVRIA_GRAPHITE_LIGHT),
     ] {
         let (window, view, controller, mut receiver) = setup_at_size(cx, 720., 520.);
+        let paths = record_icon_paths(cx);
         cx.update(|cx| theme::apply(tokens, cx));
         seed(&controller, cx);
         controller.update(cx, |c, cx| {
@@ -1127,6 +1191,14 @@ fn conversion_and_partial_save_errors_keep_native_controls_visible_at_minimum_si
         else {
             panic!("explicit effort selection")
         };
+        assert_quiet_management(
+            window,
+            &controller,
+            &paths,
+            "Applying model selection…",
+            true,
+            cx,
+        );
         let preview = zevria_model::models::ModelSelectionPreview { request_id: id.clone(), session_generation: "native-runtime".into(), generation: 19, mode: SessionMode::Build, scope, target, source, revision: "r".into(), reason: "The effective checkpoint contains source-model-only opaque context. Conversion makes a source-model call and can lose detail. ".repeat(8) };
         event(
             &controller,
@@ -1140,6 +1212,7 @@ fn conversion_and_partial_save_errors_keep_native_controls_visible_at_minimum_si
             receiver.try_recv().is_err(),
             "a preview never confirms itself"
         );
+        assert_quiet_management(window, &controller, &paths, "Choosing a model", false, cx);
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
             for button in ["model-apply", "model-cancel"] {
@@ -1224,6 +1297,7 @@ fn conversion_and_partial_save_errors_keep_native_controls_visible_at_minimum_si
             controller.read_with(cx, |c, _| c.model.root.session.reasoning(ModelRole::Build)),
             Some(Level::Medium)
         );
+        assert_quiet_management(window, &controller, &paths, "Choosing a model", false, cx);
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
             assert!(window.find("model-error").visible());

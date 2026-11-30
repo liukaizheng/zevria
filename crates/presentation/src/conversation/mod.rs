@@ -38,8 +38,8 @@ use zevria_workflow::PlanRecord;
 
 use crate::presentation::{
     BlockVisibility, ConversationEntry, DisplayTurn, NativeHeader, PresentationBlock,
-    PresentationBlockId, PresentationBlockKind, PresentationRole, PresentedTool, TextFlavor,
-    provider_call_id, readable_reasoning_parts,
+    PresentationBlockId, PresentationBlockKind, PresentationRole, PresentedTool,
+    PresentedToolStatus, TextFlavor, provider_call_id, readable_reasoning_parts,
 };
 
 pub use crate::presentation::{
@@ -1292,9 +1292,79 @@ impl ConversationState {
                 if let Some((_, state)) = block.native_tool_mut() {
                     state.status = ToolCallStatus::Interrupted;
                     state.web_search_activity.clear();
+                    let children_changed = finalize_subtask_descriptors(
+                        state.subtasks.values_mut(),
+                        &mut self.subtask_statuses,
+                    );
                     block.touch();
+                    if children_changed {
+                        sync_subtask_rows(entry, location.block_id, &mut self.block_ids);
+                        self.invalidate_block_indices(index);
+                        self.index_subtask_descriptors(location);
+                    }
                     self.touch_entry(index);
                 }
+            }
+        }
+    }
+
+    /// Replay is a snapshot, even when a persisted launch result or ACP call
+    /// was recorded before it reached a terminal status.
+    fn finalize_restored_non_terminal_items(&mut self) {
+        for index in 0..self.history.len() {
+            let HistoryEntry::Conversation(entry) = &mut self.history[index] else {
+                continue;
+            };
+            let mut parents = Vec::new();
+            let mut changed = false;
+            for block in &mut entry.blocks {
+                let block_changed = match &mut block.kind {
+                    PresentationBlockKind::Tool(PresentedTool::Native { state, .. }) => {
+                        let changed = finalize_subtask_descriptors(
+                            state.subtasks.values_mut(),
+                            &mut self.subtask_statuses,
+                        );
+                        if changed {
+                            parents.push(block.id);
+                        }
+                        changed
+                    }
+                    PresentationBlockKind::Subtask { descriptor, .. } => {
+                        finalize_subtask_descriptors(
+                            std::iter::once(descriptor),
+                            &mut self.subtask_statuses,
+                        )
+                    }
+                    PresentationBlockKind::Tool(PresentedTool::Acp(tool))
+                        if matches!(
+                            tool.presented_status(),
+                            PresentedToolStatus::Pending | PresentedToolStatus::Running
+                        ) =>
+                    {
+                        tool.status = "interrupted".into();
+                        true
+                    }
+                    _ => false,
+                };
+                if block_changed {
+                    block.touch();
+                    changed = true;
+                }
+            }
+            for &parent in &parents {
+                sync_subtask_rows(entry, parent, &mut self.block_ids);
+            }
+            if !parents.is_empty() {
+                self.invalidate_block_indices(index);
+                for block_id in parents {
+                    self.index_subtask_descriptors(ToolCallLocation {
+                        history_index: index,
+                        block_id,
+                    });
+                }
+            }
+            if changed {
+                self.touch_entry(index);
             }
         }
     }
@@ -1529,6 +1599,26 @@ fn native_tool_keys(
         .collect()
 }
 
+fn finalize_subtask_descriptors<'a>(
+    descriptors: impl IntoIterator<Item = &'a mut SubtaskDescriptor>,
+    statuses: &mut HashMap<SubtaskId, SubtaskStatus>,
+) -> bool {
+    let mut changed = false;
+    for descriptor in descriptors {
+        if !descriptor.status.is_terminal() {
+            let status = statuses
+                .entry(descriptor.id.clone())
+                .or_insert(descriptor.status);
+            if !status.is_terminal() {
+                *status = SubtaskStatus::Cancelled;
+            }
+            descriptor.status = *status;
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// Materialize one selectable row per accepted child in input order, retaining
 /// existing block IDs so selection and fold state survive insertion/reordering.
 fn sync_subtask_rows(
@@ -1648,6 +1738,113 @@ mod tests {
             read(&conversation, 1),
             (ToolCallStatus::Interrupted, vec![])
         );
+    }
+
+    #[test]
+    fn interrupted_launch_cancels_active_children_and_keeps_row_ids() {
+        use rig_core::message::{ToolFunction, ToolName};
+        use zevria_foundation::SubtaskKind;
+
+        let mut conversation = ConversationState::default();
+        conversation.push_message(
+            Message::from(vec![AssistantContent::ToolCall(ToolCall::from_wire(
+                "launch",
+                ToolFunction::new(
+                    ToolName::new(zevria_foundation::LAUNCH_SUBTASKS_TOOL_NAME).unwrap(),
+                    serde_json::json!({}),
+                ),
+            ))]),
+            ToolCallStatus::Executing,
+        );
+        let id = SubtaskId::new("child");
+        conversation.attach_subtask_launch(
+            "launch",
+            0,
+            SubtaskDescriptor {
+                id: id.clone(),
+                parent_session_id: "root".into(),
+                title: "Inspect the source".into(),
+                kind: SubtaskKind::Explore,
+                workspace: None,
+                status: SubtaskStatus::Running,
+            },
+        );
+        let row_status = |conversation: &ConversationState| {
+            let Some(HistoryEntry::Conversation(entry)) = conversation.entry(0) else {
+                panic!("missing launch entry");
+            };
+            let [tool, row] = entry.blocks.as_slice() else {
+                panic!("expected a launch call and its child row");
+            };
+            let (_, tool) = tool.native_tool().unwrap();
+            let PresentationBlockKind::Subtask { descriptor, .. } = &row.kind else {
+                panic!("missing child descriptor");
+            };
+            assert_eq!(tool.subtasks[&0], *descriptor);
+            (tool.status, row.id, descriptor.status)
+        };
+        let (_, row_id, status) = row_status(&conversation);
+        assert_eq!(status, SubtaskStatus::Running);
+        conversation.interrupt_executing_tool_calls();
+        conversation.update_subtask_status(&id, SubtaskStatus::Running);
+        assert_eq!(conversation.subtask_statuses[&id], SubtaskStatus::Cancelled);
+        assert_eq!(
+            row_status(&conversation),
+            (
+                ToolCallStatus::Interrupted,
+                row_id,
+                SubtaskStatus::Cancelled
+            )
+        );
+    }
+
+    #[test]
+    fn restore_finalizer_interrupts_only_unfinished_acp_tools() {
+        use crate::blocks::AcpToolPresentation;
+        let mut conversation = ConversationState::default();
+        for status in ["pending", "in_progress", "completed"] {
+            let block = PresentationBlock {
+                id: conversation.block_ids.allocate(),
+                revision: 0,
+                role: Some(PresentationRole::Assistant),
+                prompt_group: None,
+                prompt: None,
+                visibility: BlockVisibility::Always,
+                kind: PresentationBlockKind::Tool(PresentedTool::Acp(Box::new(
+                    AcpToolPresentation {
+                        id: status.into(),
+                        title: "Inspect source".into(),
+                        kind: "read".into(),
+                        status: status.into(),
+                        content: vec![],
+                        locations: vec![],
+                        raw_input: None,
+                        raw_output: None,
+                        metadata: None,
+                    },
+                ))),
+            };
+            conversation.push_entry(HistoryEntry::Conversation(ConversationEntry {
+                header: None,
+                blocks: vec![block],
+                references: vec![],
+            }));
+        }
+        conversation.finalize_restored_non_terminal_items();
+        for (entry, expected) in conversation.history().iter().zip([
+            PresentedToolStatus::Interrupted,
+            PresentedToolStatus::Interrupted,
+            PresentedToolStatus::Completed,
+        ]) {
+            let HistoryEntry::Conversation(entry) = entry else {
+                panic!("missing conversation entry")
+            };
+            let PresentationBlockKind::Tool(PresentedTool::Acp(tool)) = &entry.blocks[0].kind
+            else {
+                panic!("missing ACP tool")
+            };
+            assert_eq!(tool.presented_status(), expected);
+        }
     }
 
     #[test]

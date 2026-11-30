@@ -107,7 +107,9 @@ thinking, work and answers together in display order. Side Chat uses the same
 rail. The thin line is solid except through thoughts, where it is dashed. Nodes
 sit 16 px from the top of the row, in line with a 32 px disclosure header.
 Thoughts have hollow nodes; tools, web activity and subtasks have solid nodes.
-Running work uses a spinner in the rail; failures and warnings use feedback
+Only the current blocking tool, web step, or silent wait can spin on a rail.
+When several steps are active, the newest blocker owns the spinner; other
+active nodes show static mode-colored dots. Failures and warnings use feedback
 colors. Notices and ensemble statuses align their first line with the node.
 The line starts at the first node and ends at the last, with no line for a
 single node. A new turn or a compaction divider breaks the connection.
@@ -168,13 +170,14 @@ as `~`, retaining native backslashes on Windows. This only formats display text;
 it never changes a host workspace path or the provider prompt prefix.
 
 The sidebar pins **This session** with a mode-colored selection marker independent
-of the rounded row. It shows a spinner only while busy. That row returns to the
-root conversation; subtasks stay in the Subtasks panel. Earlier sessions are
-single-line titles with relative times. The group is hidden when empty unless
-choosing a session to resume. Arrow keys navigate; Enter opens a session. Below
-900 px the sidebar auto-hides; **⌃⌘S** on macOS or **Ctrl+Shift+S** on Windows
-overrides it. A Plan sheet overlays instead of squeezing the main column below
-560 px. The minimum window is 720×520.
+of the rounded row. A separate static mode-colored dot marks active root turn
+work, not mode changes, model selection, or unanswered questions. That row
+returns to the root conversation; subtasks stay in the Subtasks panel. Earlier
+sessions are single-line titles with relative times. The group is hidden when
+empty unless choosing a session to resume. Arrow keys navigate; Enter opens a
+session. Below 900 px the sidebar auto-hides; **⌃⌘S** on macOS or
+**Ctrl+Shift+S** on Windows overrides it. A Plan sheet overlays instead of
+squeezing the main column below 560 px. The minimum window is 720×520.
 
 A new session shows the workspace name, one line of guidance and keyboard
 hints. With history, **Resume last session** shows the newest title and relative
@@ -185,11 +188,16 @@ their tooltips. Send is disabled and outlined for an empty draft, not for an
 image-only draft or Resend. The icon-only **Orchestrate subtasks** toggle sits
 beside Build/Plan and takes the Build tint when selected.
 
-The status bar shows **Build Ready** without an idle glyph; running and error
-states keep their icons. **Context** shows a percentage and a thin progress
-track when the next request can be estimated. Hover for the token estimate,
-last-response cache hits and total usage. When the estimate is incomplete, the
-tooltip explains what is missing instead of showing a percentage.
+The status bar shows **Build Ready** without an idle glyph; active work uses a
+static mode-colored dot and errors keep their feedback icon. **Switching mode**,
+**Choosing a model**, **Plan approval**, and **Waiting for answer** are text-only.
+In the Model Picker, loading, applying and cancelling use a static dot; browsing,
+conversion confirmation and errors do not. Active Jobs, Side Chat and Subtasks
+chips keep their counts and use static dots, as do running Side Chat tabs.
+**Context** shows a percentage and a thin progress track when the next request
+can be estimated. Hover for the token estimate, last-response cache hits and
+total usage. When the estimate is incomplete, the tooltip explains what is
+missing instead of showing a percentage.
 
 Questions **dock at the end of the thread in place of the composer**, without a
 scrim. The transcript stays scrollable, and the dock scrolls internally above
@@ -198,8 +206,9 @@ previews have their own scroll area, syntax highlighting, and a **Copy code**
 action on code blocks. The preview sits beside the choices on wide layouts and
 below them in compact layouts. Choose a row to follow it in the preview, or use
 its **Preview** button to read without changing the answer. Drafts survive
-answering/dismissing. Only the app-level **Stop the current turn?** replacement
-confirmation remains modal.
+answering/dismissing. The question tool shows a static waiting node until the
+answer is sent. The app-level **Stop the current turn?** replacement confirmation
+pauses any spinner on the rail behind its scrim.
 
 ### Thinking is supplied text, not an invented explanation
 
@@ -210,8 +219,10 @@ neither a heading nor placeholder thoughts. Anthropic `thinking_display =
 summaries can therefore show no section. The UI does not infer missing thoughts.
 
 - Live thinking starts open; completed and restored thoughts start collapsed.
-  The collapsed row shows a plain-text preview and a word count. A manual fold
-  or expansion survives in-place revisions and a compatible streaming commit.
+  Both states use a hollow rail node and a word count that updates as thinking
+  streams. The collapsed row adds a plain-text preview. A manual fold or
+  expansion survives in-place revisions and a compatible streaming commit.
+  Neither thinking nor a streaming answer adds a spinner.
 - For message-only streams such as Anthropic, a correlated Stop or failure keeps
   the readable partial **in this window only**, labeled **Stopped, not saved to
   this session**. It is not engine history, is not persisted and is absent after
@@ -245,10 +256,11 @@ progress cannot be called thinking, so it remains waiting.
 ### Web activity and Sources
 
 A single action shows its label and summary; a group shows action counts and,
-when terminal outcomes differ, colored outcome counts. Each expanded item has
-its own Lucide status icon. A confirmed interruption says **interrupted**; a
-closed response without provider confirmation says **unconfirmed**. Running
-nodes use the shared scene-animated `LoaderCircle`, static under Reduce Motion.
+when terminal outcomes differ, colored outcome counts. Expanded action items
+use static status icons, including a dot for in-progress actions. Only a
+blocking top-level Web Activity or Web search can own the rail spinner. A
+confirmed interruption says **interrupted**; a closed response without provider
+confirmation says **unconfirmed**.
 
 Expanded rows wrap queries, find patterns and page addresses. A folded row
 keeps one line; a search with several queries shows the first and **+N more**.
@@ -331,25 +343,26 @@ the TUI's own copy actions are the exact-source route.
 ### Jobs: inspect and control shell commands
 
 The root status bar shows a **Jobs** chip when the session has jobs. It counts
-and marks running jobs, and stays available in compact windows. Click it, use
-**View → Toggle jobs panel**, or press `Shift+Cmd+J` on macOS (`Ctrl+Shift+Y` on
-Windows) to toggle the panel. `/jobs` opens it even during a turn and consumes
-only that slash-command draft. The panel starts closed and stays hidden during
-Plan review. It docks on the right when there is room and overlays the thread
-in narrower windows.
+running jobs, marks them with a static dot, and stays available in compact
+windows. Click it, use **View → Toggle jobs panel**, or press `Shift+Cmd+J` on
+macOS (`Ctrl+Shift+Y` on Windows) to toggle the panel. `/jobs` opens it even
+during a turn and consumes only that slash-command draft. The panel starts
+closed and stays hidden during Plan review. It docks on the right when there
+is room and overlays the thread in narrower windows.
 
 The panel selects the first running job on open. Click a row or use the arrow
 keys to inspect another. Rows show the command, job ID, `fg`/`bg`, elapsed time,
-and status. The detail shows bounded stdout/stderr tails with byte counts. It
-follows new output while scrolled to the end; scroll up to read without jumping.
-**Copy output** copies the retained tails.
+and status. Running rows use static dots. The detail shows bounded stdout/stderr
+tails with byte counts. It follows new output while scrolled to the end; scroll
+up to read without jumping. **Copy output** copies the retained tails.
 
 On a running command's transcript row, **Stop command** stops just the job;
 **Move command to background** releases a foreground call so the turn can
 continue. Those controls are also available on the corresponding Jobs row on
-hover or keyboard focus. Background command rows show elapsed time while the
-job is running, and **Show in Jobs** opens a retained job in the inspector. A
-restored command shows **Background** without implying a process is running.
+hover or keyboard focus. Background command rows show a static rail dot and
+elapsed time while the job is running; **Show in Jobs** opens a retained job in
+the inspector. A restored command shows **Background** without implying a
+process is running.
 
 **Background job** and **Background jobs** cards show finished command outcomes
 and the output captured in the notice. New cards start expanded; restored cards
@@ -359,27 +372,32 @@ to read the breakdown, and **Show all lines** to expand a long output preview.
 means Zevria continued a turn after a background job finished.
 
 In an expanded card, **Still running** means at least one listed job is active
-now. On hover or keyboard focus, use **Show in Jobs** to inspect a retained row
-or **Stop command** to stop an active job without cancelling the turn. When none
-are active, **Also running at the time** shows how long the jobs had run when
-the notice arrived, plus their final status if still retained. Background
+now. It uses static dots. On hover or keyboard focus, use **Show in Jobs** to
+inspect a retained row or **Stop command** to stop an active job without
+cancelling the turn. When none are active, **Also running at the time** shows
+how long the jobs had run when the notice arrived, plus their final status if
+still retained. Background
 processes do not persist across sessions, so restored notices never show live
 controls or a ticking duration.
 
 ### Subtasks: switch between conversation panes
 
 When the session has subtasks, the status bar shows a **Subtasks** chip in both
-the conversation and child panes. It counts active subtasks; when all have
-finished, the chip still opens the list. Click it, choose **View → Toggle subtasks
-panel**, or press `Shift+Cmd+T` on macOS (`Ctrl+Shift+T` on Windows). `/subtasks`
-opens the panel from the root composer even during a turn.
+the conversation and child panes. It counts active subtasks and uses a static
+dot; when all have finished, the chip still opens the list. Click it, choose
+**View → Toggle subtasks panel**, or press `Shift+Cmd+T` on macOS
+(`Ctrl+Shift+T` on Windows). `/subtasks` opens the panel from the root composer
+even during a turn.
 
 The panel docks on the right or overlays the thread in a compact window. It
 replaces the Jobs panel and stays hidden during Plan review. Each row shows its
-kind, title, status, and workspace when available. Click a row or focus it and
-press Enter or Space to switch panes. Up/Down also switches panes. The panel stays
-open while you read the child's transcript; select **Conversation** to return to
-the root. Close the panel with Escape, the close button, or the same toggle.
+kind, title, status, and workspace when available. Active subtask and ensemble
+rows use static mode-colored dots on the work rail; the panel also uses static
+status indicators. Restoring a session does not restart unfinished children.
+Click a row or focus it and press Enter or Space to switch panes. Up/Down also
+switches panes. The panel stays open while you read the child's transcript;
+select **Conversation** to return to the root. Close the panel with Escape,
+the close button, or the same toggle.
 
 ### Appearance, focus and motion
 
@@ -397,9 +415,16 @@ Reference palettes retain the shared 27-reference schema and validation contract
 Native appearance changes update Kit, Markdown, syntax/diff colors and the
 color-keyed math raster inputs, without changing transcript or provider data.
 
-GPUI rotates `LoaderCircle` spinners together on its scene clock, once every
-750 ms, without re-rendering views. Native **Reduce Motion** freezes them at
-their starting angle. Disclosures are instant in either setting. A disclosure
+GPUI rotates `LoaderCircle` on its scene clock, once every 750 ms, without
+re-rendering views. Only the full-screen start/stop state and the focal node on
+a live work rail use it. A rail can spin during a silent **Waiting for the model**,
+**Compacting context**, **Reconnecting**, or **Stopping** tip, or at a blocking
+foreground tool or Web step. History, streaming text, unanswered questions,
+and background commands do not animate. The separate elapsed-time clock can
+pause during local management or an unanswered question when no running job
+or Side Chat needs updates and the Jobs panel is closed. Native **Reduce Motion**
+freezes spinners at their starting angle. Disclosures are instant in either
+setting. A disclosure
 shows its 2 px selection-colored ring only when focus comes from keyboard
 navigation; a mouse click still opens it. Text inputs, including the composer,
 keep their focus treatment on click. Icon controls have accessible names and

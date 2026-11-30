@@ -14,7 +14,8 @@ use gpui_kit::{prelude::*, *};
 use std::time::Instant;
 use zevria_foundation::ModelRole;
 use zevria_presentation::{
-    ConversationTail, SessionModel, jobs::JobsInspector, status_icon::StatusIcon, subtasks,
+    ConversationTail, SessionModel, jobs::JobsInspector, session::OperationKind,
+    status_icon::StatusIcon, subtasks,
 };
 #[cfg(test)]
 use zevria_session_api::TurnEvent;
@@ -80,11 +81,14 @@ pub struct StatusLine {
     pub network: Option<String>,
 }
 impl StatusLine {
+    #[cfg(test)]
     pub fn new(model: &SessionModel, cancelling: bool) -> Self {
+        Self::for_pane(model, cancelling, false)
+    }
+
+    pub fn for_pane(model: &SessionModel, cancelling: bool, awaiting_question: bool) -> Self {
         let persistence_failed = model.session.persistence_error().is_some();
-        let activity = if model.is_busy() && !persistence_failed {
-            working_activity(model, cancelling)
-        } else {
+        let resting_activity = || {
             activity(
                 persistence_failed,
                 model.workflow.fresh_retry_version().is_some(),
@@ -93,6 +97,21 @@ impl StatusLine {
                 model.tail(Instant::now()),
             )
             .into()
+        };
+        let (status, activity) = if persistence_failed {
+            (StatusIcon::Failed, resting_activity())
+        } else if awaiting_question {
+            (StatusIcon::Pending, "Waiting for answer".into())
+        } else {
+            match model.session.operation_kind() {
+                Some(OperationKind::ModelManagement | OperationKind::ModeManagement) => {
+                    (StatusIcon::Pending, working_activity(model, cancelling))
+                }
+                _ if model.session.has_turn_work() => {
+                    (StatusIcon::Running, working_activity(model, cancelling))
+                }
+                _ => (StatusIcon::Pending, resting_activity()),
+            }
         };
         let role = model.display_role();
         let snapshot = zevria_presentation::status::StatusSnapshot::observe(
@@ -113,13 +132,7 @@ impl StatusLine {
                 ));
         }
         Self {
-            status: if persistence_failed {
-                StatusIcon::Failed
-            } else if model.is_busy() {
-                StatusIcon::Running
-            } else {
-                StatusIcon::Pending
-            },
+            status,
             mode: match role {
                 ModelRole::Build | ModelRole::Builder => "Build",
                 ModelRole::Plan => "Plan",
@@ -229,10 +242,10 @@ pub fn working_activity(model: &SessionModel, cancelling: bool) -> String {
         blocks::{PresentationBlockKind, PresentedToolStatus},
         conversation::HistoryEntry,
     };
-    if model.session.operation_kind()
-        == Some(zevria_presentation::session::OperationKind::ModelManagement)
-    {
-        return "Choosing a model".into();
+    match model.session.operation_kind() {
+        Some(OperationKind::ModelManagement) => return "Choosing a model".into(),
+        Some(OperationKind::ModeManagement) => return "Switching mode".into(),
+        _ => {}
     }
     if cancelling {
         return "Stopping".into();
@@ -272,11 +285,23 @@ pub fn working_activity(model: &SessionModel, cancelling: bool) -> String {
         model.conversation.represented_header_indices(header)
     });
     let mut newest_web = true;
+    let mut can_describe_text = true;
     for &index in indices.iter().rev() {
         let Some(HistoryEntry::Conversation(entry)) = model.conversation.entry(index) else {
             continue;
         };
-        for block in entry.blocks.iter().rev().filter(|b| b.visible(false)) {
+        for block in entry.blocks.iter().rev() {
+            // A step ends the preceding prose, even when the launch tool is
+            // hidden. Keep looking past it for still-running parallel work.
+            if matches!(
+                block.kind,
+                PresentationBlockKind::WebActivity(_) | PresentationBlockKind::Tool(_)
+            ) {
+                can_describe_text = false;
+            }
+            if !block.visible(false) {
+                continue;
+            }
             match &block.kind {
                 PresentationBlockKind::WebActivity(activity) if newest_web => {
                     newest_web = false;
@@ -313,12 +338,12 @@ pub fn working_activity(model: &SessionModel, cancelling: bool) -> String {
                     return streamed
                         .map_or_else(|| format!("Running {}", name.to_lowercase()), str::to_owned);
                 }
-                PresentationBlockKind::Reasoning { parts }
-                    if parts.iter().any(|part| !part.trim().is_empty()) =>
-                {
+                PresentationBlockKind::Reasoning { .. } if can_describe_text => {
                     return streamed.unwrap_or("Thinking").into();
                 }
-                PresentationBlockKind::Text { text, .. } if !text.trim().is_empty() => {
+                PresentationBlockKind::Text { text, .. }
+                    if can_describe_text && !text.trim().is_empty() =>
+                {
                     return streamed.unwrap_or("Writing").into();
                 }
                 _ => {}
@@ -370,7 +395,11 @@ fn panel_chip(
         .tooltip(format!("{action} {name} ({})", shortcut.label()))
         .accessibility_label(format!("{action} {name}: {label}"))
         .when_some(running_ink, |button, ink| {
-            button.child(style::running_spinner(px(12.), ink, cx))
+            button.child(
+                style::active_dot(px(10.), ink)
+                    .id("panel-chip-active")
+                    .test_support(),
+            )
         })
         .child(
             div()
@@ -387,17 +416,29 @@ impl DesktopWindow {
     pub(super) fn status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let controller = self.controller.read(cx);
         let model = controller.model.visible();
-        let mut status = StatusLine::new(model, controller.cancelling);
+        let root = controller.model.controls.selected_child.is_none();
+        let mut status = StatusLine::for_pane(
+            model,
+            root && controller.cancelling,
+            root && controller.awaiting_user_question(),
+        );
         if controller.model.controls.models.is_open() && !status.persistence_failed {
             use zevria_presentation::models::ModelPhase;
-            status.activity = match controller.model.controls.models.phase {
-                ModelPhase::Cancelling { .. } => "Cancelling model selection…",
-                ModelPhase::PendingChange { .. } => "Applying model selection…",
-                _ => "Choosing a model…",
-            }
-            .into();
+            let (icon, activity) = match controller.model.controls.models.phase {
+                ModelPhase::Loading => (StatusIcon::Running, "Loading configured models…"),
+                ModelPhase::PendingChange { .. } => {
+                    (StatusIcon::Running, "Applying model selection…")
+                }
+                ModelPhase::Cancelling { .. } => {
+                    (StatusIcon::Running, "Cancelling model selection…")
+                }
+                _ => (StatusIcon::Pending, "Choosing a model"),
+            };
+            status.status = icon;
+            status.activity = activity.into();
         } else if !status.persistence_failed
-            && controller.model.controls.selected_child.is_none()
+            && root
+            && !controller.awaiting_user_question()
             && controller.edit.is_recalling()
         {
             status.activity = "Editing message".into();
@@ -429,7 +470,14 @@ impl DesktopWindow {
             .items_center()
             .gap(px(8.))
             .min_w_0()
-            .when(status.status != StatusIcon::Pending, |activity| {
+            .when(status.status == StatusIcon::Running, |activity| {
+                activity.child(
+                    style::active_dot(px(12.), accent(model, cx))
+                        .id("status-active-dot")
+                        .test_support(),
+                )
+            })
+            .when(status.status == StatusIcon::Failed, |activity| {
                 activity.child(style::status_icon(
                     status.status,
                     px(12.),
@@ -449,7 +497,7 @@ impl DesktopWindow {
                     } else {
                         t.text.secondary
                     })
-                    .child(status.activity),
+                    .child(style::observed_text(status.activity)),
             ),
         );
         let plan_open = controller.model.root.workflow.dialog().is_some();

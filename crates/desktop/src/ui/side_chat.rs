@@ -419,9 +419,10 @@ impl DesktopWindow {
                 }
             };
             let icon = match state {
-                SideChatStatus::Running => {
-                    style::running_spinner(px(12.), ink, cx).into_any_element()
-                }
+                SideChatStatus::Running => style::active_dot(px(12.), ink)
+                    .id("side-tab-active")
+                    .test_support()
+                    .into_any_element(),
                 SideChatStatus::Failed => Icon::new(Lucide::CircleX)
                     .size(px(12.))
                     .text_color(ink)

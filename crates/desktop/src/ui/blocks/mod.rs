@@ -880,10 +880,7 @@ impl BlockView {
                     .child(style::step_badge(
                         format!("{}w", thought.word_count),
                         t.text.muted,
-                    ))
-                    .when(thought.is_live, |tail| {
-                        tail.child(style::step_status(StatusIcon::Running, pencil, cx))
-                    }),
+                    )),
             );
         div()
             .id("thought")
@@ -1076,7 +1073,7 @@ impl BlockView {
                     .flex()
                     .flex_shrink_0()
                     .size(px(14.))
-                    // Running steps already have a spinner in the rail.
+                    // The rail already marks active steps.
                     .when(status != StatusIcon::Running, |slot| {
                         slot.child(style::step_status(status, t.text.muted, cx))
                     }),
@@ -2139,8 +2136,8 @@ impl Render for BlockView {
             }
             BlockKind::Ensemble { status } => {
                 let leading = status.map(|status| {
-                    // The rail owns the spinner; keep the text in place when
-                    // a finished worker gains a static status icon.
+                    // Active workers are marked on the rail. Reserve room for
+                    // the outcome icon so the text doesn't shift on completion.
                     div()
                         .w(px(14.))
                         .flex()
