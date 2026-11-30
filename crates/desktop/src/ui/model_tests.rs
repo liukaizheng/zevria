@@ -215,11 +215,25 @@ fn search_effort_apply_and_escape_preserve_nonempty_thinking_disclosures_and_foc
         window.render_frame(cx);
         assert!(window.find("model-efforts").visible());
         assert!(window.try_find("model-service-tiers").is_none());
-        for id in ["model-summary-current", "model-summary-target"] {
-            assert_text_in(window, id, "medium");
-            assert!(window.find(id).label().unwrap().ends_with(" · medium"));
-        }
+        assert!(window.try_find("model-summary-current").is_none());
+        assert!(window.try_find("model-summary-target").is_none());
+        assert!(window.try_find("model-context-hint").is_none());
+        let medium = window.find(("model-effort", 0usize));
+        assert_eq!(medium.label(), Some("medium (selected, current)"));
+        assert_eq!(
+            medium.description(),
+            Some("Thinking effort: medium (← / →)")
+        );
         window.press("right", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(("model-effort", 0usize)).label(),
+            Some("medium (current)")
+        );
+        assert_eq!(
+            window.find(("model-effort", 1usize)).label(),
+            Some("high (selected)")
+        );
         window.press("enter", cx);
     })
     .unwrap();
@@ -529,14 +543,14 @@ fn switching_models_in_the_sheet_hides_unsupported_tiers_and_allows_unsetting(
             view.read(cx).model_picker_has_focus(window, cx),
             "changing to a model without the focused tier must keep focus in the sheet"
         );
-        assert_text_in(window, "model-summary-current", "medium · priority");
-        assert_text_in(window, "model-summary-target", "medium · unset (omit)");
-        assert!(
-            window
-                .find("model-summary-target")
-                .label()
-                .unwrap()
-                .ends_with(" · medium · unset (omit)")
+        assert_eq!(window.find(("model-option", 1usize)).selected(), Some(true));
+        assert_eq!(
+            window.find(("model-effort", 0usize)).label(),
+            Some("medium (selected)")
+        );
+        assert_eq!(
+            controller.read(cx).model.controls.models.staged_selection(),
+            Some(ModelSelection::new(deepseek.clone(), Level::Medium))
         );
         window.click("model-apply", cx);
     });
@@ -572,7 +586,18 @@ fn switching_models_in_the_sheet_hides_unsupported_tiers_and_allows_unsetting(
     );
 }
 
+#[track_caller]
 fn assert_text_in(window: &NativeWindow, id: impl Into<ElementId>, expected: &str) {
+    assert_text_inset(window, id, expected, px(0.));
+}
+
+#[track_caller]
+fn assert_text_inset(
+    window: &NativeWindow,
+    id: impl Into<ElementId>,
+    expected: &str,
+    inset: Pixels,
+) {
     let id = id.into();
     let bounds = window.find(id.clone()).bounds();
     assert!(
@@ -581,18 +606,18 @@ fn assert_text_in(window: &NativeWindow, id: impl Into<ElementId>, expected: &st
             text.path().contains(&id)
                 && text.visible()
                 && text.text() == expected
-                && text_bounds.origin.x >= bounds.origin.x
-                && text_bounds.right() <= bounds.right()
+                && text_bounds.origin.x >= bounds.origin.x + inset
+                && text_bounds.right() <= bounds.right() - inset
         }),
         "{expected:?} should be fully visible in {id:?}"
     );
 }
 
 #[gpui_kit::test]
-fn compact_sheet_has_one_selected_row_and_keeps_badges_summary_and_actions_visible(
+fn compact_sheet_keeps_model_metadata_and_settings_visible_above_the_actions(
     cx: &mut TestAppContext,
 ) {
-    use zevria_foundation::ServiceTier::{Flex, Priority};
+    use zevria_foundation::ServiceTier::{Auto, Default, Flex, Priority};
     for tokens in [
         zevria_theme::ZEVRIA_GRAPHITE,
         zevria_theme::ZEVRIA_GRAPHITE_LIGHT,
@@ -614,14 +639,14 @@ fn compact_sheet_has_one_selected_row_and_keeps_badges_summary_and_actions_visib
         let target_context = ModelContextPolicy {
             profile: ModelProfileRef::new(
                 "other-provider",
-                "different-model-with-an-extremely-long-configured-name-to-exercise-the-badge",
+                "different-model-with-an-extremely-long-configured-name-to-exercise-truncation",
             ),
             ..context()
         };
         let candidate = |context| ModelCandidate {
             context,
             reasoning_levels: vec![Level::Low, Level::Medium, Level::High],
-            service_tiers: vec![Flex, Priority],
+            service_tiers: vec![Auto, Default, Flex, Priority],
         };
         event(
             &controller,
@@ -643,7 +668,10 @@ fn compact_sheet_has_one_selected_row_and_keeps_badges_summary_and_actions_visib
                 Some(false)
             );
             assert_eq!(window.find(("model-option", 1usize)).selected(), Some(true));
-            assert_text_in(window, "model-summary-target", "No changes");
+            assert_eq!(
+                window.find(("model-service-tier", 4usize)).label(),
+                Some("priority (selected, current)")
+            );
             assert_ne!(window.find("model-apply").disabled(), Some(true));
             window.click(("choose-model", 0usize), cx);
         });
@@ -670,17 +698,31 @@ fn compact_sheet_has_one_selected_row_and_keeps_badges_summary_and_actions_visib
                 window.find(("model-option", 1usize)).selected(),
                 Some(false)
             );
-            assert_text_in(window, ("model-option-badge", 0usize), "Selected");
+            assert!(window.try_find(("model-option-badge", 0usize)).is_none());
             assert_text_in(window, ("model-option-badge", 1usize), "Current");
-            assert_text_in(window, "model-summary-current", "medium · priority");
-            assert_text_in(window, "model-summary-target", "Switching to");
-            assert_text_in(window, "model-summary-target", "high · flex");
+            for index in 0..2usize {
+                assert_text_in(window, ("model-option", index), "128k");
+            }
+            for (index, label) in ["unset (omit)", "auto", "default", "flex", "priority"]
+                .into_iter()
+                .enumerate()
+            {
+                assert_text_in(window, ("model-service-tier", index), label);
+            }
+            assert_eq!(
+                window.find(("model-effort", 2usize)).label(),
+                Some("high (selected)")
+            );
+            assert_eq!(
+                window.find(("model-service-tier", 3usize)).label(),
+                Some("flex (selected)")
+            );
             assert_eq!(
                 window.find(("model-effort", 1usize)).label(),
                 Some("medium")
             );
             assert_eq!(
-                window.find(("model-service-tier", 2usize)).label(),
+                window.find(("model-service-tier", 4usize)).label(),
                 Some("priority")
             );
             assert_text_in(
@@ -703,12 +745,12 @@ fn compact_sheet_has_one_selected_row_and_keeps_badges_summary_and_actions_visib
                     && bounds.bottom() <= px(520.)
             );
             let footer_top = window.find("model-apply").bounds().origin.y;
+            assert!(window.find("model-options").bounds().size.height >= px(86.));
             for id in [
-                "model-summary-current",
-                "model-summary-target",
                 "model-options",
                 "model-efforts",
                 "model-service-tiers",
+                "model-context-hint",
                 "model-cancel",
                 "model-apply",
             ] {
@@ -738,6 +780,64 @@ fn compact_sheet_has_one_selected_row_and_keeps_badges_summary_and_actions_visib
                     .with_service_tier(Some(Flex))
             )
         );
+    }
+}
+
+#[gpui_kit::test]
+fn compact_tier_track_fits_five_options_and_the_full_catalog(cx: &mut TestAppContext) {
+    use zevria_foundation::ServiceTier;
+
+    // Both catalogs include the extra "unset (omit)" segment.
+    for tiers in [&ServiceTier::ALL[..4], ServiceTier::ALL.as_slice()] {
+        let (window, _, controller, mut receiver) = setup_at_size(cx, 720., 520.);
+        seed(&controller, cx);
+        interact(window, cx, |window, cx| {
+            window.press(Shortcut::OPEN_MODELS.0, cx)
+        });
+        let (id, scope) = list(&mut receiver);
+        catalog_with_tiers(&controller, &id, scope, tiers.to_vec(), cx);
+        let assert_tiers_fit = |window: &NativeWindow| {
+            let track = window.find("model-service-tiers").bounds();
+            for (index, label) in std::iter::once("unset (omit)")
+                .chain(tiers.iter().copied().map(ServiceTier::as_str))
+                .enumerate()
+            {
+                let id = ("model-service-tier", index);
+                let bounds = window.find(id).bounds();
+                assert!(
+                    bounds.origin.x >= track.origin.x + px(1.)
+                        && bounds.right() <= track.right() - px(1.),
+                    "{label} lies outside the {}-segment track: {bounds:?} vs {track:?}",
+                    tiers.len() + 1
+                );
+                assert_eq!(bounds.origin.y, track.origin.y + px(1.));
+                assert_eq!(bounds.bottom(), track.bottom() - px(1.));
+                // Kit clips at the button's padded content edge, not its outer edge.
+                assert_text_inset(window, id, label, px(6.));
+            }
+        };
+        interact(window, cx, |window, cx| {
+            let unset = window.find(("model-service-tier", 0usize));
+            assert_eq!(unset.label(), Some("unset (omit) (selected, current)"));
+            assert_eq!(
+                unset.description(),
+                Some("Service tier: unset (omit) (Shift+← / →)")
+            );
+            assert_tiers_fit(window);
+            window.click(("model-service-tier", tiers.len()), cx);
+        });
+        interact(window, cx, |window, _| {
+            assert_eq!(
+                window.find(("model-service-tier", 0usize)).label(),
+                Some("unset (omit) (current)")
+            );
+            let selected = format!("{} (selected)", tiers.last().unwrap());
+            assert_eq!(
+                window.find(("model-service-tier", tiers.len())).label(),
+                Some(selected.as_str())
+            );
+            assert_tiers_fit(window);
+        });
     }
 }
 
@@ -791,14 +891,15 @@ fn search_arrows_edit_text_and_enter_stages_a_filtered_model_without_applying(
             window.find(("model-option", 1usize)).selected(),
             Some(false)
         );
-        assert_text_in(window, "model-summary-target", "No changes");
         window.press("enter", cx);
     });
     assert!(receiver.try_recv().is_err());
     interact(window, cx, |window, cx| {
         assert_eq!(window.find(("model-option", 1usize)).selected(), Some(true));
-        assert_text_in(window, "model-summary-current", "medium");
-        assert_text_in(window, "model-summary-target", "medium · unset (omit)");
+        assert_eq!(
+            window.find(("model-effort", 0usize)).label(),
+            Some("medium (selected)")
+        );
         assert_eq!(
             window.find(("model-service-tier", 0usize)).label(),
             Some("unset (omit) (selected)")
@@ -807,8 +908,14 @@ fn search_arrows_edit_text_and_enter_stages_a_filtered_model_without_applying(
         window.press("shift-right", cx); // tier advances from unset to flex
     });
     interact(window, cx, |window, cx| {
-        assert_text_in(window, "model-summary-current", "medium · unset (omit)");
-        assert_text_in(window, "model-summary-target", "high · flex");
+        assert_eq!(
+            window.find(("model-effort", 1usize)).label(),
+            Some("high (selected)")
+        );
+        assert_eq!(
+            window.find(("model-service-tier", 1usize)).label(),
+            Some("flex (selected)")
+        );
         assert_eq!(
             window.find(("model-service-tier", 0usize)).label(),
             Some("unset (omit)")
@@ -951,6 +1058,8 @@ fn escape_before_catalog_keeps_cancellation_owned_until_acknowledged(cx: &mut Te
 fn conversion_and_partial_save_errors_keep_native_controls_visible_at_minimum_size(
     cx: &mut TestAppContext,
 ) {
+    use zevria_foundation::ServiceTier::Priority;
+
     for (cancel_focused, tokens) in [
         (true, zevria_theme::ZEVRIA_GRAPHITE),
         (false, zevria_theme::ZEVRIA_GRAPHITE_LIGHT),
@@ -959,10 +1068,16 @@ fn conversion_and_partial_save_errors_keep_native_controls_visible_at_minimum_si
         cx.update(|cx| theme::apply(tokens, cx));
         seed(&controller, cx);
         controller.update(cx, |c, cx| {
+            c.model
+                .root
+                .session
+                .install_service_tier(ModelRole::Build, Some(Priority));
             c.open_model_picker(Scope::SessionAndDefault, cx);
         });
         cx.run_until_parked();
         let (id, scope) = list(&mut receiver);
+        let source =
+            ModelSelection::new(context().profile, Level::Medium).with_service_tier(Some(Priority));
         let mut destination = context();
         destination.profile =
             ModelProfileRef::new("other-provider", "other-model-with-a-long-configured-name");
@@ -973,12 +1088,12 @@ fn conversion_and_partial_save_errors_keep_native_controls_visible_at_minimum_si
                 result: Box::new(Result::Catalog {
                     mode: SessionMode::Build,
                     scope,
-                    current: ModelSelection::new(context().profile, Level::Medium),
+                    current: source.clone(),
                     profiles: vec![
                         ModelCandidate {
                             context: context(),
                             reasoning_levels: vec![Level::Medium],
-                            service_tiers: Vec::new(),
+                            service_tiers: vec![Priority],
                         },
                         ModelCandidate {
                             context: destination.clone(),
@@ -1012,7 +1127,7 @@ fn conversion_and_partial_save_errors_keep_native_controls_visible_at_minimum_si
         else {
             panic!("explicit effort selection")
         };
-        let preview = zevria_model::models::ModelSelectionPreview { request_id: id.clone(), session_generation: "native-runtime".into(), generation: 19, mode: SessionMode::Build, scope, target, source: ModelSelection::new(context().profile, Level::Medium), revision: "r".into(), reason: "The effective checkpoint contains source-model-only opaque context. Conversion makes a source-model call and can lose detail. ".repeat(8) };
+        let preview = zevria_model::models::ModelSelectionPreview { request_id: id.clone(), session_generation: "native-runtime".into(), generation: 19, mode: SessionMode::Build, scope, target, source, revision: "r".into(), reason: "The effective checkpoint contains source-model-only opaque context. Conversion makes a source-model call and can lose detail. ".repeat(8) };
         event(
             &controller,
             E::Manage(ManagementEvent::ModelsResult {
@@ -1031,8 +1146,37 @@ fn conversion_and_partial_save_errors_keep_native_controls_visible_at_minimum_si
                 assert!(window.find(button).visible());
                 assert!(window.find(button).bounds().bottom() <= px(520.));
             }
-            assert!(window.find("model-summary-current").visible());
-            assert!(window.find("model-summary-target").visible());
+            let current_row = window.find("model-summary-current");
+            let target_row = window.find("model-summary-target");
+            assert!(current_row.visible() && target_row.visible());
+            assert!(current_row.bounds().bottom() <= target_row.bounds().origin.y);
+            for (id, row, title, profile, settings) in [
+                (
+                    "model-summary-current",
+                    current_row,
+                    "Current",
+                    &preview.source.profile,
+                    "medium · priority",
+                ),
+                (
+                    "model-summary-target",
+                    target_row,
+                    "Switching to",
+                    &preview.target.profile,
+                    "high · unset (omit)",
+                ),
+            ] {
+                let label = format!("{title}: {profile} · {settings}");
+                assert_eq!(row.label(), Some(label.as_str()));
+                for text in [
+                    title,
+                    profile.model.as_str(),
+                    profile.provider.as_str(),
+                    settings,
+                ] {
+                    assert_text_in(window, id, text);
+                }
+            }
             window.press("tab", cx);
             assert!(view.read(cx).model_picker_has_focus(window, cx));
             if cancel_focused {

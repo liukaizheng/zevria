@@ -150,7 +150,9 @@ measures up to 880 px. The 1000 px column (96 px gutter plus 24 px gap and conte
 centers on wide panes and fills narrower ones with a 16 px inset. The gutter,
 thread and composer share one axis at every width. Spacing follows a 4 px grid;
 turn boundaries add a 32 px gap and a hairline. Tags, controls, carbon wells, the
-composer and decision sheets have distinct 4/6/8/12/14 px radii.
+composer and decision sheets have distinct 4/6/8/12/14 px radii. The model
+picker follows Material 3 shapes instead: a 28 px dialog, a pill search field
+and segmented tracks, and 12 px list items.
 
 The sidebar pins **This session** using its first prompt. That row returns to the
 root conversation; subtasks are listed in the Subtasks panel instead. Earlier
@@ -703,24 +705,24 @@ Plan changes Plan, not Build, Review or child assignments. Both session-owned
 selections survive `/new`, fresh implementation and resume. Independent sessions
 still start from configuration defaults.
 
-The sheet opens with the current model and settings staged. The **Current** card
-shows what's running; the target card says **No changes** or **Switching to** and
-shows exactly what Apply will use. The current row has a neutral badge, while
-only the selected row gets the role-colored border and checkmark. The segmented
-settings use a checkmark for the staged option and a dot for the current setting
-when editing the active model. If the selected model supports tiers, choose
-`unset (omit)` to leave the tier out of requests.
+The sheet opens with the current model and settings staged. The Material list
+marks the staged model with a radio and labels the active model **Current**.
+Segmented settings use a checkmark for the staged option and a dot for the
+current setting when it differs from the staged option on the active model.
+Shortcut hints are in the segment tooltips. Source and target are shown together
+only when conversion needs confirmation. If the selected model supports tiers,
+choose `unset (omit)` to leave the tier out of requests.
 
 Search filters configured profiles without clearing the staged selection. `↑`/`↓`
 stage a model from the results. Enter in search moves focus to the sheet without
 applying. Outside search, `←`/`→` cycle effort and `Shift+←`/`Shift+→` cycle tier,
 even when a button has focus. Enter applies from the sheet itself or the Apply
 button; other buttons keep their normal Enter/Space behavior. Tab/Shift-Tab stay
-within the sheet, including the pinned footer actions. Apply is highlighted when settings differ; in `/model`, Apply
-can also save the unchanged session selection as the global default. If the
-engine requires conversion, the sheet compares source and target again and asks
-for confirmation with Convert/Cancel. Loading, applying, cancelling, empty and
-error states stay in the same sheet.
+within the sheet, including the pinned footer actions. Apply is highlighted when
+settings differ; in `/model`, Apply can also save the unchanged session selection
+as the global default. If the engine requires conversion, nothing switches until
+you confirm with Convert. Loading, applying, cancelling, empty and error states
+stay in the same sheet.
 
 The status bar shows the active tier as a separate pill only when explicitly set.
 Long model names shorten independently, so they cannot cut off the effort or
