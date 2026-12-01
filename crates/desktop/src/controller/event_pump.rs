@@ -139,11 +139,18 @@ impl SessionController {
         cx: &mut Context<Self>,
     ) -> Option<zevria_workflow::PlanHandoff> {
         self.settle_side_chat_draft(&update);
+        if self.intercept_discarded_side_chat(&update) {
+            return None;
+        }
         self.model.observe_clock(Instant::now());
         let reduction = self.model.apply(update);
         if let Some(root) = reduction.root {
             self.apply_reduction(root);
         }
+        if self.model.root.workflow.dialog().is_some() {
+            self.cancel_pending_empty_side_create();
+        }
+        self.flush_side_chat_discards();
         self.flush_job_commands(cx);
         self.flush_mcp_commands(cx);
         while self.phase == Phase::Live {
@@ -184,6 +191,35 @@ impl SessionController {
                 self.clear_draft();
             }
         }
+    }
+
+    fn intercept_discarded_side_chat(&mut self, update: &SessionUpdate) -> bool {
+        let SessionUpdate::Lifecycle(SessionEvent::SideChat(event)) = update else {
+            return false;
+        };
+        let (request_id, created_id) = match event {
+            SideChatEvent::Created {
+                request_id,
+                descriptor,
+                awaiting_initial_turn,
+                ..
+            } => (
+                request_id,
+                (!awaiting_initial_turn).then_some(descriptor.id),
+            ),
+            SideChatEvent::CreateFailed { request_id, .. } => (request_id, None),
+            _ => return false,
+        };
+        if self.pending_empty_side_create.as_deref() == Some(request_id.as_str()) {
+            self.pending_empty_side_create = None;
+        }
+        if self.discard_empty_side_creates.remove(request_id) {
+            if let Some(id) = created_id {
+                self.send_side_chat_discard(id);
+            }
+            return true;
+        }
+        false
     }
 
     pub(super) fn dispatch_job_continuation(&mut self, cx: &mut Context<Self>) {

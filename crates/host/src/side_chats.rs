@@ -440,6 +440,14 @@ pub(crate) async fn run(
                     }
                 }
             }
+            SideChatCommand::Discard { id } => {
+                if let Some(thread) = threads.get(&id)
+                    && thread.live.is_none()
+                    && matches!(thread.history, History::Fork(_))
+                {
+                    threads.remove(&id);
+                }
+            }
         }
     }
     forks.abort_all();

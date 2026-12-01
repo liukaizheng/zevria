@@ -81,6 +81,19 @@ impl SideChatPane {
             || self.model.is_busy()
     }
 
+    /// Whether this Side Chat has no turns, history, error, or unsent draft and
+    /// can be discarded when the user leaves it.
+    pub fn is_unused_empty(&self) -> bool {
+        self.descriptor.turn_count == 0
+            && self.descriptor.status == SideChatStatus::Idle
+            && !self.is_running()
+            && self.model.pending_prompt().is_none()
+            && self.model.conversation.history().is_empty()
+            && self.error.is_none()
+            && self.draft.trim().is_empty()
+            && self.draft_images.is_empty()
+    }
+
     pub fn apply(&mut self, event: SessionEvent) {
         match &event {
             SessionEvent::Turn(TurnEvent::Started { .. }) => {
@@ -537,5 +550,65 @@ mod tests {
         assert_eq!(references.len(), 1);
         assert_eq!(references[0].excerpt, "conclusion");
         assert_eq!(references[0].turn_ordinal, None);
+    }
+
+    #[test]
+    fn unused_empty_side_chat_preserves_drafts_errors_and_turns() {
+        let id = SideChatId::random();
+        let make = |excerpt| {
+            SideChatPane::new(
+                SideChatDescriptor {
+                    id,
+                    short_id: id.short(),
+                    title: "New side chat".into(),
+                    forked_mode: SessionMode::Build,
+                    forked_profile: ModelProfileRef::new("test", "root"),
+                    forked_reasoning: zevria_foundation::ReasoningLevel::Medium,
+                    forked_service_tier: None,
+                    inherited_turn_count: 2,
+                    turn_count: 0,
+                    status: SideChatStatus::Idle,
+                },
+                excerpt,
+            )
+        };
+
+        let mut pane = make(Some("quoted excerpt".into()));
+        assert!(pane.is_unused_empty());
+
+        pane.draft = "   \n\t ".into();
+        assert!(pane.is_unused_empty());
+
+        pane.draft = "draft question".into();
+        assert!(!pane.is_unused_empty());
+        pane.draft.clear();
+        assert!(pane.is_unused_empty());
+
+        pane.draft_images
+            .push(PromptImage::from_rgba(1, 1, &[10, 20, 30, 255]).unwrap());
+        assert!(!pane.is_unused_empty());
+        pane.draft_images.clear();
+        assert!(pane.is_unused_empty());
+
+        pane.awaiting_initial_turn = true;
+        assert!(!pane.is_unused_empty());
+        pane.awaiting_initial_turn = false;
+
+        pane.error = Some("failed".into());
+        assert!(!pane.is_unused_empty());
+        pane.error = None;
+
+        pane.descriptor.status = SideChatStatus::Failed;
+        assert!(!pane.is_unused_empty());
+        pane.descriptor.status = SideChatStatus::Idle;
+
+        pane.descriptor.turn_count = 1;
+        assert!(!pane.is_unused_empty());
+        pane.descriptor.turn_count = 0;
+
+        pane.model
+            .conversation
+            .push_error("conversation notice".into());
+        assert!(!pane.is_unused_empty());
     }
 }

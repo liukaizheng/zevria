@@ -234,6 +234,16 @@ impl App {
         &self.model
     }
 
+    pub(crate) fn is_unused_empty_side_chat(&self) -> bool {
+        !self.is_busy()
+            && self.model.pending_prompt().is_none()
+            && self.model.conversation.history().is_empty()
+            && self.side_error.is_none()
+            && self.composer.is_blank()
+            && !self.drafts.has_pending()
+            && !self.drafts.has_recovery()
+    }
+
     pub(crate) fn key_context(&self, surface: Surface) -> crate::input::KeyContext {
         let context = surface.context();
         if matches!(self.model.scope(), PaneScope::SideChat { .. }) {

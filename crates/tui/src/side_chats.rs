@@ -51,6 +51,11 @@ impl SideChatsOverlay {
     }
 
     pub fn hint_eligibility(&self) -> Eligibility {
+        let selected = self
+            .nav
+            .selected
+            .checked_sub(1)
+            .and_then(|index| self.rows.get(index));
         Eligibility {
             labels: vec![(
                 Action::Confirm,
@@ -60,7 +65,7 @@ impl SideChatsOverlay {
                     "open"
                 },
             )],
-            disabled: if self.nav.selected == 0 {
+            disabled: if selected.is_none_or(|row| row.turn_count == 0) {
                 vec![Action::SideChatReferenceInsert]
             } else {
                 Vec::new()
@@ -82,9 +87,11 @@ impl SideChatsOverlay {
             Action::SideChatOverlay => (true, None),
             Action::NewSideChat => (true, Some(UiAction::NewSideChat)),
             Action::NewSideChatFromClipboard => (true, Some(UiAction::ReadSideChatExcerpt)),
-            Action::SideChatReferenceInsert => selected.map_or((false, None), |row| {
-                (true, Some(UiAction::InsertSideReference { id: row.id }))
-            }),
+            Action::SideChatReferenceInsert => selected
+                .filter(|row| row.turn_count > 0)
+                .map_or((false, None), |row| {
+                    (true, Some(UiAction::InsertSideReference { id: row.id }))
+                }),
             _ => {
                 let Some(action) = action.list_action() else {
                     return (false, None);

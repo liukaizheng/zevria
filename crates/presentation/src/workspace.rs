@@ -4,11 +4,11 @@ use crate::command::{ClassifiedInput, CommandRegistry, SlashCommand};
 use crate::jobs::JobsInspector;
 use crate::question::QuestionForm;
 use crate::{PaneScope, Reduction, RestorationInput, SessionModel};
-use std::{path::PathBuf, sync::Arc, time::Instant};
+use std::{collections::VecDeque, path::PathBuf, sync::Arc, time::Instant};
 use zevria_content::UserPrompt;
 use zevria_foundation::{
-    ModelRole, QuestionRequest, QuestionRequestId, RequestBehavior, SessionMode, SubtaskId,
-    SubtaskKind, SubtaskLaunchMetadata, SubtaskStatus, TurnId,
+    ModelRole, QuestionRequest, QuestionRequestId, RequestBehavior, SessionMode, SideChatId,
+    SubtaskId, SubtaskKind, SubtaskLaunchMetadata, SubtaskStatus, TurnId,
 };
 use zevria_session_api::{
     JobEvent, ManagementEvent, PlanEvent, QuestionEvent, SubtaskEvent, TurnEvent,
@@ -65,8 +65,9 @@ pub struct WorkspaceControls {
     pub subtasks_open: bool,
     pub registry: CommandRegistry,
     pub selected_child: Option<SubtaskId>,
-    pub selected_side_chat: Option<zevria_foundation::SideChatId>,
+    pub selected_side_chat: Option<SideChatId>,
     pub side_chat_open: bool,
+    pub discarded_side_chats: VecDeque<SideChatId>,
 }
 
 impl Default for WorkspaceControls {
@@ -81,6 +82,7 @@ impl Default for WorkspaceControls {
             selected_child: None,
             selected_side_chat: None,
             side_chat_open: false,
+            discarded_side_chats: VecDeque::new(),
         }
     }
 }
@@ -380,10 +382,17 @@ impl WorkspaceModel {
             }
             SessionUpdate::Lifecycle(SessionEvent::SideChat(event)) => {
                 match &event {
-                    zevria_session_api::SideChatEvent::Created { descriptor, .. } => {
-                        // A fresh Plan decision takes precedence over a fork that finished opening.
-                        if self.root.workflow.dialog().is_none() {
-                            self.open_side_chat(Some(descriptor.id));
+                    zevria_session_api::SideChatEvent::Created {
+                        descriptor,
+                        awaiting_initial_turn,
+                        ..
+                    } => {
+                        // A fresh Plan decision or capturing dialog takes precedence over a fork that finished opening.
+                        let opened = self.root.workflow.dialog().is_none()
+                            && self.open_side_chat(Some(descriptor.id));
+                        if !opened && !awaiting_initial_turn {
+                            self.controls.discarded_side_chats.push_back(descriptor.id);
+                            return WorkspaceReduction::default();
                         }
                     }
                     zevria_session_api::SideChatEvent::CreateFailed { error, .. } => {
@@ -517,7 +526,7 @@ impl WorkspaceModel {
                     self.cancel_unfinished_children();
                 }
                 if root.plan_ready || self.root.workflow.dialog().is_some() {
-                    self.controls.side_chat_open = false;
+                    self.close_side_chat();
                 }
                 WorkspaceReduction {
                     root: Some(root),
@@ -566,7 +575,7 @@ impl WorkspaceModel {
             }
         }
     }
-    pub fn open_side_chat(&mut self, id: Option<zevria_foundation::SideChatId>) -> bool {
+    pub fn open_side_chat(&mut self, id: Option<SideChatId>) -> bool {
         if self.controls.models.is_open() || self.controls.question.is_some() {
             return false;
         }
@@ -580,6 +589,42 @@ impl WorkspaceModel {
             self.controls.selected_side_chat = Some(id);
         }
         true
+    }
+
+    /// Remove `id` if it is an untouched empty Side Chat. Updates selection if
+    /// `id` was selected and returns whether it was discarded.
+    pub fn discard_unused_side_chat(&mut self, id: SideChatId) -> bool {
+        let Some(index) = self
+            .side_chats
+            .iter()
+            .position(|pane| pane.descriptor.id == id)
+        else {
+            return false;
+        };
+        if !self.side_chats[index].is_unused_empty() {
+            return false;
+        }
+        self.side_chats.remove(index);
+        if self.controls.selected_side_chat == Some(id) {
+            self.controls.selected_side_chat =
+                self.side_chats.last().map(|pane| pane.descriptor.id);
+        }
+        true
+    }
+
+    /// Close the Side Chat panel and discard the active thread if it was never used.
+    pub fn close_side_chat(&mut self) -> Option<SideChatId> {
+        let was_open = std::mem::replace(&mut self.controls.side_chat_open, false);
+        if !was_open {
+            return None;
+        }
+        let id = self.controls.selected_side_chat?;
+        if self.discard_unused_side_chat(id) {
+            self.controls.discarded_side_chats.push_back(id);
+            Some(id)
+        } else {
+            None
+        }
     }
 
     pub fn disconnected(&mut self) -> Reduction {
@@ -616,7 +661,7 @@ impl WorkspaceModel {
         let Some(mode) = self.root.begin_model_management() else {
             return false;
         };
-        self.controls.side_chat_open = false;
+        self.close_side_chat();
         self.controls.models.show(mode, scope)
     }
     pub fn can_edit_transcript(&self) -> bool {

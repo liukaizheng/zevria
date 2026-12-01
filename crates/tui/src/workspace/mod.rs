@@ -4,7 +4,7 @@ use crate::app::overlays::{OverlayController, SurfaceSnapshot};
 use zevria_session_api::{EnsembleEvent, JobEvent, ManagementEvent, SubtaskEvent, TurnEvent};
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::Arc,
     time::Instant,
@@ -240,6 +240,14 @@ struct NativeSidePane {
     app: App,
 }
 
+impl NativeSidePane {
+    fn is_unused_empty(&self) -> bool {
+        self.descriptor.turn_count == 0
+            && self.descriptor.status == SideChatStatus::Idle
+            && self.app.is_unused_empty_side_chat()
+    }
+}
+
 /// The root pane plus live/historical child panes and their navigation state.
 pub struct SessionViews {
     pub(crate) workspace: zevria_presentation::workspace::WorkspaceModel<
@@ -252,7 +260,7 @@ pub struct SessionViews {
     side_completion: usize,
     dismissed_side_query: Option<String>,
     pending_side_request: Option<String>,
-    side_command: Option<SessionCommand>,
+    side_commands: VecDeque<SessionCommand>,
     model_profiles: Arc<ConfiguredModelProfiles>,
     workspace_header: WorkspaceHeader,
     pub(crate) startup_workspace: PathBuf,
@@ -316,7 +324,7 @@ impl SessionViews {
             side_completion: 0,
             dismissed_side_query: None,
             pending_side_request: None,
-            side_command: None,
+            side_commands: VecDeque::new(),
             model_profiles,
             workspace_header: WorkspaceHeader::new(startup_workspace.clone()),
             startup_workspace,
@@ -680,7 +688,30 @@ impl SessionViews {
     }
 
     pub(crate) fn take_side_command(&mut self) -> Option<SessionCommand> {
-        self.side_command.take()
+        self.side_commands.pop_front()
+    }
+
+    fn queue_side_discard(&mut self, id: SideChatId) {
+        self.side_commands
+            .push_back(SessionCommand::Control(ControlCommand::SideChat(
+                SideChatCommand::Discard { id },
+            )));
+    }
+
+    fn discard_side_if_unused(&mut self, id: SideChatId) {
+        let Some(index) = self
+            .side_threads
+            .iter()
+            .position(|pane| pane.descriptor.id == id)
+        else {
+            return;
+        };
+        if !self.side_threads[index].is_unused_empty() {
+            return;
+        }
+        self.side_threads.remove(index);
+        self.last_entered = self.last_entered.filter(|pane| self.contains_pane(*pane));
+        self.queue_side_discard(id);
     }
 
     pub(crate) fn clipboard_origin(&self) -> Option<ClipboardOrigin> {
@@ -708,7 +739,8 @@ impl SessionViews {
             ClipboardOrigin::SideChatExcerpt => {
                 match result {
                     crate::clipboard::ClipboardResult::Text(text) if !text.trim().is_empty() => {
-                        self.side_command = Some(self.create_side(None, Some(text)));
+                        let command = self.create_side(None, Some(text));
+                        self.side_commands.push_back(command);
                     }
                     crate::clipboard::ClipboardResult::Error(error) => self.show_root_error(error),
                     _ => self.show_root_error(
@@ -794,7 +826,14 @@ impl SessionViews {
                 app.clear_text_selection();
                 app.close_composer_edit_group();
             }
+            let outgoing_side = match self.visible {
+                Some(VisiblePane::SideChat(id)) => Some(id),
+                _ => None,
+            };
             self.visible = visible;
+            if let Some(id) = outgoing_side {
+                self.discard_side_if_unused(id);
+            }
             self.visible_app_mut().close_composer_edit_group();
             self.visible_app_mut().invalidate_rendered_geometry();
         }
@@ -1611,6 +1650,7 @@ impl SessionViews {
                     return None;
                 }
                 Some(Action::ReturnRoot) => {
+                    self.pending_side_request = None;
                     self.set_visible(None);
                     return None;
                 }
@@ -1638,6 +1678,7 @@ impl SessionViews {
             }
             Some(UiAction::NewSideChat) => Some(UiAction::Session(self.create_side(None, None))),
             Some(UiAction::OpenSidePane { id }) => {
+                self.pending_side_request = None;
                 self.open_side(id);
                 None
             }
@@ -1788,15 +1829,19 @@ impl SessionViews {
                 if focus {
                     self.pending_side_request = None;
                 }
+                let focus = focus
+                    && self.surface_snapshot(self.visible_app()).owner.id.kind
+                        != SurfaceKind::PlanReview
+                    && !self.surface_snapshot(self.visible_app()).owner.captures;
+                if !focus && !awaiting_initial_turn {
+                    self.queue_side_discard(descriptor.id);
+                    return;
+                }
                 let mut side = SideChatPane::new(*descriptor, quoted_excerpt);
                 side.awaiting_initial_turn = awaiting_initial_turn;
                 if awaiting_initial_turn {
                     side.descriptor.status = SideChatStatus::Running;
                 }
-                let focus = focus
-                    && self.surface_snapshot(self.visible_app()).owner.id.kind
-                        != SurfaceKind::PlanReview
-                    && !self.surface_snapshot(self.visible_app()).owner.captures;
                 self.add_side(side, focus);
                 return;
             }
@@ -1878,6 +1923,7 @@ impl SessionViews {
     }
 
     fn insert_in_root(&mut self, text: &str) {
+        self.pending_side_request = None;
         self.workspace.controls.close_side_chats();
         self.set_visible(None);
         self.workspace.root.insert_side_quote(text);
@@ -1908,6 +1954,7 @@ impl SessionViews {
             .iter()
             .position(|child| &child.id == id)
         {
+            self.pending_side_request = None;
             let pane = VisiblePane::Subtask(self.workspace.children[index].app.surface().id.pane);
             self.set_visible(Some(pane));
             self.last_entered = Some(pane);
@@ -1916,6 +1963,7 @@ impl SessionViews {
 
     fn open_agent(&mut self, id: &AgentRunId) {
         if let Some(index) = self.workspace.agents.iter().position(|pane| &pane.id == id) {
+            self.pending_side_request = None;
             let pane = VisiblePane::Agent(self.workspace.agents[index].app.surface().id.pane);
             self.set_visible(Some(pane));
             self.last_entered = Some(pane);
@@ -2211,5 +2259,160 @@ mod side_chat_tests {
         assert!(views.workspace.root.is_busy());
         views.handle_event(key(KeyCode::Char('o'), KeyModifiers::CONTROL));
         assert!(views.visible.is_none());
+    }
+
+    #[test]
+    fn exiting_unused_empty_side_chat_discards_it_and_preserves_drafts() {
+        let mut views = SessionViews::new(App::new(), PathBuf::from("."));
+        let key_mod = |code, modifiers| Event::Key(KeyEvent::new(code, modifiers));
+
+        // Open an empty Side Chat with a quoted excerpt and exit via Ctrl+O without doing anything.
+        views.handle_event(key_mod(KeyCode::Char('b'), KeyModifiers::ALT));
+        let Some(UiAction::Session(SessionCommand::Control(ControlCommand::SideChat(
+            SideChatCommand::Create { request_id, .. },
+        )))) = views.handle_event(key(KeyCode::Char('n')))
+        else {
+            panic!("expected SideChatCommand::Create");
+        };
+        let empty_id = SideChatId::random();
+        views.apply(SessionEvent::SideChat(SideChatEvent::Created {
+            request_id,
+            descriptor: Box::new(descriptor(empty_id, SessionMode::Build)),
+            quoted_excerpt: Some("selected excerpt".into()),
+            awaiting_initial_turn: false,
+        }));
+        assert!(views.visible == Some(VisiblePane::SideChat(empty_id)));
+        assert_eq!(views.side_threads.len(), 1);
+
+        views.handle_event(key_mod(KeyCode::Char('o'), KeyModifiers::CONTROL));
+        assert!(views.visible.is_none());
+        assert!(views.side_threads.is_empty());
+        assert!(views.last_entered.is_none());
+        assert_eq!(
+            views.take_side_command(),
+            Some(SessionCommand::Control(ControlCommand::SideChat(
+                SideChatCommand::Discard { id: empty_id }
+            )))
+        );
+        // Ctrl+I must not reopen the discarded pane, and @side: completions stay empty.
+        views.handle_event(key_mod(KeyCode::Char('i'), KeyModifiers::CONTROL));
+        assert!(views.visible.is_none());
+        views.handle_event(key(KeyCode::Char('i')));
+        views.handle_event(Event::Paste("@side:".into()));
+        assert!(views.side_completions().is_empty());
+        views.handle_event(key(KeyCode::Esc));
+
+        // Typing an unsent draft preserves the empty Side Chat on exit; clearing it and exiting discards it.
+        views.handle_event(key_mod(KeyCode::Char('b'), KeyModifiers::ALT));
+        let Some(UiAction::Session(SessionCommand::Control(ControlCommand::SideChat(
+            SideChatCommand::Create { request_id, .. },
+        )))) = views.handle_event(key(KeyCode::Char('n')))
+        else {
+            panic!("expected second SideChatCommand::Create");
+        };
+        let drafted_id = SideChatId::random();
+        views.apply(SessionEvent::SideChat(SideChatEvent::Created {
+            request_id,
+            descriptor: Box::new(descriptor(drafted_id, SessionMode::Build)),
+            quoted_excerpt: None,
+            awaiting_initial_turn: false,
+        }));
+        views.handle_event(Event::Paste("unsent question".into()));
+        views.handle_event(key_mod(KeyCode::Char('o'), KeyModifiers::CONTROL));
+        assert!(views.visible.is_none());
+        assert_eq!(views.side_threads.len(), 1);
+        assert!(views.take_side_command().is_none());
+
+        // Re-enter via Ctrl+I, clear the draft with Ctrl+C, and exit -> discarded.
+        views.handle_event(key_mod(KeyCode::Char('i'), KeyModifiers::CONTROL));
+        assert!(views.visible == Some(VisiblePane::SideChat(drafted_id)));
+        views.handle_event(key_mod(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        views.handle_event(key_mod(KeyCode::Char('o'), KeyModifiers::CONTROL));
+        assert!(views.side_threads.is_empty());
+        assert_eq!(
+            views.take_side_command(),
+            Some(SessionCommand::Control(ControlCommand::SideChat(
+                SideChatCommand::Discard { id: drafted_id }
+            )))
+        );
+    }
+
+    #[test]
+    fn switching_away_or_cancelling_inflight_empty_side_chat_discards_it() {
+        let mut views = SessionViews::new(App::new(), PathBuf::from("."));
+        let key_mod = |code, modifiers| Event::Key(KeyEvent::new(code, modifiers));
+
+        let mut existing = descriptor(SideChatId::random(), SessionMode::Build);
+        existing.turn_count = 1;
+        let existing_id = existing.id;
+        views.restore_side_chat(
+            existing,
+            None,
+            vec![
+                TranscriptItem::Message(rig_core::message::Message::user("Q")),
+                TranscriptItem::Message(rig_core::message::Message::assistant("A")),
+            ],
+        );
+
+        // Create an empty Side Chat, open Alt+B, verify `r` is disabled for 0-turn rows,
+        // and switch to the existing Side Chat -> discards the empty one.
+        views.handle_event(key_mod(KeyCode::Char('b'), KeyModifiers::ALT));
+        let Some(UiAction::Session(SessionCommand::Control(ControlCommand::SideChat(
+            SideChatCommand::Create { request_id, .. },
+        )))) = views.handle_event(key(KeyCode::Char('n')))
+        else {
+            panic!("expected SideChatCommand::Create");
+        };
+        let transient_id = SideChatId::random();
+        views.apply(SessionEvent::SideChat(SideChatEvent::Created {
+            request_id,
+            descriptor: Box::new(descriptor(transient_id, SessionMode::Build)),
+            quoted_excerpt: None,
+            awaiting_initial_turn: false,
+        }));
+        assert_eq!(views.side_threads.len(), 2);
+
+        views.handle_event(key_mod(KeyCode::Char('b'), KeyModifiers::ALT));
+        // Move to row 1 (newest = transient_id, 0 turns): `r` must not close overlay or insert.
+        views.handle_event(key(KeyCode::Char('j')));
+        views.handle_event(key(KeyCode::Char('r')));
+        assert!(views.overlay_owns(SurfaceKind::SideChats));
+        // Move to row 2 (existing_id, 1 turn) and open it -> transient_id is discarded.
+        views.handle_event(key(KeyCode::Char('j')));
+        views.handle_event(key(KeyCode::Enter));
+        assert!(views.visible == Some(VisiblePane::SideChat(existing_id)));
+        assert_eq!(views.side_threads.len(), 1);
+        assert_eq!(
+            views.take_side_command(),
+            Some(SessionCommand::Control(ControlCommand::SideChat(
+                SideChatCommand::Discard { id: transient_id }
+            )))
+        );
+
+        // An in-flight empty Create whose Created arrives after Ctrl+O is immediately discarded.
+        views.handle_event(key_mod(KeyCode::Char('o'), KeyModifiers::CONTROL));
+        views.handle_event(key_mod(KeyCode::Char('b'), KeyModifiers::ALT));
+        let Some(UiAction::Session(SessionCommand::Control(ControlCommand::SideChat(
+            SideChatCommand::Create { request_id, .. },
+        )))) = views.handle_event(key(KeyCode::Char('n')))
+        else {
+            panic!("expected in-flight SideChatCommand::Create");
+        };
+        views.handle_event(key_mod(KeyCode::Char('o'), KeyModifiers::CONTROL));
+        let late_id = SideChatId::random();
+        views.apply(SessionEvent::SideChat(SideChatEvent::Created {
+            request_id,
+            descriptor: Box::new(descriptor(late_id, SessionMode::Build)),
+            quoted_excerpt: None,
+            awaiting_initial_turn: false,
+        }));
+        assert!(views.visible.is_none());
+        assert_eq!(views.side_threads.len(), 1);
+        assert_eq!(
+            views.take_side_command(),
+            Some(SessionCommand::Control(ControlCommand::SideChat(
+                SideChatCommand::Discard { id: late_id }
+            )))
+        );
     }
 }

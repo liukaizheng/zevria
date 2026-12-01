@@ -20,6 +20,10 @@ pub enum SideChatCommand {
     Close {
         id: SideChatId,
     },
+    /// Drop an unused empty fork that has never started an engine or written history.
+    Discard {
+        id: SideChatId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]

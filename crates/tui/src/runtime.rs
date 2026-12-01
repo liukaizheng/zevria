@@ -237,10 +237,20 @@ pub async fn run_ui(
             dispatch_turn_action(&mut views, commands, &mut engine_done, action)?;
             dirty = true;
         }
-        if !engine_done && let Some(command) = views.take_side_command() {
-            commands.send(command).map_err(|_| {
-                anyhow::anyhow!("the session engine stopped before creating the Side Chat")
-            })?;
+        while !engine_done && let Some(command) = views.take_side_command() {
+            let is_discard = matches!(
+                command,
+                SessionCommand::Control(zevria_session_api::ControlCommand::SideChat(
+                    zevria_session_api::SideChatCommand::Discard { .. }
+                ))
+            );
+            if commands.send(command).is_err() {
+                engine_done = true;
+                views.workspace.root.engine_disconnected();
+                if !is_discard {
+                    anyhow::bail!("the session engine stopped before creating the Side Chat");
+                }
+            }
         }
         files.set_request(views.file_search_request());
         if dirty {

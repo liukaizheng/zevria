@@ -7,6 +7,7 @@ use crate::{
 };
 use gpui_kit::{Context, Subscription, Task};
 use std::{
+    collections::HashSet,
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
@@ -73,6 +74,8 @@ pub struct SessionController {
     session_generation: u64,
     draft_generation: u64,
     pending_side_chat_draft: Option<PendingSideChatDraft>,
+    pending_empty_side_create: Option<String>,
+    discard_empty_side_creates: HashSet<String>,
     pub draft_slot: DraftSlot<DraftContent>,
     running: Option<RunningSession>,
     command: Option<tokio::sync::mpsc::UnboundedSender<SessionCommand>>,
@@ -131,6 +134,8 @@ impl SessionController {
             session_generation: 0,
             draft_generation: 0,
             pending_side_chat_draft: None,
+            pending_empty_side_create: None,
+            discard_empty_side_creates: HashSet::new(),
             draft_slot: Default::default(),
             running: None,
             command: None,
@@ -537,6 +542,8 @@ impl SessionController {
         if self.model_selection_available().is_err() || !self.model.open_model_picker(scope) {
             return false;
         }
+        self.cancel_pending_empty_side_create();
+        self.flush_side_chat_discards();
         self.flush_model_commands(cx);
         self.phase == Phase::Live && self.model.controls.models.is_open()
     }
@@ -611,7 +618,7 @@ impl SessionController {
         }
         self.model.root.jobs_inspector_mut().close();
         self.model.controls.subtasks_open = false;
-        self.model.controls.side_chat_open = false;
+        self.close_side_chat_panel_inner();
         self.model.controls.mcp.show();
         self.flush_mcp_commands(cx);
         true
@@ -657,7 +664,7 @@ impl SessionController {
         }
         self.model.controls.subtasks_open = false;
         self.model.controls.mcp.close();
-        self.model.controls.side_chat_open = false;
+        self.close_side_chat_panel_inner();
         self.model.root.jobs_inspector_mut().show();
         self.model.select_default_job();
         self.flush_job_commands(cx);
@@ -679,7 +686,7 @@ impl SessionController {
         }
         self.model.root.jobs_inspector_mut().close();
         self.model.controls.mcp.close();
-        self.model.controls.side_chat_open = false;
+        self.close_side_chat_panel_inner();
         self.model.controls.subtasks_open = true;
         cx.notify();
         true
@@ -798,8 +805,41 @@ impl SessionController {
         }
     }
 
+    pub(super) fn send_side_chat_discard(&mut self, id: SideChatId) {
+        if let Some(sender) = &self.command {
+            let _ = sender.send(SessionCommand::Control(ControlCommand::SideChat(
+                SideChatCommand::Discard { id },
+            )));
+        }
+    }
+
+    pub(super) fn flush_side_chat_discards(&mut self) {
+        while let Some(id) = self.model.controls.discarded_side_chats.pop_front() {
+            self.send_side_chat_discard(id);
+        }
+    }
+
+    pub(super) fn cancel_pending_empty_side_create(&mut self) {
+        if let Some(request_id) = self.pending_empty_side_create.take() {
+            self.discard_empty_side_creates.insert(request_id);
+        }
+    }
+
+    fn close_side_chat_panel_inner(&mut self) {
+        self.cancel_pending_empty_side_create();
+        self.model.close_side_chat();
+        self.flush_side_chat_discards();
+    }
+
+    pub fn open_plan_review(&mut self, cx: &mut Context<Self>) {
+        if self.edit.is_none() && self.model.root.workflow.open_review() {
+            self.close_side_chat_panel_inner();
+            cx.notify();
+        }
+    }
+
     pub fn close_side_chat_panel(&mut self, cx: &mut Context<Self>) {
-        self.model.controls.side_chat_open = false;
+        self.close_side_chat_panel_inner();
         cx.notify();
     }
 
@@ -820,15 +860,28 @@ impl SessionController {
     }
 
     pub fn select_side_chat(&mut self, id: zevria_foundation::SideChatId, cx: &mut Context<Self>) {
-        if self.phase == Phase::Live
-            && !self.capturing_dialog
-            && self
+        if self.phase != Phase::Live
+            || self.capturing_dialog
+            || !self
                 .model
                 .side_chats
                 .iter()
                 .any(|pane| pane.descriptor.id == id)
-            && self.model.open_side_chat(Some(id))
         {
+            return;
+        }
+        let outgoing = self
+            .model
+            .controls
+            .selected_side_chat
+            .filter(|&current| current != id);
+        if self.model.open_side_chat(Some(id)) {
+            self.cancel_pending_empty_side_create();
+            if let Some(previous) = outgoing
+                && self.model.discard_unused_side_chat(previous)
+            {
+                self.send_side_chat_discard(previous);
+            }
             cx.notify();
         }
     }
@@ -856,11 +909,21 @@ impl SessionController {
         {
             return;
         }
+        self.cancel_pending_empty_side_create();
+        if let Some(current) = self.model.controls.selected_side_chat
+            && self.model.discard_unused_side_chat(current)
+        {
+            self.send_side_chat_discard(current);
+        }
+        let empty_create = prompt.is_none();
         let command = zevria_presentation::side_chats::new_side_chat(prompt, excerpt);
+        let SideChatCommand::Create { request_id, .. } = &command else {
+            unreachable!("new Side Chat command");
+        };
+        if empty_create {
+            self.pending_empty_side_create = Some(request_id.clone());
+        }
         if from_draft {
-            let SideChatCommand::Create { request_id, .. } = &command else {
-                unreachable!("new Side Chat command");
-            };
             // Leave input in the editor until this specific request succeeds.
             self.pending_side_chat_draft = Some(PendingSideChatDraft {
                 request_id: request_id.clone(),

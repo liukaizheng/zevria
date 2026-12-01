@@ -634,12 +634,8 @@ impl DesktopWindow {
                     .label("Review plan")
                     .disabled(controller.edit.is_active())
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.controller.update(cx, |this, cx| {
-                            if this.edit.is_none() && this.model.root.workflow.open_review() {
-                                this.model.controls.side_chat_open = false;
-                                cx.notify();
-                            }
-                        })
+                        this.controller
+                            .update(cx, |this, cx| this.open_plan_review(cx))
                     })),
             );
         }

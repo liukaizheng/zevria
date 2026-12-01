@@ -255,12 +255,9 @@ fn side_chat_resize_tracks_the_first_move_clamps_and_double_clicks_to_reset(
 #[gpui_kit::test]
 fn side_chat_expand_and_escape_restore_custom_width_before_closing(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_reduce_motion(true));
-    let (window, view, controller, _) = setup(cx);
-    event(
-        &controller,
-        created(SideChatId::random(), "new side".into(), false),
-        cx,
-    );
+    let (window, view, controller, mut receiver) = setup(cx);
+    let id = SideChatId::random();
+    event(&controller, created(id, "new side".into(), false), cx);
     interact(window, cx, |window, cx| {
         drag_side_chat(window, cx, &[(-80., 500.)]);
         assert_eq!(
@@ -290,10 +287,22 @@ fn side_chat_expand_and_escape_restore_custom_width_before_closing(cx: &mut Test
         assert!(window.try_find("side-chat-resize").is_some());
     });
     cx.dispatch_action(window.into(), actions::Cancel);
+    assert_eq!(
+        receiver.try_recv().unwrap(),
+        SessionCommand::Control(ControlCommand::SideChat(SideChatCommand::Discard { id }))
+    );
     interact(window, cx, |window, cx| {
         assert!(window.try_find("side-chat-panel").is_none());
+        assert!(window.try_find("status-side-chat").is_none());
         window.click("open-side-chat", cx);
     });
+    assert!(matches!(
+        receiver.try_recv().unwrap(),
+        SessionCommand::Control(ControlCommand::SideChat(SideChatCommand::Create {
+            initial_prompt: None,
+            ..
+        }))
+    ));
     interact(window, cx, |window, cx| {
         assert_side_chat_width(window, 500.);
         assert!(!view.read(cx).side_ui.expanded);
@@ -543,5 +552,171 @@ fn only_current_editable_composers_receive_image_results(cx: &mut TestAppContext
         assert!(c.finish_image_dialog(second, cx));
         c.remove_side_image(id, 0, cx);
         assert!(c.model.side_chats[0].draft_images.is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn desktop_discards_empty_side_chat_on_close_switch_and_cancel_while_preserving_drafts(
+    cx: &mut TestAppContext,
+) {
+    let (window, _, controller, mut receiver) = setup(cx);
+
+    // 1. Open an empty Side Chat (with quoted excerpt) and close via Close button -> discarded.
+    let quoted_id = SideChatId::random();
+    event(
+        &controller,
+        E::SideChat(SideChatEvent::Created {
+            request_id: "quoted".into(),
+            descriptor: Box::new(SideChatDescriptor {
+                id: quoted_id,
+                short_id: quoted_id.short(),
+                title: "Selected line".into(),
+                forked_mode: SessionMode::Build,
+                forked_profile: ModelProfileRef::new("fixture", "model"),
+                forked_reasoning: ReasoningLevel::Medium,
+                forked_service_tier: None,
+                inherited_turn_count: 1,
+                turn_count: 0,
+                status: SideChatStatus::Idle,
+            }),
+            quoted_excerpt: Some("Selected line".into()),
+            awaiting_initial_turn: false,
+        }),
+        cx,
+    );
+    interact(window, cx, |window, cx| {
+        assert!(window.try_find("status-side-chat").is_some());
+        window.click("side-chat-close", cx);
+    });
+    assert_eq!(
+        receiver.try_recv().unwrap(),
+        SessionCommand::Control(ControlCommand::SideChat(SideChatCommand::Discard {
+            id: quoted_id
+        }))
+    );
+    controller.read_with(cx, |c, _| {
+        assert!(c.model.side_chats.is_empty());
+        assert!(c.model.controls.selected_side_chat.is_none());
+    });
+    interact(window, cx, |window, _| {
+        assert!(window.try_find("status-side-chat").is_none());
+    });
+
+    // 2. Non-blank draft or image preserves the Side Chat on close; clearing it and closing discards it.
+    let drafted_id = SideChatId::random();
+    event(
+        &controller,
+        created(drafted_id, "drafted".into(), false),
+        cx,
+    );
+    controller.update(cx, |c, cx| {
+        c.update_side_draft(drafted_id, "keep this draft".into(), cx);
+        c.close_side_chat_panel(cx);
+    });
+    assert!(receiver.try_recv().is_err());
+    controller.read_with(cx, |c, _| assert_eq!(c.model.side_chats.len(), 1));
+
+    // Reopen, switch to + New, then switch back to drafted tab -> new empty tab is discarded.
+    controller.update(cx, |c, cx| {
+        c.select_side_chat(drafted_id, cx);
+        c.create_side_chat(None, None, cx);
+    });
+    let SessionCommand::Control(ControlCommand::SideChat(SideChatCommand::Create {
+        request_id,
+        initial_prompt: None,
+        ..
+    })) = receiver.try_recv().unwrap()
+    else {
+        panic!("expected empty Side Chat Create");
+    };
+    let tab_id = SideChatId::random();
+    event(&controller, created(tab_id, request_id, false), cx);
+    controller.read_with(cx, |c, _| assert_eq!(c.model.side_chats.len(), 2));
+    interact(window, cx, |window, cx| {
+        window.click(format!("side-tab-{drafted_id}"), cx);
+    });
+    assert_eq!(
+        receiver.try_recv().unwrap(),
+        SessionCommand::Control(ControlCommand::SideChat(SideChatCommand::Discard {
+            id: tab_id
+        }))
+    );
+    controller.read_with(cx, |c, _| {
+        assert_eq!(c.model.side_chats.len(), 1);
+        assert_eq!(c.model.controls.selected_side_chat, Some(drafted_id));
+    });
+
+    // Clear the draft on drafted_id and close -> now discarded too.
+    controller.update(cx, |c, cx| {
+        c.update_side_draft(drafted_id, "   ".into(), cx);
+        c.close_side_chat_panel(cx);
+    });
+    assert_eq!(
+        receiver.try_recv().unwrap(),
+        SessionCommand::Control(ControlCommand::SideChat(SideChatCommand::Discard {
+            id: drafted_id
+        }))
+    );
+    controller.read_with(cx, |c, _| assert!(c.model.side_chats.is_empty()));
+
+    // 3. Closing while an empty Create is in flight discards it immediately upon arrival.
+    controller.update(cx, |c, cx| {
+        c.create_side_chat(None, None, cx);
+    });
+    let SessionCommand::Control(ControlCommand::SideChat(SideChatCommand::Create {
+        request_id,
+        initial_prompt: None,
+        ..
+    })) = receiver.try_recv().unwrap()
+    else {
+        panic!("expected in-flight empty Create");
+    };
+    controller.update(cx, |c, cx| c.close_side_chat_panel(cx));
+    let late_id = SideChatId::random();
+    event(&controller, created(late_id, request_id, false), cx);
+    assert_eq!(
+        receiver.try_recv().unwrap(),
+        SessionCommand::Control(ControlCommand::SideChat(SideChatCommand::Discard {
+            id: late_id
+        }))
+    );
+    controller.read_with(cx, |c, _| {
+        assert!(!c.model.controls.side_chat_open);
+        assert!(c.model.side_chats.is_empty());
+    });
+
+    // 4. Opening another panel (e.g. Jobs / Review Plan / + New) also discards an open empty Side Chat.
+    let first_empty = SideChatId::random();
+    event(
+        &controller,
+        created(first_empty, "panel-1".into(), false),
+        cx,
+    );
+    controller.update(cx, |c, cx| c.create_side_chat(None, None, cx));
+    assert_eq!(
+        receiver.try_recv().unwrap(),
+        SessionCommand::Control(ControlCommand::SideChat(SideChatCommand::Discard {
+            id: first_empty
+        }))
+    );
+    let SessionCommand::Control(ControlCommand::SideChat(SideChatCommand::Create {
+        request_id,
+        ..
+    })) = receiver.try_recv().unwrap()
+    else {
+        panic!("expected replacement empty Create");
+    };
+    let second_empty = SideChatId::random();
+    event(&controller, created(second_empty, request_id, false), cx);
+    controller.update(cx, |c, cx| c.toggle_jobs(cx));
+    assert_eq!(
+        receiver.try_recv().unwrap(),
+        SessionCommand::Control(ControlCommand::SideChat(SideChatCommand::Discard {
+            id: second_empty
+        }))
+    );
+    controller.read_with(cx, |c, _| {
+        assert!(!c.model.controls.side_chat_open);
+        assert!(c.model.side_chats.is_empty());
     });
 }

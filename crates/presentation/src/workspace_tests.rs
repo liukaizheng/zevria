@@ -270,3 +270,91 @@ fn disconnected_settles_children_even_after_launch_results_are_committed() {
     assert!(!workspace.root.session.has_turn_work());
     assert_children_settled(&workspace);
 }
+
+#[test]
+fn closing_or_preempting_an_unused_empty_side_chat_discards_it() {
+    use zevria_foundation::{
+        ModelProfileRef, ReasoningLevel, SideChatDescriptor, SideChatId, SideChatStatus,
+    };
+    use zevria_session_api::SideChatEvent;
+    use zevria_workflow::{PlanArtifact, PlanId, PlanVersion, PlanWorkflowState};
+
+    let make_created = |id: SideChatId, awaiting_initial_turn| {
+        SessionUpdate::Lifecycle(SessionEvent::SideChat(SideChatEvent::Created {
+            request_id: id.short(),
+            descriptor: Box::new(SideChatDescriptor {
+                id,
+                short_id: id.short(),
+                title: "New side chat".into(),
+                forked_mode: SessionMode::Build,
+                forked_profile: ModelProfileRef::new("test", "model"),
+                forked_reasoning: ReasoningLevel::Medium,
+                forked_service_tier: None,
+                inherited_turn_count: 0,
+                turn_count: 0,
+                status: SideChatStatus::Idle,
+            }),
+            quoted_excerpt: Some("excerpt".into()),
+            awaiting_initial_turn,
+        }))
+    };
+
+    let mut workspace = WorkspaceModel::default();
+    let keep = SideChatId::random();
+    let empty = SideChatId::random();
+    workspace.apply(make_created(keep, false));
+    workspace.side_chats[0].draft = "unsent draft".into();
+    workspace.apply(make_created(empty, false));
+    assert_eq!(workspace.side_chats.len(), 2);
+    assert_eq!(workspace.controls.selected_side_chat, Some(empty));
+
+    assert_eq!(workspace.close_side_chat(), Some(empty));
+    assert_eq!(workspace.side_chats.len(), 1);
+    assert_eq!(workspace.side_chats[0].descriptor.id, keep);
+    assert_eq!(workspace.controls.selected_side_chat, Some(keep));
+    assert_eq!(
+        workspace.controls.discarded_side_chats.pop_front(),
+        Some(empty)
+    );
+
+    // Reopening and closing the drafted thread keeps it intact.
+    assert!(workspace.open_side_chat(Some(keep)));
+    assert_eq!(workspace.close_side_chat(), None);
+    assert_eq!(workspace.side_chats.len(), 1);
+    assert!(workspace.controls.discarded_side_chats.is_empty());
+
+    // PlanReady closing an open empty thread discards it, and a late empty Created while
+    // the Plan dialog is open is discarded immediately without being recorded.
+    let plan_preempted = SideChatId::random();
+    workspace.apply(make_created(plan_preempted, false));
+    assert_eq!(workspace.side_chats.len(), 2);
+    workspace.apply(SessionUpdate::Lifecycle(SessionEvent::Plan(
+        PlanEvent::StateChanged {
+            state: Box::new(PlanWorkflowState::Ready {
+                artifact: PlanArtifact {
+                    version: PlanVersion {
+                        id: PlanId::new(),
+                        revision: 1,
+                    },
+                    title: "Plan".into(),
+                    markdown: "Details".into(),
+                    source_turn_id: TURN,
+                },
+            }),
+        },
+    )));
+    assert!(!workspace.controls.side_chat_open);
+    assert_eq!(workspace.side_chats.len(), 1);
+    assert_eq!(
+        workspace.controls.discarded_side_chats.pop_front(),
+        Some(plan_preempted)
+    );
+
+    let blocked = SideChatId::random();
+    workspace.apply(make_created(blocked, false));
+    assert_eq!(workspace.side_chats.len(), 1);
+    assert_eq!(
+        workspace.controls.discarded_side_chats.pop_front(),
+        Some(blocked)
+    );
+}

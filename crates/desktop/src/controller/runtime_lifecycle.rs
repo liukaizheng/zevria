@@ -132,6 +132,8 @@ impl SessionController {
         self.draft_slot = Default::default();
         self.cancelling = false;
         self.pending_side_chat_draft = None;
+        self.pending_empty_side_create = None;
+        self.discard_empty_side_creates.clear();
         self.set_capturing_dialog(false, cx);
         self.orchestrate = false;
         let job = cx.global::<EngineRuntime>().spawn(Self::open(
@@ -212,6 +214,8 @@ impl SessionController {
         self.tick.take();
         self.command.take();
         self.pending_side_chat_draft = None;
+        self.pending_empty_side_create = None;
+        self.discard_empty_side_creates.clear();
         self.set_capturing_dialog(false, cx);
         // Unexpected disconnects have already settled the draft. Clearing the
         // pending preview during intentional shutdown must not recover it.

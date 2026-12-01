@@ -474,3 +474,127 @@ async fn side_chat_zero_turn_fork_supports_close_reopen_and_enforces_slot_capaci
     root.running.shutdown().await.unwrap();
     server.abort();
 }
+
+#[tokio::test]
+async fn side_chat_discard_removes_unused_fork_without_touching_disk_or_active_threads() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path().canonicalize().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = crate::test_support::write_fixture(
+        &workspace.join("config.toml"),
+        &responses_config(listener.local_addr().unwrap()),
+    )
+    .unwrap();
+    let (sender, mut requests) = mpsc::unbounded_channel();
+    let server = tokio::spawn(async move {
+        for index in 0..3 {
+            let (stream, _) = listener.accept().await.unwrap();
+            tokio::spawn(read_request(stream, sender.clone(), index));
+        }
+    });
+    let mut root = start_session(
+        &config,
+        &workspace,
+        SessionStart::New {
+            inherited_models: None,
+        },
+    )
+    .await
+    .unwrap();
+    let mut events = root.running.take_event_receiver().unwrap();
+    let root_id = root.restored.session_id.clone();
+
+    // Create an empty Side Chat (with an excerpt, no initial prompt) and discard it.
+    side(
+        &root.running,
+        SideChatCommand::Create {
+            request_id: "empty-discard".into(),
+            initial_prompt: None,
+            quoted_excerpt: Some("Selected line".into()),
+        },
+    );
+    let SideChatEvent::Created {
+        descriptor,
+        awaiting_initial_turn: false,
+        ..
+    } = side_event(&mut events, |event| {
+        matches!(event, SideChatEvent::Created { request_id, .. } if request_id == "empty-discard")
+    })
+    .await
+    else {
+        unreachable!()
+    };
+    let empty_id = descriptor.id;
+    side(&root.running, SideChatCommand::Discard { id: empty_id });
+    side(
+        &root.running,
+        SideChatCommand::Submit {
+            id: empty_id,
+            text: "Should be rejected after discard".into(),
+        },
+    );
+    let SideChatEvent::SubmitRejected { error, .. } = side_event(
+        &mut events,
+        |event| matches!(event, SideChatEvent::SubmitRejected { id, .. } if *id == empty_id),
+    )
+    .await
+    else {
+        unreachable!()
+    };
+    assert!(error.contains("no longer exists"), "{error}");
+    assert!(!transcript::side_chats_dir(&workspace, &root_id).exists());
+
+    // A used thread ignores Discard both while live and after Close.
+    side(
+        &root.running,
+        SideChatCommand::Create {
+            request_id: "used-keep".into(),
+            initial_prompt: Some("Real side question".into()),
+            quoted_excerpt: None,
+        },
+    );
+    let SideChatEvent::Created { descriptor, .. } = side_event(&mut events, |event| {
+        matches!(event, SideChatEvent::Created { request_id, .. } if request_id == "used-keep")
+    })
+    .await
+    else {
+        unreachable!()
+    };
+    let used_id = descriptor.id;
+    next_request(&mut requests)
+        .await
+        .reply
+        .send(vec![answer("msg_used_1", "Saved answer.")])
+        .unwrap();
+    side_completed(&mut events, used_id).await;
+    side(&root.running, SideChatCommand::Discard { id: used_id });
+    side(&root.running, SideChatCommand::Close { id: used_id });
+    side_event(
+        &mut events,
+        |event| matches!(event, SideChatEvent::Unloaded { id } if *id == used_id),
+    )
+    .await;
+    side(&root.running, SideChatCommand::Discard { id: used_id });
+    side(
+        &root.running,
+        SideChatCommand::Submit {
+            id: used_id,
+            text: "Follow-up still works".into(),
+        },
+    );
+    next_request(&mut requests)
+        .await
+        .reply
+        .send(vec![answer("msg_used_2", "Still alive.")])
+        .unwrap();
+    side_completed(&mut events, used_id).await;
+
+    let files =
+        transcript::side_chat_files(&transcript::side_chats_dir(&workspace, &root_id)).unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].0, used_id.to_string());
+
+    drop(events);
+    root.running.shutdown().await.unwrap();
+    server.abort();
+}
