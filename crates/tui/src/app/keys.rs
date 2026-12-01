@@ -211,7 +211,10 @@ impl App {
             Action::AcceptCompletion => {
                 if self.composer.accept_highlighted_completion()
                     == Some(CompletionAcceptance::Builtin)
-                    && matches!(self.composer.classify(), Ok(ClassifiedInput::Builtin(_)))
+                    && matches!(
+                        self.composer.classify(),
+                        Ok(ClassifiedInput::Builtin(_) | ClassifiedInput::SideChat(None))
+                    )
                 {
                     return self.submit();
                 }

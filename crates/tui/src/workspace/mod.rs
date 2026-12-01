@@ -1672,7 +1672,7 @@ impl SessionViews {
             Some(UiAction::OpenSideChat {
                 prompt: None,
                 excerpt: None,
-            }) => {
+            }) if !self.side_threads.is_empty() => {
                 self.show_side_chats();
                 None
             }
@@ -2214,6 +2214,106 @@ mod side_chat_tests {
             )))
         ));
         assert!(!views.overlay_owns(SurfaceKind::SideChats));
+    }
+
+    fn ctrl(code: KeyCode) -> Event {
+        Event::Key(KeyEvent::new(code, KeyModifiers::CONTROL))
+    }
+
+    fn apply_empty_side_chat_creation(
+        views: &mut SessionViews,
+        action: Option<UiAction>,
+    ) -> SideChatId {
+        let Some(UiAction::Session(SessionCommand::Control(ControlCommand::SideChat(
+            SideChatCommand::Create {
+                request_id,
+                initial_prompt: None,
+                quoted_excerpt: None,
+            },
+        )))) = action
+        else {
+            panic!("expected empty Side Chat Create, got {action:?}");
+        };
+        let id = SideChatId::random();
+        views.apply(SessionEvent::SideChat(SideChatEvent::Created {
+            request_id,
+            descriptor: Box::new(descriptor(id, SessionMode::Build)),
+            quoted_excerpt: None,
+            awaiting_initial_turn: false,
+        }));
+        assert!(views.visible == Some(VisiblePane::SideChat(id)));
+        assert!(views.visible_app().interaction().is_insert());
+        assert!(!views.overlay_owns(SurfaceKind::SideChats));
+        id
+    }
+
+    #[test]
+    fn bare_side_chat_submission_creates_the_first_thread_or_shows_the_picker() {
+        for (draft, submit) in [
+            ("/si", key(KeyCode::Enter)),
+            ("/bt", key(KeyCode::Enter)),
+            ("/side", ctrl(KeyCode::Enter)),
+            ("/btw", ctrl(KeyCode::Enter)),
+        ] {
+            let mut views = SessionViews::new(App::new(), PathBuf::from("."));
+            views.handle_event(key(KeyCode::Char('i')));
+            views.handle_event(Event::Paste(draft.into()));
+            let action = views.handle_event(submit.clone());
+            apply_empty_side_chat_creation(&mut views, action);
+            assert!(views.root().input().is_empty());
+
+            // A draft keeps this Side Chat available in the picker when we return to root.
+            views.handle_event(Event::Paste("unsent question".into()));
+            views.handle_event(ctrl(KeyCode::Char('o')));
+            assert!(views.visible.is_none());
+            assert_eq!(views.side_threads.len(), 1);
+
+            views.handle_event(Event::Paste(draft.into()));
+            assert_eq!(views.handle_event(submit), None, "{draft}");
+            assert!(views.visible.is_none());
+            assert!(views.overlay_owns(SurfaceKind::SideChats));
+            assert!(views.root().input().is_empty());
+        }
+    }
+
+    #[test]
+    fn tab_and_ctrl_i_complete_side_chat_aliases_without_opening_side_chat() {
+        for (prefix, completed) in [("/si", "/side "), ("/bt", "/btw ")] {
+            for accept in [key(KeyCode::Tab), ctrl(KeyCode::Char('i'))] {
+                let mut views = SessionViews::new(App::new(), PathBuf::from("."));
+                views.handle_event(key(KeyCode::Char('i')));
+                views.handle_event(Event::Paste(prefix.into()));
+
+                assert_eq!(views.handle_event(accept), None);
+                assert_eq!(views.root().input(), completed);
+                assert!(views.visible.is_none());
+                assert!(views.side_threads.is_empty());
+                assert!(!views.overlay_owns(SurfaceKind::SideChats));
+            }
+        }
+    }
+
+    #[test]
+    fn side_chat_completion_enter_creates_again_after_discarding_an_unused_chat() {
+        let mut views = SessionViews::new(App::new(), PathBuf::from("."));
+        views.handle_event(key(KeyCode::Char('i')));
+        views.handle_event(Event::Paste("/si".into()));
+        let action = views.handle_event(key(KeyCode::Enter));
+        let id = apply_empty_side_chat_creation(&mut views, action);
+
+        assert_eq!(views.handle_event(ctrl(KeyCode::Char('o'))), None);
+        assert!(views.visible.is_none());
+        assert!(views.side_threads.is_empty());
+        assert_eq!(
+            views.take_side_command(),
+            Some(SessionCommand::Control(ControlCommand::SideChat(
+                SideChatCommand::Discard { id }
+            )))
+        );
+
+        views.handle_event(Event::Paste("/si".into()));
+        let action = views.handle_event(key(KeyCode::Enter));
+        apply_empty_side_chat_creation(&mut views, action);
     }
 
     #[test]

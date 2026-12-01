@@ -2507,6 +2507,100 @@ fn completion_enter_executes_parameterless_commands_through_submission() {
 }
 
 #[test]
+fn completion_enter_opens_bare_side_chats_while_idle_or_busy() {
+    for prefix in ["/si", "/bt"] {
+        for busy in [false, true] {
+            let mut app = App::new();
+            if busy {
+                app.reduce(SessionEvent::Turn(TurnEvent::Started {
+                    turn_id: TEST_TURN_ID,
+                    mode: SessionMode::Build,
+                    message: Message::user("Root turn"),
+                    references: Vec::new(),
+                }));
+            }
+            enter_insert(&mut app);
+            for ch in prefix.chars() {
+                assert_eq!(app.handle_event(key(KeyCode::Char(ch))), None);
+            }
+            assert!(app.command_menu_active());
+
+            assert_eq!(
+                app.handle_event(key(KeyCode::Enter)),
+                Some(UiAction::OpenSideChat {
+                    prompt: None,
+                    excerpt: None,
+                }),
+                "{prefix}, busy={busy}"
+            );
+            assert!(app.input().is_empty());
+            assert!(!app.command_menu_active());
+            assert_eq!(app.is_busy(), busy);
+            assert_eq!(app.active_turn_id(), busy.then_some(TEST_TURN_ID));
+        }
+    }
+}
+
+#[test]
+fn completion_enter_on_side_chat_keeps_nonblank_arguments_as_draft() {
+    for (prefix, command) in [("/si", "/side"), ("/bt", "/btw")] {
+        for (suffix, should_submit) in [
+            (" question", false),
+            ("\nwhy?", false),
+            ("\u{2003}\n ", true),
+        ] {
+            let mut app = App::new();
+            enter_insert(&mut app);
+            app.set_input_for_test(format!("{prefix}{suffix}"), prefix.len());
+            assert!(app.command_menu_active());
+
+            let action = app.handle_event(key(KeyCode::Enter));
+            if should_submit {
+                assert_eq!(
+                    action,
+                    Some(UiAction::OpenSideChat {
+                        prompt: None,
+                        excerpt: None,
+                    })
+                );
+                assert!(app.input().is_empty());
+            } else {
+                assert_eq!(action, None);
+                assert_eq!(app.input(), format!("{command}{suffix}"));
+            }
+            assert!(!app.command_menu_active());
+            assert!(app.history().is_empty());
+        }
+    }
+}
+
+#[test]
+fn completion_enter_on_side_chat_during_recall_keeps_the_edit_and_warns() {
+    for (prefix, command) in [("/si", "/side"), ("/bt", "/btw")] {
+        let mut app = App::new();
+        app.seed_history_entry(history_message(Message::user("original prompt")));
+        app.select_for_test(cursor(0, 0));
+        assert_eq!(ctrl_e(&mut app), None);
+        app.set_input_for_test(prefix, prefix.len());
+
+        assert!(app.command_menu_active());
+        assert_eq!(app.handle_event(key(KeyCode::Enter)), None);
+        assert_eq!(app.input(), format!("{command} "));
+        assert!(!app.command_menu_active());
+        assert!(app.is_recalling());
+        assert_eq!(
+            app.recalled_edit_target(),
+            Some(&TranscriptEditTarget::PromptOrdinal(0))
+        );
+        assert!(matches!(
+            app.history().last(),
+            Some(HistoryEntry::Error(error))
+                if error == "Built-in commands cannot replace transcript items; cancel the recall to run the command."
+        ));
+    }
+}
+
+#[test]
 fn completion_enter_executes_the_default_arrow_selected_or_clamped_row() {
     let mut default = App::new();
     enter_insert(&mut default);

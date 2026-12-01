@@ -2,6 +2,9 @@
 use super::*;
 use zevria_session_api::TurnCommand;
 
+const RECALL_COMMAND_NOTICE: &str =
+    "Built-in commands cannot replace transcript items; cancel the recall to run the command.";
+
 impl App {
     pub(super) fn submit(&mut self) -> Option<UiAction> {
         if self.pane.is_worker() {
@@ -41,10 +44,11 @@ impl App {
         if self.composer.is_blank() {
             return self.send_queued_now();
         }
-        // Frontend-only lists are admitted before busy/queue gates.
+        // Side Chat and inspector commands are admitted before busy/queue gates.
         let classified = self.composer.classify();
         if let Ok(ClassifiedInput::SideChat(prompt)) = classified {
             if self.edit.is_recalling() {
+                self.push_error(RECALL_COMMAND_NOTICE.into());
                 return None;
             }
             self.composer.clear();
@@ -136,10 +140,7 @@ impl App {
                 ClassifiedInput::Builtin(_)
                 | ClassifiedInput::SideChat(_)
                 | ClassifiedInput::McpPrompt { .. } => {
-                    self.push_error(
-                        "Built-in commands cannot replace transcript items; cancel the recall to run the command."
-                            .to_string(),
-                    );
+                    self.push_error(RECALL_COMMAND_NOTICE.into());
                     return None;
                 }
             };
