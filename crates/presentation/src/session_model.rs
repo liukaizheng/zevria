@@ -374,7 +374,7 @@ impl SessionModel {
                 for header in self.conversation.finish_tool_results(&message, &metadata) {
                     self.conversation.finish_header(Some(header), self.session.observed_at());
                 }
-                for job in self.jobs.jobs().iter().filter(|job| metadata.iter().any(|result| {
+                for job in self.jobs.all_jobs().filter(|job| metadata.iter().any(|result| {
                     job.call_id.as_deref() == Some(result.id.as_str())
                         || result.command_job().is_some_and(|detail| detail.id == job.id)
                 })) {
@@ -730,7 +730,7 @@ impl SessionModel {
         self.accepted_prompt_paint = None;
         self.continuation_offer = None;
         self.conversation.restore(items);
-        for job in self.jobs.jobs().iter() {
+        for job in self.jobs.all_jobs() {
             self.conversation.update_command_job(job);
         }
     }

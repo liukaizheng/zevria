@@ -93,9 +93,6 @@ impl JobsOverlay {
         if !job.is_some_and(JobsInspector::can_terminate) {
             hints.disabled.push(Action::Terminate);
         }
-        if !job.is_some_and(JobsInspector::can_background) {
-            hints.disabled.push(Action::MoveToBackground);
-        }
         hints
     }
 
@@ -154,14 +151,9 @@ impl JobsOverlay {
                     self.follow = true;
                 }
             }
-            Action::Terminate | Action::MoveToBackground => {
+            Action::Terminate => {
                 if let Some(job) = self.selected(inspector) {
-                    let id = job.id.clone();
-                    if action == Action::Terminate {
-                        inspector.terminate(id);
-                    } else {
-                        inspector.move_to_background(id);
-                    }
+                    inspector.terminate(job.id.clone());
                 }
             }
             _ => {
@@ -240,7 +232,7 @@ impl JobsOverlay {
             (self.detail_lines(inspector, row.as_ref()), Vec::new())
         } else if inspector.jobs().is_empty() {
             (
-                vec![Line::styled("No commands in this session.", muted)],
+                vec![Line::styled("No background jobs in this session.", muted)],
                 Vec::new(),
             )
         } else {

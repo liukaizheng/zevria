@@ -2478,12 +2478,14 @@ registry. Every root command is a job: foreground calls wait as before, while
 `command_status` lists model-owned jobs or reads incremental stdout/stderr for
 one ID, optionally waiting without stopping it. `command_terminate` stops just
 that process tree. Desktop and TUI share the presentation-only `JobsInspector`
-for correlated controls and non-consuming tail inspection. `/jobs` opens the
-frontend's Jobs surface. Either surface or a live transcript command row lets a
-user terminate a single job without cancelling the turn, or move a foreground
-job to the background and release the blocked tool call immediately. Turn
-cancellation terminates only the foreground command it is waiting on; background jobs survive turn
-completion and Ctrl+C. Listing acknowledges only finished jobs with no unread
+for correlated controls and non-consuming tail inspection. Only background jobs
+appear in the status bar and the Jobs surface opened by `/jobs`. The inspector
+keeps running foreground snapshots separately and forwards updates to transcript
+blocks, where users can stop a foreground command without cancelling the turn
+or move it to the background and release the blocked tool call. The Jobs surface
+can stop running background jobs. Turn cancellation terminates only the
+foreground command it is waiting on; background jobs survive turn completion and
+Ctrl+C. Listing acknowledges only finished jobs with no unread
 output. A finished job with unread stdout/stderr remains pending (or keeps its
 promised-unread pin after a status-only notice), so listing cannot suppress its
 later automatic output delivery.

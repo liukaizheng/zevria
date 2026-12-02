@@ -342,27 +342,28 @@ the TUI's own copy actions are the exact-source route.
 
 ### Jobs: inspect and control shell commands
 
-The root status bar shows a **Jobs** chip when the session has jobs. It counts
-running jobs, marks them with a static dot, and stays available in compact
-windows. Click it, use **View → Toggle jobs panel**, or press `Shift+Cmd+J` on
-macOS (`Ctrl+Shift+Y` on Windows) to toggle the panel. `/jobs` opens it even
-during a turn and consumes only that slash-command draft. The panel starts
-closed and stays hidden during Plan review. It docks on the right when there
-is room and overlays the thread in narrower windows.
+The root status bar shows a **Jobs** chip when the session has background jobs,
+including retained finished ones. It counts only running background jobs, marks
+them with a static dot, and stays available in compact windows. Click it, use
+**View → Toggle jobs panel**, or press `Shift+Cmd+J` on macOS (`Ctrl+Shift+Y` on
+Windows) to toggle the panel. `/jobs` opens it even during a turn and consumes
+only that slash-command draft. The panel starts closed and stays hidden during
+Plan review. It docks on the right when there is room and overlays the thread in
+narrower windows.
 
-The panel selects the first running job on open. Click a row or use the arrow
-keys to inspect another. Rows show the command, job ID, `fg`/`bg`, elapsed time,
-and status. Running rows use static dots. The detail shows bounded stdout/stderr
+The panel lists only background jobs and selects the first running one on open.
+Click a row or use the arrow keys to inspect another. Rows show the command, job
+ID, `bg` mode, elapsed time, and status. Running rows use static dots and offer
+**Stop command** on hover or keyboard focus. The detail shows bounded stdout/stderr
 tails with byte counts. It follows new output while scrolled to the end; scroll
 up to read without jumping. **Copy output** copies the retained tails.
 
-On a running command's transcript row, **Stop command** stops just the job;
-**Move command to background** releases a foreground call so the turn can
-continue. Those controls are also available on the corresponding Jobs row on
-hover or keyboard focus. Background command rows show a static rail dot and
-elapsed time while the job is running; **Show in Jobs** opens a retained job in
-the inspector. A restored command shows **Background** without implying a
-process is running.
+On a running foreground command's transcript row, **Stop command** stops just
+that command, and **Move command to background** releases the blocked call so the
+turn can continue. Once moved, the job appears in the status bar and panel, and
+**Show in Jobs** becomes available on the transcript row. Background command
+rows show a static rail dot and elapsed time while running. A restored command
+shows **Background** without implying a process is running.
 
 **Background job** and **Background jobs** cards show finished command outcomes
 and the output captured in the notice. New cards start expanded; restored cards

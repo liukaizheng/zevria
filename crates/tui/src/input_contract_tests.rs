@@ -362,6 +362,8 @@ fn stale_questions_cannot_capture_a_new_turn_or_an_idle_pane() {
 
 #[test]
 fn jobs_overlay_is_global_captures_input_and_dismisses_without_cancelling_busy_root() {
+    use zevria_foundation::{CommandJobId, CommandJobMode, CommandJobSnapshot, CommandJobStatus};
+
     let mut root = App::new();
     enter_insert(&mut root);
     root.set_input_for_test("saved draft", 5);
@@ -377,19 +379,27 @@ fn jobs_overlay_is_global_captures_input_and_dismisses_without_cancelling_busy_r
         None
     );
     assert!(views.workspace.root.jobs_inspector().is_open());
+    let mut job = CommandJobSnapshot {
+        id: CommandJobId::new("job-test01"),
+        call_id: None,
+        command: "sleep 600".into(),
+        mode: CommandJobMode::Foreground,
+        status: CommandJobStatus::Running,
+        started_at: SystemTime::now(),
+        finished_at: None,
+        stdout_bytes: 0,
+        stderr_bytes: 0,
+    };
     views.apply(SessionEvent::Job(JobEvent::Updated {
-        job: Box::new(zevria_foundation::CommandJobSnapshot {
-            id: zevria_foundation::CommandJobId::new("job-test01"),
-            call_id: None,
-            command: "sleep 600".into(),
-            mode: zevria_foundation::CommandJobMode::Foreground,
-            status: zevria_foundation::CommandJobStatus::Running,
-            started_at: std::time::SystemTime::now(),
-            finished_at: None,
-            stdout_bytes: 0,
-            stderr_bytes: 0,
-        }),
+        job: Box::new(job.clone()),
     }));
+    let text = rendered_views_text(&mut views, 120, 28);
+    assert!(text.contains("No background jobs in this session."));
+    assert!(!text.contains("sleep 600"));
+    assert!(!text.contains("1 job"));
+
+    job.mode = CommandJobMode::Background;
+    views.apply(SessionEvent::Job(JobEvent::Updated { job: Box::new(job) }));
     let text = rendered_views_text(&mut views, 120, 28);
     assert!(text.contains("Jobs"));
     assert!(text.contains("sleep 600"));
@@ -469,6 +479,9 @@ fn selected_running_command_controls_stay_correlated_with_jobs_overlay_closed() 
     views.apply(SessionEvent::Job(JobEvent::Updated {
         job: Box::new(job.clone()),
     }));
+    assert!(views.workspace.root.jobs().is_empty());
+    assert!(!rendered_views_text(&mut views, 120, 28).contains("1 job"));
+
     let selection = cursor(views.workspace.root.history().len() - 1, 0);
     views.workspace.root.select_message_for_test(selection);
     views.handle_event(key(KeyCode::Char('x')));
@@ -507,6 +520,8 @@ fn selected_running_command_controls_stay_correlated_with_jobs_overlay_closed() 
         request_id: background.request_id,
         result: Box::new(Reply::Accepted(job.clone())),
     }));
+    assert_eq!(views.workspace.root.jobs(), std::slice::from_ref(&job));
+    assert!(rendered_views_text(&mut views, 120, 28).contains("1 job"));
     views.apply(SessionEvent::Job(JobEvent::Updated {
         job: Box::new(job.clone()),
     }));

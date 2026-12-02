@@ -358,7 +358,7 @@ fn disclosure_tails_align_and_overlay_clicks_do_not_toggle_expansion(cx: &mut Te
             assert!(thought.try_find("copy").is_some());
 
             for (step, expected_actions) in [
-                (running, &["copy", "show-in-jobs"][..]),
+                (running, &["copy"][..]),
                 (foreground, &["copy", "copy-output"][..]),
                 (background, &["copy", "copy-output", "show-in-jobs"][..]),
                 (subtask, &["copy", "inspect"][..]),
@@ -707,7 +707,8 @@ fn command_stays_collapsed_at_a_stable_height_and_copies_original_input_and_outp
             .test_focus(&running.data.key, cx);
         window.focus(&focus, cx);
         let mut step = window.within(running.data.key.clone());
-        for action in ["copy", "show-in-jobs"] {
+        assert!(step.try_find("show-in-jobs").is_none());
+        for action in ["copy", "job-background"] {
             step.press("tab", cx);
             assert_eq!(step.find(action).focused(), Some(true));
         }
@@ -868,10 +869,11 @@ fn opening_a_running_command_keeps_its_details_open_after_results(cx: &mut TestA
         }),
         cx,
     );
+    let mut job = foreground_job("cmd", COMMAND_INPUT);
     event(
         &controller,
         E::Job(JobEvent::Updated {
-            job: Box::new(foreground_job("cmd", COMMAND_INPUT)),
+            job: Box::new(job.clone()),
         }),
         cx,
     );
@@ -888,23 +890,29 @@ fn opening_a_running_command_keeps_its_details_open_after_results(cx: &mut TestA
     assert!(command_row(&view, cx).expanded);
     cx.update_window(window.into(), |_, window, cx| {
         let mut row = window.within(running.data.key.clone());
-        assert_eq!(row.find("command-open-jobs").label(), Some("Show in Jobs"));
+        assert!(row.try_find("show-in-jobs").is_none());
+        assert!(row.try_find("command-open-jobs").is_none());
         assert_eq!(row.find_all("job-stop").len(), 1);
         assert_eq!(row.find_all("job-background").len(), 1);
         assert!(row.try_find("command-stdout").is_none());
-        for action in [
-            "copy",
-            "show-in-jobs",
-            "job-background",
-            "job-stop",
-            "command-open-jobs",
-        ] {
+        for action in ["copy", "job-background", "job-stop"] {
             row.press("tab", cx);
             assert_eq!(row.find(action).focused(), Some(true));
         }
     })
     .unwrap();
 
+    job.status = CommandJobStatus::Exited {
+        code: Some(101),
+        success: false,
+        signal: None,
+    };
+    job.finished_at = Some(SystemTime::now());
+    event(
+        &controller,
+        E::Job(JobEvent::Updated { job: Box::new(job) }),
+        cx,
+    );
     finish_command(&controller, turn_id, cx);
     render(window, cx);
     let finished = command_row(&view, cx);
@@ -920,7 +928,7 @@ fn opening_a_running_command_keeps_its_details_open_after_results(cx: &mut TestA
         assert_eq!(
             disclosure.focused(),
             Some(true),
-            "focus after output replaces the details link"
+            "focus after the foreground job's stop button disappears"
         );
     })
     .unwrap();

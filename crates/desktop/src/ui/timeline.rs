@@ -357,7 +357,10 @@ impl TimelineRow {
     }
 
     pub fn needs_job_clock(&self, jobs: &JobsInspector) -> bool {
-        let is_running = |id| jobs.job(id).is_some_and(JobsInspector::can_terminate);
+        let is_running = |id| {
+            jobs.runtime_job(id)
+                .is_some_and(JobsInspector::can_terminate)
+        };
         match &self.data.kind {
             BlockKind::Jobs { running, .. } if self.phase != Phase::Restored => {
                 running.iter().any(|row| is_running(&row.id))

@@ -232,6 +232,32 @@ fn styled_list_and_inspect_hide_shell_routing_and_render_bounded_streams() {
 }
 
 #[test]
+fn foreground_updates_and_inspect_replies_keep_the_jobs_list_empty() {
+    let mut overlay = JobsOverlay::default();
+    let mut model = SessionModel::default();
+    let job = snapshot(CommandJobMode::Foreground);
+    model.reduce(SessionEvent::Job(JobEvent::Updated {
+        job: Box::new(job.clone()),
+    }));
+    overlay.show(model.jobs_inspector_mut());
+    reply(
+        &mut overlay,
+        &mut model,
+        job,
+        "foreground output".into(),
+        String::new(),
+    );
+
+    press(&mut overlay, &mut model, KeyCode::Enter);
+    assert!(model.jobs().is_empty());
+    assert!(model.jobs_inspector().inspected().is_none());
+    let contents = text(&render(&mut overlay, &model, 100, 12));
+    assert!(contents.contains("No background jobs in this session."));
+    assert!(!contents.contains("cargo test"));
+    assert!(!contents.contains("foreground output"));
+}
+
+#[test]
 fn both_surfaces_render_in_tiny_terminals() {
     let mut overlay = JobsOverlay::default();
     let mut model = SessionModel::default();
@@ -239,7 +265,7 @@ fn both_surfaces_render_in_tiny_terminals() {
     reply(
         &mut overlay,
         &mut model,
-        snapshot(CommandJobMode::Foreground),
+        snapshot(CommandJobMode::Background),
         String::new(),
         String::new(),
     );
@@ -247,6 +273,7 @@ fn both_surfaces_render_in_tiny_terminals() {
         if inspect {
             press(&mut overlay, &mut model, KeyCode::Enter);
         }
+        assert_eq!(model.jobs_inspector().inspected().is_some(), inspect);
         for (width, height) in [(1, 1), (2, 2), (10, 8), (100, 28)] {
             render(&mut overlay, &model, width, height);
         }

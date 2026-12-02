@@ -438,6 +438,50 @@ fn jobs_shortcut_keeps_draft_and_slash_opens_during_a_turn(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn foreground_commands_do_not_show_a_jobs_chip_or_panel_row(cx: &mut TestAppContext) {
+    let (window, _, controller, mut receiver) = setup(cx);
+    let foreground = job("foreground-only", CommandJobMode::Foreground);
+    event(
+        &controller,
+        E::Job(JobEvent::Updated {
+            job: Box::new(foreground.clone()),
+        }),
+        cx,
+    );
+    controller.read_with(cx, |c, _| {
+        assert!(!c.root_actively_working());
+        assert!(
+            c.clock_required(),
+            "the foreground job still needs an inline clock"
+        );
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("status-jobs").is_none());
+        window.press(Shortcut::TOGGLE_JOBS.0, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let list = request(&mut receiver);
+    assert_eq!(list.action, Request::Inspect { id: None });
+    reply(
+        &controller,
+        list,
+        Reply::Inspected(vec![view(foreground)]),
+        cx,
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("jobs-panel").visible());
+        assert!(window.try_find("status-jobs").is_none());
+        assert!(window.try_find("select-job").is_none());
+        assert!(window.try_find("job-output").is_none());
+        assert!(painted(window, "No background jobs in this session."));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn command_row_controls_background_then_stop_without_cancelling_the_turn(cx: &mut TestAppContext) {
     let (window, view, controller, mut receiver) = setup(cx);
     event(
@@ -492,6 +536,8 @@ fn command_row_controls_background_then_stop_without_cancelling_the_turn(cx: &mu
         .update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
             assert!(window.try_find("jobs-panel").is_none());
+            assert!(window.try_find("status-jobs").is_none());
+            assert!(window.try_find("show-in-jobs").is_none());
             let height = collapsed_height(window);
             let stop_right = window.find("job-stop").bounds().right();
             let transcript = view.read(cx).transcript.read(cx);
@@ -507,7 +553,7 @@ fn command_row_controls_background_then_stop_without_cancelling_the_turn(cx: &mu
             assert!(transcript.test_row_ticks(&row.data.key));
             let focus = transcript.test_focus(&row.data.key, cx);
             window.focus(&focus, cx);
-            for action in ["copy", "show-in-jobs", "job-background"] {
+            for action in ["copy", "job-background"] {
                 window.press("tab", cx);
                 assert_eq!(
                     window.within("timeline-step").find(action).focused(),
@@ -528,15 +574,11 @@ fn command_row_controls_background_then_stop_without_cancelling_the_turn(cx: &mu
     );
     job.mode = CommandJobMode::Background;
     reply(&controller, background, Reply::Accepted(job.clone()), cx);
-    event(
-        &controller,
-        E::Job(JobEvent::Updated {
-            job: Box::new(job.clone()),
-        }),
-        cx,
-    );
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
+        let chip = window.find("status-jobs");
+        assert!(chip.visible());
+        assert_eq!(chip.label(), Some("Show jobs: 1 job"));
         assert!(window.try_find("job-background").is_none());
         assert_eq!(collapsed_height(window), height);
         assert_eq!(window.find("job-stop").bounds().right(), stop_right);

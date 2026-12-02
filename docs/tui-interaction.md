@@ -38,9 +38,9 @@ small terminal. The `PgDn scroll` hint appears only for a scrollable preview.
 `Alt+J` opens the Jobs overlay from the composer (including completion), Normal,
 or Selection without changing the draft. `/jobs` opens it too, even while the
 root is busy or has queued follow-ups. Neither starts a turn or sends text to the
-model. The list shows the running/finished counts and one row per job, with a
-status glyph, shell-highlighted command, `fg`/`bg` mode, elapsed time, and status.
-It includes running root commands and up to eight recent finished background jobs.
+model. The list counts and shows only background jobs: all running ones and up
+to eight recent finished ones. Each row shows a status glyph, shell-highlighted
+command, `bg` mode, elapsed time, and status.
 
 Enter inspects the selected job. Its ID appears below the header, and non-empty
 stdout/stderr sections show bounded tails with byte counts (for example,
@@ -50,13 +50,14 @@ it. Escape sequences are stripped for display and carriage-return progress
 shows its final state. Inspection refreshes while open without consuming the
 model's incremental output cursor.
 
-Backspace/Left/`b` returns to the list. `x` terminates a running job; `m` moves a
-running foreground job to the background. The same keys work in **Block** scope
-of Selection on a live root command row, without opening Jobs. Ineligible
-controls are omitted from hints. Escape or Ctrl+C dismisses the overlay without
-cancelling the turn; `?` opens help. The root status bar still shows a
-lowest-priority `1 job` / `N jobs` count of running commands, and background rows
-keep their `background · job-xxxxxx` badge with colored live status when available.
+Backspace/Left/`b` returns to the list. `x` terminates a running background job.
+In **Block** scope of Selection, use `x` to terminate a live root command or `m`
+to move a running foreground command to the background without opening Jobs.
+The moved command immediately appears in Jobs and counts toward the root status
+bar's lowest-priority `1 job` / `N jobs` count, which includes only running
+background jobs. Ineligible controls are omitted from hints. Escape or Ctrl+C
+dismisses the overlay without cancelling the turn; `?` opens help. Background
+rows keep their `background · job-xxxxxx` badge with colored live status when available.
 Background jobs survive turn cancellation but end when the session closes or is
 replaced. Restoring a transcript does not restart processes.
 

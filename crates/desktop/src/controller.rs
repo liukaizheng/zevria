@@ -451,16 +451,11 @@ impl SessionController {
     }
 
     pub(crate) fn clock_required(&self) -> bool {
+        let jobs = self.model.root.jobs_inspector();
         self.root_actively_working()
             || self.side_chat_running()
-            || self.model.root.jobs_inspector().is_open()
-            || self
-                .model
-                .root
-                .jobs_inspector()
-                .jobs()
-                .iter()
-                .any(zevria_presentation::jobs::JobsInspector::can_terminate)
+            || jobs.is_open()
+            || jobs.has_running_runtime_jobs()
     }
     fn ensure_tick(&mut self, cx: &mut Context<Self>) {
         if !self.clock_required() {

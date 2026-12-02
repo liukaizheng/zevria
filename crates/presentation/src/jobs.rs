@@ -271,11 +271,19 @@ fn notice_streams(body: &str) -> Option<(Option<&str>, Option<&str>)> {
 }
 
 pub fn summary_title(jobs: &[CommandJobSnapshot]) -> String {
-    let running = jobs.iter().filter(|job| !job.status.is_terminal()).count();
-    format!(
-        "Jobs · {running} running · {} finished",
-        jobs.len() - running
-    )
+    let mut running = 0;
+    let mut finished = 0;
+    for job in jobs
+        .iter()
+        .filter(|job| job.mode == CommandJobMode::Background)
+    {
+        if job.status.is_terminal() {
+            finished += 1;
+        } else {
+            running += 1;
+        }
+    }
+    format!("Jobs · {running} running · {finished} finished")
 }
 
 #[derive(Debug)]
@@ -316,7 +324,8 @@ impl From<&CommandJobView> for JobOutput {
 pub struct JobsInspector {
     prefix: &'static str,
     open: bool,
-    jobs: Vec<CommandJobSnapshot>,
+    jobs: Vec<CommandJobSnapshot>, // Running and retained background jobs.
+    foreground: Vec<CommandJobSnapshot>, // Running foreground jobs, for inline controls only.
     inspect: Option<CommandJobId>,
     detail: Option<JobOutput>,
     pending: HashMap<String, Purpose>,
@@ -341,6 +350,7 @@ impl JobsInspector {
             prefix,
             open: false,
             jobs: Vec::new(),
+            foreground: Vec::new(),
             inspect: None,
             detail: None,
             pending: HashMap::new(),
@@ -357,6 +367,7 @@ impl JobsInspector {
         self.open
     }
 
+    /// Background jobs visible on the Jobs surface.
     pub fn jobs(&self) -> &[CommandJobSnapshot] {
         &self.jobs
     }
@@ -367,6 +378,19 @@ impl JobsInspector {
 
     pub fn job(&self, id: &CommandJobId) -> Option<&CommandJobSnapshot> {
         self.jobs.iter().find(|job| &job.id == id)
+    }
+
+    /// Look up a command for inline display and controls, including live foreground jobs.
+    pub fn runtime_job(&self, id: &CommandJobId) -> Option<&CommandJobSnapshot> {
+        self.all_jobs().find(|job| &job.id == id)
+    }
+
+    pub(crate) fn all_jobs(&self) -> impl Iterator<Item = &CommandJobSnapshot> {
+        self.jobs.iter().chain(self.foreground.iter())
+    }
+
+    pub fn has_running_runtime_jobs(&self) -> bool {
+        !self.foreground.is_empty() || self.jobs.iter().any(Self::can_terminate)
     }
 
     pub fn running_count(&self) -> usize {
@@ -392,7 +416,11 @@ impl JobsInspector {
         self.refresh_again = false;
         self.last_refresh = None;
         self.message = None;
-        self.retain_jobs(|_| false);
+        if !self.jobs.is_empty() || !self.foreground.is_empty() {
+            self.jobs.clear();
+            self.foreground.clear();
+            self.generation = self.generation.wrapping_add(1);
+        }
     }
 
     pub fn inspected(&self) -> Option<&CommandJobId> {
@@ -423,10 +451,12 @@ impl JobsInspector {
     }
 
     pub fn inspect(&mut self, id: CommandJobId) {
-        if self.open && self.inspect.as_ref() != Some(&id) {
+        if self.open
+            && self.inspect.as_ref() != Some(&id)
+            && !self.foreground.iter().any(|job| job.id == id)
+        {
             self.inspect = Some(id);
             self.detail = None;
-            self.prune();
             self.refresh();
         }
     }
@@ -434,7 +464,6 @@ impl JobsInspector {
     pub fn back(&mut self) {
         if self.inspect.take().is_some() {
             self.detail = None;
-            self.prune();
             self.refresh();
         }
     }
@@ -489,7 +518,7 @@ impl JobsInspector {
     }
 
     fn refresh_at(&mut self, now: Instant) {
-        if !self.open || self.inspecting_finished_foreground() {
+        if !self.open {
             return;
         }
         if self
@@ -518,22 +547,52 @@ impl JobsInspector {
         }
     }
 
+    fn remove_foreground(&mut self, id: &CommandJobId) -> bool {
+        let before = self.foreground.len();
+        self.foreground.retain(|job| &job.id != id);
+        self.foreground.len() != before
+    }
+
     fn update(&mut self, job: &CommandJobSnapshot, observe: &mut impl FnMut(&CommandJobSnapshot)) {
-        if let Some(old) = self.jobs.iter_mut().find(|j| j.id == job.id) {
-            if old.status.is_terminal() && !job.status.is_terminal() {
-                return;
+        if job.mode == CommandJobMode::Background {
+            self.remove_foreground(&job.id);
+            if let Some(old) = self.jobs.iter_mut().find(|j| j.id == job.id) {
+                if old.status.is_terminal() && !job.status.is_terminal() {
+                    return;
+                }
+                if old == job {
+                    observe(job);
+                    return;
+                }
+                old.clone_from(job);
+            } else {
+                self.jobs.push(job.clone());
             }
-            if old == job {
-                observe(job);
-                return;
-            }
-            old.clone_from(job);
+            observe(job);
+            self.jobs.sort_by_key(|j| j.started_at);
+            self.prune();
         } else {
-            self.jobs.push(job.clone());
+            // Once moved to the background, a late foreground update cannot move it back.
+            if self.job(&job.id).is_some() {
+                return;
+            }
+            let changed = if job.status.is_terminal() {
+                self.remove_foreground(&job.id)
+            } else if let Some(old) = self.foreground.iter_mut().find(|j| j.id == job.id) {
+                let changed = old != job;
+                if changed {
+                    old.clone_from(job);
+                }
+                changed
+            } else {
+                self.foreground.push(job.clone());
+                true
+            };
+            observe(job);
+            if !changed {
+                return;
+            }
         }
-        observe(job);
-        self.jobs.sort_by_key(|j| j.started_at);
-        self.prune();
         self.generation = self.generation.wrapping_add(1);
     }
 
@@ -545,25 +604,11 @@ impl JobsInspector {
         }
     }
 
-    fn inspecting_finished_foreground(&self) -> bool {
-        self.jobs.iter().any(|job| {
-            self.inspect.as_ref() == Some(&job.id)
-                && job.mode == CommandJobMode::Foreground
-                && job.status.is_terminal()
-        })
-    }
-
     fn prune(&mut self) {
-        let inspect = self.inspect.clone();
-        self.retain_jobs(|j| {
-            j.mode == CommandJobMode::Background
-                || !j.status.is_terminal()
-                || inspect.as_ref() == Some(&j.id)
-        });
         let mut finished: Vec<_> = self
             .jobs
             .iter()
-            .filter(|j| j.mode == CommandJobMode::Background && j.status.is_terminal())
+            .filter(|j| j.status.is_terminal())
             .map(|j| (j.finished_at, j.id.clone()))
             .collect();
         if finished.len() > RETAINED_FINISHED_COMMAND_JOBS {
@@ -589,7 +634,9 @@ impl JobsInspector {
             SessionEvent::Job(JobEvent::Updated { job }) => {
                 self.event_generation = self.event_generation.wrapping_add(1);
                 self.update(job, &mut observe);
-                self.refresh();
+                if job.mode == CommandJobMode::Background {
+                    self.refresh();
+                }
             }
             SessionEvent::Job(JobEvent::ControlResult { request_id, result }) => {
                 let purpose = self.pending.remove(request_id)?;
@@ -599,18 +646,39 @@ impl JobsInspector {
                         if *generation == self.event_generation =>
                     {
                         if id.is_none() {
-                            self.retain_jobs(|j| views.iter().any(|v| v.snapshot.id == j.id));
+                            self.retain_jobs(|j| {
+                                views.iter().any(|v| {
+                                    v.snapshot.id == j.id
+                                        && v.snapshot.mode == CommandJobMode::Background
+                                })
+                            });
+                            let before = self.foreground.len();
+                            self.foreground.retain(|j| {
+                                views.iter().any(|v| {
+                                    v.snapshot.id == j.id && Self::can_background(&v.snapshot)
+                                })
+                            });
+                            if self.foreground.len() != before {
+                                self.generation = self.generation.wrapping_add(1);
+                            }
                         }
                         for view in views {
                             self.update(&view.snapshot, &mut observe);
                         }
-                        if self.open && id == &self.inspect {
-                            self.detail = id.as_ref().and_then(|id| {
-                                views
-                                    .iter()
-                                    .find(|v| &v.snapshot.id == id)
-                                    .map(JobOutput::from)
-                            });
+                        if self.open
+                            && id == &self.inspect
+                            && let Some(id) = id
+                        {
+                            self.detail = views
+                                .iter()
+                                .find(|v| {
+                                    &v.snapshot.id == id
+                                        && v.snapshot.mode == CommandJobMode::Background
+                                })
+                                .map(JobOutput::from);
+                            if self.detail.is_none() {
+                                self.back();
+                            }
                         }
                     }
                     (Purpose::Inspect(..), Reply::Inspected(_)) => {
@@ -629,9 +697,7 @@ impl JobsInspector {
                         notice = self.reject(message.clone());
                     }
                     (Purpose::Inspect(id, _), Reply::Rejected { message })
-                        if self.open
-                            && id == &self.inspect
-                            && !self.inspecting_finished_foreground() =>
+                        if self.open && id == &self.inspect =>
                     {
                         self.message = Some(JobsMessage::Rejected(message.clone()));
                         if let Some(id) = id {
@@ -799,6 +865,121 @@ mod tests {
     }
 
     #[test]
+    fn foreground_updates_feed_inline_controls_without_refreshing_jobs() {
+        let mut inspector = JobsInspector::default();
+        inspector.show();
+        let list = request(&mut inspector);
+        reply(&mut inspector, list, Reply::Inspected(Vec::new()));
+
+        let mut job = running(CommandJobMode::Foreground);
+        job.call_id = Some("call-foreground".into());
+        let updated = |job: &CommandJobSnapshot| {
+            SessionEvent::Job(JobEvent::Updated {
+                job: Box::new(job.clone()),
+            })
+        };
+        let mut observed = Vec::new();
+        let generation = inspector.generation();
+        inspector.reduce(&updated(&job), |job| observed.push(job.clone()));
+        assert_ne!(inspector.generation(), generation);
+        assert!(inspector.jobs().is_empty());
+        assert_eq!(inspector.running_count(), 0);
+        assert!(inspector.job(&job.id).is_none());
+        assert!(inspector.job_for_call("call-foreground").is_none());
+        assert_eq!(inspector.runtime_job(&job.id), Some(&job));
+        assert!(inspector.has_running_runtime_jobs());
+
+        inspector.inspect(job.id.clone());
+        assert!(inspector.inspected().is_none());
+        assert!(inspector.commands.is_empty());
+
+        let generation = inspector.generation();
+        inspector.reduce(&updated(&job), |job| observed.push(job.clone()));
+        assert_eq!(inspector.generation(), generation);
+        let mut done = job.clone();
+        exited(&mut done, 0);
+        inspector.reduce(&updated(&done), |job| observed.push(job.clone()));
+        assert_ne!(inspector.generation(), generation);
+        assert!(inspector.runtime_job(&job.id).is_none());
+        assert!(!inspector.has_running_runtime_jobs());
+        assert!(inspector.commands.is_empty());
+        assert_eq!(observed, [job.clone(), job, done]);
+    }
+
+    #[test]
+    fn inspecting_an_uncached_foreground_job_returns_to_the_list_without_output() {
+        let mut inspector = JobsInspector::default();
+        let job = running(CommandJobMode::Foreground);
+        inspector.show();
+        let list = request(&mut inspector);
+        reply(&mut inspector, list, Reply::Inspected(Vec::new()));
+        inspector.inspect(job.id.clone());
+        let inspect = request(&mut inspector);
+        assert_eq!(
+            inspect.action,
+            Request::Inspect {
+                id: Some(job.id.clone())
+            }
+        );
+        reply(
+            &mut inspector,
+            inspect,
+            Reply::Inspected(vec![view(job.clone(), "foreground output")]),
+        );
+
+        assert!(inspector.is_open());
+        assert!(inspector.inspected().is_none());
+        assert!(inspector.detail().is_none());
+        assert!(inspector.jobs().is_empty());
+        assert_eq!(inspector.runtime_job(&job.id), Some(&job));
+        assert_eq!(
+            request(&mut inspector).action,
+            Request::Inspect { id: None }
+        );
+    }
+
+    #[test]
+    fn list_inspection_reconciles_visible_and_inline_jobs_separately() {
+        let mut inspector = JobsInspector::default();
+        let foreground = running(CommandJobMode::Foreground);
+        let mut background = running(CommandJobMode::Background);
+        background.id = CommandJobId::new("job-background");
+        inspector.show();
+        let list = request(&mut inspector);
+        reply(
+            &mut inspector,
+            list,
+            Reply::Inspected(vec![
+                view(foreground.clone(), ""),
+                view(background.clone(), ""),
+            ]),
+        );
+        assert_eq!(inspector.jobs(), std::slice::from_ref(&background));
+        assert_eq!(inspector.runtime_job(&foreground.id), Some(&foreground));
+
+        let generation = inspector.generation();
+        inspector.refresh();
+        let list = request(&mut inspector);
+        reply(
+            &mut inspector,
+            list,
+            Reply::Inspected(vec![view(background.clone(), "")]),
+        );
+        assert_eq!(inspector.jobs(), std::slice::from_ref(&background));
+        assert!(inspector.runtime_job(&foreground.id).is_none());
+        assert_ne!(inspector.generation(), generation);
+
+        inspector.event(&SessionEvent::Job(JobEvent::Updated {
+            job: Box::new(foreground),
+        }));
+        let generation = inspector.generation();
+        inspector.disconnect();
+        assert!(!inspector.is_open());
+        assert_eq!(inspector.all_jobs().count(), 0);
+        assert_ne!(inspector.generation(), generation);
+    }
+
+    #[test]
     fn stale_inspection_cannot_resurrect_a_finished_foreground_job_or_reopen_surface() {
         let mut inspector = JobsInspector::new("tui.jobs.");
         inspector.show();
@@ -813,9 +994,10 @@ mod tests {
         reply(
             &mut inspector,
             first,
-            Reply::Inspected(vec![view(stale, "stale")]),
+            Reply::Inspected(vec![view(stale.clone(), "stale")]),
         );
         assert!(inspector.jobs().is_empty());
+        assert!(inspector.runtime_job(&stale.id).is_none());
         assert_eq!(inspector.commands.len(), 1);
         inspector.close();
         let next = request(&mut inspector);
@@ -827,17 +1009,38 @@ mod tests {
     #[test]
     fn controls_are_correlated_while_closed_and_do_not_open_or_refresh_the_surface() {
         let mut inspector = JobsInspector::new("desktop.jobs.");
-        let mut job = running(CommandJobMode::Foreground);
-        assert!(JobsInspector::can_background(&job));
-        inspector.move_to_background(job.id.clone());
+        let foreground = running(CommandJobMode::Foreground);
+        assert!(JobsInspector::can_background(&foreground));
+        inspector.event(&SessionEvent::Job(JobEvent::Updated {
+            job: Box::new(foreground.clone()),
+        }));
+        inspector.move_to_background(foreground.id.clone());
         let background = request(&mut inspector);
         assert!(background.request_id.starts_with("desktop.jobs."));
         let background_id = background.request_id.clone();
-        assert!(matches!(&background.action, Request::MoveToBackground { id } if id == &job.id));
+        assert!(
+            matches!(&background.action, Request::MoveToBackground { id } if id == &foreground.id)
+        );
+        let mut job = foreground.clone();
         job.mode = CommandJobMode::Background;
         assert!(reply(&mut inspector, background, Reply::Accepted(job.clone())).is_none());
+        assert_eq!(inspector.jobs(), std::slice::from_ref(&job));
+        assert_eq!(inspector.running_count(), 1);
+        assert_eq!(inspector.all_jobs().count(), 1);
         assert!(!JobsInspector::can_background(&inspector.jobs()[0]));
         assert!(JobsInspector::can_terminate(&inspector.jobs()[0]));
+
+        let generation = inspector.generation();
+        inspector.reduce(
+            &SessionEvent::Job(JobEvent::Updated {
+                job: Box::new(foreground),
+            }),
+            |_| {
+                panic!("a late foreground update must not overwrite the transcript snapshot");
+            },
+        );
+        assert_eq!(inspector.runtime_job(&job.id), Some(&job));
+        assert_eq!(inspector.generation(), generation);
 
         inspector.terminate(job.id.clone());
         let stop = request(&mut inspector);
@@ -1087,7 +1290,7 @@ mod tests {
         );
         assert_eq!(
             summary_title(&[running(CommandJobMode::Foreground), job]),
-            "Jobs · 1 running · 1 finished"
+            "Jobs · 0 running · 1 finished"
         );
         for (status, icon) in [
             (CommandJobStatus::Running, StatusIcon::Running),

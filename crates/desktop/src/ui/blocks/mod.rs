@@ -392,7 +392,8 @@ impl BlockView {
     }
 
     fn tool_runtime_job<'a>(&self, cx: &'a App) -> Option<&'a CommandJobSnapshot> {
-        self.jobs_inspector(cx)?.job(&self.tool()?.job.as_ref()?.id)
+        self.jobs_inspector(cx)?
+            .runtime_job(&self.tool()?.job.as_ref()?.id)
     }
 
     fn running_job<'a>(&self, cx: &'a App) -> Option<&'a CommandJobSnapshot> {
@@ -413,10 +414,10 @@ impl BlockView {
                 .notice_inspector(cx)?
                 .job(&finished[0].id)
                 .map(|job| &job.id),
-            BlockKind::Step(Step::Tool(tool)) => {
-                let job = self.tool_runtime_job(cx)?;
-                (tool.background || JobsInspector::can_terminate(job)).then_some(&job.id)
-            }
+            BlockKind::Step(Step::Tool(tool)) => self
+                .jobs_inspector(cx)?
+                .job(&tool.job.as_ref()?.id)
+                .map(|job| &job.id),
             _ => None,
         }
     }
@@ -429,7 +430,7 @@ impl BlockView {
             && self.data.secondary.is_none()
             && self.can_inspect_jobs(cx)
         {
-            self.tool_runtime_job(cx)
+            self.jobs_inspector(cx)?.job(&tool.job.as_ref()?.id)
         } else {
             None
         }

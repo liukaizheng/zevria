@@ -165,7 +165,7 @@ impl DesktopWindow {
                     .px(px(8.))
                     .py(px(10.))
                     .text_color(t.text.muted)
-                    .child("No commands in this session."),
+                    .child(style::observed_text("No background jobs in this session.")),
             );
         }
         for job in jobs {
@@ -230,11 +230,7 @@ impl DesktopWindow {
                         .flex_shrink_0()
                         .opacity(if show_controls { 1. } else { 0. })
                         .group_hover("job-row", |s| s.opacity(1.))
-                        .child(control_buttons(
-                            &job.id,
-                            JobsInspector::can_background(job),
-                            &self.controller,
-                        )),
+                        .child(stop_button(job.id.clone(), self.controller.clone())),
                 );
             }
             list = list.child(item.when(focused || active, |item| {
@@ -371,22 +367,6 @@ pub(super) fn background_button(id: CommandJobId, controller: Entity<SessionCont
             controller.background_job(id.clone(), cx)
         });
     })
-}
-
-fn control_buttons(
-    id: &CommandJobId,
-    foreground: bool,
-    controller: &Entity<SessionController>,
-) -> Div {
-    div()
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .gap(px(2.))
-        .child(stop_button(id.clone(), controller.clone()))
-        .when(foreground, |buttons| {
-            buttons.child(background_button(id.clone(), controller.clone()))
-        })
 }
 
 fn detail(

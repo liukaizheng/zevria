@@ -720,7 +720,7 @@ const TEXT: &[Binding] = &[
 ];
 const JOB_TERMINATE: Binding = b!(Terminate, "terminate", 2, "Jobs", key(Char('x')));
 const JOB_BACKGROUND: Binding = b!(MoveToBackground, "background", 3, "Jobs", key(Char('m')));
-const JOBS: &[Binding] = &[JOB_TERMINATE, JOB_BACKGROUND];
+const JOBS: &[Binding] = &[JOB_TERMINATE];
 const HELP: &[Binding] = &[b!(Help, "help", 5, "Help", key(Char('?')))];
 const HELP_CLOSE: &[Binding] = &[b!(Help, "close", 5, "Help", key(Char('?')))];
 
@@ -1047,6 +1047,20 @@ mod tests {
                     KeyEvent::new(Char(ch), KeyModifiers::NONE)
                 ),
                 Some(Action::Type(ch))
+            );
+        }
+    }
+    #[test]
+    fn jobs_overlay_binds_terminate_but_not_move_to_background() {
+        let mut map = ChordState::default();
+        for context in [KeyContext::JobsList, KeyContext::JobsInspect] {
+            assert_eq!(
+                map.resolve(context, KeyEvent::new(Char('x'), KeyModifiers::NONE)),
+                Some(Action::Terminate)
+            );
+            assert_eq!(
+                map.resolve(context, KeyEvent::new(Char('m'), KeyModifiers::NONE)),
+                None
             );
         }
     }
