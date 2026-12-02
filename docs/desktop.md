@@ -124,9 +124,9 @@ single node. A new turn or a compaction divider breaks the connection.
   actions share a row that expands to each action in provider order.
 - **Ink:** the system UI family for prompts and answers, with headings in
   `content.heading`. Plan documents use upright serif. Markdown tables use
-  horizontal rules only, with transparent backgrounds and medium-weight
-  secondary-ink headers. Code blocks keep a 32 px header for the language and
-  Copy action; an unlabeled block displays a muted **text** label.
+  hairline outer and cell borders with panel-tinted secondary-ink headers. Code
+  blocks keep a 32 px header for the language and Copy action; an unlabeled
+  block displays a muted **text** label.
 
 Build mint and Plan blue mark mode controls and Send. Status icons and labels
 convey state alongside color. Tool labels stay in secondary ink; shell syntax,
@@ -233,10 +233,10 @@ summaries can therefore show no section. The UI does not infer missing thoughts.
   Copy payloads are unchanged.
 
 Thinking Markdown stays pencil-toned and upright by default, preserving authored
-italics and bold. Headings are semibold at the pencil size, table headers keep
-pencil ink, and inline code and unhighlighted code blocks use pencil on the
-panel. Links retain `content.link` for affordance. No extra vertical rule is added beside the
-existing dashed thread.
+italics and bold. Headings are semibold at the pencil size. Table headers,
+inline code and unhighlighted code blocks use pencil ink on the panel. Links
+retain `content.link` for affordance. No extra vertical rule is added beside
+the existing dashed thread.
 
 In the TUI, reasoning Markdown inherits its
 muted italic tone throughout, including bold titles, headings, inline/fenced
@@ -937,7 +937,7 @@ native window launch, human visual acceptance or a configured GUI session.
   `workspace ›` only when hidden. Sidebar and title tooltips use native paths
   without `\\?\` and abbreviate home as `~`.
 - [ ] Check mixed CJK/Latin text in prose, thoughts, code and tooltips. Check a
-  short and long prompt, tables without vertical rules, the `text` fallback
+  short and long prompt, bordered Markdown tables, the `text` fallback
   code header, and the rail through thought, tool, answer and compaction rows.
   Click a disclosure, then Tab back to it: the focus ring appears only from
   the keyboard. The composer still shows focus on click.

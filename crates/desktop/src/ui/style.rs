@@ -541,13 +541,6 @@ fn code_block_style(bg: Hsla) -> StyleRefinement {
         .font_family(MONO_FONT)
 }
 
-fn table_head_style(ink: Hsla) -> StyleRefinement {
-    StyleRefinement::default()
-        .bg(transparent_black())
-        .text_color(ink)
-        .font_weight(FontWeight::MEDIUM)
-}
-
 pub fn markdown(cx: &App, is_document: bool) -> TextViewStyle {
     let t = palette(cx);
     let tone = tones(cx);
@@ -588,12 +581,15 @@ pub fn markdown(cx: &App, is_document: bool) -> TextViewStyle {
         )
         .with_table(
             StyleRefinement::default()
-                .border_0()
-                .bg(transparent_black()),
+                .border_1()
+                .border_color(tone.hairline),
         )
-        .with_table_head(table_head_style(t.text.secondary))
-        // Kit takes horizontal rules from with_border and column rules from cells.
-        .with_table_cell(StyleRefinement::default().border_color(transparent_black()))
+        .with_table_head(
+            StyleRefinement::default()
+                .bg(t.surfaces.panel)
+                .text_color(t.text.secondary),
+        )
+        .with_table_cell(StyleRefinement::default().border_color(tone.hairline))
 }
 
 /// Reasoning is an indented graphite note, never answer-colored Markdown.
@@ -619,11 +615,15 @@ pub fn thought_markdown(cx: &App) -> TextViewStyle {
                 .px(px(4.)),
         )
         .with_code_block(code_block_style(t.surfaces.panel).text_color(tone.pencil))
-        .with_table_head(table_head_style(tone.pencil))
         .with_blockquote_style(
             StyleRefinement::default()
                 .border_l_2()
                 .border_color(tone.hairline)
+                .text_color(tone.pencil),
+        )
+        .with_table_head(
+            StyleRefinement::default()
+                .bg(t.surfaces.panel)
                 .text_color(tone.pencil),
         )
 }
@@ -744,7 +744,8 @@ mod tests {
             gpui_kit::init(cx);
             super::super::theme::apply(zevria_theme::ZEVRIA_GRAPHITE, cx);
             let t = palette(cx);
-            let pencil_ink = tones(cx).pencil;
+            let tone = tones(cx);
+            let pencil_ink = tone.pencil;
             let mut preview = pencil(cx);
             let preview = &preview.style().text;
             assert_eq!(preview.color, Some(pencil_ink));
@@ -759,13 +760,24 @@ mod tests {
             assert_eq!(thought.foreground(), pencil_ink);
             assert_eq!(thought.muted_foreground(), pencil_ink);
             assert_eq!(thought.link(), t.content.link);
+            for view in [&answer, &thought] {
+                let table = view.table();
+                let border = Some(px(1.).into());
+                assert_eq!(table.border_widths.top, border);
+                assert_eq!(table.border_widths.right, border);
+                assert_eq!(table.border_widths.bottom, border);
+                assert_eq!(table.border_widths.left, border);
+                assert_eq!(table.border_color, Some(tone.hairline));
+                assert_eq!(table.background, None);
+                assert_eq!(view.table_cell().border_color, Some(tone.hairline));
+            }
             for (style, ink) in [
                 (answer.table_head(), t.text.secondary),
                 (thought.table_head(), pencil_ink),
             ] {
                 assert_eq!(style.text.color, Some(ink));
-                assert_eq!(style.text.font_weight, Some(FontWeight::MEDIUM));
-                assert_eq!(style.background, Some(gpui_kit::transparent_black().into()));
+                assert_eq!(style.text.font_weight, None);
+                assert_eq!(style.background, Some(t.surfaces.panel.into()));
             }
             for level in 1..=6 {
                 let heading = answer.heading(level);
