@@ -59,13 +59,10 @@ struct PaneView {
     editing_target: Option<usize>,
     jobs_generation: u64,
     can_inspect_jobs: bool,
-    activity: Option<String>,
     busy: bool,
     awaiting_question: bool,
-    animate_rail: bool,
     call: Option<NativeHeader>,
     pending: Option<u64>,
-    cancelling: bool,
 }
 impl PaneView {
     fn new(cx: &mut Context<TranscriptView>) -> Self {
@@ -88,13 +85,10 @@ impl PaneView {
             editing_target: None,
             jobs_generation: 0,
             can_inspect_jobs: false,
-            activity: None,
             busy: false,
             awaiting_question: false,
-            animate_rail: true,
             call: None,
             pending: None,
-            cancelling: false,
         }
     }
 }
@@ -247,42 +241,22 @@ impl TranscriptView {
         let call = model.session.call_header();
         let pending = model.pending_prompt().map(|p| p.id());
         let root = self.side.is_none() && self.selected.is_none();
-        let cancelling = root && controller.cancelling;
         let awaiting_question = root && controller.awaiting_user_question();
-        let animate_rail = !controller.capturing_dialog();
-        let motion_changed = self.pane.animate_rail != animate_rail;
-        self.pane.animate_rail = animate_rail;
         let replaced = Some(epoch) != self.pane.epoch;
-        let activity = (busy && !awaiting_question).then(|| {
-            let label = super::status::working_activity(model, cancelling);
-            // Reconnecting tips read the clock during paint; their row identity
-            // and layout only change when entering or leaving reconnect state.
-            if label.starts_with("Reconnecting") {
-                "Reconnecting".into()
-            } else {
-                label
-            }
-        });
         if !replaced
             && !pane_changed
             && self.pane.conversation_revision == revision
             && self.pane.structure_revision == structure
             && self.pane.stream_snapshot == snapshot
             && self.pane.live_attempt == live_attempt
-            && self.pane.activity == activity
             && self.pane.busy == busy
             && self.pane.awaiting_question == awaiting_question
             && self.pane.call == call
             && self.pane.pending == pending
-            && self.pane.cancelling == cancelling
         {
             self.sync_live_jobs(window, cx);
             self.sync_prompt_edit_state(window, cx);
             self.notify_live_rows(cx);
-            if motion_changed {
-                // Retain the rows and their layout; only repaint the rail glyph.
-                cx.notify();
-            }
             return;
         }
         if replaced {
@@ -296,7 +270,6 @@ impl TranscriptView {
         let mut projection = self.pane.projector.project_timeline(
             model,
             &format!("{epoch:?}"),
-            activity.as_deref(),
             awaiting_question,
             live_attempt,
             &self.pane.rows,
@@ -369,12 +342,10 @@ impl TranscriptView {
         self.pane.structure_revision = structure;
         self.pane.stream_snapshot = snapshot;
         self.pane.live_attempt = live_attempt;
-        self.pane.activity = activity;
         self.pane.busy = busy;
         self.pane.awaiting_question = awaiting_question;
         self.pane.call = call;
         self.pane.pending = pending;
-        self.pane.cancelling = cancelling;
         let mut sync = Vec::new();
         if replaced {
             self.pane
@@ -747,7 +718,6 @@ impl TranscriptView {
         let last = row.last;
         let thread = row.thread;
         let active_ink = super::status::accent(model, cx);
-        let animate = self.pane.animate_rail;
         let block = self.retained(row, window, cx);
         let column = style::Measure::column().flex();
         #[cfg(test)]
@@ -756,7 +726,7 @@ impl TranscriptView {
             if let ThreadNode::Status(status) = part.node {
                 part.node = ThreadNode::Status(block.read(cx).display_step_status(status, cx));
             }
-            column.child(thread_rail(part, gap, active_ink, animate, cx))
+            column.child(thread_rail(part, gap, active_ink, cx))
         });
         div()
             .w_full()
@@ -955,19 +925,13 @@ impl TranscriptView {
     }
 }
 
-fn thread_rail(part: ThreadPart, gap: f32, active_ink: Hsla, animate: bool, cx: &App) -> Div {
+fn thread_rail(part: ThreadPart, gap: f32, active_ink: Hsla, cx: &App) -> Div {
     let t = palette(cx);
     let thread = tones(cx).thread;
     let center = style::ROW_HEADER / 2.;
     let dot = |size: f32, ink| div().size(px(size)).rounded_full().bg(ink);
     let node = match part.node {
-        ThreadNode::Running if animate => div()
-            .bg(t.surfaces.canvas)
-            .rounded(px(style::RADIUS_S))
-            .p(px(1.))
-            .flex()
-            .child(style::running_spinner(px(12.), thread, cx)),
-        ThreadNode::Running | ThreadNode::Status(StatusIcon::Running) => dot(6., active_ink),
+        ThreadNode::Status(StatusIcon::Running) => dot(6., active_ink),
         ThreadNode::Hollow => dot(6., t.surfaces.canvas).border_1().border_color(thread),
         ThreadNode::Dot => dot(4., thread),
         ThreadNode::Status(status) => dot(

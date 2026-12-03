@@ -605,6 +605,103 @@ fn image_chooser_captures_input_and_failed_side_creation_retains_the_attached_dr
 }
 
 #[gpui_kit::test]
+fn side_live_activity_stays_above_its_composer_until_the_turn_finishes(cx: &mut TestAppContext) {
+    use rig_core::message::{AssistantContent, Reasoning};
+    use zevria_content::AssistantStreamSnapshot;
+    use zevria_session_api::{SessionStreamBatch, SessionStreamState, SessionUpdate};
+
+    let (window, _, controller, _) = setup(cx);
+    let paths = record_icon_paths(cx);
+    let id = SideChatId::random();
+    let turn_id = TurnId::new(1);
+    event(&controller, created(id, "new side".into(), true), cx);
+    event(
+        &controller,
+        side_turn(
+            id,
+            TurnEvent::Started {
+                turn_id,
+                message: Message::user("Explain the parser"),
+                mode: SessionMode::Build,
+                references: vec![],
+            },
+        ),
+        cx,
+    );
+    event(
+        &controller,
+        side_turn(id, TurnEvent::ModelCallStarted { turn_id, call: 1 }),
+        cx,
+    );
+    let strip = "side-turn-live-activity";
+    let mut initial = None;
+    let mut assert_frame = |label, cx: &mut TestAppContext| {
+        paths.borrow_mut().clear();
+        interact(window, cx, |window, _| {
+            let bounds = assert_live_activity(window, strip, label);
+            assert_eq!(bounds, *initial.get_or_insert(bounds));
+            assert_eq!(
+                bounds.bottom() + px(6.),
+                window.find("side-composer-panel").bounds().top()
+            );
+            assert!(window.try_find("turn-live-activity").is_none());
+            assert_eq!(spinner_count(&paths), 1);
+        });
+    };
+    assert_frame("Waiting for the model", cx);
+    for (label, message) in [
+        (
+            "Thinking",
+            Message::from(vec![AssistantContent::Reasoning(Reasoning::new(
+                "Trace the parser",
+            ))]),
+        ),
+        (
+            "Writing",
+            Message::assistant("The parser skips blank lines."),
+        ),
+    ] {
+        event(
+            &controller,
+            SessionUpdate::Streams(SessionStreamBatch {
+                side_chats: [(
+                    id,
+                    SessionStreamState::new(
+                        turn_id,
+                        AssistantStreamSnapshot {
+                            message: Some(message),
+                            attempt: None,
+                        },
+                    ),
+                )]
+                .into(),
+                ..Default::default()
+            }),
+            cx,
+        );
+        assert_frame(label, cx);
+    }
+    event(
+        &controller,
+        side_turn(
+            id,
+            TurnEvent::Completed {
+                turn_id,
+                message: Message::assistant("The parser skips blank lines."),
+                attempt_id: None,
+            },
+        ),
+        cx,
+    );
+    paths.borrow_mut().clear();
+    interact(window, cx, |window, _| {
+        assert!(window.try_find(strip).is_none());
+        assert!(window.find("side-composer-panel").visible());
+        assert_eq!(spinner_count(&paths), 0);
+    });
+}
+
+#[gpui_kit::test]
 fn side_answer_actions_and_reference_preview_are_available_only_in_the_correct_pane(
     cx: &mut TestAppContext,
 ) {

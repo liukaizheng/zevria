@@ -270,6 +270,25 @@ fn assert_status_activity(window: &NativeWindow, expected: &str, active: bool) {
 }
 
 #[track_caller]
+fn live_activity(window: &NativeWindow, id: &'static str) -> (String, Bounds<Pixels>) {
+    let strip = window.find(id);
+    assert!(strip.visible());
+    assert_eq!(strip.bounds().size.height, px(24.));
+    let label = test_support::texts(window)
+        .into_iter()
+        .find(|text| text.visible() && text.path().starts_with(strip.path()))
+        .expect("live activity label");
+    (label.text().to_owned(), strip.bounds())
+}
+
+#[track_caller]
+fn assert_live_activity(window: &NativeWindow, id: &'static str, expected: &str) -> Bounds<Pixels> {
+    let (label, bounds) = live_activity(window, id);
+    assert_eq!(label, expected);
+    bounds
+}
+
+#[track_caller]
 fn assert_no_legacy_indicators(window: &NativeWindow) {
     for text in test_support::texts(window)
         .iter()
@@ -333,25 +352,34 @@ mod status {
     }
 
     #[gpui_kit::test]
-    fn only_the_reconnecting_live_tip_needs_the_wall_clock(cx: &mut TestAppContext) {
+    fn reconnect_countdown_updates_the_strip_without_ticking_transcript_rows(
+        cx: &mut TestAppContext,
+    ) {
         use crate::timeline::BlockKind;
 
         let (window, view, controller, _) = setup(cx);
         start(&controller, cx);
-        let assert_tip = |expected: &str, ticking: bool, cx: &mut TestAppContext| {
-            interact(window, cx, |_, cx| {
-                let transcript = view.read(cx).transcript.read(cx);
-                let tip = transcript
-                    .test_data(cx)
-                    .into_iter()
-                    .find(|row| matches!(row.data.kind, BlockKind::Live))
-                    .expect("live activity tip");
-                assert_eq!(&*tip.data.body, expected);
-                assert_eq!(tip.needs_clock(), ticking);
-                assert_eq!(transcript.test_row_ticks(&tip.data.key), ticking);
-            });
+        let mut waiting = None;
+        let mut prompt_fingerprint = None;
+        let prompt_row = |cx: &App| {
+            let transcript = view.read(cx).transcript.read(cx);
+            let rows = transcript.test_data(cx);
+            let [prompt] = rows.as_slice() else {
+                panic!("only the prompt belongs in the transcript during this call");
+            };
+            assert!(matches!(prompt.data.kind, BlockKind::Prompt { .. }));
+            assert!(!prompt.needs_clock());
+            assert!(!transcript.test_row_ticks(&prompt.data.key));
+            prompt.fingerprint
         };
-        assert_tip("Waiting for the model", false, cx);
+        interact(window, cx, |window, cx| {
+            waiting = Some(assert_live_activity(
+                window,
+                "turn-live-activity",
+                "Waiting for the model",
+            ));
+            prompt_fingerprint = Some(prompt_row(cx));
+        });
         event(
             &controller,
             E::Turn(TurnEvent::Retrying {
@@ -364,7 +392,15 @@ mod status {
             }),
             cx,
         );
-        assert_tip("Reconnecting", true, cx);
+        interact(window, cx, |window, cx| {
+            let (label, bounds) = live_activity(window, "turn-live-activity");
+            assert!(
+                label.starts_with("Reconnecting (attempt 2, next try in "),
+                "{label}"
+            );
+            assert_eq!(Some(bounds), waiting);
+            assert_eq!(Some(prompt_row(cx)), prompt_fingerprint);
+        });
     }
 
     fn usage_event(profile: &str, input_tokens: u64, cached_tokens: u64, output_tokens: u64) -> E {
@@ -1069,6 +1105,7 @@ fn question_dialog_pauses_rail_and_clock_until_answer_is_sent(cx: &mut TestAppCo
     paths.borrow_mut().clear();
     interact(window, cx, |window, _| {
         assert_eq!(spinner_count(&paths), 0);
+        assert!(window.try_find("turn-live-activity").is_none());
         assert!(window.try_find("root-pane-active").is_none());
         assert_status_activity(window, "Waiting for answer", false);
     });
@@ -1089,7 +1126,8 @@ fn question_dialog_pauses_rail_and_clock_until_answer_is_sent(cx: &mut TestAppCo
     assert!(controller.read_with(cx, |c, _| c.clock_required()));
     paths.borrow_mut().clear();
     interact(window, cx, |window, _| {
-        assert_eq!(spinner_count(&paths), 1, "question tool resumes after Send");
+        assert_eq!(spinner_count(&paths), 1, "live activity resumes after Send");
+        assert!(window.find("turn-live-activity").visible());
         assert!(window.find("root-pane-active").visible());
         assert!(window.find("status-active-dot").visible());
     });

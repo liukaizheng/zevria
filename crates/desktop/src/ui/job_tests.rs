@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     disclosure::Phase,
-    timeline::{BlockKind, TimelineRow},
+    timeline::{BlockKind, ThreadNode, TimelineRow},
 };
 use gpui_kit::base::test_support;
 use rig_core::message::{
@@ -12,6 +12,7 @@ use zevria_foundation::{
     CommandJobId, CommandJobMode, CommandJobNotice, CommandJobNoticeKind, CommandJobSnapshot,
     CommandJobStatus, CommandJobView, SubtaskDescriptor, SubtaskId, SubtaskKind, SubtaskStatus,
 };
+use zevria_presentation::status_icon::StatusIcon;
 use zevria_session_api::{
     CommandControl, CommandControlAction as Request, CommandControlResult as Reply,
 };
@@ -242,7 +243,7 @@ fn busy_session_chrome_and_panels_leave_one_spinner_on_the_rail(cx: &mut TestApp
         assert_eq!(
             spinner_count(&paths),
             1,
-            "only the transcript wait tip spins with Subtasks open"
+            "only the live activity strip spins with Subtasks open"
         );
         assert_no_legacy_indicators(window);
         window.click("status-jobs", cx);
@@ -806,8 +807,17 @@ fn live_notice_settles_without_history_changes_or_collapsing(cx: &mut TestAppCon
         .update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
             let rows = desktop.read(cx).transcript.read(cx).test_data(cx);
-            assert!(matches!(rows.last().unwrap().data.kind, BlockKind::Live));
-            assert_eq!(spinner_count(&paths), 1, "wait tip only, not Still running");
+            let [prompt, notice] = rows.as_slice() else {
+                panic!("expected only the prompt and job notice");
+            };
+            assert!(matches!(prompt.data.kind, BlockKind::Prompt { .. }));
+            assert!(matches!(notice.data.kind, BlockKind::Jobs { .. }));
+            assert_live_activity(window, "turn-live-activity", "Waiting for the model");
+            assert_eq!(
+                spinner_count(&paths),
+                1,
+                "live activity only, not Still running"
+            );
             let [row]: [TimelineRow; 1] = notice_rows(&desktop, cx).try_into().unwrap();
             assert!(row.expanded && row.phase != Phase::Restored);
             assert!(
@@ -1321,7 +1331,10 @@ fn returned_background_command_ticks_settles_and_restores_static(cx: &mut TestAp
                 .into_iter()
                 .find(|row| matches!(&row.data.kind, BlockKind::Step(_)))
                 .unwrap();
-            assert!(!row.data.is_active_work());
+            assert_eq!(
+                row.thread.unwrap().node,
+                ThreadNode::Status(StatusIcon::Done)
+            );
             assert!(transcript.test_row_ticks(&row.data.key));
             assert!(painted(window, "Running · 1m"));
             assert!(window.find("job-stop").visible());

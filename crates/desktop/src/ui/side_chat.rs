@@ -383,6 +383,9 @@ impl DesktopWindow {
             .and_then(|pane| pane.quoted_excerpt.as_ref())
             .map(|text| bound_side_chat_text(text, 360).to_owned());
         let error = current.and_then(|pane| pane.error.clone());
+        let live_activity = current
+            .filter(|pane| pane.model.session.has_turn_work())
+            .map(|pane| super::status::working_activity(&pane.model, false));
         let layout = self.side_ui.layout;
         let expanded = self.side_ui.expanded;
         let can_expand =
@@ -547,6 +550,25 @@ impl DesktopWindow {
                         .child("Start a side chat without interrupting the main conversation.")
                 }),
         );
+        if let Some(activity) = live_activity {
+            panel = panel.child(
+                div()
+                    .flex_shrink_0()
+                    .w_full()
+                    .bg(t.surfaces.canvas)
+                    .px(px(12.))
+                    .py(px(6.))
+                    .child(
+                        style::Measure::column().child(super::status::live_activity_row(
+                            "side-turn-live-activity",
+                            activity,
+                            running_ink,
+                            !capturing,
+                            cx,
+                        )),
+                    ),
+            );
+        }
         if let Some(error) = error {
             panel = panel.child(
                 style::SECONDARY

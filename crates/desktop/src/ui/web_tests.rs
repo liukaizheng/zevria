@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    timeline::{BlockKind, Step, StepPosition, TimelineRow, web::WebRow},
+    timeline::{BlockKind, Step, StepPosition, ThreadNode, TimelineRow, web::WebRow},
     ui::status::StatusLine,
 };
 use gpui_kit::test::TestQueryExt as _;
@@ -138,6 +138,10 @@ fn web_actions_grow_in_place_then_auto_collapse_and_copy_exactly(cx: &mut TestAp
     assert_eq!(initial.len(), 1);
     let first = initial.remove(0);
     assert_eq!(web_step(&first).status(), StatusIcon::Running);
+    assert_eq!(
+        first.thread.unwrap().node,
+        ThreadNode::Status(StatusIcon::Running)
+    );
     assert!(!first.needs_clock());
     assert!(first.expanded);
     controller.read_with(cx, |controller, _| {
@@ -164,10 +168,12 @@ fn web_actions_grow_in_place_then_auto_collapse_and_copy_exactly(cx: &mut TestAp
             .test_identity(&first.data.key, cx)
             .unwrap())
     );
+    let mut searching_bounds = None;
     paths.borrow_mut().clear();
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(spinner_count(&paths), 1, "only the Web Activity rail spins");
+        assert_eq!(spinner_count(&paths), 1);
+        searching_bounds = Some(assert_live_activity(window, "turn-live-activity", "Searching the web"));
         assert!(window.find("web-action-1").bounds().origin.y < window.find("web-action-2").bounds().origin.y);
         let mut row = window.within(first.data.key.clone());
         assert_eq!(row.find("block-disclosure").expanded(), Some(true));
@@ -184,20 +190,27 @@ fn web_actions_grow_in_place_then_auto_collapse_and_copy_exactly(cx: &mut TestAp
     let completed = web_rows(&view, cx).remove(0);
     assert_eq!(completed.data.key, first.data.key);
     assert_eq!(web_step(&completed).status(), StatusIcon::Done);
+    assert_eq!(
+        completed.thread.unwrap().node,
+        ThreadNode::Status(StatusIcon::Done)
+    );
     assert_eq!(web_step(&completed).counts(), "2 searches");
     assert!(!completed.expanded);
     assert!(completed.data.primary_copy().ends_with("gpui components ✓"));
 
     let projected = rows(&view, cx);
-    let tip = projected.last().unwrap();
-    assert!(matches!(tip.data.kind, BlockKind::Live));
-    assert_eq!(tip.data.body.as_ref(), "Waiting for the model");
+    assert_eq!(projected.len(), 3, "only the prompt, thought and web step");
+    assert_eq!(projected.last().unwrap().data.key, completed.data.key);
     paths.borrow_mut().clear();
     interact(window, cx, |window, _| {
+        assert_eq!(spinner_count(&paths), 1);
         assert_eq!(
-            spinner_count(&paths),
-            1,
-            "the spinner moves to the wait tip"
+            Some(assert_live_activity(
+                window,
+                "turn-live-activity",
+                "Waiting for the model"
+            )),
+            searching_bounds
         );
         assert_status_activity(window, "Waiting for the model", true);
     });
@@ -210,9 +223,18 @@ fn web_actions_grow_in_place_then_auto_collapse_and_copy_exactly(cx: &mut TestAp
     stream(&controller, &mut attempt, cx);
     paths.borrow_mut().clear();
     interact(window, cx, |window, _| {
-        assert_eq!(spinner_count(&paths), 0);
+        assert_eq!(spinner_count(&paths), 1);
+        assert_eq!(
+            Some(assert_live_activity(
+                window,
+                "turn-live-activity",
+                "Writing"
+            )),
+            searching_bounds
+        );
         assert_status_activity(window, "Writing", true);
     });
+    assert_eq!(rows(&view, cx).len(), 4, "only the answer is added");
 }
 
 #[gpui_kit::test]
@@ -250,10 +272,7 @@ fn ordered_reasoning_splits_web_steps_and_preserves_first_override(cx: &mut Test
     attempt.presentation.push(reasoning(1));
     stream(&controller, &mut attempt, cx);
     frame(window, cx);
-    let ordered = rows(&view, cx)
-        .into_iter()
-        .filter(|r| !matches!(r.data.kind, BlockKind::Live))
-        .collect::<Vec<_>>();
+    let ordered = rows(&view, cx);
     let [prompt, before, thought, after] = ordered.as_slice() else {
         panic!("expected the web steps on either side of the thought")
     };

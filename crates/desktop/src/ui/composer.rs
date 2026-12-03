@@ -174,6 +174,7 @@ impl DesktopWindow {
 
     pub(super) fn composer_view(
         &mut self,
+        compact_top: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -458,7 +459,7 @@ impl DesktopWindow {
         }
         div()
             .px(px(style::COLUMN_INSET))
-            .pt(px(12.))
+            .pt(px(if compact_top { 6. } else { 12. }))
             .pb(px(16.))
             .child(
                 style::Measure::column()

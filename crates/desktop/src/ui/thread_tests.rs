@@ -230,7 +230,7 @@ fn thought_disclosure_shows_a_focus_ring_only_with_keyboard_navigation(cx: &mut 
 }
 
 #[gpui_kit::test]
-fn streaming_thought_and_answer_do_not_spin_even_when_thinking_is_folded(cx: &mut TestAppContext) {
+fn streaming_thought_and_answer_keep_the_spinner_outside_the_thread(cx: &mut TestAppContext) {
     let (window, view, controller, _) = setup(cx);
     let paths = record_icon_paths(cx);
     let id = TurnId::new(100);
@@ -243,7 +243,8 @@ fn streaming_thought_and_answer_do_not_spin_even_when_thinking_is_folded(cx: &mu
         assert_eq!(thought.thread.unwrap().node, ThreadNode::Hollow);
         paths.borrow_mut().clear();
         interact(window, cx, |window, cx| {
-            assert_eq!(spinner_count(&paths), 0);
+            assert_eq!(spinner_count(&paths), 1);
+            assert_live_activity(window, "turn-live-activity", "Thinking");
             let mut block = window.within(thought.data.key.clone());
             assert_eq!(block.find("block-disclosure").label(), Some("Thinking"));
             assert!(block.find("thought-tail").visible());
@@ -266,16 +267,19 @@ fn streaming_thought_and_answer_do_not_spin_even_when_thinking_is_folded(cx: &mu
     let row = rows.last().unwrap();
     assert!(matches!(row.data.kind, BlockKind::Prose { .. }));
     assert_eq!(row.phase, Phase::Live);
+    assert_eq!(row.thread.unwrap().node, ThreadNode::Dot);
     paths.borrow_mut().clear();
     interact(window, cx, |window, _| {
-        assert_eq!(spinner_count(&paths), 0);
+        assert_eq!(spinner_count(&paths), 1);
+        assert_live_activity(window, "turn-live-activity", "Writing");
         assert_status_activity(window, "Writing", true);
     });
 }
 
 #[gpui_kit::test]
-fn settled_tools_return_the_rail_to_waiting_without_a_new_model_call(cx: &mut TestAppContext) {
+fn settled_tools_return_the_strip_to_waiting_without_a_new_model_call(cx: &mut TestAppContext) {
     use rig_core::message::{CallId, ToolCall, ToolFunction, ToolName};
+    use zevria_presentation::status_icon::StatusIcon;
 
     let (window, view, controller, _) = setup(cx);
     let paths = record_icon_paths(cx);
@@ -301,6 +305,14 @@ fn settled_tools_return_the_rail_to_waiting_without_a_new_model_call(cx: &mut Te
         }),
         cx,
     );
+    let mut running_bounds = None;
+    interact(window, cx, |window, _| {
+        running_bounds = Some(assert_live_activity(
+            window,
+            "turn-live-activity",
+            "Running command",
+        ));
+    });
     for (call_id, waiting) in [("last", false), ("first", true)] {
         event(
             &controller,
@@ -309,35 +321,186 @@ fn settled_tools_return_the_rail_to_waiting_without_a_new_model_call(cx: &mut Te
                 message: Message::tool_result(
                     CallId::from_wire(call_id),
                     name.clone(),
-                    "exit_code: 0",
+                    "exit_code: 0\nduration: 0.1s",
                 ),
                 metadata: vec![],
             }),
             cx,
         );
         let rows = data(&view, cx);
-        let owner = rows
-            .iter()
-            .find(|row| {
-                row.thread
-                    .is_some_and(|part| part.node == ThreadNode::Running)
+        let [_, _, first, last] = rows.as_slice() else {
+            panic!("expected only the prompt, prose and two command rows");
+        };
+        assert_eq!(
+            first.thread.unwrap().node,
+            ThreadNode::Status(if waiting {
+                StatusIcon::Done
+            } else {
+                StatusIcon::Running
             })
-            .expect("the rail should keep one spinner");
-        assert_eq!(matches!(owner.data.kind, BlockKind::Live), waiting);
+        );
+        assert_eq!(
+            last.thread.unwrap().node,
+            ThreadNode::Status(StatusIcon::Done)
+        );
+        assert!(last.thread.unwrap().ends);
         paths.borrow_mut().clear();
         interact(window, cx, |window, _| {
             assert_eq!(spinner_count(&paths), 1);
-            assert_status_activity(
-                window,
-                if waiting {
-                    "Waiting for the model"
-                } else {
-                    "Running command"
-                },
-                true,
+            let label = if waiting {
+                "Waiting for the model"
+            } else {
+                "Running command"
+            };
+            assert_eq!(
+                Some(assert_live_activity(window, "turn-live-activity", label)),
+                running_bounds
             );
+            assert_status_activity(window, label, true);
         });
     }
+}
+
+#[gpui_kit::test]
+fn live_activity_strip_stays_fixed_across_all_turn_phases(cx: &mut TestAppContext) {
+    use rig_core::message::{CallId, ToolCall, ToolFunction, ToolName};
+    use std::time::Duration;
+    use zevria_model::{CompactionBackend, CompactionTrigger};
+
+    let (window, view, controller, mut receiver) = setup(cx);
+    let paths = record_icon_paths(cx);
+    let turn_id = TurnId::new(102);
+    let strip = "turn-live-activity";
+    let mut initial = None;
+    let mut assert_frame = |expected: &str, row_count, cx: &mut TestAppContext| {
+        assert_eq!(
+            data(&view, cx).len(),
+            row_count,
+            "{expected}: content rows only"
+        );
+        paths.borrow_mut().clear();
+        interact(window, cx, |window, _| {
+            let (label, bounds) = live_activity(window, strip);
+            if expected == "Reconnecting" {
+                assert!(
+                    label.starts_with("Reconnecting (attempt 2, next try in "),
+                    "{label}"
+                );
+            } else {
+                assert_eq!(label, expected);
+            }
+            assert_eq!(
+                bounds.bottom() + px(6.),
+                window.find("composer-panel").bounds().top()
+            );
+            assert_eq!(bounds, *initial.get_or_insert(bounds), "{label}");
+            assert_eq!(spinner_count(&paths), 1, "{label}");
+        });
+    };
+    start(&controller, turn_id, cx);
+    assert_frame("Waiting for the model", 1, cx);
+    let reason = "Check which files changed";
+    stream(&controller, turn_id, thinking(reason), cx);
+    assert_frame("Thinking", 2, cx);
+    let name = ToolName::new("command").unwrap();
+    event(
+        &controller,
+        E::Turn(TurnEvent::Intermediate {
+            turn_id,
+            message: Message::from(vec![
+                AssistantContent::Reasoning(Reasoning::new(reason)),
+                AssistantContent::ToolCall(ToolCall::from_wire(
+                    "check",
+                    ToolFunction::new(name.clone(), serde_json::json!({"command": "git status"})),
+                )),
+            ]),
+            attempt_id: None,
+        }),
+        cx,
+    );
+    assert_frame("Running command", 3, cx);
+    interact(window, cx, |window, _| {
+        let node = window
+            .within(("transcript-row", 2_usize))
+            .find("thread-node")
+            .bounds();
+        let spinner = window.find((ElementId::from(strip), "spinner")).bounds();
+        assert_eq!(node.size, size(px(6.), px(6.)));
+        assert_eq!(node.center().x, spinner.center().x);
+    });
+    event(
+        &controller,
+        E::Turn(TurnEvent::ToolResults {
+            turn_id,
+            message: Message::tool_result(CallId::from_wire("check"), name, "exit_code: 0"),
+            metadata: vec![],
+        }),
+        cx,
+    );
+    assert_frame("Waiting for the model", 3, cx);
+    event(
+        &controller,
+        E::Turn(TurnEvent::ModelCallStarted { turn_id, call: 2 }),
+        cx,
+    );
+    let answer = Message::assistant("No unexpected changes.");
+    stream(&controller, turn_id, answer.clone(), cx);
+    assert_frame("Writing", 4, cx);
+    for update in [
+        TurnEvent::Intermediate {
+            turn_id,
+            message: answer,
+            attempt_id: None,
+        },
+        TurnEvent::CompactionStarted {
+            turn_id,
+            trigger: CompactionTrigger::AutomaticMidTurn,
+        },
+    ] {
+        event(&controller, E::Turn(update), cx);
+    }
+    assert_frame("Compacting context", 4, cx);
+    for update in [
+        TurnEvent::CompactionCompleted {
+            turn_id,
+            trigger: CompactionTrigger::AutomaticMidTurn,
+            backend: CompactionBackend::LocalSummary,
+        },
+        TurnEvent::ModelCallStarted { turn_id, call: 3 },
+        TurnEvent::Retrying {
+            turn_id,
+            call: 3,
+            attempt: 2,
+            retry_after: Duration::from_secs(2),
+            retrying_for: Duration::from_secs(10),
+            error: "connection lost".into(),
+        },
+    ] {
+        event(&controller, E::Turn(update), cx);
+    }
+    assert_frame("Reconnecting", 5, cx);
+    interact(window, cx, |window, cx| window.click("stop", cx));
+    assert!(matches!(
+        receiver.try_recv().unwrap(),
+        SessionCommand::Control(ControlCommand::CancelTurn { turn_id: Some(id) }) if id == turn_id
+    ));
+    assert_frame("Stopping", 5, cx);
+
+    // Completion can win the race with a Stop request.
+    event(
+        &controller,
+        E::Turn(TurnEvent::Completed {
+            turn_id,
+            message: Message::assistant("The checks are complete."),
+            attempt_id: None,
+        }),
+        cx,
+    );
+    paths.borrow_mut().clear();
+    interact(window, cx, |window, _| {
+        assert!(window.try_find(strip).is_none());
+        assert_eq!(spinner_count(&paths), 0);
+    });
 }
 
 #[gpui_kit::test]
@@ -391,12 +554,20 @@ fn restored_task_list_with_an_in_progress_item_stays_static_when_open(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn replacement_confirmation_pauses_and_resumes_the_rail_spinner(cx: &mut TestAppContext) {
+fn replacement_confirmation_pauses_and_resumes_the_strip_spinner(cx: &mut TestAppContext) {
     let (window, view, controller, _) = setup(cx);
     let paths = record_icon_paths(cx);
+    let strip = "turn-live-activity";
+    let spinner = (ElementId::from(strip), "spinner");
+    let paused = (ElementId::from(strip), "paused");
     start(&controller, TurnId::new(101), cx);
+    let mut active_bounds = None;
     paths.borrow_mut().clear();
-    interact(window, cx, |_, _| assert_eq!(spinner_count(&paths), 1));
+    interact(window, cx, |window, _| {
+        assert_eq!(spinner_count(&paths), 1);
+        assert!(window.find(spinner.clone()).visible());
+        active_bounds = Some(assert_live_activity(window, strip, "Waiting for the model"));
+    });
 
     view.update(cx, |view, cx| {
         view.request_replace(crate::ui::window::Replacement::New, cx)
@@ -404,19 +575,22 @@ fn replacement_confirmation_pauses_and_resumes_the_rail_spinner(cx: &mut TestApp
     paths.borrow_mut().clear();
     interact(window, cx, |window, cx| {
         assert_eq!(spinner_count(&paths), 0);
-        assert_eq!(
-            window
-                .within(("transcript-row", 1_usize))
-                .find("thread-node")
-                .bounds()
-                .size,
-            size(px(6.), px(6.))
-        );
+        assert!(window.find(paused.clone()).visible());
+        assert!(window.try_find(spinner.clone()).is_none());
+        assert_eq!(Some(window.find(strip).bounds()), active_bounds);
         assert!(window.find("cancel-replace").visible());
         window.click("cancel-replace", cx);
     });
     paths.borrow_mut().clear();
-    interact(window, cx, |_, _| assert_eq!(spinner_count(&paths), 1));
+    interact(window, cx, |window, _| {
+        assert_eq!(spinner_count(&paths), 1);
+        assert!(window.find(spinner).visible());
+        assert!(window.try_find(paused).is_none());
+        assert_eq!(
+            Some(assert_live_activity(window, strip, "Waiting for the model")),
+            active_bounds
+        );
+    });
 }
 
 #[gpui_kit::test]
@@ -658,7 +832,7 @@ fn blank_click_clears_block_focus_and_keeps_window_shortcuts(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
-fn opaque_only_thinking_has_no_header_and_truthful_waiting_tip(cx: &mut TestAppContext) {
+fn opaque_only_thinking_has_no_header_and_the_strip_stays_waiting(cx: &mut TestAppContext) {
     let (window, view, controller, _) = setup(cx);
     let id = TurnId::new(104);
     start(&controller, id, cx);
@@ -679,15 +853,15 @@ fn opaque_only_thinking_has_no_header_and_truthful_waiting_tip(cx: &mut TestAppC
         )])),
         cx,
     );
-    render(window, cx);
-    assert!(thoughts(&view, cx).is_empty());
-    cx.update_window(window.into(), |_, window, _| {
+    let rows = data(&view, cx);
+    let [prompt] = rows.as_slice() else {
+        panic!("expected only the prompt; opaque thinking creates no row");
+    };
+    assert!(matches!(prompt.data.kind, BlockKind::Prompt { .. }));
+    interact(window, cx, |window, _| {
         assert!(window.try_find("block-disclosure").is_none());
-    })
-    .unwrap();
-    assert!(data(&view, cx).iter().any(
-        |b| matches!(b.data.kind, BlockKind::Live) && &*b.data.body == "Waiting for the model"
-    ));
+        assert_live_activity(window, "turn-live-activity", "Waiting for the model");
+    });
 }
 
 #[gpui_kit::test]

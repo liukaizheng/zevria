@@ -56,7 +56,6 @@ pub(super) enum ThreadNode {
     Hollow,
     Dot,
     Status(StatusIcon),
-    Running,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -166,7 +165,6 @@ pub enum BlockKind {
         status: Option<StatusIcon>,
     },
     Divider,
-    Live,
 }
 
 impl BlockKind {
@@ -175,7 +173,6 @@ impl BlockKind {
     }
 
     fn thread_node_for(&self, phase: Phase, awaiting_question: bool) -> Option<ThreadNode> {
-        let can_animate = matches!(phase, Phase::Live | Phase::Working) && !awaiting_question;
         let static_status = |status| {
             ThreadNode::Status(
                 if phase == Phase::Restored && status == StatusIcon::Running {
@@ -196,14 +193,6 @@ impl BlockKind {
             {
                 ThreadNode::Status(StatusIcon::Pending)
             }
-            Self::Step(Step::Tool(tool))
-                if can_animate && tool.status == StatusIcon::Running && !tool.background =>
-            {
-                ThreadNode::Running
-            }
-            Self::Step(Step::Web(web)) if can_animate && web.status() == StatusIcon::Running => {
-                ThreadNode::Running
-            }
             Self::Step(step) => static_status(step.status()),
             Self::Jobs { finished, .. } => ThreadNode::Status(job_notice_status(finished)),
             Self::Notice(NoticeLevel::Error) => ThreadNode::Status(StatusIcon::Failed),
@@ -214,8 +203,6 @@ impl BlockKind {
             Self::Prose { .. } | Self::Image(_) | Self::Document { .. } | Self::Ensemble { .. } => {
                 ThreadNode::Dot
             }
-            Self::Live if can_animate => ThreadNode::Running,
-            Self::Live => static_status(StatusIcon::Running),
         })
     }
 }
@@ -295,18 +282,6 @@ impl BlockData {
             _ => true,
         }
     }
-
-    pub fn is_active_work(&self) -> bool {
-        match &self.kind {
-            BlockKind::ThoughtGroup(thought) => thought.is_live,
-            BlockKind::Step(Step::Tool(tool)) => {
-                !tool.background && tool.status == StatusIcon::Running
-            }
-            BlockKind::Step(step) => step.status() == StatusIcon::Running,
-            BlockKind::Ensemble { status } => *status == Some(StatusIcon::Running),
-            _ => false,
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -335,19 +310,8 @@ impl TimelineRow {
             fingerprint: 0,
         }
     }
-    fn shows_streaming_output(&self) -> bool {
-        self.phase == Phase::Live
-            && match &self.data.kind {
-                BlockKind::Prose { .. } => !self.data.body.trim().is_empty(),
-                BlockKind::ThoughtGroup(thought) => thought.is_live,
-                _ => false,
-            }
-    }
-
     pub fn needs_clock(&self) -> bool {
-        // Spinners use the scene clock; only time-dependent text needs a row update.
         match &self.data.kind {
-            BlockKind::Live => self.data.body.starts_with("Reconnecting"),
             BlockKind::Step(Step::Tool(tool)) => {
                 tool.status == StatusIcon::Running
                     && matches!(tool.detail, tools::ToolDetail::Command { .. })
@@ -496,7 +460,6 @@ impl Projector {
         &mut self,
         model: &SessionModel,
         epoch: &str,
-        activity: Option<&str>,
         awaiting_question: bool,
         live_attempt: Option<NativeHeader>,
         old_rows: &[TimelineRow],
@@ -530,7 +493,6 @@ impl Projector {
             streaming.as_ref(),
             model.pending_prompt(),
             model.unsaved_blocks(),
-            activity,
             awaiting_question,
             live_attempt,
             checkpoint,
@@ -549,7 +511,6 @@ impl Projector {
         stream: Option<&HistoryEntry>,
         pending: Option<&PromptPreview>,
         unsaved: &HashSet<(ProjectionEpoch, PresentationBlockId)>,
-        activity: Option<&str>,
         live_attempt: Option<NativeHeader>,
     ) -> Projection {
         self.project_from(
@@ -560,7 +521,6 @@ impl Projector {
             stream,
             pending,
             unsaved,
-            activity,
             false,
             live_attempt,
             None,
@@ -578,7 +538,6 @@ impl Projector {
         stream: Option<&HistoryEntry>,
         pending: Option<&PromptPreview>,
         unsaved: &HashSet<(ProjectionEpoch, PresentationBlockId)>,
-        activity: Option<&str>,
         awaiting_question: bool,
         live_attempt: Option<NativeHeader>,
         checkpoint: Option<Checkpoint>,
@@ -710,43 +669,6 @@ impl Projector {
         if let Some(stream) = stream {
             let entry = project_entry(epoch, history.len(), stream, 0, Some(call));
             timeline.push_entry(&entry, true, Some(&mut next_live), |_| Phase::Working);
-        }
-        timeline.flush_thoughts();
-        if let Some(activity) = activity.filter(|_| !awaiting_question) {
-            // Visible output or a trailing active step already signals progress.
-            // Only silent waits (or an explicit transition) need a separate tip.
-            let rows = &timeline.turn.rows;
-            let working =
-                |row: &TimelineRow| row.phase != Phase::Restored && row.data.is_active_work();
-            let active = rows
-                .last()
-                .is_some_and(|row| row.shows_streaming_output() || working(row))
-                || rows
-                    .iter()
-                    .rev()
-                    .take_while(|row| {
-                        matches!(
-                            row.data.kind,
-                            BlockKind::Step(_) | BlockKind::Ensemble { .. }
-                        )
-                    })
-                    .any(working);
-            if matches!(activity, "Compacting context" | "Stopping")
-                || activity.starts_with("Reconnecting")
-                || (activity == "Waiting for the model" && !active)
-            {
-                let mut data = BlockData::new(
-                    format!("{epoch}-tip"),
-                    history.len(),
-                    BlockKind::Live,
-                    activity,
-                );
-                data.revision = hash(activity);
-                timeline
-                    .turn
-                    .rows
-                    .push(TimelineRow::new(Arc::new(data), Phase::Live));
-            }
         }
         self.checkpoint = next_checkpoint;
         let previous = start_row.checked_sub(1).and_then(|i| old_rows.get(i));
@@ -1261,25 +1183,6 @@ impl<'a> Timeline<'a> {
     }
 
     fn finish(mut self, previous_row: Option<&TimelineRow>, awaiting_question: bool) -> Projection {
-        // The newest blocker alone owns motion on this rail. Streaming output
-        // needs no spinner; a reconnect/stop tip comes last and takes over.
-        let motion_owner = if self
-            .turn
-            .rows
-            .last()
-            .is_some_and(TimelineRow::shows_streaming_output)
-        {
-            None
-        } else {
-            self.turn
-                .rows
-                .iter()
-                .rposition(|row| {
-                    row.data.kind.thread_node_for(row.phase, awaiting_question)
-                        == Some(ThreadNode::Running)
-                })
-                .map(|index| self.rows.len() + index)
-        };
         self.finish_turn();
         let last = self.rows.len().saturating_sub(1);
         for i in 0..self.rows.len() {
@@ -1322,11 +1225,7 @@ impl<'a> Timeline<'a> {
                     } else {
                         ThreadLine::Solid
                     },
-                    node: if node == ThreadNode::Running && motion_owner != Some(i) {
-                        ThreadNode::Status(StatusIcon::Running)
-                    } else {
-                        node
-                    },
+                    node,
                     starts: row.turn_start || previous.is_none_or(|p| p.data.kind.breaks_thread()),
                     ends: next.is_none_or(|n| n.turn_start || n.data.kind.breaks_thread()),
                 });
@@ -1426,7 +1325,6 @@ mod tests {
             None,
             &HashSet::new(),
             None,
-            None,
         )
     }
     fn presented(
@@ -1501,65 +1399,72 @@ mod tests {
             (search, true),
             (hosted, true),
         ] {
-            assert!(row.data.is_active_work(), "{:?}", row.data.kind);
+            assert!(matches!(&row.data.kind, BlockKind::Step(step)
+                if step.status() == StatusIcon::Running));
             assert_eq!(row.data.default_expanded(), expanded, "{:?}", row.data.kind);
         }
     }
 
     #[test]
-    fn running_steps_suppress_the_live_tip_until_the_trailing_run_settles() {
-        for parallel in [false, true] {
-            let mut conv = ConversationState::default();
-            conv.push_user_turn(Message::user("Check the workspace"), DisplayTurn(1));
-            let mut calls = vec![command("first")];
-            if parallel {
-                calls.push(command("last"));
+    fn parallel_steps_keep_static_nodes_and_thread_boundaries_as_they_settle() {
+        use StatusIcon::{Done, Running};
+
+        let mut conv = ConversationState::default();
+        conv.push_user_turn(Message::user("Check the workspace"), DisplayTurn(1));
+        conv.commit_response(
+            assistant([command("first"), command("last")]),
+            None,
+            ToolCallStatus::Executing,
+            Some(call(1)),
+        );
+        let mut projector = Projector::default();
+        for (finished, statuses) in [
+            (None, [Running, Running]),
+            (Some("last"), [Running, Done]),
+            (Some("first"), [Done, Done]),
+        ] {
+            if let Some(id) = finished {
+                conv.finish_tool_results(
+                    &Message::tool_result(
+                        CallId::from_wire(id),
+                        ToolName::new("command").unwrap(),
+                        "exit_code: 0\nduration: 0.1s",
+                    ),
+                    &[],
+                );
             }
-            conv.commit_response(
-                assistant(calls),
-                None,
-                ToolCallStatus::Executing,
-                Some(call(1)),
-            );
-            let mut projector = Projector::default();
-            let mut tip_owns_motion = |conv: &ConversationState| {
-                let projection = projector.project(
-                    conv,
+            let rows = projector
+                .project(
+                    &conv,
                     "epoch",
                     Some(call(1)),
                     true,
                     None,
                     None,
                     &HashSet::new(),
-                    Some("Waiting for the model"),
                     None,
-                );
-                let [owner]: [_; 1] = projection
-                    .rows
-                    .iter()
-                    .filter(|row| {
-                        row.thread
-                            .is_some_and(|part| part.node == ThreadNode::Running)
-                    })
-                    .collect::<Vec<_>>()
-                    .try_into()
-                    .expect("one motion owner per rail");
-                matches!(owner.data.kind, BlockKind::Live)
-            };
-            let result = |id| {
-                Message::tool_result(
-                    CallId::from_wire(id),
-                    ToolName::new("command").unwrap(),
-                    "exit_code: 0",
                 )
+                .rows;
+            let [prompt, first, last] = rows.as_slice() else {
+                panic!("expected only the prompt and two commands");
             };
-            assert!(!tip_owns_motion(&conv));
-            if parallel {
-                conv.finish_tool_results(&result("last"), &[]);
-                assert!(!tip_owns_motion(&conv), "an earlier step is still running");
+            assert!(matches!(prompt.data.kind, BlockKind::Prompt { .. }));
+            for ((row, status), (starts, ends)) in [first, last]
+                .into_iter()
+                .zip(statuses)
+                .zip([(true, false), (false, true)])
+            {
+                assert!(matches!(row.data.kind, BlockKind::Step(Step::Tool(_))));
+                assert_eq!(
+                    row.thread,
+                    Some(ThreadPart {
+                        line: ThreadLine::Solid,
+                        node: ThreadNode::Status(status),
+                        starts,
+                        ends,
+                    })
+                );
             }
-            conv.finish_tool_results(&result("first"), &[]);
-            assert!(tip_owns_motion(&conv), "all steps have settled");
         }
     }
 
@@ -1592,7 +1497,7 @@ mod tests {
             Some(NativeHeader::Prompt(DisplayTurn(1))),
         );
         let mut projector = Projector::default();
-        for (worker, waiting) in [(&last, false), (&first, true)] {
+        for (worker, first_status) in [(&last, StatusIcon::Running), (&first, StatusIcon::Done)] {
             conv.update_ensemble_worker(&run_id, worker, AgentRunStatus::Completed, None);
             let rows = projector
                 .project(
@@ -1603,74 +1508,23 @@ mod tests {
                     None,
                     None,
                     &HashSet::new(),
-                    Some("Waiting for the model"),
                     None,
                 )
                 .rows;
+            assert_eq!(rows.len(), 3, "only the ensemble header and its workers");
             assert_eq!(
                 rows[1].thread.unwrap().node,
-                ThreadNode::Status(if waiting {
-                    StatusIcon::Done
-                } else {
-                    StatusIcon::Running
-                })
+                ThreadNode::Status(first_status)
             );
             assert_eq!(
                 rows[2].thread.unwrap().node,
                 ThreadNode::Status(StatusIcon::Done)
             );
-            assert_eq!(
-                matches!(rows.last().unwrap().data.kind, BlockKind::Live),
-                waiting
-            );
-            assert_eq!(
-                rows.iter()
-                    .filter(|row| row
-                        .thread
-                        .is_some_and(|part| part.node == ThreadNode::Running))
-                    .count(),
-                usize::from(waiting)
-            );
         }
     }
 
     #[test]
-    fn a_reconnect_countdown_takes_motion_from_the_blocking_step() {
-        let mut conv = ConversationState::default();
-        conv.push_user_turn(Message::user("Run checks"), DisplayTurn(1));
-        conv.commit_response(
-            tool("check"),
-            None,
-            ToolCallStatus::Executing,
-            Some(call(1)),
-        );
-        let rows = Projector::default()
-            .project(
-                &conv,
-                "epoch",
-                Some(call(1)),
-                true,
-                None,
-                None,
-                &HashSet::new(),
-                Some("Reconnecting (attempt 2, next try in 1.0 s)"),
-                None,
-            )
-            .rows;
-        let [_, tool, tip] = rows.as_slice() else {
-            panic!("expected the prompt, command, and retry tip")
-        };
-        assert_eq!(
-            tool.thread.unwrap().node,
-            ThreadNode::Status(StatusIcon::Running)
-        );
-        assert!(matches!(tip.data.kind, BlockKind::Live));
-        assert!(tip.needs_clock());
-        assert_eq!(tip.thread.unwrap().node, ThreadNode::Running);
-    }
-
-    #[test]
-    fn parallel_subtask_rows_never_claim_rail_motion() {
+    fn parallel_subtask_rows_have_static_active_nodes() {
         use zevria_foundation::{SubtaskId, SubtaskKind, SubtaskStatus};
 
         let name = zevria_foundation::LAUNCH_SUBTASKS_TOOL_NAME;
@@ -1713,30 +1567,20 @@ mod tests {
                 None,
                 None,
                 &HashSet::new(),
-                Some("Waiting for the model"),
                 None,
             )
             .rows;
-        let children: Vec<_> = rows
-            .iter()
-            .filter(|row| matches!(row.data.kind, BlockKind::Step(Step::Subtask(_))))
-            .collect();
-        assert_eq!(children.len(), 2);
-        for row in children {
+        let [prompt, first, last] = rows.as_slice() else {
+            panic!("expected only the prompt and two subtasks");
+        };
+        assert!(matches!(prompt.data.kind, BlockKind::Prompt { .. }));
+        for row in [first, last] {
+            assert!(matches!(row.data.kind, BlockKind::Step(Step::Subtask(_))));
             assert_eq!(
                 row.thread.unwrap().node,
                 ThreadNode::Status(StatusIcon::Running)
             );
         }
-        assert!(
-            rows.iter().all(|row| {
-                !matches!(row.data.kind, BlockKind::Live)
-                    && row
-                        .thread
-                        .is_none_or(|part| part.node != ThreadNode::Running)
-            }),
-            "no spinner or extra live tip"
-        );
     }
 
     #[test]
@@ -2138,22 +1982,10 @@ mod tests {
                 None,
                 None,
                 &HashSet::new(),
-                Some("Waiting for the model"),
                 None,
             )
             .rows;
-        let [
-            prompt,
-            thought,
-            step,
-            answer,
-            warning,
-            divider,
-            after,
-            next,
-            live,
-        ] = rows.as_slice()
-        else {
+        let [prompt, thought, step, answer, warning, divider, after, next] = rows.as_slice() else {
             panic!("unexpected thread rows: {rows:?}");
         };
         for row in [prompt, divider, next] {
@@ -2168,7 +2000,7 @@ mod tests {
             })
         };
         use ThreadLine::{Dashed, Solid};
-        use ThreadNode::{Dot, Hollow, Running, Status};
+        use ThreadNode::{Dot, Hollow, Status};
         assert_eq!(thought.thread, expected(Dashed, Hollow, true, false));
         let BlockKind::Step(work) = &step.data.kind else {
             panic!("expected tool step")
@@ -2183,7 +2015,6 @@ mod tests {
             expected(Solid, Status(StatusIcon::Interrupted), false, true)
         );
         assert_eq!(after.thread, expected(Solid, Dot, true, true));
-        assert_eq!(live.thread, expected(Solid, Running, true, true));
     }
 
     #[test]

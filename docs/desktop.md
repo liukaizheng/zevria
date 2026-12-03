@@ -99,18 +99,18 @@ installer, published release or CLI distribution changes.
 
 ### One working thread, three voices
 
-The transcript, composer and question dock share a centered **800 px** column
-with a 16 px inset on narrow panes. Text is left-aligned. A prompt sits on a
-borderless panel sized to its content, wraps at the column edge, and gains a
-focus-colored border only while being edited. Below it, a **20 px rail** ties
-thinking, work and answers together in display order. Side Chat uses the same
-rail. The thin line is solid except through thoughts, where it is dashed. Nodes
-sit 16 px from the top of the row, in line with a 32 px disclosure header.
+The transcript, live activity strip, composer and question dock share a centered
+**800 px** column with a 16 px inset on narrow panes. Text is left-aligned. A
+prompt sits on a borderless panel sized to its content, wraps at the column edge,
+and gains a focus-colored border only while being edited. Below it, a **20 px
+rail** ties thinking, work and answers together in display order. Side Chat uses
+the same rail. The thin line is solid except through thoughts, where it is
+dashed. Nodes sit 16 px from the top of the row, in line with a 32 px disclosure
+header.
 Thoughts have hollow nodes; tools, web activity and subtasks have solid nodes.
-Only the current blocking tool, web step, or silent wait can spin on a rail.
-When several steps are active, the newest blocker owns the spinner; other
-active nodes show static mode-colored dots. Failures and warnings use feedback
-colors. Notices and ensemble statuses align their first line with the node.
+Running steps have static mode-colored dots, even when several are active.
+Failures and warnings use feedback colors. Notices and ensemble statuses align
+their first line with the node.
 The line starts at the first node and ends at the last, with no line for a
 single node. A new turn or a compaction divider breaks the connection.
 
@@ -192,8 +192,9 @@ The status bar shows **Build Ready** without an idle glyph; active work uses a
 static mode-colored dot and errors keep their feedback icon. **Switching mode**,
 **Choosing a model**, **Plan approval**, and **Waiting for answer** are text-only.
 In the Model Picker, loading, applying and cancelling use a static dot; browsing,
-conversion confirmation and errors do not. Active Jobs, Side Chat and Subtasks
-chips keep their counts and use static dots, as do running Side Chat tabs.
+conversion confirmation and errors do not. Local model and mode management
+never open the live turn strip. Active Jobs, Side Chat and Subtasks chips keep
+their counts and use static dots, as do running Side Chat tabs.
 **Context** shows a percentage and a thin progress track when the next request
 can be estimated. Hover for the token estimate, last-response cache hits and
 total usage. When the estimate is incomplete, the tooltip explains what is
@@ -206,9 +207,10 @@ previews have their own scroll area, syntax highlighting, and a **Copy code**
 action on code blocks. The preview sits beside the choices on wide layouts and
 below them in compact layouts. Choose a row to follow it in the preview, or use
 its **Preview** button to read without changing the answer. Drafts survive
-answering/dismissing. The question tool shows a static waiting node until the
-answer is sent. The app-level **Stop the current turn?** replacement confirmation
-pauses any spinner on the rail behind its scrim.
+answering/dismissing. While waiting for an answer, the live strip is hidden and
+the question tool shows a static waiting node. The app-level **Stop the current
+turn?** replacement confirmation swaps the strip's spinner for a static dot
+behind its scrim.
 
 ### Thinking is supplied text, not an invented explanation
 
@@ -222,7 +224,8 @@ summaries can therefore show no section. The UI does not infer missing thoughts.
   Both states use a hollow rail node and a word count that updates as thinking
   streams. The collapsed row adds a plain-text preview. A manual fold or
   expansion survives in-place revisions and a compatible streaming commit.
-  Neither thinking nor a streaming answer adds a spinner.
+  Neither thinking nor a streaming answer animates a transcript node. The live
+  strip shows **Thinking** or **Writing** even when the thinking row is folded.
 - For message-only streams such as Anthropic, a correlated Stop or failure keeps
   the readable partial **in this window only**, labeled **Stopped, not saved to
   this session**. It is not engine history, is not persisted and is absent after
@@ -247,20 +250,27 @@ Their accessible name matches the visible label: **Thinking** while live,
 **Thought** once complete. Enter and Space activate them. Copy and text selection
 remain available.
 
-The thread's live tip and the status bar share one vocabulary: **Waiting for the
-model**, **Thinking**, **Writing**, **Running command** (or another tool name),
-**Searching the web**, **Opening a page**, **Finding in page**, **Reconnecting**
-with attempt/countdown, **Compacting context**, and **Stopping**. Opaque-only
-progress cannot be called thinking, so it remains waiting.
+During a turn, a fixed **24 px** strip sits above the composer, with its
+indicator aligned to the thread rail. It stays visible when you scroll up and
+updates its label in place without adding transcript rows. Side Chat has its
+own strip above its composer. In a read-only subtask pane, the strip sits above
+the status bar instead. The strip disappears when the turn ends.
+
+The live strip and status bar share one vocabulary: **Waiting for the model**,
+**Thinking**, **Writing**, **Running command** (or another tool name), **Running
+subtasks**, **Searching the web**, **Opening a page**, **Finding in page**,
+**Reconnecting** with attempt and countdown, **Compacting context**, and
+**Stopping**. Opaque-only progress stays **Waiting for the model**; it doesn't
+create a thinking row.
 
 ### Web activity and Sources
 
 A single action shows its label and summary; a group shows action counts and,
 when terminal outcomes differ, colored outcome counts. Expanded action items
-use static status icons, including a dot for in-progress actions. Only a
-blocking top-level Web Activity or Web search can own the rail spinner. A
-confirmed interruption says **interrupted**; a closed response without provider
-confirmation says **unconfirmed**.
+use static status icons, including a dot for in-progress actions. A blocking
+top-level Web Activity or Web search updates the live strip while its rail node
+stays static. A confirmed interruption says **interrupted**; a closed response
+without provider confirmation says **unconfirmed**.
 
 Expanded rows wrap queries, find patterns and page addresses. A folded row
 keeps one line; a search with several queries shows the first and **+N more**.
@@ -417,13 +427,12 @@ Native appearance changes update Kit, Markdown, syntax/diff colors and the
 color-keyed math raster inputs, without changing transcript or provider data.
 
 GPUI rotates `LoaderCircle` on its scene clock, once every 750 ms, without
-re-rendering views. Only the full-screen start/stop state and the focal node on
-a live work rail use it. A rail can spin during a silent **Waiting for the model**,
-**Compacting context**, **Reconnecting**, or **Stopping** tip, or at a blocking
-foreground tool or Web step. History, streaming text, unanswered questions,
-and background commands do not animate. The separate elapsed-time clock can
-pause during local management or an unanswered question when no running job
-or Side Chat needs updates and the Jobs panel is closed. Native **Reduce Motion**
+re-rendering views. Only the full-screen start/stop state and the live activity
+strip use it. Each visible active pane has at most one spinner; transcript
+nodes, job indicators, tabs and status chips stay static. The separate
+elapsed-time clock updates the reconnect countdown in the strip and can pause
+during local management or an unanswered question when no running job or
+Side Chat needs updates and the Jobs panel is closed. Native **Reduce Motion**
 freezes spinners at their starting angle. Disclosures are instant in either
 setting. A disclosure
 shows its 2 px selection-colored ring only when focus comes from keyboard
@@ -470,7 +479,7 @@ Light. The `jobs` scene shows foreground and background commands, a finished
 notice, and live stdout/stderr in the open panel. It renders docked at 1240 px
 and as an overlay at 720 px, in both Graphite and Graphite Light. The
 `web-search` and `web-search-live` scenes show grouped actions,
-inline citations and Sources chips, and the running **Searching the web** tip.
+inline citations and Sources chips, and **Searching the web** in the live strip.
 They render in Graphite at both widths and in Graphite Light at 1240×840.
 The `math` scene restores
 the shared Hölder proof fixture at 1240×3200 and 720×3200, plus a light-palette
@@ -652,8 +661,9 @@ parser boundary separately from the fully covered proof fixture.
   windows; its tooltip gives the full profile/effort, scope, shortcut and any blocker.
 - Shared profile/reasoning/context/response/network status and persistence/Plan
   warnings. The 250 ms wall-clock tick tracks network stalls and retry countdowns,
-  polls live jobs, and refreshes elapsed durations. Transcript rows use it only
-  for reconnecting tips, running commands, and live job details, not spinners.
+  polls live jobs, and refreshes elapsed durations. The reconnect countdown
+  updates the live strip; transcript rows tick only for running commands and
+  live job details. Spinners use the scene clock.
 - Exact primary/output copy values remain available even when display is bounded.
 
 ### Keyboard shortcuts
@@ -757,8 +767,8 @@ writable root with no pending operation, Plan approval (including a hidden Ready
 Plan), question or capturing dialog can open it. Conflicting submission, mode and
 replacement controls are blocked while it is open. A shortcut/click leaves the
 draft untouched; an accepted slash open consumes only its command, while rejected
-opens retain it. Management never becomes submitted-turn bookkeeping or a
-"waiting for model" conversation row.
+opens retain it. Management does not start a turn: its activity appears in the
+model sheet and status bar, not the live strip or transcript.
 
 Changing only thinking effort or service tier on the same profile and context
 policy changes request settings, not conversation content. Thinking disclosures,
@@ -1001,11 +1011,14 @@ Check these on a scratch workspace:
   Stop mid-thinking and restore the saved interrupted output: expand it to
   inspect the supplied text.
   Test a model without readable thoughts; expect no empty Thinking header.
-- [ ] Real Responses session with web search enabled: watch the live tip as web
+- [ ] During a multi-step turn, scroll up and verify the live strip stays above
+  the composer as its label changes. Type `/` and verify completions float over
+  the strip. Run a Side Chat turn and check its strip above the Side Chat composer.
+- [ ] Real Responses session with web search enabled: watch the live strip as web
   work runs, fold a growing group and verify it stays folded. Expand it and open
   an address with both the text link and **Open page in browser**. Verify Sources
   tags open single pages and a multi-page dropdown opens the chosen citation.
-  Escape closes the dropdown without stopping the turn. Check the running node
+  Escape closes the dropdown without stopping the turn. Check the strip spinner
   with Reduce Motion on and off, and verify keyboard focus and VoiceOver names
   for **Web activity details**, **Copy web activity**, Open and the source tags.
 - [ ] Complete a turn while scrolled up. Nothing folds or jumps; Jump to latest

@@ -996,24 +996,29 @@ impl Render for DesktopWindow {
         if let Some(screen) = self.screen(cx) {
             root = root.child(div().flex_1().min_h_0().child(screen));
         } else {
+            let question = self.question_dialog(window, cx);
+            let show_composer = question.is_none()
+                && self
+                    .controller
+                    .read(cx)
+                    .model
+                    .controls
+                    .selected_child
+                    .is_none();
+            let live_strip = self.live_activity_strip(question.is_some() || show_composer, cx);
+            let has_live_strip = live_strip.is_some();
             let mut center = div()
                 .flex_1()
                 .min_w_0()
                 .h_full()
                 .flex()
                 .flex_col()
-                .child(div().flex_1().min_h_0().child(self.transcript.clone()));
-            if let Some(question) = self.question_dialog(window, cx) {
+                .child(div().flex_1().min_h_0().child(self.transcript.clone()))
+                .children(live_strip);
+            if let Some(question) = question {
                 center = center.child(question);
-            } else if self
-                .controller
-                .read(cx)
-                .model
-                .controls
-                .selected_child
-                .is_none()
-            {
-                center = center.child(self.composer_view(window, cx));
+            } else if show_composer {
+                center = center.child(self.composer_view(has_live_strip, window, cx));
             }
             center = center.child(self.status_bar(cx));
             let mut body = div().flex_1().min_h_0().flex().relative();

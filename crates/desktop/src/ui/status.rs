@@ -236,10 +236,10 @@ fn activity(
         ConversationTail::Retrying { .. } => "Reconnecting",
     }
 }
-/// One truthful vocabulary shared by the thread tip and status bar.
+/// One truthful vocabulary shared by the live activity strip and status bar.
 pub fn working_activity(model: &SessionModel, cancelling: bool) -> String {
     use zevria_presentation::{
-        blocks::{PresentationBlockKind, PresentedToolStatus},
+        blocks::{PresentationBlockKind, PresentedToolStatus, subtask_icon},
         conversation::HistoryEntry,
     };
     match model.session.operation_kind() {
@@ -295,7 +295,9 @@ pub fn working_activity(model: &SessionModel, cancelling: bool) -> String {
             // hidden. Keep looking past it for still-running parallel work.
             if matches!(
                 block.kind,
-                PresentationBlockKind::WebActivity(_) | PresentationBlockKind::Tool(_)
+                PresentationBlockKind::WebActivity(_)
+                    | PresentationBlockKind::Tool(_)
+                    | PresentationBlockKind::Subtask { .. }
             ) {
                 can_describe_text = false;
             }
@@ -338,6 +340,11 @@ pub fn working_activity(model: &SessionModel, cancelling: bool) -> String {
                     return streamed
                         .map_or_else(|| format!("Running {}", name.to_lowercase()), str::to_owned);
                 }
+                PresentationBlockKind::Subtask { descriptor, .. }
+                    if subtask_icon(descriptor.status) == StatusIcon::Running =>
+                {
+                    return streamed.unwrap_or("Running subtasks").into();
+                }
                 PresentationBlockKind::Reasoning { .. } if can_describe_text => {
                     return streamed.unwrap_or("Thinking").into();
                 }
@@ -375,6 +382,50 @@ pub fn accent(model: &SessionModel, cx: &App) -> Hsla {
         ModelRole::Explore => t.workflow.explore,
     }
 }
+pub(super) fn live_activity_row(
+    id: &'static str,
+    activity: String,
+    active_ink: Hsla,
+    animate: bool,
+    cx: &App,
+) -> impl IntoElement {
+    let t = palette(cx);
+    let indicator = if animate {
+        div()
+            .id((ElementId::from(id), "spinner"))
+            .test_support()
+            .flex()
+            .child(style::running_spinner(px(12.), tones(cx).thread, cx))
+    } else {
+        style::active_dot(px(12.), active_ink)
+            .id((ElementId::from(id), "paused"))
+            .test_support()
+    };
+    div()
+        .id(id)
+        .test_support()
+        .h(px(24.))
+        .flex()
+        .items_center()
+        .min_w_0()
+        .child(
+            div()
+                .w(px(style::THREAD_RAIL))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(indicator),
+        )
+        .child(
+            style::label()
+                .min_w_0()
+                .truncate()
+                .text_color(t.text.secondary)
+                .child(style::observed_text(activity)),
+        )
+}
+
 fn panel_chip(
     id: &'static str,
     name: &str,
@@ -413,6 +464,36 @@ fn panel_chip(
 }
 
 impl DesktopWindow {
+    pub(super) fn live_activity_strip(
+        &self,
+        has_bottom_dock: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let controller = self.controller.read(cx);
+        let model = controller.model.visible();
+        let root = controller.model.controls.selected_child.is_none();
+        if !model.session.has_turn_work() || (root && controller.awaiting_user_question()) {
+            return None;
+        }
+        Some(
+            div()
+                .flex_shrink_0()
+                .w_full()
+                .bg(palette(cx).surfaces.canvas)
+                .px(px(style::COLUMN_INSET))
+                .pt(px(6.))
+                .when(!has_bottom_dock, |d| d.pb(px(8.)))
+                .child(style::Measure::column().child(live_activity_row(
+                    "turn-live-activity",
+                    working_activity(model, root && controller.cancelling),
+                    accent(model, cx),
+                    !controller.capturing_dialog(),
+                    cx,
+                )))
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let controller = self.controller.read(cx);
         let model = controller.model.visible();
@@ -775,6 +856,64 @@ mod tests {
                         serde_json::json!({"type":"open_page","url":"https://example.com"}),
                     ),
                 }],
+            }));
+            assert_eq!(working_activity(&model, false), label);
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn working_activity_tracks_attached_subtasks_until_they_finish() {
+        use rig_core::message::{AssistantContent, CallId, ToolCall, ToolFunction, ToolName};
+        use zevria_foundation::{
+            LAUNCH_SUBTASKS_TOOL_NAME, SubtaskDescriptor, SubtaskId, SubtaskKind, SubtaskStatus,
+        };
+        use zevria_session_api::SubtaskEvent;
+
+        let mut model = running_model();
+        let name = ToolName::new(LAUNCH_SUBTASKS_TOOL_NAME).unwrap();
+        model.reduce(E::Turn(TurnEvent::ModelCallStarted {
+            turn_id: TURN,
+            call: 1,
+        }));
+        model.reduce(E::Turn(TurnEvent::Intermediate {
+            turn_id: TURN,
+            message: Message::from(vec![
+                AssistantContent::text("I'll have a subtask review the layout."),
+                AssistantContent::ToolCall(ToolCall::from_wire(
+                    "launch",
+                    ToolFunction::new(name.clone(), serde_json::json!({})),
+                )),
+            ]),
+            attempt_id: None,
+        }));
+        let id = SubtaskId::new("child");
+        model.reduce(E::Subtask(SubtaskEvent::Launched {
+            turn_id: TURN,
+            call_id: "launch".into(),
+            entry_index: 0,
+            descriptor: Box::new(SubtaskDescriptor {
+                id: id.clone(),
+                parent_session_id: "root".into(),
+                title: "Review the layout".into(),
+                kind: SubtaskKind::Explore,
+                workspace: None,
+                status: SubtaskStatus::Starting,
+            }),
+        }));
+        model.reduce(E::Turn(TurnEvent::ToolResults {
+            turn_id: TURN,
+            message: Message::tool_result(CallId::from_wire("launch"), name, "Launched"),
+            metadata: vec![],
+        }));
+        assert_eq!(working_activity(&model, false), "Running subtasks");
+        for (status, label) in [
+            (SubtaskStatus::Running, "Running subtasks"),
+            (SubtaskStatus::Completed, "Waiting for the model"),
+        ] {
+            model.reduce(E::Subtask(SubtaskEvent::Status {
+                turn_id: TURN,
+                id: id.clone(),
+                status,
             }));
             assert_eq!(working_activity(&model, false), label);
         }

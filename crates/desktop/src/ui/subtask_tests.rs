@@ -183,6 +183,69 @@ fn chip_counts_live_subtasks_and_the_compact_panel_stays_open_when_switching(
 }
 
 #[gpui_kit::test]
+fn running_read_only_child_shows_live_activity_above_the_status_bar(cx: &mut TestAppContext) {
+    let (window, _, controller, _) = setup(cx);
+    let paths = record_icon_paths(cx);
+    let id = launch(
+        &controller,
+        "reader",
+        SubtaskKind::Explore,
+        SubtaskStatus::Running,
+        cx,
+    );
+    let child_turn = |turn| {
+        E::Subtask(SubtaskEvent::Session {
+            id: id.clone(),
+            event: Box::new(E::Turn(turn)),
+        })
+    };
+    event(
+        &controller,
+        child_turn(TurnEvent::Started {
+            turn_id: TURN,
+            mode: SessionMode::Build,
+            message: Message::user("Inspect the parser"),
+            references: vec![],
+        }),
+        cx,
+    );
+    let strip = "turn-live-activity";
+    interact(window, cx, |window, _| {
+        assert!(
+            window.try_find(strip).is_none(),
+            "the idle root is still selected"
+        );
+    });
+    controller.update(cx, |c, cx| c.select_pane(Some(id.clone()), cx));
+    paths.borrow_mut().clear();
+    interact(window, cx, |window, _| {
+        let bounds = assert_live_activity(window, strip, "Waiting for the model");
+        assert!(window.try_find("composer-panel").is_none());
+        assert_eq!(
+            bounds.bottom() + px(8.),
+            window.find("status-bar").bounds().top()
+        );
+        assert_eq!(spinner_count(&paths), 1);
+    });
+    event(
+        &controller,
+        child_turn(TurnEvent::Completed {
+            turn_id: TURN,
+            message: Message::assistant("The parser is documented."),
+            attempt_id: None,
+        }),
+        cx,
+    );
+    paths.borrow_mut().clear();
+    interact(window, cx, |window, _| {
+        assert!(window.try_find(strip).is_none());
+        assert!(window.try_find("composer-panel").is_none());
+        assert!(window.find("status-bar").visible());
+        assert_eq!(spinner_count(&paths), 0);
+    });
+}
+
+#[gpui_kit::test]
 fn shortcut_and_slash_open_subtasks_while_busy_and_escape_closes(cx: &mut TestAppContext) {
     let (window, view, controller, mut receiver) = setup(cx);
     event(

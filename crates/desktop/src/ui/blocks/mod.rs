@@ -2171,24 +2171,6 @@ impl Render for BlockView {
                         .child(image_preview(image.clone(), *dimensions, cx))
                 }))
                 .into_any_element(),
-            BlockKind::Live => {
-                let text = if data.body.starts_with("Reconnecting")
-                    && let Some(model) = self.target_model(cx)
-                {
-                    super::status::working_activity(
-                        model,
-                        self.side_chat.is_none() && self.controller.read(cx).cancelling,
-                    )
-                } else {
-                    data.body.to_string()
-                };
-                div()
-                    .min_h(px(style::ROW_HEADER))
-                    .flex()
-                    .items_center()
-                    .child(style::label().text_color(t.text.secondary).child(text))
-                    .into_any_element()
-            }
         };
         let row = div()
             .id(data.key.clone())
