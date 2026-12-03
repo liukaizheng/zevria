@@ -755,6 +755,7 @@ impl Render for DesktopWindow {
             self.side_ui.layout = compute_side_chat_layout(
                 main_width,
                 self.side_ui.custom_width,
+                self.side_ui.expanded_custom_width,
                 self.side_ui.expanded,
             );
             if self.side_ui.layout.overlay {
