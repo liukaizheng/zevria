@@ -69,6 +69,7 @@ pub struct SessionController {
     pub cancelling: bool,
     pub show_sessions: bool,
     pub resume_reveal_generation: u64,
+    pub(crate) shortcuts_reveal_generation: u64,
     /// Native capturing dialogs (for example replacement confirmation).
     capturing_dialog: bool,
     session_generation: u64,
@@ -130,6 +131,7 @@ impl SessionController {
             cancelling: false,
             show_sessions: false,
             resume_reveal_generation: 0,
+            shortcuts_reveal_generation: 0,
             capturing_dialog: false,
             session_generation: 0,
             draft_generation: 0,
@@ -1065,6 +1067,10 @@ impl SessionController {
                 } else if self.open_subtasks(cx) {
                     self.clear_draft();
                 }
+            }
+            InputRoute::Shortcuts => {
+                self.shortcuts_reveal_generation += 1;
+                self.clear_draft();
             }
             InputRoute::SideChat(prompt) => {
                 if prompt.is_some() || self.model.side_chats.is_empty() {

@@ -160,7 +160,9 @@ fn authored_commands_clear_while_pending_and_are_never_recovered_on_cancel(
                 start(&controller, Message::user(text), cx);
                 assert_draft(&view, FOLLOW_UP, false, cx);
             }
-            interact(window, cx, |window, cx| window.press(Shortcut::STOP.0, cx));
+            interact(window, cx, |window, cx| {
+                window.press(Shortcut::STOP.key(), cx)
+            });
             expect_cancel(&mut receiver, accepted.then_some(TURN));
             event(
                 &controller,
@@ -416,7 +418,7 @@ fn resume_clears_the_composer_and_reveals_the_compact_sidebar_on_each_invocation
         );
         interact(window, cx, |window, cx| {
             assert!(window.find("root-pane").visible());
-            window.press(Shortcut::TOGGLE_SIDEBAR.0, cx);
+            window.press(Shortcut::TOGGLE_SIDEBAR.key(), cx);
         });
     }
     assert!(receiver.try_recv().is_err());
@@ -455,7 +457,9 @@ fn implementation_controls_clear_on_dispatch_even_when_cancelled_or_failed(
                 assert_draft(&view, "", false, cx);
             }
             let terminal = if cancel {
-                interact(window, cx, |window, cx| window.press(Shortcut::STOP.0, cx));
+                interact(window, cx, |window, cx| {
+                    window.press(Shortcut::STOP.key(), cx)
+                });
                 expect_cancel(&mut receiver, current.then_some(TURN));
                 TurnEvent::Cancelled { turn_id: TURN }
             } else {

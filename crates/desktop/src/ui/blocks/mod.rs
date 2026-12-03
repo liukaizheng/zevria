@@ -7,6 +7,7 @@ use super::{
     theme::{palette, tones},
 };
 use crate::{
+    actions::Shortcut,
     controller::SessionController,
     disclosure::Phase,
     timeline::{
@@ -572,7 +573,9 @@ impl BlockView {
                 owner.update(cx, |_, cx| cx.emit(DisclosureChanged { expanded }));
             })
             .on_key_down(cx.listener(move |_, event: &KeyDownEvent, _, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                if Shortcut::ENTER.is_pressed(&event.keystroke)
+                    || Shortcut::SPACE.is_pressed(&event.keystroke)
+                {
                     cx.emit(DisclosureChanged { expanded: !open });
                     cx.stop_propagation();
                 }

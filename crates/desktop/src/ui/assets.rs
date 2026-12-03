@@ -8,6 +8,7 @@ gpui_kit::assets::icon_assets!(
     [
         Pencil,
         X,
+        Keyboard,
         MessageSquare,
         Paperclip,
         Maximize2,
@@ -66,6 +67,7 @@ mod tests {
             FileText,
             Globe,
             Info,
+            Keyboard,
             ListChecks,
             Replace,
             Scale,

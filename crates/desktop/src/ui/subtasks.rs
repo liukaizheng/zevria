@@ -4,7 +4,10 @@ use super::{
     theme::{palette, tones},
     window::DesktopWindow,
 };
-use crate::{actions, session::ChildPane};
+use crate::{
+    actions::{self, Shortcut},
+    session::ChildPane,
+};
 use gpui_kit::{
     component::{
         IconName,
@@ -77,10 +80,12 @@ impl DesktopWindow {
             .px(px(12.))
             .pb(px(10.))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                let delta = match event.keystroke.key.as_str() {
-                    "up" => -1,
-                    "down" => 1,
-                    _ => return,
+                let delta = if Shortcut::UP.is_pressed(&event.keystroke) {
+                    -1
+                } else if Shortcut::DOWN.is_pressed(&event.keystroke) {
+                    1
+                } else {
+                    return;
                 };
                 let view = &this.subtasks_ui;
                 let model = &this.controller.read(cx).model;

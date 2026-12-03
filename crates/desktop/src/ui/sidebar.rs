@@ -165,10 +165,12 @@ impl DesktopWindow {
             .px(px(4.))
             .py(px(4.))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                let step = match event.keystroke.key.as_str() {
-                    "up" => -1isize,
-                    "down" => 1,
-                    _ => return,
+                let step = if Shortcut::UP.is_pressed(&event.keystroke) {
+                    -1isize
+                } else if Shortcut::DOWN.is_pressed(&event.keystroke) {
+                    1
+                } else {
+                    return;
                 };
                 let current = this
                     .sidebar_focus

@@ -205,7 +205,7 @@ fn shortcut_and_slash_open_subtasks_while_busy_and_escape_closes(cx: &mut TestAp
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         window.input("keep this draft", cx);
-        window.press(Shortcut::TOGGLE_SUBTASKS.0, cx);
+        window.press(Shortcut::TOGGLE_SUBTASKS.key(), cx);
         window.render_frame(cx);
         assert!(window.find("subtasks-panel").visible());
     })
@@ -252,14 +252,14 @@ fn subtasks_and_jobs_replace_each_other(cx: &mut TestAppContext) {
     );
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.press(Shortcut::TOGGLE_JOBS.0, cx);
+        window.press(Shortcut::TOGGLE_JOBS.key(), cx);
         window.render_frame(cx);
         assert!(window.find("jobs-panel").visible());
-        window.press(Shortcut::TOGGLE_SUBTASKS.0, cx);
+        window.press(Shortcut::TOGGLE_SUBTASKS.key(), cx);
         window.render_frame(cx);
         assert!(window.try_find("jobs-panel").is_none());
         assert!(window.find("subtasks-panel").visible());
-        window.press(Shortcut::TOGGLE_JOBS.0, cx);
+        window.press(Shortcut::TOGGLE_JOBS.key(), cx);
         window.render_frame(cx);
         assert!(window.find("jobs-panel").visible());
         assert!(window.try_find("subtasks-panel").is_none());

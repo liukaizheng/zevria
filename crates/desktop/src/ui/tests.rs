@@ -9,6 +9,8 @@ mod jobs;
 mod models;
 #[path = "prompt_preview_tests.rs"]
 mod prompt_preview;
+#[path = "shortcuts_tests.rs"]
+mod shortcuts;
 #[path = "side_chat_tests.rs"]
 mod side_chats;
 #[path = "subtask_tests.rs"]
@@ -721,7 +723,7 @@ fn dismissed_ready_plan_feedback_recovers_only_before_acceptance(cx: &mut TestAp
     assert!(controller.read_with(cx, |this, _| this.model.root.workflow.dialog().is_none()));
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.press(Shortcut::CONFIRM.0, cx);
+        window.press(Shortcut::CONFIRM.key(), cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -1830,7 +1832,7 @@ fn transcript_and_composer_share_one_axis_at_every_width(cx: &mut TestAppContext
     })
     .unwrap();
     cx.update_window(window.into(), |_, window, cx| {
-        window.press(Shortcut::TOGGLE_SIDEBAR.0, cx);
+        window.press(Shortcut::TOGGLE_SIDEBAR.key(), cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -1841,7 +1843,7 @@ fn transcript_and_composer_share_one_axis_at_every_width(cx: &mut TestAppContext
     cx.update_window(window.into(), |_, window, cx| assert_column(0., window, cx))
         .unwrap();
     cx.update_window(window.into(), |_, window, cx| {
-        window.press(Shortcut::TOGGLE_SIDEBAR.0, cx);
+        window.press(Shortcut::TOGGLE_SIDEBAR.key(), cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -1854,7 +1856,7 @@ fn transcript_and_composer_share_one_axis_at_every_width(cx: &mut TestAppContext
     cx.update_window(window.into(), |_, window, cx| {
         assert!(view.read(cx).compact);
         assert_column(256., window, cx);
-        window.press(Shortcut::TOGGLE_SIDEBAR.0, cx);
+        window.press(Shortcut::TOGGLE_SIDEBAR.key(), cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -1878,7 +1880,7 @@ fn non_live_sessions_keep_resting_window_focus_and_shortcuts(cx: &mut TestAppCon
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(view.read(cx).window_focus.is_focused(window));
-        window.press(Shortcut::TOGGLE_SIDEBAR.0, cx);
+        window.press(Shortcut::TOGGLE_SIDEBAR.key(), cx);
     })
     .unwrap();
     assert_eq!(
@@ -1961,7 +1963,7 @@ fn sidebar_toggle_is_ui_local_and_obeys_the_automatic_breakpoint(cx: &mut TestAp
     .unwrap();
     assert_eq!(view.read_with(cx, |v, _| v.sidebar_override), Some(false));
     cx.update_window(window.into(), |_, window, cx| {
-        window.press(Shortcut::TOGGLE_SIDEBAR.0, cx)
+        window.press(Shortcut::TOGGLE_SIDEBAR.key(), cx)
     })
     .unwrap();
     cx.run_until_parked();

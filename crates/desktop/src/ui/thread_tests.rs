@@ -597,7 +597,7 @@ fn later_call_thought_stays_in_order_and_keeps_pinned_intent(cx: &mut TestAppCon
             .read(cx)
             .test_focus(&committed.data.key, cx);
         window.focus(&handle, cx);
-        window.press(Shortcut::COPY_DISCLOSURE.0, cx);
+        window.press(Shortcut::COPY_DISCLOSURE.key(), cx);
         assert_eq!(
             cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
             Some("Check the reported path and revision")
@@ -636,7 +636,7 @@ fn blank_click_clears_block_focus_and_keeps_window_shortcuts(cx: &mut TestAppCon
         window.click_at("zevria-desktop", blank, cx);
         assert!(!disclosure_focus.is_focused(window));
         assert!(view.read(cx).window_focus.is_focused(window));
-        window.press(Shortcut::TOGGLE_MODE.0, cx);
+        window.press(Shortcut::TOGGLE_MODE.key(), cx);
 
         window.click_at("composer-panel", gpui_kit::point(px(4.), px(4.)), cx);
         assert_eq!(window.find("composer-panel").focused(), Some(true));
@@ -926,7 +926,7 @@ fn minimum_window_question_dock_and_plan_overlay_fit_and_keyboard_decisions_pres
         cx.notify();
     });
     cx.update_window(window.into(), |_, window, cx| {
-        window.press(Shortcut::CONFIRM.0, cx)
+        window.press(Shortcut::CONFIRM.key(), cx)
     })
     .unwrap();
     assert!(matches!(
@@ -980,7 +980,7 @@ fn minimum_window_question_dock_and_plan_overlay_fit_and_keyboard_decisions_pres
         assert!(
             panel.origin.x >= px(0.) && panel.right() <= px(720.) && panel.bottom() <= px(520.)
         );
-        window.press(Shortcut::CONFIRM.0, cx);
+        window.press(Shortcut::CONFIRM.key(), cx);
     })
     .unwrap();
     assert_eq!(
@@ -1027,7 +1027,7 @@ fn subtasks_panel_navigation_inspects_children_without_resetting_disclosure(
         window
             .within(root_key.clone())
             .click("block-disclosure", cx);
-        window.press(Shortcut::TOGGLE_SUBTASKS.0, cx);
+        window.press(Shortcut::TOGGLE_SUBTASKS.key(), cx);
     })
     .unwrap();
     render(window, cx);
@@ -1115,7 +1115,7 @@ fn root_question_dock_keeps_ownership_while_a_child_is_inspected(cx: &mut TestAp
     render(window, cx);
     cx.update_window(window.into(), |_, window, cx| {
         assert!(window.find("question-dialog").visible());
-        window.press(Shortcut::CONFIRM.0, cx);
+        window.press(Shortcut::CONFIRM.key(), cx);
     })
     .unwrap();
     assert!(
@@ -1162,7 +1162,7 @@ fn stop_shortcut_works_even_with_a_non_dismissible_question(cx: &mut TestAppCont
         .unwrap();
     assert!(receiver.try_recv().is_err());
     cx.update_window(window.into(), |_, window, cx| {
-        window.press(Shortcut::STOP.0, cx)
+        window.press(Shortcut::STOP.key(), cx)
     })
     .unwrap();
     assert_eq!(

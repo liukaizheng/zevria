@@ -360,6 +360,29 @@ fn shared_grammar_routes_supported_commands_and_retains_unsupported_drafts() {
 }
 
 #[test]
+fn shortcuts_routes_locally_even_while_busy_but_not_during_edit_recall() {
+    use zevria_content::UserPrompt;
+    use zevria_session_api::TranscriptEditTarget;
+
+    let mut workspace = WorkspaceModel::default();
+    assert!(matches!(
+        workspace.route_input("/shortcuts", false),
+        InputRoute::Shortcuts
+    ));
+    assert!(!workspace.root.is_busy());
+    assert!(matches!(
+        workspace.route_edit_input(&UserPrompt::from_text("/shortcuts"), TranscriptEditTarget::PromptOrdinal(0), 0),
+        InputRoute::Notice(notice) if notice.contains("Built-in commands cannot replace transcript items")
+    ));
+    start(&mut workspace);
+    assert!(matches!(
+        workspace.route_input("/shortcuts", false),
+        InputRoute::Shortcuts
+    ));
+    assert!(workspace.root.is_busy());
+}
+
+#[test]
 fn slash_controls_route_separately_from_authored_turns() {
     use zevria_session_api::ManagementCommand;
     use zevria_workflow::{PlanDecision, PlanWorkflowState};

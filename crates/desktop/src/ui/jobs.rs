@@ -4,7 +4,10 @@ use super::{
     theme::{palette, tones},
     window::DesktopWindow,
 };
-use crate::{actions, controller::SessionController};
+use crate::{
+    actions::{self, Shortcut},
+    controller::SessionController,
+};
 use gpui_kit::{
     component::{IconName, button::Button},
     prelude::*,
@@ -126,10 +129,12 @@ impl DesktopWindow {
             .px(px(12.))
             .pb(px(10.))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                let delta = match event.keystroke.key.as_str() {
-                    "up" => -1,
-                    "down" => 1,
-                    _ => return,
+                let delta = if Shortcut::UP.is_pressed(&event.keystroke) {
+                    -1
+                } else if Shortcut::DOWN.is_pressed(&event.keystroke) {
+                    1
+                } else {
+                    return;
                 };
                 let inspector = this.controller.read(cx).model.root.jobs_inspector();
                 let jobs = inspector.jobs();
@@ -201,7 +206,8 @@ impl DesktopWindow {
                 .pr(px(8.))
                 .on_key_down(move |event, window, cx| {
                     if key_focus.is_focused(window)
-                        && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                        && (Shortcut::ENTER.is_pressed(&event.keystroke)
+                            || Shortcut::SPACE.is_pressed(&event.keystroke))
                     {
                         keyboard.update(cx, |controller, cx| {
                             controller.inspect_job(key_id.clone(), cx)

@@ -890,6 +890,7 @@ impl TranscriptView {
                     div()
                         .flex()
                         .flex_wrap()
+                        .items_center()
                         .gap(px(12.))
                         .child(style::key_hint(
                             Shortcut::OPEN_WORKSPACE,
@@ -897,7 +898,26 @@ impl TranscriptView {
                             cx,
                         ))
                         .child(style::key_hint(Shortcut::NEW_SESSION, "New session", cx))
-                        .child(style::key_hint(Shortcut::TOGGLE_MODE, "Switch mode", cx)),
+                        .child(style::key_hint(Shortcut::TOGGLE_MODE, "Switch mode", cx))
+                        .when_some(self.owner.clone(), |hints, owner| {
+                            hints.child(
+                                Button::new("empty-open-shortcuts")
+                                    .ghost()
+                                    .h(px(24.))
+                                    .px(px(6.))
+                                    .accessibility_label("All shortcuts")
+                                    .child(style::key_hint(
+                                        Shortcut::TOGGLE_SHORTCUTS,
+                                        "All shortcuts",
+                                        cx,
+                                    ))
+                                    .on_click(move |_, window, cx| {
+                                        let _ = owner.update(cx, |this, cx| {
+                                            this.open_shortcuts(window, cx);
+                                        });
+                                    }),
+                            )
+                        }),
                 ),
             )
             .into_any_element()

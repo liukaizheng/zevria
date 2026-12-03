@@ -5,7 +5,10 @@ use super::{
     theme::{palette, tones},
     window::DesktopWindow,
 };
-use crate::{actions, controller::Phase};
+use crate::{
+    actions::{self, Shortcut},
+    controller::Phase,
+};
 use gpui_kit::component::{
     Disableable, FocusableExt, Icon, Selectable, Sizable, Size as KitSize,
     button::{Button, ButtonRounded, ButtonVariants},
@@ -37,6 +40,18 @@ pub(super) struct ModelPickerView {
 }
 
 impl ModelPickerView {
+    pub(super) fn contains_focus(&self, focus: &FocusHandle, window: &Window) -> bool {
+        self.focus.contains(focus, window)
+    }
+
+    pub(super) fn preferred_focus(&self, cx: &App) -> FocusHandle {
+        if self.suspended {
+            self.focus.clone()
+        } else {
+            self.search.focus_handle(cx)
+        }
+    }
+
     fn select_position(&mut self, position: Option<usize>) {
         self.selected = position;
         self.scroll.scroll_to_item(position.unwrap_or(0));
@@ -50,9 +65,11 @@ impl DesktopWindow {
         });
     }
     pub(super) fn sync_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let can_focus = !self.shortcuts_open();
         let picker = &self.controller.read(cx).model.controls.models;
         if !picker.is_open() {
             if let Some(view) = self.model_ui.take()
+                && can_focus
                 && self.controller.read(cx).phase == Phase::Live
             {
                 if let Some(focus) = view
@@ -77,10 +94,12 @@ impl DesktopWindow {
             if cursor != view.selected || (!view.catalog_loaded && catalog_loaded) {
                 view.select_position(cursor);
             }
-            if suspended && !view.suspended {
-                window.focus(&view.focus, cx);
-            } else if !suspended && !view.catalog_loaded && catalog_loaded {
-                view.search.update(cx, |input, cx| input.focus(window, cx));
+            if can_focus {
+                if suspended && !view.suspended {
+                    window.focus(&view.focus, cx);
+                } else if !suspended && !view.catalog_loaded && catalog_loaded {
+                    view.search.update(cx, |input, cx| input.focus(window, cx));
+                }
             }
             view.catalog_loaded = catalog_loaded;
             view.suspended = suspended;
@@ -88,7 +107,11 @@ impl DesktopWindow {
         }
         let request_id = picker.request_id.clone();
         let selected = staged_position(picker, "");
-        let return_focus = window.focused(cx).map(|f| f.downgrade());
+        let return_focus = if let Some(shortcuts) = &self.shortcuts_ui {
+            shortcuts.return_focus.clone()
+        } else {
+            window.focused(cx).map(|f| f.downgrade())
+        };
         let search = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 1)
@@ -105,10 +128,12 @@ impl DesktopWindow {
             }
         });
         let focus = cx.focus_handle();
-        if suspended {
-            window.focus(&focus, cx);
-        } else {
-            search.update(cx, |input, cx| input.focus(window, cx));
+        if can_focus {
+            if suspended {
+                window.focus(&focus, cx);
+            } else {
+                search.update(cx, |input, cx| input.focus(window, cx));
+            }
         }
         let mut view = ModelPickerView {
             request_id,
@@ -253,39 +278,32 @@ impl DesktopWindow {
         }
         let sheet_focused = view.focus.is_focused(window);
         let key = &event.keystroke;
-        let modifiers = key.modifiers;
-        if modifiers.control || modifiers.alt || modifiers.platform {
+        let pressed = |shortcut: Shortcut| shortcut.is_pressed(key);
+        if sheet_focused && pressed(Shortcut::ENTER) {
+            // Native buttons own Enter/Space. Holding Enter on the sheet
+            // must not confirm a conversion after an apply.
+            if !event.is_held {
+                self.accept_model_choice(window, cx);
+            }
+        } else if pressed(Shortcut::UP) || pressed(Shortcut::DOWN) {
+            let from_settings = view.settings_focus.contains_focused(window, cx);
+            if self.navigate_models(pressed(Shortcut::DOWN), cx)
+                && from_settings
+                && let Some(view) = &self.model_ui
+            {
+                // The destination model may not have the focused option.
+                window.focus(&view.focus, cx);
+            }
+        } else if pressed(Shortcut::LEFT) || pressed(Shortcut::RIGHT) {
+            let delta = if pressed(Shortcut::LEFT) { -1 } else { 1 };
+            self.controller
+                .update(cx, |this, cx| this.step_model_effort(delta, cx));
+        } else if pressed(Shortcut::SHIFT_LEFT) || pressed(Shortcut::SHIFT_RIGHT) {
+            let delta = if pressed(Shortcut::SHIFT_LEFT) { -1 } else { 1 };
+            self.controller
+                .update(cx, |this, cx| this.step_model_service_tier(delta, cx));
+        } else {
             return;
-        }
-        match (key.key.as_str(), modifiers.shift) {
-            ("enter", false) if sheet_focused => {
-                // Native buttons own Enter/Space. Holding Enter on the sheet
-                // must not confirm a conversion after an apply.
-                if !event.is_held {
-                    self.accept_model_choice(window, cx);
-                }
-            }
-            ("up" | "down", false) => {
-                let from_settings = view.settings_focus.contains_focused(window, cx);
-                if self.navigate_models(key.key == "down", cx)
-                    && from_settings
-                    && let Some(view) = &self.model_ui
-                {
-                    // The destination model may not have the focused option.
-                    window.focus(&view.focus, cx);
-                }
-            }
-            ("left" | "right", shift) => {
-                let delta = if key.key == "left" { -1 } else { 1 };
-                self.controller.update(cx, |this, cx| {
-                    if shift {
-                        this.step_model_service_tier(delta, cx);
-                    } else {
-                        this.step_model_effort(delta, cx);
-                    }
-                });
-            }
-            _ => return,
         }
         cx.stop_propagation();
     }

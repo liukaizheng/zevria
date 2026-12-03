@@ -34,22 +34,52 @@ gpui_kit::actions!(
         ModelNext,
         ModelAccept,
         ModelFocusNext,
-        ModelFocusPrevious
+        ModelFocusPrevious,
+        ToggleShortcuts,
+        ShortcutsFocusNext,
+        ShortcutsFocusPrevious
     ]
 );
-/// The same keys drive GPUI registration and rendered shortcut hints.
-#[derive(Clone, Copy)]
-pub(crate) struct Shortcut(pub(crate) &'static str);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShortcutPlatform {
+    MacOs,
+    Windows,
+}
+
+impl ShortcutPlatform {
+    pub(crate) const fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else {
+            Self::Windows
+        }
+    }
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::MacOs => "macOS",
+            Self::Windows => "Windows",
+        }
+    }
+}
+
+/// The same keys drive GPUI registration, local dispatch, and rendered hints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Shortcut {
+    macos: &'static str,
+    windows: &'static str,
+}
 
 impl Shortcut {
     const fn platform(macos: &'static str, windows: &'static str) -> Self {
-        Self(if cfg!(target_os = "macos") {
-            macos
-        } else {
-            windows
-        })
+        Self { macos, windows }
     }
 
+    const fn shared(key: &'static str) -> Self {
+        Self::platform(key, key)
+    }
+
+    pub const TOGGLE_SHORTCUTS: Self = Self::platform("cmd-/", "ctrl-/");
     pub const OPEN_WORKSPACE: Self = Self::platform("cmd-o", "ctrl-o");
     pub const NEW_SESSION: Self = Self::platform("cmd-n", "ctrl-n");
     pub const QUIT: Self = Self::platform("cmd-q", "ctrl-q");
@@ -60,7 +90,7 @@ impl Shortcut {
     pub const TOGGLE_MODE: Self = Self::platform("shift-cmd-m", "ctrl-shift-m");
     pub const OPEN_MODELS: Self = Self::platform("ctrl-cmd-m", "ctrl-shift-p");
     pub const STOP: Self = Self::platform("cmd-.", "ctrl-.");
-    pub const ESCAPE: Self = Self("escape");
+    pub const ESCAPE: Self = Self::shared("escape");
     pub const CONFIRM: Self = Self::platform("cmd-enter", "ctrl-enter");
     pub const COPY_DISCLOSURE: Self = Self::platform("cmd-c", "ctrl-c");
     pub const PREVIOUS_TURN: Self = Self::platform("alt-cmd-up", "ctrl-k");
@@ -74,40 +104,126 @@ impl Shortcut {
     pub const COLLAPSE_ALL: Self = Self::platform("shift-cmd-r", "ctrl-shift-r");
     pub const EXPAND_ALL: Self = Self::platform("alt-cmd-r", "ctrl-shift-a");
 
-    // Display Kit's existing textarea bindings without re-registering them.
-    pub const ENTER: Self = Self("enter");
-    pub const SHIFT_ENTER: Self = Self("shift-enter");
+    // Contextual keys, including the bindings Kit already owns for text input,
+    // native buttons, and focus traversal.
+    pub const ENTER: Self = Self::shared("enter");
+    pub const SHIFT_ENTER: Self = Self::shared("shift-enter");
+    pub const TAB: Self = Self::shared("tab");
+    pub const SHIFT_TAB: Self = Self::shared("shift-tab");
+    pub const SPACE: Self = Self::shared("space");
+    pub const UP: Self = Self::shared("up");
+    pub const DOWN: Self = Self::shared("down");
+    pub const LEFT: Self = Self::shared("left");
+    pub const RIGHT: Self = Self::shared("right");
+    pub const SHIFT_LEFT: Self = Self::shared("shift-left");
+    pub const SHIFT_RIGHT: Self = Self::shared("shift-right");
 
-    pub fn keystroke(self) -> Keystroke {
-        Keystroke::parse(self.0).expect("static desktop shortcut")
+    pub(crate) const fn spec(self, platform: ShortcutPlatform) -> &'static str {
+        match platform {
+            ShortcutPlatform::MacOs => self.macos,
+            ShortcutPlatform::Windows => self.windows,
+        }
     }
 
-    pub fn label(self) -> String {
+    pub(crate) const fn key(self) -> &'static str {
+        self.spec(ShortcutPlatform::current())
+    }
+
+    pub(crate) fn keystroke_for(self, platform: ShortcutPlatform) -> Keystroke {
+        Keystroke::parse(self.spec(platform)).expect("static desktop shortcut")
+    }
+
+    pub(crate) fn keystroke(self) -> Keystroke {
+        self.keystroke_for(ShortcutPlatform::current())
+    }
+
+    pub(crate) fn is_pressed(self, key: &Keystroke) -> bool {
+        let expected = self.keystroke();
+        key.key == expected.key && key.modifiers == expected.modifiers
+    }
+
+    pub(crate) fn label(self) -> String {
         Kbd::format(&self.keystroke())
     }
 
-    fn bind(self, action: impl Action, context: Option<&str>) -> KeyBinding {
-        KeyBinding::new(self.0, action, context)
+    pub(crate) fn label_for(self, platform: ShortcutPlatform) -> String {
+        format_keystroke(&self.keystroke_for(platform), platform)
+    }
+
+    fn bind(self, action: impl Action, context: Option<&str>) -> (Self, KeyBinding) {
+        (self, KeyBinding::new(self.key(), action, context))
     }
 }
 
-fn bindings() -> impl IntoIterator<Item = KeyBinding> {
+// Kit formats only for the host OS. Keep previews in the same modifier order
+// and vocabulary; a test checks each catalog label against native Kit output.
+fn format_keystroke(key: &Keystroke, platform: ShortcutPlatform) -> String {
+    let mac = platform == ShortcutPlatform::MacOs;
+    let mut parts = Vec::with_capacity(5);
+    for (pressed, macos, windows) in [
+        (key.modifiers.control, "⌃", "Ctrl"),
+        (key.modifiers.alt, "⌥", "Alt"),
+        (key.modifiers.shift, "⇧", "Shift"),
+        (key.modifiers.platform, "⌘", "Win"),
+    ] {
+        if pressed {
+            parts.push(if mac { macos } else { windows });
+        }
+    }
+    let name;
+    parts.push(match (key.key.as_str(), mac) {
+        ("ctrl", true) => "⌃",
+        ("alt", true) => "⌥",
+        ("shift", true) => "⇧",
+        ("cmd", true) => "⌘",
+        ("cmd", false) => "Win",
+        ("backspace" | "delete", true) => "⌫",
+        ("escape", true) => "⎋",
+        ("escape", false) => "Esc",
+        ("enter", true) => "⏎",
+        ("left", true) => "←",
+        ("right", true) => "→",
+        ("up", true) => "↑",
+        ("down", true) => "↓",
+        ("pageup", _) => "Page Up",
+        ("pagedown", _) => "Page Down",
+        (raw, _) => {
+            let mut chars = raw.chars();
+            name = chars
+                .next()
+                .into_iter()
+                .flat_map(char::to_uppercase)
+                .chain(chars)
+                .collect::<String>();
+            &name
+        }
+    });
+    parts.join(if mac { "" } else { "+" })
+}
+
+fn bindings() -> impl IntoIterator<Item = (Shortcut, KeyBinding)> {
     let desktop = Some("ZevriaDesktop");
     let input = Some("ZevriaDesktop > Input");
     let transcript = Some("ZevriaTranscript");
+    let models = Some("ZevriaModels");
+    let models_input = Some("ZevriaModels > Input");
+    let shortcuts = Some("ZevriaShortcuts");
+    let shortcuts_input = Some("ZevriaShortcuts > Input");
+    let completion = Some("ZevriaCompletion > Input");
     [
+        Shortcut::TOGGLE_SHORTCUTS.bind(ToggleShortcuts, None),
         Shortcut::QUIT.bind(Quit, None),
         Shortcut::OPEN_WORKSPACE.bind(OpenWorkspace, None),
         Shortcut::NEW_SESSION.bind(NewSession, None),
         Shortcut::TOGGLE_SIDEBAR.bind(ToggleSidebar, desktop),
         Shortcut::TOGGLE_JOBS.bind(ToggleJobs, desktop),
         Shortcut::TOGGLE_JOBS.bind(ToggleJobs, input),
-        KeyBinding::new("escape", Cancel, Some("ZevriaJobs")),
+        Shortcut::ESCAPE.bind(Cancel, Some("ZevriaJobs")),
         Shortcut::TOGGLE_SIDE_CHAT.bind(ToggleSideChat, desktop),
         Shortcut::TOGGLE_SIDE_CHAT.bind(ToggleSideChat, input),
         Shortcut::TOGGLE_SUBTASKS.bind(ToggleSubtasks, desktop),
         Shortcut::TOGGLE_SUBTASKS.bind(ToggleSubtasks, input),
-        KeyBinding::new("escape", Cancel, Some("ZevriaSubtasks")),
+        Shortcut::ESCAPE.bind(Cancel, Some("ZevriaSubtasks")),
         Shortcut::STOP.bind(Stop, None),
         Shortcut::UNFOLD.bind(Unfold, transcript),
         Shortcut::FOLD.bind(Fold, transcript),
@@ -135,27 +251,324 @@ fn bindings() -> impl IntoIterator<Item = KeyBinding> {
         Shortcut::TOGGLE_MODE.bind(ToggleMode, desktop),
         Shortcut::OPEN_MODELS.bind(OpenModels, desktop),
         Shortcut::OPEN_MODELS.bind(OpenModels, input),
-        KeyBinding::new("up", ModelPrevious, Some("ZevriaModels > Input")),
-        KeyBinding::new("down", ModelNext, Some("ZevriaModels > Input")),
-        KeyBinding::new("enter", ModelAccept, Some("ZevriaModels > Input")),
-        KeyBinding::new("escape", Cancel, Some("ZevriaModels > Input")),
-        KeyBinding::new("tab", ModelFocusNext, Some("ZevriaModels")),
-        KeyBinding::new("shift-tab", ModelFocusPrevious, Some("ZevriaModels")),
-        KeyBinding::new("tab", ModelFocusNext, Some("ZevriaModels > Input")),
-        KeyBinding::new(
-            "shift-tab",
-            ModelFocusPrevious,
-            Some("ZevriaModels > Input"),
-        ),
+        Shortcut::UP.bind(ModelPrevious, models_input),
+        Shortcut::DOWN.bind(ModelNext, models_input),
+        Shortcut::ENTER.bind(ModelAccept, models_input),
+        Shortcut::ESCAPE.bind(Cancel, models_input),
+        Shortcut::TAB.bind(ModelFocusNext, models),
+        Shortcut::SHIFT_TAB.bind(ModelFocusPrevious, models),
+        Shortcut::TAB.bind(ModelFocusNext, models_input),
+        Shortcut::SHIFT_TAB.bind(ModelFocusPrevious, models_input),
         Shortcut::ESCAPE.bind(Cancel, desktop),
-        KeyBinding::new("tab", Complete, Some("ZevriaCompletion > Input")),
-        KeyBinding::new("up", CompletionUp, Some("ZevriaCompletion > Input")),
-        KeyBinding::new("down", CompletionDown, Some("ZevriaCompletion > Input")),
+        Shortcut::TAB.bind(Complete, completion),
+        Shortcut::UP.bind(CompletionUp, completion),
+        Shortcut::DOWN.bind(CompletionDown, completion),
+        // Register after other Input bindings, including Model Picker/Composer.
+        Shortcut::ESCAPE.bind(Cancel, shortcuts),
+        Shortcut::ESCAPE.bind(Cancel, shortcuts_input),
+        Shortcut::TAB.bind(ShortcutsFocusNext, shortcuts),
+        Shortcut::SHIFT_TAB.bind(ShortcutsFocusPrevious, shortcuts),
+        Shortcut::TAB.bind(ShortcutsFocusNext, shortcuts_input),
+        Shortcut::SHIFT_TAB.bind(ShortcutsFocusPrevious, shortcuts_input),
     ]
 }
 
+pub(crate) struct ShortcutEntry {
+    pub(crate) title: &'static str,
+    pub(crate) description: &'static str,
+    pub(crate) shortcuts: &'static [Shortcut],
+    pub(crate) keywords: &'static str,
+}
+
+impl ShortcutEntry {
+    const fn new(
+        title: &'static str,
+        description: &'static str,
+        shortcuts: &'static [Shortcut],
+        keywords: &'static str,
+    ) -> Self {
+        Self {
+            title,
+            description,
+            shortcuts,
+            keywords,
+        }
+    }
+}
+
+pub(crate) struct ShortcutGroup {
+    pub(crate) title: &'static str,
+    pub(crate) entries: &'static [ShortcutEntry],
+}
+
+pub(crate) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
+    ShortcutGroup {
+        title: "App & Session",
+        entries: &[
+            ShortcutEntry::new(
+                "Keyboard shortcuts",
+                "Show or hide this shortcuts sheet",
+                &[Shortcut::TOGGLE_SHORTCUTS],
+                "help hotkeys cheat sheet /shortcuts",
+            ),
+            ShortcutEntry::new(
+                "Open workspace",
+                "Choose a project folder",
+                &[Shortcut::OPEN_WORKSPACE],
+                "file directory browse",
+            ),
+            ShortcutEntry::new(
+                "New session",
+                "Start a fresh session in this workspace",
+                &[Shortcut::NEW_SESSION],
+                "new conversation reset /new",
+            ),
+            ShortcutEntry::new(
+                "Switch mode",
+                "Toggle next-turn Build and Plan mode",
+                &[Shortcut::TOGGLE_MODE],
+                "workflow /build /plan",
+            ),
+            ShortcutEntry::new(
+                "Change model",
+                "Open the model, thinking effort, and service tier sheet",
+                &[Shortcut::OPEN_MODELS],
+                "picker reasoning provider /model /model-session",
+            ),
+            ShortcutEntry::new(
+                "Confirm decision",
+                "Send a question answer or implement the open Plan",
+                &[Shortcut::CONFIRM],
+                "approve apply submit return",
+            ),
+            ShortcutEntry::new(
+                "Stop active work",
+                "Cancel the running turn or focused Side Chat",
+                &[Shortcut::STOP],
+                "interrupt abort halt",
+            ),
+            ShortcutEntry::new(
+                "Dismiss / cancel",
+                "Close a sheet, panel, completion, or edit recall",
+                &[Shortcut::ESCAPE],
+                "back exit",
+            ),
+            ShortcutEntry::new(
+                "Quit Zevria",
+                "Shut down cleanly and exit",
+                &[Shortcut::QUIT],
+                "close app application",
+            ),
+        ],
+    },
+    ShortcutGroup {
+        title: "Panels & Layout",
+        entries: &[
+            ShortcutEntry::new(
+                "Toggle sidebar",
+                "Show or hide the sessions sidebar",
+                &[Shortcut::TOGGLE_SIDEBAR],
+                "navigation history",
+            ),
+            ShortcutEntry::new(
+                "Toggle Side Chat",
+                "Open Side Chat or quote selected text",
+                &[Shortcut::TOGGLE_SIDE_CHAT],
+                "thread excerpt /side /btw",
+            ),
+            ShortcutEntry::new(
+                "Toggle Jobs panel",
+                "Show or hide background shell jobs",
+                &[Shortcut::TOGGLE_JOBS],
+                "tasks inspect terminal /jobs",
+            ),
+            ShortcutEntry::new(
+                "Toggle Subtasks panel",
+                "Show or hide subtask conversation panes",
+                &[Shortcut::TOGGLE_SUBTASKS],
+                "tasks inspect child /subtasks",
+            ),
+        ],
+    },
+    ShortcutGroup {
+        title: "Transcript Navigation",
+        entries: &[
+            ShortcutEntry::new(
+                "Previous turn",
+                "Jump to the start of the previous turn",
+                &[Shortcut::PREVIOUS_TURN],
+                "back history scroll",
+            ),
+            ShortcutEntry::new(
+                "Next turn",
+                "Jump to the start of the next turn",
+                &[Shortcut::NEXT_TURN],
+                "forward history scroll",
+            ),
+            ShortcutEntry::new(
+                "Jump to beginning",
+                "Scroll to the start of the transcript",
+                &[Shortcut::JUMP_TO_BEGINNING],
+                "top first history",
+            ),
+            ShortcutEntry::new(
+                "Jump to latest",
+                "Scroll to the end and resume following",
+                &[Shortcut::JUMP_TO_LATEST],
+                "bottom last tail",
+            ),
+        ],
+    },
+    ShortcutGroup {
+        title: "Transcript Folding & Disclosures",
+        entries: &[
+            ShortcutEntry::new(
+                "Toggle focused item",
+                "Expand or collapse the focused disclosure",
+                &[Shortcut::ENTER, Shortcut::SPACE],
+                "open close tool thinking return spacebar",
+            ),
+            ShortcutEntry::new(
+                "Fold focused item",
+                "Collapse the focused thinking or tool row",
+                &[Shortcut::FOLD],
+                "hide details disclosure",
+            ),
+            ShortcutEntry::new(
+                "Unfold focused item",
+                "Expand the focused thinking or tool row",
+                &[Shortcut::UNFOLD],
+                "show details disclosure",
+            ),
+            ShortcutEntry::new(
+                "Copy focused item",
+                "Copy the full content of the focused disclosure",
+                &[Shortcut::COPY_DISCLOSURE],
+                "clipboard tool output thinking",
+            ),
+            ShortcutEntry::new(
+                "Collapse all thinking",
+                "Fold every thinking section in this pane",
+                &[Shortcut::COLLAPSE_THINKING],
+                "hide reasoning",
+            ),
+            ShortcutEntry::new(
+                "Expand all thinking",
+                "Unfold every thinking section in this pane",
+                &[Shortcut::EXPAND_THINKING],
+                "show reasoning",
+            ),
+            ShortcutEntry::new(
+                "Collapse all details",
+                "Fold all thinking, tools, and notices",
+                &[Shortcut::COLLAPSE_ALL],
+                "hide disclosures",
+            ),
+            ShortcutEntry::new(
+                "Expand all details",
+                "Unfold all thinking, tools, and notices",
+                &[Shortcut::EXPAND_ALL],
+                "show disclosures",
+            ),
+        ],
+    },
+    ShortcutGroup {
+        title: "Composer & Completions",
+        entries: &[
+            ShortcutEntry::new(
+                "Send message",
+                "Submit the prompt or run the selected built-in command",
+                &[Shortcut::ENTER],
+                "composer input return",
+            ),
+            ShortcutEntry::new(
+                "Insert newline",
+                "Add a line break without sending",
+                &[Shortcut::SHIFT_ENTER],
+                "composer multiline return",
+            ),
+            ShortcutEntry::new(
+                "Accept completion",
+                "Insert the highlighted /command, $skill, or @side: reference",
+                &[Shortcut::TAB],
+                "autocomplete slash",
+            ),
+            ShortcutEntry::new(
+                "Navigate completions",
+                "Move through the open completion menu",
+                &[Shortcut::UP, Shortcut::DOWN],
+                "autocomplete suggestions arrows",
+            ),
+            ShortcutEntry::new(
+                "Dismiss completion / edit",
+                "Hide completions or cancel editing a message",
+                &[Shortcut::ESCAPE],
+                "recall close draft autocomplete",
+            ),
+        ],
+    },
+    ShortcutGroup {
+        title: "Model Picker",
+        entries: &[
+            ShortcutEntry::new(
+                "Stage model",
+                "Move selection up or down the model list",
+                &[Shortcut::UP, Shortcut::DOWN],
+                "select navigate arrows",
+            ),
+            ShortcutEntry::new(
+                "Cycle thinking effort",
+                "Step through thinking effort options outside search",
+                &[Shortcut::LEFT, Shortcut::RIGHT],
+                "reasoning settings arrows",
+            ),
+            ShortcutEntry::new(
+                "Cycle service tier",
+                "Step through service tier options outside search",
+                &[Shortcut::SHIFT_LEFT, Shortcut::SHIFT_RIGHT],
+                "speed settings arrows",
+            ),
+            ShortcutEntry::new(
+                "Focus sheet / apply",
+                "Leave search, apply the selection, or confirm conversion",
+                &[Shortcut::ENTER],
+                "submit context return",
+            ),
+            ShortcutEntry::new(
+                "Move focus within sheet",
+                "Cycle through controls inside the model sheet",
+                &[Shortcut::TAB, Shortcut::SHIFT_TAB],
+                "forward backward navigation",
+            ),
+        ],
+    },
+    ShortcutGroup {
+        title: "Lists & Focus",
+        entries: &[
+            ShortcutEntry::new(
+                "Navigate list items",
+                "Move between Sidebar sessions, Jobs, or Subtasks",
+                &[Shortcut::UP, Shortcut::DOWN],
+                "rows history arrows",
+            ),
+            ShortcutEntry::new(
+                "Open / select item",
+                "Open a session or inspect the highlighted Job or Subtask",
+                &[Shortcut::ENTER, Shortcut::SPACE],
+                "activate row return spacebar",
+            ),
+            ShortcutEntry::new(
+                "Move focus",
+                "Traverse controls forward or backward",
+                &[Shortcut::TAB, Shortcut::SHIFT_TAB],
+                "cycle keyboard navigation",
+            ),
+        ],
+    },
+];
+
 pub fn install(cx: &mut App) {
-    cx.bind_keys(bindings());
+    cx.bind_keys(bindings().into_iter().map(|(_, binding)| binding));
     #[cfg(target_os = "macos")]
     cx.set_menus(menus());
     // GPUI stores app menus on Windows but there is no system menu bar. Kit
@@ -165,71 +578,13 @@ pub fn install(cx: &mut App) {
         .set_app_menus(menus().into_iter().map(Menu::owned).collect());
 }
 
-#[cfg(all(test, windows))]
-mod tests {
-    use super::*;
-    use gpui_kit::AsKeystroke as _;
-
-    #[test]
-    fn registered_windows_shortcuts_avoid_fn_and_reserved_modifiers() {
-        for binding in bindings() {
-            for stroke in binding.keystrokes() {
-                let key = stroke.as_keystroke();
-                let function_key = key
-                    .key
-                    .strip_prefix('f')
-                    .is_some_and(|n| n.parse::<u8>().is_ok());
-                assert!(!function_key, "{binding:?}");
-                assert!(
-                    !matches!(key.key.as_str(), "pageup" | "pagedown" | "home" | "end"),
-                    "{binding:?}"
-                );
-                assert!(!key.modifiers.platform, "{binding:?}");
-                assert!(!(key.modifiers.control && key.modifiers.alt), "{binding:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn windows_labels_match_the_registered_keys() {
-        for (shortcut, label) in [
-            (Shortcut::QUIT, "Ctrl+Q"),
-            (Shortcut::OPEN_WORKSPACE, "Ctrl+O"),
-            (Shortcut::NEW_SESSION, "Ctrl+N"),
-            (Shortcut::TOGGLE_SIDEBAR, "Ctrl+Shift+S"),
-            (Shortcut::TOGGLE_JOBS, "Ctrl+Shift+Y"),
-            (Shortcut::TOGGLE_SUBTASKS, "Ctrl+Shift+T"),
-            (Shortcut::TOGGLE_SIDE_CHAT, "Ctrl+Shift+L"),
-            (Shortcut::TOGGLE_MODE, "Ctrl+Shift+M"),
-            (Shortcut::OPEN_MODELS, "Ctrl+Shift+P"),
-            (Shortcut::STOP, "Ctrl+."),
-            (Shortcut::CONFIRM, "Ctrl+Enter"),
-            (Shortcut::COPY_DISCLOSURE, "Ctrl+C"),
-            (Shortcut::PREVIOUS_TURN, "Ctrl+K"),
-            (Shortcut::NEXT_TURN, "Ctrl+J"),
-            (Shortcut::JUMP_TO_BEGINNING, "Ctrl+Shift+K"),
-            (Shortcut::JUMP_TO_LATEST, "Ctrl+Shift+J"),
-            (Shortcut::FOLD, "Ctrl+Shift+F"),
-            (Shortcut::UNFOLD, "Ctrl+Shift+U"),
-            (Shortcut::COLLAPSE_THINKING, "Ctrl+Shift+H"),
-            (Shortcut::EXPAND_THINKING, "Ctrl+Shift+E"),
-            (Shortcut::COLLAPSE_ALL, "Ctrl+Shift+R"),
-            (Shortcut::EXPAND_ALL, "Ctrl+Shift+A"),
-        ] {
-            assert_eq!(shortcut.label(), label);
-            assert!(
-                bindings().into_iter().any(|binding| {
-                    binding.keystrokes()[0].as_keystroke() == &shortcut.keystroke()
-                }),
-                "{label} was not bound"
-            );
-        }
-    }
-}
-
 pub fn menus() -> Vec<Menu> {
     vec![
-        Menu::new("Zevria").items([MenuItem::action("Quit Zevria", Quit)]),
+        Menu::new("Zevria").items([
+            MenuItem::action("Keyboard shortcuts…", ToggleShortcuts),
+            MenuItem::separator(),
+            MenuItem::action("Quit Zevria", Quit),
+        ]),
         Menu::new("File").items([
             MenuItem::action("Open workspace…", OpenWorkspace),
             MenuItem::action("New session", NewSession),
@@ -262,4 +617,92 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::action("Jump to latest", JumpToLatest),
         ]),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_includes_every_registered_shortcut() {
+        for (shortcut, binding) in bindings() {
+            assert!(
+                SHORTCUT_GROUPS
+                    .iter()
+                    .flat_map(|group| group.entries)
+                    .any(|entry| entry.shortcuts.contains(&shortcut)),
+                "missing {binding:?} from the shortcut catalog"
+            );
+        }
+    }
+
+    #[test]
+    fn catalog_parses_and_matches_kit_on_the_active_platform() {
+        assert_eq!(SHORTCUT_GROUPS.len(), 7);
+        let entries = SHORTCUT_GROUPS
+            .iter()
+            .flat_map(|group| group.entries)
+            .collect::<Vec<_>>();
+        assert_eq!(entries.len(), 38);
+        for entry in entries {
+            assert!(!entry.shortcuts.is_empty(), "{}", entry.title);
+            for &shortcut in entry.shortcuts {
+                assert!(
+                    !shortcut
+                        .keystroke_for(ShortcutPlatform::MacOs)
+                        .key
+                        .is_empty()
+                );
+                assert!(
+                    !shortcut
+                        .keystroke_for(ShortcutPlatform::Windows)
+                        .key
+                        .is_empty()
+                );
+                assert_eq!(
+                    shortcut.label_for(ShortcutPlatform::current()),
+                    shortcut.label()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn catalog_windows_shortcuts_avoid_fn_and_reserved_modifiers() {
+        for entry in SHORTCUT_GROUPS.iter().flat_map(|group| group.entries) {
+            for &shortcut in entry.shortcuts {
+                let key = shortcut.keystroke_for(ShortcutPlatform::Windows);
+                let function_key = key
+                    .key
+                    .strip_prefix('f')
+                    .is_some_and(|n| n.parse::<u8>().is_ok());
+                assert!(!function_key && !key.modifiers.function, "{shortcut:?}");
+                assert!(
+                    !matches!(key.key.as_str(), "pageup" | "pagedown" | "home" | "end"),
+                    "{shortcut:?}"
+                );
+                assert!(!key.modifiers.platform, "{shortcut:?}");
+                assert!(
+                    !(key.modifiers.control && key.modifiers.alt),
+                    "{shortcut:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn preview_labels_use_platform_specific_bindings_and_modifier_order() {
+        for (shortcut, macos, windows) in [
+            (Shortcut::TOGGLE_SHORTCUTS, "⌘/", "Ctrl+/"),
+            (Shortcut::PREVIOUS_TURN, "⌥⌘↑", "Ctrl+K"),
+            (Shortcut::JUMP_TO_BEGINNING, "⌥⇧⌘↑", "Ctrl+Shift+K"),
+            (Shortcut::TOGGLE_SIDE_CHAT, "⇧⌘S", "Ctrl+Shift+L"),
+            (Shortcut::ESCAPE, "⎋", "Esc"),
+            (Shortcut::SHIFT_ENTER, "⇧⏎", "Shift+Enter"),
+            (Shortcut::SHIFT_LEFT, "⇧←", "Shift+Left"),
+        ] {
+            assert_eq!(shortcut.label_for(ShortcutPlatform::MacOs), macos);
+            assert_eq!(shortcut.label_for(ShortcutPlatform::Windows), windows);
+        }
+    }
 }

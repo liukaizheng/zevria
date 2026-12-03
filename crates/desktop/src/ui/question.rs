@@ -42,7 +42,7 @@ pub(super) struct ChoiceNoteEditor {
 impl DesktopWindow {
     pub(super) fn sync_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = self.controller.read(cx).model.controls.question.as_ref() else {
-            if !self.question_id.is_empty() {
+            if !self.shortcuts_open() && !self.question_id.is_empty() {
                 self.composer
                     .update(cx, |input, cx| input.focus(window, cx));
             }
@@ -96,7 +96,9 @@ impl DesktopWindow {
             })
             .collect();
         self.question_note_editor = None;
-        window.focus(&self.question_focus, cx);
+        if !self.shortcuts_open() {
+            window.focus(&self.question_focus, cx);
+        }
         self.question_inputs.clear();
         self.question_subscriptions.clear();
         for (index, value) in values.into_iter().enumerate() {

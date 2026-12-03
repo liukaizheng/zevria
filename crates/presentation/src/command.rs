@@ -40,6 +40,8 @@ pub enum SlashCommand {
     Jobs,
     /// List this session's subtasks, even while busy.
     Subtasks,
+    /// Show keyboard shortcuts.
+    Shortcuts,
     Side,
     Btw,
     /// Pick a previous session of this workspace and resume it.
@@ -169,6 +171,11 @@ pub const COMMANDS: &[CommandSpec] = &[
         command: SlashCommand::Btw,
         name: "btw",
         description: "Ask a quick read-only side question",
+    },
+    CommandSpec {
+        command: SlashCommand::Shortcuts,
+        name: "shortcuts",
+        description: "Show keyboard shortcuts",
     },
 ];
 
@@ -582,6 +589,7 @@ mod tests {
                 "model-session",
                 "side",
                 "btw",
+                "shortcuts",
             ]
         );
         assert_eq!(
@@ -654,6 +662,7 @@ mod tests {
                 "model-session",
                 "side",
                 "btw",
+                "shortcuts",
             ]
         );
         assert_eq!(
@@ -966,6 +975,31 @@ mod tests {
     }
 
     #[test]
+    fn shortcuts_command_has_an_unambiguous_completion() {
+        let registry = test_registry();
+        assert_eq!(
+            registry.classify("/shortcuts"),
+            Ok(ClassifiedInput::Builtin(SlashCommand::Shortcuts))
+        );
+        assert!(matches!(
+            registry.classify("/shortcuts extra"),
+            Err(ClassificationError::UnknownCommand(_))
+        ));
+        for (prefix, expected) in [
+            ("/sh", "shortcuts"),
+            ("/sk", "skills"),
+            ("/si", "side"),
+            ("/su", "subtasks"),
+        ] {
+            let matches = registry.matches(prefix, prefix.len());
+            assert_eq!(
+                matches.iter().map(MatchEntry::name).collect::<Vec<_>>(),
+                [expected]
+            );
+        }
+    }
+
+    #[test]
     fn default_registry_serves_only_builtins() {
         let registry = CommandRegistry::default();
         assert_eq!(
@@ -994,6 +1028,7 @@ mod tests {
                 "model-session",
                 "side",
                 "btw",
+                "shortcuts",
             ]
         );
         assert!(registry.matches("$", 1).is_empty());

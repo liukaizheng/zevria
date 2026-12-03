@@ -658,12 +658,22 @@ parser boundary separately from the fully covered proof fixture.
 
 ### Keyboard shortcuts
 
-Windows shortcuts do not use the Fn row, dedicated paging keys, the Windows key,
-or Ctrl+Alt. Most actions are also in the File, Session and View menus. Quit is
-in the Zevria menu on both platforms.
+Open **Keyboard shortcuts** with `⌘/` on macOS or `Ctrl+/` on Windows, from
+**Zevria → Keyboard shortcuts…**, with the keyboard button in the title bar, or
+from **All shortcuts** on the empty-session welcome screen. Run `/shortcuts` in
+the composer to open it even while a turn is active. The sheet covers global and
+contextual shortcuts. Search by action, section, description, or key (for example,
+`escape` or `cmd`), and switch between **macOS** and **Windows** to preview the
+other platform without changing the active bindings. Close it with the same
+shortcut, Esc, either close button, or a click outside the sheet.
+
+Windows app and window shortcuts do not use the Fn row, dedicated paging keys,
+the Windows key, or Ctrl+Alt. Most actions are also in the File, Session and View
+menus. Quit is in the Zevria menu on both platforms.
 
 | Action | macOS | Windows |
 | --- | --- | --- |
+| Keyboard shortcuts | ⌘/ | `Ctrl+/` |
 | Open workspace / new session / quit | ⌘O / ⌘N / ⌘Q | `Ctrl+O` / `Ctrl+N` / `Ctrl+Q` |
 | Sidebar / switch mode / select model | ⌃⌘S / ⇧⌘M / ⌃⌘M | `Ctrl+Shift+S` / `Ctrl+Shift+M` / `Ctrl+Shift+P` |
 | Toggle Jobs / Subtasks panel | ⇧⌘J / ⇧⌘T | `Ctrl+Shift+Y` / `Ctrl+Shift+T` |
@@ -677,15 +687,16 @@ in the Zevria menu on both platforms.
 Enter sends a draft, Shift+Enter adds a line, and Shift+Tab remains reverse focus
 traversal. Confirm sends the open question answer or implements the open Plan;
 it does not send an ordinary composer draft. Standard text editing still works
-in inputs. Esc belongs first to an open model picker, replacement confirmation,
-dismissible question, completion, Plan sheet or Subtasks panel. Otherwise Esc
+in inputs. Esc dismisses the shortcuts sheet first, then follows the usual
+priority for an open model picker, replacement confirmation, dismissible question,
+completion, Plan sheet or Subtasks panel. Otherwise Esc
 cancels a recall or stops an edit that is waiting for acceptance. Stop still
 cancels the active root turn, including while a non-dismissible question is open.
 
 Supported shared grammar: ordinary text, `/orchestrate <prompt>`, `$skill [args]`,
 `/prompt <server>:<name>`, `/compact`, `/implement`, `/implement-fresh`, `/plan`,
-`/build`, `/new`, `/resume`, `/model`, `/model-session`, `/jobs`, `/mcp`, and
-`/subtasks`. Skill-management, worker-review, and `/ensemble-*` commands retain
+`/build`, `/new`, `/resume`, `/model`, `/model-session`, `/jobs`, `/mcp`,
+`/subtasks`, and `/shortcuts`. Skill-management, worker-review, and `/ensemble-*` commands retain
 the draft and show an explicit not-yet-available notice. Input while busy is not
 queued as another turn.
 

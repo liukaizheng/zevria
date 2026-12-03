@@ -552,7 +552,7 @@ fn answer_sources_update_independently_and_restore_with_working_chips(cx: &mut T
     );
     cx.update_window(window.into(), |_, window, cx| {
         assert!(window.try_find("popup-menu").is_none());
-        window.press(Shortcut::COLLAPSE_ALL.0, cx);
+        window.press(Shortcut::COLLAPSE_ALL.key(), cx);
     })
     .unwrap();
     frame(window, cx);

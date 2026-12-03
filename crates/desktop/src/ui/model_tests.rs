@@ -77,6 +77,36 @@ fn catalog_with_tiers(
     );
 }
 #[gpui_kit::test]
+fn shortcut_sheet_layers_over_models_and_restores_the_exact_prior_control(cx: &mut TestAppContext) {
+    let (window, view, controller, mut receiver) = setup(cx);
+    seed(&controller, cx);
+    interact(window, cx, |window, cx| {
+        window.press(Shortcut::OPEN_MODELS.key(), cx)
+    });
+    let (id, scope) = list(&mut receiver);
+    let mut model_focus = None;
+    interact(window, cx, |window, cx| {
+        assert!(view.read(cx).model_picker_has_focus(window, cx));
+        model_focus = window.focused(cx);
+        window.press(Shortcut::TOGGLE_SHORTCUTS.key(), cx);
+    });
+    // Completing the asynchronous catalog must not refocus the models behind the sheet.
+    catalog(&controller, &id, scope, cx);
+    interact(window, cx, |window, cx| {
+        assert!(window.find("shortcuts-sheet").visible());
+        assert!(!view.read(cx).model_picker_has_focus(window, cx));
+        window.press(Shortcut::ESCAPE.key(), cx);
+    });
+    interact(window, cx, |window, cx| {
+        assert!(window.try_find("shortcuts-sheet").is_none());
+        assert!(view.read(cx).model_picker_has_focus(window, cx));
+        assert_eq!(window.focused(cx), model_focus);
+    });
+    assert!(receiver.is_empty());
+    assert_composer(&view, "é draft\nkept across selection", cx);
+}
+
+#[gpui_kit::test]
 fn compact_status_shortcut_and_menu_open_one_session_only_lifecycle(cx: &mut TestAppContext) {
     for entry in ["click", "shortcut", "menu"] {
         let (window, view, controller, mut receiver) = setup_at_size(cx, 720., 520.);
@@ -88,7 +118,7 @@ fn compact_status_shortcut_and_menu_open_one_session_only_lifecycle(cx: &mut Tes
             assert!(control.bounds().right() <= px(720.));
             match entry {
                 "click" => window.click("status-model", cx),
-                "shortcut" => window.press(Shortcut::OPEN_MODELS.0, cx),
+                "shortcut" => window.press(Shortcut::OPEN_MODELS.key(), cx),
                 _ => view.read(cx).composer.focus_handle(cx).dispatch_action(
                     &actions::OpenModels,
                     window,
@@ -106,8 +136,8 @@ fn compact_status_shortcut_and_menu_open_one_session_only_lifecycle(cx: &mut Tes
             let bounds = window.find("model-picker").bounds();
             assert!(bounds.origin.x >= px(0.) && bounds.right() <= px(720.));
             assert!(bounds.origin.y >= px(0.) && bounds.bottom() <= px(520.));
-            window.press(Shortcut::OPEN_MODELS.0, cx);
-            window.press(Shortcut::CONFIRM.0, cx); // Never a background Plan/decision action.
+            window.press(Shortcut::OPEN_MODELS.key(), cx);
+            window.press(Shortcut::CONFIRM.key(), cx); // Never a background Plan/decision action.
         })
         .unwrap();
         assert!(receiver.try_recv().is_err());
@@ -173,7 +203,7 @@ fn search_effort_apply_and_escape_preserve_nonempty_thinking_disclosures_and_foc
     cx.run_until_parked();
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.press(Shortcut::EXPAND_THINKING.0, cx);
+        window.press(Shortcut::EXPAND_THINKING.key(), cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -186,7 +216,7 @@ fn search_effort_apply_and_escape_preserve_nonempty_thinking_disclosures_and_foc
     });
     let epoch = controller.read_with(cx, |c, _| c.model.root.conversation.epoch());
     cx.update_window(window.into(), |_, window, cx| {
-        window.press(Shortcut::OPEN_MODELS.0, cx)
+        window.press(Shortcut::OPEN_MODELS.key(), cx)
     })
     .unwrap();
     cx.run_until_parked();
@@ -304,7 +334,7 @@ fn native_model_effort_tier_and_apply_buttons_keep_enter_and_space_ownership(
     let (window, view, controller, mut receiver) = setup(cx);
     seed(&controller, cx);
     cx.update_window(window.into(), |_, window, cx| {
-        window.press(Shortcut::OPEN_MODELS.0, cx)
+        window.press(Shortcut::OPEN_MODELS.key(), cx)
     })
     .unwrap();
     cx.run_until_parked();
@@ -792,7 +822,7 @@ fn compact_tier_track_fits_five_options_and_the_full_catalog(cx: &mut TestAppCon
         let (window, _, controller, mut receiver) = setup_at_size(cx, 720., 520.);
         seed(&controller, cx);
         interact(window, cx, |window, cx| {
-            window.press(Shortcut::OPEN_MODELS.0, cx)
+            window.press(Shortcut::OPEN_MODELS.key(), cx)
         });
         let (id, scope) = list(&mut receiver);
         catalog_with_tiers(&controller, &id, scope, tiers.to_vec(), cx);
@@ -849,7 +879,7 @@ fn search_arrows_edit_text_and_enter_stages_a_filtered_model_without_applying(
     let (window, _, controller, mut receiver) = setup(cx);
     seed(&controller, cx);
     interact(window, cx, |window, cx| {
-        window.press(Shortcut::OPEN_MODELS.0, cx)
+        window.press(Shortcut::OPEN_MODELS.key(), cx)
     });
     let (id, scope) = list(&mut receiver);
     let mut other = context();
@@ -939,7 +969,7 @@ fn clicking_inline_settings_leaves_search_so_arrows_work_immediately(cx: &mut Te
         let (window, _, controller, mut receiver) = setup(cx);
         seed(&controller, cx);
         interact(window, cx, |window, cx| {
-            window.press(Shortcut::OPEN_MODELS.0, cx)
+            window.press(Shortcut::OPEN_MODELS.key(), cx)
         });
         let (id, scope) = list(&mut receiver);
         catalog_with_tiers(&controller, &id, scope, vec![Flex, Priority], cx);
@@ -1078,7 +1108,7 @@ fn escape_before_catalog_keeps_cancellation_owned_until_acknowledged(cx: &mut Te
     let (window, view, controller, mut receiver) = setup(cx);
     seed(&controller, cx);
     cx.update_window(window.into(), |_, window, cx| {
-        window.press(Shortcut::OPEN_MODELS.0, cx)
+        window.press(Shortcut::OPEN_MODELS.key(), cx)
     })
     .unwrap();
     cx.run_until_parked();

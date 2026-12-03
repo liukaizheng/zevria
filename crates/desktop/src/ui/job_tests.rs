@@ -397,7 +397,7 @@ fn jobs_shortcut_keeps_draft_and_slash_opens_during_a_turn(cx: &mut TestAppConte
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         window.input("a draft to keep", cx);
-        window.press(Shortcut::TOGGLE_JOBS.0, cx);
+        window.press(Shortcut::TOGGLE_JOBS.key(), cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -458,7 +458,7 @@ fn foreground_commands_do_not_show_a_jobs_chip_or_panel_row(cx: &mut TestAppCont
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("status-jobs").is_none());
-        window.press(Shortcut::TOGGLE_JOBS.0, cx);
+        window.press(Shortcut::TOGGLE_JOBS.key(), cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -927,7 +927,7 @@ fn live_notice_settles_without_history_changes_or_collapsing(cx: &mut TestAppCon
                 .is_some()
         );
         assert_eq!(window.find("block-disclosure").focused(), Some(true));
-        window.press(Shortcut::COLLAPSE_ALL.0, cx);
+        window.press(Shortcut::COLLAPSE_ALL.key(), cx);
     })
     .unwrap();
     cx.run_until_parked();

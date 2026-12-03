@@ -99,27 +99,27 @@ fn turn_shortcuts_from_composer_chain_strict_boundaries_without_changing_draft_o
     .unwrap();
     render(window, cx);
     assert!(top(&view, cx).0 >= 6);
-    press(window, Shortcut::PREVIOUS_TURN.0, cx);
+    press(window, Shortcut::PREVIOUS_TURN.key(), cx);
     assert_eq!(top(&view, cx), (6, px(0.)));
     // A second exact-boundary press skips the current turn start.
-    press(window, Shortcut::PREVIOUS_TURN.0, cx);
+    press(window, Shortcut::PREVIOUS_TURN.key(), cx);
     assert_eq!(top(&view, cx), (3, px(0.)));
-    press(window, Shortcut::NEXT_TURN.0, cx);
+    press(window, Shortcut::NEXT_TURN.key(), cx);
     assert_eq!(top(&view, cx), (6, px(0.)));
-    press(window, Shortcut::NEXT_TURN.0, cx);
+    press(window, Shortcut::NEXT_TURN.key(), cx);
     assert_eq!(top(&view, cx), (6, px(0.)), "no wrap at the last turn");
     scroll_row(&view, 5, cx);
     render(window, cx);
-    press(window, Shortcut::PREVIOUS_TURN.0, cx);
+    press(window, Shortcut::PREVIOUS_TURN.key(), cx);
     assert_eq!(top(&view, cx), (3, px(0.)));
-    press(window, Shortcut::JUMP_TO_BEGINNING.0, cx);
+    press(window, Shortcut::JUMP_TO_BEGINNING.key(), cx);
     assert_eq!(top(&view, cx), (0, px(0.)));
-    press(window, Shortcut::PREVIOUS_TURN.0, cx);
+    press(window, Shortcut::PREVIOUS_TURN.key(), cx);
     assert_eq!(top(&view, cx), (0, px(0.)));
     // Both presses happen before layout: logical top updates immediately.
     cx.update_window(window.into(), |_, window, cx| {
-        window.press(Shortcut::NEXT_TURN.0, cx);
-        window.press(Shortcut::NEXT_TURN.0, cx);
+        window.press(Shortcut::NEXT_TURN.key(), cx);
+        window.press(Shortcut::NEXT_TURN.key(), cx);
     })
     .unwrap();
     render(window, cx);
@@ -127,12 +127,12 @@ fn turn_shortcuts_from_composer_chain_strict_boundaries_without_changing_draft_o
     assert!(
         !transcript(&view, cx).read_with(cx, |v, cx| v.scroller().read(cx).is_following_tail())
     );
-    press(window, Shortcut::COLLAPSE_ALL.0, cx);
-    press(window, Shortcut::PREVIOUS_TURN.0, cx);
+    press(window, Shortcut::COLLAPSE_ALL.key(), cx);
+    press(window, Shortcut::PREVIOUS_TURN.key(), cx);
     assert_eq!(top(&view, cx), (3, px(0.)));
-    press(window, Shortcut::NEXT_TURN.0, cx);
+    press(window, Shortcut::NEXT_TURN.key(), cx);
     assert_eq!(top(&view, cx), (6, px(0.)));
-    press(window, Shortcut::JUMP_TO_LATEST.0, cx);
+    press(window, Shortcut::JUMP_TO_LATEST.key(), cx);
     assert!(transcript(&view, cx).read_with(cx, |v, cx| v.scroller().read(cx).is_following_tail()));
     cx.update_window(window.into(), |_, window, cx| {
         assert!(view.read(cx).composer.focus_handle(cx).is_focused(window));
@@ -586,7 +586,7 @@ fn command_copy_feedback_switches_icons_restarts_and_is_exclusive(cx: &mut TestA
         let focus = view.read(cx).transcript.read(cx).test_focus(&key, cx);
         window.focus(&focus, cx);
         window.render_frame(cx);
-        window.press(Shortcut::COPY_DISCLOSURE.0, cx);
+        window.press(Shortcut::COPY_DISCLOSURE.key(), cx);
         assert_eq!(
             cx.read_from_clipboard().and_then(|item| item.text()),
             Some(input)
@@ -737,7 +737,7 @@ fn command_stays_collapsed_at_a_stable_height_and_copies_original_input_and_outp
             Some(true),
             "focus after the foreground job exits"
         );
-        window.press(Shortcut::COPY_DISCLOSURE.0, cx);
+        window.press(Shortcut::COPY_DISCLOSURE.key(), cx);
     })
     .unwrap();
 
@@ -793,7 +793,7 @@ fn command_stays_collapsed_at_a_stable_height_and_copies_original_input_and_outp
         assert!(window.try_find("command-stdout").is_some());
         assert!(window.try_find("command-stderr").is_some());
         assert!(window.try_find("command-input").is_none());
-        window.press(Shortcut::COPY_DISCLOSURE.0, cx);
+        window.press(Shortcut::COPY_DISCLOSURE.key(), cx);
         assert_eq!(
             cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
             Some(json!({"command":COMMAND_INPUT}).to_string().as_str())
@@ -845,9 +845,9 @@ fn command_stays_collapsed_at_a_stable_height_and_copies_original_input_and_outp
     controller.update(cx, |c, cx| c.select_pane(None, cx));
     render(window, cx);
     assert!(command_row(&view, cx).expanded);
-    press(window, Shortcut::COLLAPSE_ALL.0, cx);
+    press(window, Shortcut::COLLAPSE_ALL.key(), cx);
     assert!(!command_row(&view, cx).expanded);
-    press(window, Shortcut::EXPAND_ALL.0, cx);
+    press(window, Shortcut::EXPAND_ALL.key(), cx);
     assert!(command_row(&view, cx).expanded);
     restore(&controller, vec![TranscriptItem::Message(command())], cx);
     assert!(
@@ -966,7 +966,7 @@ fn detail_shortcuts_change_only_thoughts_and_the_focused_step(cx: &mut TestAppCo
             .map(|r| r.expanded)
             .collect::<Vec<_>>()
     };
-    press(window, Shortcut::EXPAND_THINKING.0, cx);
+    press(window, Shortcut::EXPAND_THINKING.key(), cx);
     assert_eq!(thought_states(cx), [true, true]);
     let command = command_row(&view, cx);
     assert!(!command.expanded);
@@ -977,12 +977,12 @@ fn detail_shortcuts_change_only_thoughts_and_the_focused_step(cx: &mut TestAppCo
     })
     .unwrap();
     assert!(command_row(&view, cx).expanded);
-    press(window, Shortcut::COLLAPSE_THINKING.0, cx);
+    press(window, Shortcut::COLLAPSE_THINKING.key(), cx);
     assert!(command_row(&view, cx).expanded);
     assert_eq!(thought_states(cx), [false, false]);
-    press(window, Shortcut::FOLD.0, cx);
+    press(window, Shortcut::FOLD.key(), cx);
     assert!(!command_row(&view, cx).expanded);
-    press(window, Shortcut::UNFOLD.0, cx);
+    press(window, Shortcut::UNFOLD.key(), cx);
     assert!(command_row(&view, cx).expanded);
     dispatch(window, actions::ToggleFold, cx);
     assert!(!command_row(&view, cx).expanded);

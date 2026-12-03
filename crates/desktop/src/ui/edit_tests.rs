@@ -144,8 +144,8 @@ fn recall_refocuses_identical_text_and_cancel_restores_the_composer(cx: &mut Tes
         assert_eq!(window.find("orchestrate").disabled(), Some(true));
         assert_eq!(window.find("status-model").disabled(), Some(true));
         assert!(window.try_find("composer-attachments").is_none());
-        window.press(Shortcut::TOGGLE_MODE.0, cx);
-        window.press(Shortcut::OPEN_MODELS.0, cx);
+        window.press(Shortcut::TOGGLE_MODE.key(), cx);
+        window.press(Shortcut::OPEN_MODELS.key(), cx);
         window.press("escape", cx);
     });
     interact(window, cx, |window, _| {
@@ -398,7 +398,7 @@ fn recalling_blocks_plan_review_and_decisions(cx: &mut TestAppContext) {
     interact(window, cx, |window, cx| window.click("plan-implement", cx));
     interact(window, cx, |window, cx| window.click("plan-fresh", cx));
     interact(window, cx, |window, cx| {
-        window.press(Shortcut::CONFIRM.0, cx)
+        window.press(Shortcut::CONFIRM.key(), cx)
     });
     assert!(receiver.try_recv().is_err());
     assert!(

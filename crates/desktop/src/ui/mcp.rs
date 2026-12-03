@@ -1,6 +1,7 @@
 //! Native connection inspector. Protocol state and transaction correlation live
 //! in the shared inspector; the panel owns only focus, scroll, and editors.
 use super::{theme::palette, window::DesktopWindow};
+use crate::actions::Shortcut;
 use gpui_kit::{
     component::{
         Disableable, Sizable,
@@ -38,6 +39,9 @@ impl DesktopWindow {
         let visible = self.controller.read(cx).model.controls.mcp.open;
         if visible != self.mcp_ui.visible {
             self.mcp_ui.visible = visible;
+            if self.shortcuts_open() {
+                return;
+            }
             if visible {
                 window.focus(&self.mcp_ui.focus, cx);
             } else if self.mcp_ui.focus.contains_focused(window, cx) {
@@ -129,7 +133,7 @@ impl DesktopWindow {
             .track_focus(&self.mcp_ui.focus)
             .tab_stop(true)
             .on_key_down(cx.listener(|this, key: &KeyDownEvent, _, cx| {
-                if key.keystroke.key == "escape" {
+                if Shortcut::ESCAPE.is_pressed(&key.keystroke) {
                     this.controller.update(cx, |controller, cx| {
                         controller.model.controls.mcp.back();
                         controller.flush_mcp_commands(cx);

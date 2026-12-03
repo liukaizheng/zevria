@@ -162,7 +162,9 @@ impl DesktopWindow {
         });
         input.update(cx, |input, cx| {
             input.set_value(draft, window, cx);
-            input.focus(window, cx);
+            if !self.shortcuts_open() {
+                input.focus(window, cx);
+            }
         });
         let watch = cx.subscribe_in(
             &input,

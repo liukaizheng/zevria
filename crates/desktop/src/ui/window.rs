@@ -34,6 +34,7 @@ pub struct DesktopWindow {
     last_main_draft_focus: u64,
     last_rejected_edit_generation: u64,
     last_resume_reveal_generation: u64,
+    last_shortcuts_reveal_generation: u64,
     pub(super) transcript: Entity<TranscriptView>,
     pub(super) plan: Option<(zevria_workflow::PlanVersion, Entity<TextViewState>)>,
     pub(super) plan_copy_feedback: style::CopyFeedback,
@@ -56,6 +57,7 @@ pub struct DesktopWindow {
     pub(super) subtasks_ui: super::subtasks::SubtasksPanelView,
     pub(super) question_focus: FocusHandle,
     pub(super) model_ui: Option<super::models::ModelPickerView>,
+    pub(super) shortcuts_ui: Option<super::shortcuts::ShortcutsView>,
     pub(super) window_focus: FocusHandle,
     #[cfg(windows)]
     menu_bar: Entity<gpui_kit::component::menu::AppMenuBar>,
@@ -150,6 +152,7 @@ impl DesktopWindow {
             last_main_draft_focus: 0,
             last_rejected_edit_generation: 0,
             last_resume_reveal_generation: 0,
+            last_shortcuts_reveal_generation: 0,
             transcript,
             plan: None,
             plan_copy_feedback: style::CopyFeedback::default(),
@@ -172,6 +175,7 @@ impl DesktopWindow {
             subtasks_ui: super::subtasks::SubtasksPanelView::new(cx),
             question_focus: cx.focus_handle(),
             model_ui: None,
+            shortcuts_ui: None,
             window_focus,
             #[cfg(windows)]
             menu_bar: gpui_kit::component::menu::AppMenuBar::new(cx),
@@ -199,6 +203,9 @@ impl DesktopWindow {
                 self.sidebar_override = Some(true);
             }
         }
+        let reveal_shortcuts =
+            self.last_shortcuts_reveal_generation != controller.shortcuts_reveal_generation;
+        self.last_shortcuts_reveal_generation = controller.shortcuts_reveal_generation;
         let mode = controller.model.root.next_mode();
         let live = controller.phase == Phase::Live;
         let inspecting = controller.model.controls.selected_child.is_some();
@@ -239,21 +246,25 @@ impl DesktopWindow {
             });
         }
         self.sync_composer_draft(recall_changed, window, cx);
-        if live && !inspecting && (!self.was_live || recall_changed || edit_rejected) {
-            self.composer
-                .update(cx, |input, cx| input.focus(window, cx));
-        } else if (!live && (self.was_live || window.focused(cx).is_none()))
-            || (inspecting && self.composer.focus_handle(cx).contains_focused(window, cx))
-        {
-            window.focus(&self.window_focus, cx);
+        if !self.shortcuts_open() {
+            if live && !inspecting && (!self.was_live || recall_changed || edit_rejected) {
+                self.composer
+                    .update(cx, |input, cx| input.focus(window, cx));
+            } else if (!live && (self.was_live || window.focused(cx).is_none()))
+                || (inspecting && self.composer.focus_handle(cx).contains_focused(window, cx))
+            {
+                window.focus(&self.window_focus, cx);
+            }
         }
         self.was_live = live;
         if jobs_visible != self.jobs_ui.visible {
             self.jobs_ui.visible = jobs_visible;
-            if jobs_visible {
-                window.focus(&self.jobs_ui.list_focus, cx);
-            } else if self.jobs_ui.focus.contains_focused(window, cx) {
-                window.focus(&self.window_focus, cx);
+            if !self.shortcuts_open() {
+                if jobs_visible {
+                    window.focus(&self.jobs_ui.list_focus, cx);
+                } else if self.jobs_ui.focus.contains_focused(window, cx) {
+                    window.focus(&self.window_focus, cx);
+                }
             }
         }
         if subtasks_visible != self.subtasks_ui.visible {
@@ -266,8 +277,11 @@ impl DesktopWindow {
                     .position(|child| model.controls.selected_child.as_ref() == Some(&child.id))
                     .map_or(0, |index| index + 1);
                 self.subtasks_ui.list_scroll.scroll_to_item(index);
-                window.focus(&self.subtasks_ui.list_focus, cx);
-            } else if self.subtasks_ui.focus.contains_focused(window, cx) {
+                if !self.shortcuts_open() {
+                    window.focus(&self.subtasks_ui.list_focus, cx);
+                }
+            } else if !self.shortcuts_open() && self.subtasks_ui.focus.contains_focused(window, cx)
+            {
                 window.focus(&self.window_focus, cx);
             }
         }
@@ -300,8 +314,13 @@ impl DesktopWindow {
         let focus = self.controller.read(cx).main_draft_focus_generation;
         if self.last_main_draft_focus != focus {
             self.last_main_draft_focus = focus;
-            self.composer
-                .update(cx, |input, cx| input.focus(window, cx));
+            if !self.shortcuts_open() {
+                self.composer
+                    .update(cx, |input, cx| input.focus(window, cx));
+            }
+        }
+        if reveal_shortcuts {
+            self.open_shortcuts(window, cx);
         }
     }
     pub(super) fn sync_composer_draft(
@@ -427,7 +446,11 @@ impl DesktopWindow {
             }
         }));
     }
-    pub(super) fn cancel(&mut self, cx: &mut Context<Self>) {
+    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shortcuts_open() {
+            self.close_shortcuts(window, cx);
+            return;
+        }
         if self.controller.read(cx).model.controls.models.is_open() {
             self.controller
                 .update(cx, |this, cx| this.cancel_model_selection(cx));
@@ -639,6 +662,16 @@ impl DesktopWindow {
                     })),
             );
         }
+        main = main.child(
+            style::icon_button(
+                "open-shortcuts",
+                gpui_kit::assets::IconName::Keyboard,
+                format!("Keyboard shortcuts {}", Shortcut::TOGGLE_SHORTCUTS.label()),
+            )
+            .flex_shrink_0()
+            .aria_expanded(self.shortcuts_open())
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_shortcuts(window, cx))),
+        );
         let left = div()
             .h_full()
             .flex_shrink_0()
@@ -689,6 +722,20 @@ impl DesktopWindow {
             .into_any_element()
     }
 }
+
+// Explicit actions (including native menu clicks) can bypass key contexts.
+// Suspend the window behind the shortcuts sheet even before the next frame.
+fn background_action<A: Action>(
+    cx: &Context<DesktopWindow>,
+    listener: impl Fn(&mut DesktopWindow, &A, &mut Window, &mut Context<DesktopWindow>) + 'static,
+) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+    cx.listener(move |this, action, window, cx| {
+        if !this.shortcuts_open() {
+            listener(this, action, window, cx);
+        }
+    })
+}
+
 impl Render for DesktopWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = palette(cx);
@@ -725,11 +772,13 @@ impl Render for DesktopWindow {
             .id("zevria-desktop")
             .test_support()
             .track_focus(&self.window_focus)
-            .key_context(if self.completions(cx).is_empty() {
-                "ZevriaDesktop"
-            } else {
-                "ZevriaDesktop ZevriaCompletion"
-            })
+            .key_context(
+                if self.shortcuts_open() || self.completions(cx).is_empty() {
+                    "ZevriaDesktop"
+                } else {
+                    "ZevriaDesktop ZevriaCompletion"
+                },
+            )
             .size_full()
             .relative()
             .flex()
@@ -741,42 +790,63 @@ impl Render for DesktopWindow {
                 this.controller.update(cx, |this, cx| this.quit(cx))
             }))
             .on_action(
-                cx.listener(|this, _: &actions::OpenWorkspace, _, cx| this.open_workspace(cx)),
-            )
-            .on_action(cx.listener(|this, _: &actions::NewSession, _, cx| {
-                this.request_replace(Replacement::New, cx)
-            }))
-            .on_action(cx.listener(|this, _: &actions::ToggleSidebar, window, cx| {
-                this.sidebar_override =
-                    Some(!this.sidebar_visible(f32::from(window.viewport_size().width)));
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &actions::ToggleJobs, _, cx| {
-                this.controller
-                    .update(cx, |controller, cx| controller.toggle_jobs(cx));
-            }))
-            .on_action(cx.listener(|this, _: &actions::ToggleSubtasks, _, cx| {
-                this.controller
-                    .update(cx, |controller, cx| controller.toggle_subtasks(cx));
-            }))
-            .on_action(
-                cx.listener(|this, _: &actions::ToggleSideChat, window, cx| {
-                    this.toggle_side_chat(window, cx)
+                cx.listener(|this, _: &actions::ToggleShortcuts, window, cx| {
+                    this.toggle_shortcuts(window, cx);
                 }),
             )
-            .on_action(cx.listener(|this, _: &actions::NewSideChat, _, cx| {
-                this.controller.update(cx, |controller, cx| {
-                    controller.create_side_chat(None, None, cx)
-                });
-            }))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::OpenWorkspace, _, cx| {
+                    this.open_workspace(cx);
+                },
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::NewSession, _, cx| this.request_replace(Replacement::New, cx),
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::ToggleSidebar, window, cx| {
+                    this.sidebar_override =
+                        Some(!this.sidebar_visible(f32::from(window.viewport_size().width)));
+                    cx.notify();
+                },
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::ToggleJobs, _, cx| {
+                    this.controller
+                        .update(cx, |controller, cx| controller.toggle_jobs(cx));
+                },
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::ToggleSubtasks, _, cx| {
+                    this.controller
+                        .update(cx, |controller, cx| controller.toggle_subtasks(cx));
+                },
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::ToggleSideChat, window, cx| this.toggle_side_chat(window, cx),
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::NewSideChat, _, cx| {
+                    this.controller.update(cx, |controller, cx| {
+                        controller.create_side_chat(None, None, cx)
+                    });
+                },
+            ))
             .on_action(cx.listener(|this, _: &actions::Cancel, window, cx| {
                 let controller = this.controller.read(cx);
-                let modal = controller.model.controls.models.is_open()
+                let modal = this.shortcuts_open()
+                    || controller.model.controls.models.is_open()
                     || this.pending_replace.is_some()
                     || controller.model.controls.question.is_some()
                     || controller.model.root.workflow.dialog().is_some();
                 if modal || !this.stop_side_if_focused(true, window, cx) {
-                    this.cancel(cx);
+                    this.cancel(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &actions::Stop, window, cx| {
@@ -786,91 +856,141 @@ impl Render for DesktopWindow {
                 this.controller
                     .update(cx, |controller, cx| controller.cancel(cx));
             }))
-            .on_action(cx.listener(|this, _: &actions::ToggleFold, window, cx| {
-                this.with_transcript(cx, |view, cx| {
-                    view.fold_local(LocalFold::Toggle, window, cx)
-                });
-            }))
-            .on_action(cx.listener(|this, _: &actions::Fold, window, cx| {
-                this.with_transcript(cx, |view, cx| view.fold_local(LocalFold::Close, window, cx));
-            }))
-            .on_action(cx.listener(|this, _: &actions::Unfold, window, cx| {
-                this.with_transcript(cx, |view, cx| view.fold_local(LocalFold::Open, window, cx));
-            }))
-            .on_action(
-                cx.listener(|this, _: &actions::ExpandAllThinking, window, cx| {
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::ToggleFold, window, cx| {
+                    this.with_transcript(cx, |view, cx| {
+                        view.fold_local(LocalFold::Toggle, window, cx)
+                    });
+                },
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::Fold, window, cx| {
+                    this.with_transcript(cx, |view, cx| {
+                        view.fold_local(LocalFold::Close, window, cx)
+                    });
+                },
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::Unfold, window, cx| {
+                    this.with_transcript(cx, |view, cx| {
+                        view.fold_local(LocalFold::Open, window, cx)
+                    });
+                },
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::ExpandAllThinking, window, cx| {
                     this.with_transcript(cx, |view, cx| view.set_all_thinking(true, window, cx));
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &actions::CollapseAllThinking, window, cx| {
+                },
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::CollapseAllThinking, window, cx| {
                     this.with_transcript(cx, |view, cx| view.set_all_thinking(false, window, cx));
-                }),
-            )
-            .on_action(cx.listener(|this, _: &actions::CollapseAll, window, cx| {
-                this.with_transcript(cx, |view, cx| view.collapse_all(window, cx));
-            }))
-            .on_action(cx.listener(|this, _: &actions::ExpandAll, window, cx| {
-                this.with_transcript(cx, |view, cx| view.expand_all(window, cx));
-            }))
-            .on_action(cx.listener(|this, _: &actions::PreviousTurn, _, cx| {
-                if this.controller.read(cx).model.controls.models.is_open() {
-                    return;
-                }
-                this.transcript.update(cx, |view, cx| {
-                    view.jump_turn(crate::turns::TurnDirection::Previous, cx);
-                });
-            }))
-            .on_action(cx.listener(|this, _: &actions::NextTurn, _, cx| {
-                if this.controller.read(cx).model.controls.models.is_open() {
-                    return;
-                }
-                this.transcript.update(cx, |view, cx| {
-                    view.jump_turn(crate::turns::TurnDirection::Next, cx);
-                });
-            }))
-            .on_action(cx.listener(|this, _: &actions::JumpToBeginning, _, cx| {
-                if this.controller.read(cx).model.controls.models.is_open() {
-                    return;
-                }
-                this.transcript
-                    .update(cx, |view, cx| view.jump_to_beginning(cx));
-            }))
-            .on_action(cx.listener(|this, _: &actions::JumpToLatest, _, cx| {
-                if this.controller.read(cx).model.controls.models.is_open() {
-                    return;
-                }
-                this.transcript
-                    .update(cx, |view, cx| view.jump_to_latest(cx))
-            }))
-            .on_action(
-                cx.listener(|this, _: &actions::ConfirmDecision, _, cx| this.confirm_decision(cx)),
-            )
-            .on_action(cx.listener(|this, _: &actions::OpenModels, _, cx| this.open_models(cx)))
-            .on_action(cx.listener(|this, _: &actions::ToggleMode, _, cx| {
-                let mode = if this.controller.read(cx).model.root.next_mode()
-                    == zevria_foundation::SessionMode::Build
-                {
-                    zevria_foundation::SessionMode::Plan
-                } else {
-                    zevria_foundation::SessionMode::Build
-                };
-                this.controller
-                    .update(cx, |controller, cx| controller.select_mode(mode, cx));
-            }))
-            .on_action(cx.listener(|this, _: &actions::Submit, window, cx| this.submit(window, cx)))
-            .on_action(cx.listener(|this, _: &actions::Complete, window, cx| {
-                this.accept_completion(window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &actions::CompletionUp, _, cx| {
-                this.completion_selected = this.completion_selected.saturating_sub(1);
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &actions::CompletionDown, _, cx| {
-                this.completion_selected = (this.completion_selected + 1)
-                    .min(this.completions(cx).len().saturating_sub(1));
-                cx.notify();
-            }));
+                },
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::CollapseAll, window, cx| {
+                    this.with_transcript(cx, |view, cx| view.collapse_all(window, cx));
+                },
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::ExpandAll, window, cx| {
+                    this.with_transcript(cx, |view, cx| view.expand_all(window, cx));
+                },
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::PreviousTurn, _, cx| {
+                    if this.controller.read(cx).model.controls.models.is_open() {
+                        return;
+                    }
+                    this.transcript.update(cx, |view, cx| {
+                        view.jump_turn(crate::turns::TurnDirection::Previous, cx);
+                    });
+                },
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::NextTurn, _, cx| {
+                    if this.controller.read(cx).model.controls.models.is_open() {
+                        return;
+                    }
+                    this.transcript.update(cx, |view, cx| {
+                        view.jump_turn(crate::turns::TurnDirection::Next, cx);
+                    });
+                },
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::JumpToBeginning, _, cx| {
+                    if this.controller.read(cx).model.controls.models.is_open() {
+                        return;
+                    }
+                    this.transcript
+                        .update(cx, |view, cx| view.jump_to_beginning(cx));
+                },
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::JumpToLatest, _, cx| {
+                    if this.controller.read(cx).model.controls.models.is_open() {
+                        return;
+                    }
+                    this.transcript
+                        .update(cx, |view, cx| view.jump_to_latest(cx))
+                },
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::ConfirmDecision, _, cx| this.confirm_decision(cx),
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::OpenModels, _, cx| this.open_models(cx),
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::ToggleMode, _, cx| {
+                    let mode = if this.controller.read(cx).model.root.next_mode()
+                        == zevria_foundation::SessionMode::Build
+                    {
+                        zevria_foundation::SessionMode::Plan
+                    } else {
+                        zevria_foundation::SessionMode::Build
+                    };
+                    this.controller
+                        .update(cx, |controller, cx| controller.select_mode(mode, cx));
+                },
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::Submit, window, cx| this.submit(window, cx),
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::Complete, window, cx| this.accept_completion(window, cx),
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::CompletionUp, _, cx| {
+                    this.completion_selected = this.completion_selected.saturating_sub(1);
+                    cx.notify();
+                },
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::CompletionDown, _, cx| {
+                    this.completion_selected = (this.completion_selected + 1)
+                        .min(this.completions(cx).len().saturating_sub(1));
+                    cx.notify();
+                },
+            ));
         root = root.child(self.title_strip(visible, cx));
         if let Some(screen) = self.screen(cx) {
             root = root.child(div().flex_1().min_h_0().child(screen));
@@ -918,6 +1038,9 @@ impl Render for DesktopWindow {
         }
         if let Some(models) = self.model_picker(window, cx) {
             root = root.child(models);
+        }
+        if let Some(shortcuts) = self.shortcuts_sheet(window, cx) {
+            root = root.child(shortcuts);
         }
         root
     }

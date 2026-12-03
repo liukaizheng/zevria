@@ -44,7 +44,7 @@ impl App {
         if self.composer.is_blank() {
             return self.send_queued_now();
         }
-        // Side Chat and inspector commands are admitted before busy/queue gates.
+        // Local overlays and Side Chat are admitted before busy/queue gates.
         let classified = self.composer.classify();
         if let Ok(ClassifiedInput::SideChat(prompt)) = classified {
             if self.edit.is_recalling() {
@@ -64,7 +64,10 @@ impl App {
             });
         }
         if let Ok(ClassifiedInput::Builtin(
-            command @ (SlashCommand::Jobs | SlashCommand::Subtasks | SlashCommand::Mcp),
+            command @ (SlashCommand::Jobs
+            | SlashCommand::Subtasks
+            | SlashCommand::Mcp
+            | SlashCommand::Shortcuts),
         )) = classified
         {
             return self.submit_nonqueued(ClassifiedInput::Builtin(command));
@@ -106,7 +109,10 @@ impl App {
             && !matches!(
                 classified,
                 ClassifiedInput::Builtin(
-                    SlashCommand::Jobs | SlashCommand::Subtasks | SlashCommand::Mcp
+                    SlashCommand::Jobs
+                        | SlashCommand::Subtasks
+                        | SlashCommand::Mcp
+                        | SlashCommand::Shortcuts
                 )
             )
         {

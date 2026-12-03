@@ -124,6 +124,7 @@ pub enum InputRoute {
     Jobs,
     Mcp,
     Subtasks,
+    Shortcuts,
     SideChat(Option<UserPrompt>),
     Notice(String),
     Retained,
@@ -769,6 +770,7 @@ impl WorkspaceModel {
             Ok(ClassifiedInput::Builtin(SlashCommand::Jobs)) => return InputRoute::Jobs,
             Ok(ClassifiedInput::Builtin(SlashCommand::Mcp)) => return InputRoute::Mcp,
             Ok(ClassifiedInput::Builtin(SlashCommand::Subtasks)) => return InputRoute::Subtasks,
+            Ok(ClassifiedInput::Builtin(SlashCommand::Shortcuts)) => return InputRoute::Shortcuts,
             _ => {}
         }
         if self.root.is_busy() {

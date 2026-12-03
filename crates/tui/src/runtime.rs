@@ -350,35 +350,11 @@ pub async fn run_ui(
                             }
                         }
                         Some(UiAction::Copy { text }) => copy_to_clipboard(&text)?,
-                        Some(UiAction::RunCommand(command)) => match command {
-                            SlashCommand::Confirm | SlashCommand::Unconfirm | SlashCommand::Baseline | SlashCommand::Unbaseline | SlashCommand::Retry | SlashCommand::CancelPrompt | SlashCommand::Abandon => { views.workspace.root.push_error("Worker commands are available only in a live Plan worker pane.".into()); }
-                            SlashCommand::Resume => open_resume_picker(&mut views, context),
-                            SlashCommand::New => return new_session_outcome(&views.workspace.root),
-                            SlashCommand::Skills => views.workspace.controls.show_skills(),
-                            SlashCommand::Mcp => views.workspace.controls.show_mcp(),
-                            SlashCommand::Side | SlashCommand::Btw => unreachable!("side chats are classified separately"),
-                            SlashCommand::Prompt => unreachable!("MCP prompts are classified separately"),
-                            SlashCommand::Jobs => views.show_jobs(),
-                            SlashCommand::Subtasks => views.show_subtasks(),
-                            SlashCommand::Model | SlashCommand::ModelSession => {
-                                let scope = if command == SlashCommand::ModelSession {
-                                    ModelSelectionScope::SessionOnly
-                                } else {
-                                    ModelSelectionScope::SessionAndDefault
-                                };
-                                views.open_model_picker(scope);
-                            },
-                            SlashCommand::Build
-                            | SlashCommand::Orchestrate
-                            | SlashCommand::Plan
-                            | SlashCommand::Compact
-                            | SlashCommand::Implement
-                            | SlashCommand::ImplementFresh
-                            | SlashCommand::EnsemblePlan
-                            | SlashCommand::EnsembleReview => unreachable!(
-                                "engine-backed commands are converted to typed UiActions"
-                            ),
-                        },
+                        Some(UiAction::RunCommand(command)) => {
+                            if let Some(outcome) = run_ui_command(&mut views, context, command)? {
+                                return Ok(outcome);
+                            }
+                        }
                         Some(UiAction::ResumeSession { path }) => {
                             return Ok(UiOutcome::Resume(path));
                         }
@@ -396,6 +372,55 @@ pub async fn run_ui(
             },
         }
     }
+}
+
+fn run_ui_command(
+    views: &mut SessionViews,
+    context: &UiContext,
+    command: SlashCommand,
+) -> anyhow::Result<Option<UiOutcome>> {
+    match command {
+        SlashCommand::Confirm
+        | SlashCommand::Unconfirm
+        | SlashCommand::Baseline
+        | SlashCommand::Unbaseline
+        | SlashCommand::Retry
+        | SlashCommand::CancelPrompt
+        | SlashCommand::Abandon => views
+            .workspace
+            .root
+            .push_error("Worker commands are available only in a live Plan worker pane.".into()),
+        SlashCommand::Resume => open_resume_picker(views, context),
+        SlashCommand::New => return new_session_outcome(&views.workspace.root).map(Some),
+        SlashCommand::Skills => views.workspace.controls.show_skills(),
+        SlashCommand::Mcp => views.workspace.controls.show_mcp(),
+        SlashCommand::Side | SlashCommand::Btw => {
+            unreachable!("side chats are classified separately")
+        }
+        SlashCommand::Prompt => unreachable!("MCP prompts are classified separately"),
+        SlashCommand::Jobs => views.show_jobs(),
+        SlashCommand::Subtasks => views.show_subtasks(),
+        SlashCommand::Shortcuts => views.show_help(),
+        SlashCommand::Model | SlashCommand::ModelSession => {
+            let scope = if command == SlashCommand::ModelSession {
+                ModelSelectionScope::SessionOnly
+            } else {
+                ModelSelectionScope::SessionAndDefault
+            };
+            views.open_model_picker(scope);
+        }
+        SlashCommand::Build
+        | SlashCommand::Orchestrate
+        | SlashCommand::Plan
+        | SlashCommand::Compact
+        | SlashCommand::Implement
+        | SlashCommand::ImplementFresh
+        | SlashCommand::EnsemblePlan
+        | SlashCommand::EnsembleReview => {
+            unreachable!("engine-backed commands are converted to typed UiActions")
+        }
+    }
+    Ok(None)
 }
 
 fn new_session_outcome(root: &crate::App) -> anyhow::Result<UiOutcome> {
@@ -467,6 +492,52 @@ fn copy_to_clipboard(text: &str) -> anyhow::Result<()> {
         crossterm::clipboard::CopyToClipboard::to_clipboard_from(text)
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod shortcuts_tests {
+    use super::*;
+    use crate::input::SurfaceKind;
+    use ratatui::crossterm::event::KeyEvent;
+    use zevria_foundation::{SessionMode, TurnId};
+    use zevria_session_api::TurnEvent;
+
+    #[test]
+    fn slash_shortcuts_opens_native_help_with_or_without_an_active_turn() {
+        let context = UiContext {
+            sessions_dir: PathBuf::new(),
+            current_session_id: String::new(),
+            session_catalog: Box::new(|| panic!("help must not look up sessions")),
+        };
+        for busy in [false, true] {
+            let mut views = SessionViews::new(crate::App::new(), ".".into());
+            if busy {
+                views.apply(SessionEvent::Turn(TurnEvent::Started {
+                    turn_id: TurnId::new(1),
+                    mode: SessionMode::Build,
+                    message: rig_core::message::Message::user("Run checks"),
+                    references: Vec::new(),
+                }));
+            }
+            views.handle_event(Event::Key(KeyEvent::new(
+                KeyCode::Char('i'),
+                KeyModifiers::NONE,
+            )));
+            views.handle_event(Event::Paste("/shortcuts".into()));
+            let action = views.handle_event(Event::Key(KeyEvent::new(
+                KeyCode::Enter,
+                KeyModifiers::CONTROL,
+            )));
+            let Some(UiAction::RunCommand(command)) = action else {
+                panic!("expected a frontend command, got {action:?}");
+            };
+            assert_eq!(command, SlashCommand::Shortcuts);
+            assert_eq!(run_ui_command(&mut views, &context, command).unwrap(), None);
+            assert!(views.overlay_owns(SurfaceKind::Help));
+            assert!(views.root().input().is_empty());
+            assert_eq!(views.root().is_busy(), busy);
+        }
+    }
 }
 
 #[cfg(test)]

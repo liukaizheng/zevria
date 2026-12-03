@@ -177,6 +177,29 @@ fn windows_view_menu_dispatches_to_the_window_and_restores_focus(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn windows_zevria_menu_opens_shortcuts_and_restores_composer_focus(cx: &mut TestAppContext) {
+    let (window, view, _, _) = setup(cx);
+    interact(window, cx, |window, cx| {
+        window
+            .within("title-bar")
+            .within("app-menu-bar")
+            .within(0_usize)
+            .click("menu", cx);
+        let mut menu = window.within("popup-menu");
+        let shortcuts = menu.find_by_label("Keyboard shortcuts…");
+        menu.click(shortcuts.path().last().unwrap().clone(), cx);
+    });
+    interact(window, cx, |window, cx| {
+        assert!(window.find("shortcuts-sheet").visible());
+        window.press("ctrl-/", cx);
+    });
+    interact(window, cx, |window, cx| {
+        assert!(window.try_find("shortcuts-sheet").is_none());
+        assert!(view.read(cx).composer.focus_handle(cx).is_focused(window));
+    });
+}
+
+#[gpui_kit::test]
 fn windows_quit_shortcut_and_menu_stop_the_controller(cx: &mut TestAppContext) {
     for menu in [false, true] {
         let (window, _, _, mut receiver) = setup(cx);
@@ -189,8 +212,11 @@ fn windows_quit_shortcut_and_menu_stop_the_controller(cx: &mut TestAppContext) {
                     .within(0_usize)
                     .click("menu", cx);
                 assert_painted(window, "Ctrl+Q");
-                window.press("down", cx);
-                window.press("enter", cx);
+                assert_painted(window, "Ctrl+/");
+                let mut menu = window.within("popup-menu");
+                assert!(menu.find_by_label("Keyboard shortcuts…").visible());
+                let quit = menu.find_by_label("Quit Zevria");
+                menu.click(quit.path().last().unwrap().clone(), cx);
             } else {
                 window.press("ctrl-q", cx);
             }

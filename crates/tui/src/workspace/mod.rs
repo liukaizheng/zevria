@@ -909,6 +909,14 @@ impl SessionViews {
             .collect()
     }
 
+    pub(crate) fn show_help(&mut self) {
+        let owner = self.surface_snapshot(self.visible_app()).owner;
+        let eligibility = self.visible_app().hint_eligibility();
+        let context = self.visible_app().key_context(owner);
+        self.visible_app_mut().close_composer_edit_group();
+        self.workspace.controls.show_help(context, &eligibility);
+    }
+
     pub(crate) fn show_jobs(&mut self) {
         self.workspace
             .controls
@@ -1627,10 +1635,7 @@ impl SessionViews {
             }
             match owner.action(*key) {
                 Some(Action::Help) if !self.visible_app().has_pending_text_find() => {
-                    let eligibility = self.visible_app().hint_eligibility();
-                    let context = self.visible_app().key_context(owner);
-                    self.visible_app_mut().close_composer_edit_group();
-                    self.workspace.controls.show_help(context, &eligibility);
+                    self.show_help();
                     return None;
                 }
                 Some(Action::SideChatOverlay) => {

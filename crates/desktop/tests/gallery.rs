@@ -78,6 +78,7 @@ mod native {
         Completion,
         Models,
         ModelConversion,
+        Shortcuts,
         Math,
         Session,
     }
@@ -114,6 +115,7 @@ mod native {
                 Self::Completion => "completion",
                 Self::Models => "model-picker",
                 Self::ModelConversion => "model-conversion",
+                Self::Shortcuts => "shortcuts",
                 Self::Math => "math",
                 Self::Session => "session",
             }
@@ -127,6 +129,9 @@ mod native {
             });
         std::fs::create_dir_all(&directory)?;
         let light = zevria_theme::ZEVRIA_GRAPHITE_LIGHT;
+        if std::env::var_os("ZEVRIA_DESKTOP_GALLERY_SHORTCUTS_ONLY").is_some() {
+            return capture_shortcuts(&directory);
+        }
         if std::env::var_os("ZEVRIA_DESKTOP_GALLERY_SIDE_CHAT_ONLY").is_some() {
             for width in [1240., 720.] {
                 for (suffix, tokens) in [("", zevria_theme::ZEVRIA_GRAPHITE), ("-light", light)] {
@@ -337,10 +342,28 @@ mod native {
             light,
             &directory.join("math-light-1240.png"),
         )?;
+        capture_shortcuts(&directory)?;
         println!(
             "Desktop gallery: {} (logical viewports at native 2× scale)",
             directory.display()
         );
+        Ok(())
+    }
+    fn capture_shortcuts(directory: &Path) -> anyhow::Result<()> {
+        for (width, height) in [(1240., 840.), (720., 520.)] {
+            for (name, tokens) in [
+                ("dark", zevria_theme::ZEVRIA_GRAPHITE),
+                ("light", zevria_theme::ZEVRIA_GRAPHITE_LIGHT),
+            ] {
+                capture(
+                    Scene::Shortcuts,
+                    width,
+                    height,
+                    tokens,
+                    &directory.join(format!("shortcuts-{name}-{width:.0}x{height:.0}.png")),
+                )?;
+            }
+        }
         Ok(())
     }
     fn settle(cx: &mut HeadlessAppContext, window: AnyWindowHandle) -> anyhow::Result<()> {
@@ -648,6 +671,17 @@ mod native {
                 window.input("Only for the first release", cx);
             })?;
             settle(&mut cx, window)?;
+        }
+        if scene == Scene::Shortcuts {
+            cx.update_window(window, |_, window, cx| window.click("open-shortcuts", cx))?;
+            settle(&mut cx, window)?;
+            if width == 720. {
+                // Exercise the wider Windows keycaps at the minimum viewport.
+                cx.update_window(window, |_, window, cx| {
+                    window.click("shortcuts-platform-windows", cx)
+                })?;
+                settle(&mut cx, window)?;
+            }
         }
         if scene == Scene::Confirm {
             // A native action opens the authoritative inline confirmation layer.
