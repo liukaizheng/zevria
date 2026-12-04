@@ -3,8 +3,11 @@ mod job_notice;
 pub(super) mod web;
 
 use super::{
-    jobs, math, style,
+    jobs, math,
+    selection::SelectionPane,
+    style,
     theme::{palette, tones},
+    window::DesktopWindow,
 };
 use crate::{
     actions::Shortcut,
@@ -25,7 +28,7 @@ use gpui_kit::component::{
 use gpui_kit::{
     assets::IconName as Lucide,
     base::{
-        AccordionTrigger,
+        AccordionTrigger, GlobalState, TextSelection,
         text::{CodeBlock, TextView},
     },
     prelude::*,
@@ -116,6 +119,7 @@ enum CopyTarget {
 pub struct BlockView {
     row: TimelineRow,
     data: Arc<BlockData>,
+    owner: Option<WeakEntity<DesktopWindow>>,
     side_chat: Option<zevria_foundation::SideChatId>,
     text: Entity<TextViewState>,
     text_source: String,
@@ -186,6 +190,7 @@ impl BlockView {
     pub fn new(
         row: TimelineRow,
         controller: Entity<SessionController>,
+        owner: Option<WeakEntity<DesktopWindow>>,
         side_chat: Option<zevria_foundation::SideChatId>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -194,6 +199,7 @@ impl BlockView {
         let watch = Self::watch_text(&text, cx);
         let mut this = Self {
             data: row.data.clone(),
+            owner,
             side_chat,
             attachments: Self::attachments(&row.data),
             row,
@@ -568,6 +574,9 @@ impl BlockView {
             .cursor_pointer()
             .hover(|s| s.bg(tones(cx).hover))
             .active(|s| s.bg(tones(cx).pressed))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                GlobalState::suppress_text_selection(cx);
+            })
             .on_change(move |expanded, _, window, cx| {
                 window.focus(&focus, cx);
                 owner.update(cx, |_, cx| cx.emit(DisclosureChanged { expanded }));
@@ -2207,7 +2216,20 @@ impl Render for BlockView {
                     .map(|diff| diff.read(cx).selected_text(cx));
                 let selected = diff
                     .filter(|text| !text.trim().is_empty())
-                    .unwrap_or_else(|| gpui_kit::base::TextSelection::selected_text(window, cx));
+                    .unwrap_or_else(|| {
+                        let main_selected = block.read(cx).owner.as_ref().is_none_or(|owner| {
+                            owner
+                                .read_with(cx, |this, _| {
+                                    this.selection.active() == SelectionPane::Main
+                                })
+                                .unwrap_or(true)
+                        });
+                        if main_selected {
+                            TextSelection::selected_text(window, cx)
+                        } else {
+                            String::new()
+                        }
+                    });
                 let exact = !selected.trim().is_empty();
                 let full = if exact {
                     selected

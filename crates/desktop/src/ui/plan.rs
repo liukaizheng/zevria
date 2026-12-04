@@ -1,11 +1,13 @@
 use super::{
     blocks::code_block_header,
-    math, style,
+    math,
+    selection::SelectionPane,
+    style,
     theme::{palette, tones},
     window::DesktopWindow,
 };
 use crate::actions::Shortcut;
-use gpui_kit::base::text::TextView;
+use gpui_kit::base::{ElementExt as _, TextSelection, text::TextView};
 use gpui_kit::component::{
     Disableable, Sizable, Theme,
     button::{Button, ButtonVariants},
@@ -36,7 +38,7 @@ impl DesktopWindow {
         let recovering = dialog.recovering();
         let (_, text) = self.plan.as_ref()?;
         let t = palette(cx);
-        let window_focus = self.window_focus.clone();
+        let window_view = cx.weak_entity();
         let panel = div()
             .id("plan-review")
             .test_support()
@@ -59,12 +61,21 @@ impl DesktopWindow {
             .rounded(px(style::RADIUS_L))
             .border_l_1()
             .border_color(tones(cx).hairline)
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                // The overlay occludes the root; descendants still claim focus first.
-                if !window.default_prevented() {
-                    window.focus(&window_focus, cx);
-                }
-            })
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                this.selection
+                    .on_pane_mouse_move(SelectionPane::Plan, event, window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.selection
+                        .on_pane_mouse_down(SelectionPane::Plan, event, cx);
+                    // The overlay occludes the root; descendants still claim focus first.
+                    if !window.default_prevented() {
+                        window.focus(&this.window_focus, cx);
+                    }
+                }),
+            )
             .child(
                 div()
                     .p(px(24.))
@@ -122,16 +133,30 @@ impl DesktopWindow {
                     .px(px(24.))
                     .pb(px(24.))
                     .child(
-                        TextView::new(text)
-                            .markdown_extensions(math::extensions())
+                        div()
+                            .id("plan-review-body")
+                            .test_support()
                             .size_full()
-                            .style(style::markdown(cx, true))
-                            .code_block_actions(code_block_header)
-                            .font_family(style::DOCUMENT_FONT)
-                            .map(|view| style::DOCUMENT.apply(view)),
+                            .child(
+                                TextView::new(text)
+                                    .markdown_extensions(math::extensions())
+                                    .size_full()
+                                    .style(style::markdown(cx, true))
+                                    .code_block_actions(code_block_header)
+                                    .font_family(style::DOCUMENT_FONT)
+                                    .map(|view| style::DOCUMENT.apply(view)),
+                            )
+                            .text_selection_scope(self.selection.scope_for(SelectionPane::Plan)),
                     )
                     .context_menu(move |menu, window, cx| {
-                        let selected = gpui_kit::base::TextSelection::selected_text(window, cx);
+                        let selected = if window_view
+                            .read_with(cx, |this, _| this.selection.active() == SelectionPane::Plan)
+                            .unwrap_or(false)
+                        {
+                            TextSelection::selected_text(window, cx)
+                        } else {
+                            String::new()
+                        };
                         let exact = !selected.trim().is_empty();
                         let text = if exact { selected } else { plan_text.clone() };
                         let excerpt = zevria_foundation::bound_side_chat_text(

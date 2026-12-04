@@ -1,13 +1,15 @@
 //! The Side Chat rail reuses native transcript cards and keeps a separate draft.
 use super::{
     composer::attachments,
-    images, style,
+    images,
+    selection::SelectionPane,
+    style,
     theme::{palette, tones},
     transcript::TranscriptView,
     window::DesktopWindow,
 };
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::base::InteractiveElementExt as _;
+use gpui_kit::base::{ElementExt as _, GlobalState, InteractiveElementExt as _};
 use gpui_kit::component::{
     Disableable, Icon, Sizable,
     button::{Button, ButtonVariants},
@@ -216,7 +218,8 @@ impl DesktopWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<String> {
-        if self.composer.focus_handle(cx).contains_focused(window, cx)
+        if self.selection.active() == SelectionPane::SideChat
+            || self.composer.focus_handle(cx).contains_focused(window, cx)
             || self
                 .side_ui
                 .input
@@ -444,6 +447,17 @@ impl DesktopWindow {
             .when(layout.overlay, |d| {
                 d.absolute().right_0().top_0().occlude().shadow_lg()
             })
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                this.selection
+                    .on_pane_mouse_move(SelectionPane::SideChat, event, window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.selection
+                        .on_pane_mouse_down(SelectionPane::SideChat, event, cx);
+                }),
+            )
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<SideChatResize>, _, cx| {
                     this.resize_side_chat(event.bounds.right() - event.event.position.x, cx);
@@ -651,7 +665,8 @@ impl DesktopWindow {
                 .inside(HandleEdge::Leading)
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, event: &MouseDownEvent, window, _| {
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        GlobalState::suppress_text_selection(cx);
                         // GPUI's on_drag offset is sampled only after the drag threshold.
                         let left = window.viewport_size().width - px(layout.width);
                         this.side_ui.drag_grab_offset = event.position.x - left;
@@ -667,6 +682,10 @@ impl DesktopWindow {
                 })
                 .on_double_click(cx.listener(|this, _, _, cx| this.reset_side_chat_width(cx))),
         );
-        Some(panel.into_any_element())
+        Some(
+            panel
+                .text_selection_scope(self.selection.scope_for(SelectionPane::SideChat))
+                .into_any_element(),
+        )
     }
 }

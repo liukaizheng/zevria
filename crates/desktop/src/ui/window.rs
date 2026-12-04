@@ -1,5 +1,6 @@
 use super::{
     question::ChoiceNoteEditor,
+    selection::{PaneSelection, SelectionPane},
     side_chat::compute_side_chat_layout,
     style,
     theme::{palette, tones},
@@ -29,6 +30,7 @@ pub struct DesktopWindow {
     pub controller: Entity<SessionController>,
     pub(super) composer: Entity<TextareaState>,
     pub(super) side_ui: super::side_chat::SideChatPanelView,
+    pub(super) selection: PaneSelection,
     composer_mode: zevria_foundation::SessionMode,
     last_recall_generation: u64,
     last_main_draft_focus: u64,
@@ -147,6 +149,7 @@ impl DesktopWindow {
             controller,
             composer,
             side_ui: Default::default(),
+            selection: PaneSelection::new(),
             composer_mode: zevria_foundation::SessionMode::Build,
             last_recall_generation: 0,
             last_main_draft_focus: 0,
@@ -214,6 +217,11 @@ impl DesktopWindow {
             .sync_selection(jobs_visible.then(|| controller.model.root.jobs_inspector()));
         let subtasks_visible = live && controller.model.subtasks_panel_visible();
         let plan_artifact = controller.model.root.workflow.dialog_artifact();
+        // Full-window screens replace the body. Side Chat takes priority over Plan Review.
+        let body_visible =
+            live && controller.workspace.is_some() && controller.config_error.is_none();
+        let side_open = body_visible && controller.model.controls.side_chat_open;
+        let plan_open = body_visible && !side_open && plan_artifact.is_some();
         let plan = plan_artifact
             .filter(|a| {
                 self.plan
@@ -322,6 +330,11 @@ impl DesktopWindow {
         if reveal_shortcuts {
             self.open_shortcuts(window, cx);
         }
+        self.selection
+            .reconcile(body_visible, side_open, plan_open, window, cx);
+        if self.pending_replace.is_some() || self.model_ui.is_some() || self.shortcuts_open() {
+            self.selection.cancel_pending();
+        }
     }
     pub(super) fn sync_composer_draft(
         &mut self,
@@ -359,6 +372,7 @@ impl DesktopWindow {
             self.controller
                 .update(cx, |this, cx| this.set_capturing_dialog(true, cx));
             self.pending_replace = Some(replacement);
+            self.selection.cancel_pending();
             cx.notify();
         } else {
             self.perform_replace(replacement, cx);
@@ -1020,7 +1034,20 @@ impl Render for DesktopWindow {
             } else if show_composer {
                 center = center.child(self.composer_view(has_live_strip, window, cx));
             }
-            center = center.child(self.status_bar(cx));
+            let center = center
+                .child(self.status_bar(cx))
+                .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                    this.selection
+                        .on_pane_mouse_move(SelectionPane::Main, event, window, cx);
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                        this.selection
+                            .on_pane_mouse_down(SelectionPane::Main, event, cx);
+                    }),
+                )
+                .text_selection_scope(self.selection.scope_for(SelectionPane::Main));
             let mut body = div().flex_1().min_h_0().flex().relative();
             if visible {
                 body = body.child(self.sidebar(window, cx));
@@ -1037,7 +1064,7 @@ impl Render for DesktopWindow {
             } else if let Some(subtasks) = self.subtasks_panel(window, cx) {
                 body = body.child(subtasks);
             }
-            root = root.child(body);
+            root = root.child(body.child(self.selection.tracker(cx.weak_entity())));
         }
         if self.pending_replace.is_some() {
             root = root.child(self.confirm_replace(cx));

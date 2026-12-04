@@ -649,7 +649,15 @@ impl TranscriptView {
         if let Some(block) = self.pane.blocks.get(&key) {
             return block.view.clone();
         }
-        let entity = cx.new(|cx| BlockView::new(row, self.controller.clone(), self.side, cx));
+        let entity = cx.new(|cx| {
+            BlockView::new(
+                row,
+                self.controller.clone(),
+                self.owner.clone(),
+                self.side,
+                cx,
+            )
+        });
         let resize = cx.subscribe(&entity, |this, entity, _: &DetailResized, cx| {
             let key = entity.read(cx).key();
             if this

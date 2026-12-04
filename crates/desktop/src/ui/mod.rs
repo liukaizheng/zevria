@@ -10,6 +10,7 @@ pub mod plan;
 pub mod question;
 pub use crate::rows;
 pub mod screens;
+mod selection;
 mod shortcuts;
 mod side_chat;
 pub mod sidebar;

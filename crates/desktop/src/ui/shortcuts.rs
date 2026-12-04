@@ -56,6 +56,7 @@ impl DesktopWindow {
             }
         });
         search.update(cx, |input, cx| input.focus(window, cx));
+        self.selection.cancel_pending();
         self.shortcuts_ui = Some(ShortcutsView {
             search,
             platform: ShortcutPlatform::current(),

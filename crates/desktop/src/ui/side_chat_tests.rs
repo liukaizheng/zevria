@@ -1,7 +1,10 @@
 //! Headless regressions for native Side Chat layout, composition, and references.
 use super::*;
-use crate::ui::side_chat::compute_side_chat_layout;
-use gpui_kit::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+use crate::ui::{selection::SelectionPane, side_chat::compute_side_chat_layout};
+use gpui_kit::{
+    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
+    base::TextSelection, point, test::ClickOptions,
+};
 use zevria_content::PromptImage;
 use zevria_foundation::{
     ModelProfileRef, ReasoningLevel, SideChatDescriptor, SideChatId, SideChatStatus,
@@ -1010,4 +1013,312 @@ fn desktop_discards_empty_side_chat_on_close_switch_and_cancel_while_preserving_
         assert!(!c.model.controls.side_chat_open);
         assert!(c.model.side_chats.is_empty());
     });
+}
+
+fn multiline_answer(pane: &str, block: &str) -> String {
+    format!("{pane} {block} first\n\n{pane} {block} middle\n\n{pane} {block} last")
+}
+
+fn multiline_transcript(
+    controller: &Entity<SessionController>,
+    side: Option<SideChatId>,
+    cx: &mut TestAppContext,
+) {
+    if let Some(id) = side {
+        event(controller, created(id, id.short(), true), cx);
+    }
+    let pane = if side.is_some() { "Side" } else { "Main" };
+    for (id, block) in [(1, "one"), (2, "two")] {
+        let turn_id = TurnId::new(id);
+        for turn in [
+            TurnEvent::Started {
+                turn_id,
+                message: Message::user(format!("{pane} prompt {block}")),
+                mode: SessionMode::Build,
+                references: vec![],
+            },
+            TurnEvent::ModelCallStarted { turn_id, call: 1 },
+            TurnEvent::Completed {
+                turn_id,
+                message: Message::assistant(multiline_answer(pane, block)),
+                attempt_id: None,
+            },
+        ] {
+            let update = match side {
+                Some(id) => side_turn(id, turn),
+                None => E::Turn(turn),
+            };
+            event(controller, update, cx);
+        }
+    }
+}
+
+fn transcript_drag_points(window: &NativeWindow, side: bool) -> (Point<Pixels>, Point<Pixels>) {
+    let side_panel = ElementId::from("side-chat-panel");
+    let bounds = |id| {
+        window
+            .find_all(id)
+            .into_iter()
+            .filter(|element| element.path().contains(&side_panel) == side)
+            .map(|element| element.bounds())
+            .collect::<Vec<_>>()
+    };
+    let answers = bounds("answer");
+    let footers = bounds("answer-footer");
+    assert_eq!(answers.len(), 2, "side = {side}");
+    assert_eq!(footers.len(), 2, "side = {side}");
+    (
+        point(
+            answers[0].left() + px(1.),
+            answers[0].top() + px(style::READING.leading / 2.),
+        ),
+        // End outside the TextView, after a footer and another prompt card
+        // have interrupted the drag between assistant answers.
+        point(answers[1].right() + px(8.), footers[1].center().y),
+    )
+}
+
+fn selection_down(window: &mut NativeWindow, position: Point<Pixels>, shift: bool, cx: &mut App) {
+    window.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers {
+                shift,
+                ..Default::default()
+            },
+            click_count: 1,
+            first_mouse: false,
+        }),
+        cx,
+    );
+}
+
+fn selection_move(window: &mut NativeWindow, position: Point<Pixels>, held: bool, cx: &mut App) {
+    window.dispatch_event(
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            pressed_button: held.then_some(MouseButton::Left),
+            modifiers: Modifiers::default(),
+        }),
+        cx,
+    );
+}
+
+fn selection_up(window: &mut NativeWindow, position: Point<Pixels>, cx: &mut App) {
+    window.dispatch_event(
+        PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        }),
+        cx,
+    );
+}
+
+fn drag_transcript(window: &mut NativeWindow, side: bool, cx: &mut App) {
+    let (start, end) = transcript_drag_points(window, side);
+    selection_down(window, start, false, cx);
+    selection_move(window, end, true, cx);
+    selection_up(window, end, cx);
+}
+
+#[track_caller]
+fn assert_transcript_selected(
+    window: &mut NativeWindow,
+    cx: &mut App,
+    expected: &str,
+    excluded: &str,
+) -> String {
+    let selected = TextSelection::selected_text(window, cx);
+    for block in ["one", "two"] {
+        assert!(
+            selected.contains(&format!("{expected} {block} middle")),
+            "{selected:?}"
+        );
+    }
+    assert!(!selected.contains(excluded), "{selected:?}");
+    selected
+}
+
+#[gpui_kit::test]
+fn main_multiline_selection_does_not_select_side_chat_text(cx: &mut TestAppContext) {
+    let (window, view, controller, _receiver) = setup(cx);
+    multiline_transcript(&controller, None, cx);
+    multiline_transcript(&controller, Some(SideChatId::random()), cx);
+    interact(window, cx, |window, cx| {
+        assert!(!view.read(cx).side_ui.layout.overlay);
+        let (start, gap) = transcript_drag_points(window, false);
+        let side = window.find("side-chat-panel").bounds();
+        assert!(gap.x < side.left());
+        selection_down(window, start, false, cx);
+        selection_move(window, gap, true, cx);
+        assert_transcript_selected(window, cx, "Main", "Side");
+        // Continue across the divider with the button held.
+        let across = point(side.center().x, gap.y);
+        selection_move(window, across, true, cx);
+        selection_up(window, across, cx);
+    });
+    for _ in 0..3 {
+        interact(window, cx, |window, cx| {
+            let selected = assert_transcript_selected(window, cx, "Main", "Side");
+            assert_eq!(
+                view.update(cx, |this, cx| this.active_transcript_selection(window, cx)),
+                Some(selected.trim().to_owned()),
+            );
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn side_chat_multiline_selection_is_isolated_and_switches_cleanly(cx: &mut TestAppContext) {
+    let (window, view, controller, _receiver) = setup(cx);
+    multiline_transcript(&controller, None, cx);
+    multiline_transcript(&controller, Some(SideChatId::random()), cx);
+    interact(window, cx, |window, cx| {
+        let (start, _) = transcript_drag_points(window, true);
+        selection_move(window, start, false, cx);
+        assert_eq!(view.read(cx).selection.active(), SelectionPane::SideChat);
+    });
+    interact(window, cx, |window, cx| drag_transcript(window, true, cx));
+    for _ in 0..3 {
+        interact(window, cx, |window, cx| {
+            assert_transcript_selected(window, cx, "Side", "Main");
+            assert_eq!(
+                view.update(cx, |this, cx| this.active_transcript_selection(window, cx)),
+                None,
+            );
+        });
+    }
+    interact(window, cx, |window, cx| {
+        // Idle hover must not switch away from an existing selection.
+        let (start, _) = transcript_drag_points(window, false);
+        selection_move(window, start, false, cx);
+        assert_eq!(view.read(cx).selection.active(), SelectionPane::SideChat);
+        assert_transcript_selected(window, cx, "Side", "Main");
+        // A quick drag can release before the destination scope is painted.
+        drag_transcript(window, false, cx);
+        assert!(!TextSelection::has_selection(window, cx));
+    });
+    interact(window, cx, |_, _| {}); // Paint the new scope and flush the deferred replay.
+    interact(window, cx, |window, cx| {
+        assert_transcript_selected(window, cx, "Main", "Side");
+        // Switch directly back without hovering. Shift must not extend Main's selection.
+        let (start, _) = transcript_drag_points(window, true);
+        selection_down(window, start, true, cx);
+        assert!(!TextSelection::has_selection(window, cx));
+    });
+    interact(window, cx, |window, cx| {
+        let (_, end) = transcript_drag_points(window, true);
+        selection_move(window, end, true, cx);
+    });
+    interact(window, cx, |window, cx| {
+        let (_, end) = transcript_drag_points(window, true);
+        assert_transcript_selected(window, cx, "Side", "Main");
+        selection_up(window, end, cx);
+        window.click("side-chat-expand", cx);
+    });
+    interact(window, cx, |window, cx| {
+        assert!(view.read(cx).side_ui.layout.overlay);
+        drag_transcript(window, true, cx);
+        assert_transcript_selected(window, cx, "Side", "Main");
+        // The titlebar toggle should close, not quote the Side Chat's own text.
+        window.click("open-side-chat", cx);
+    });
+    interact(window, cx, |window, cx| {
+        assert!(window.try_find("side-chat-panel").is_none());
+        assert_eq!(view.read(cx).selection.active(), SelectionPane::Main);
+        assert!(!TextSelection::has_selection(window, cx));
+        drag_transcript(window, false, cx);
+        assert_transcript_selected(window, cx, "Main", "Side");
+    });
+}
+
+#[track_caller]
+fn copy_context_menu(window: &mut NativeWindow, cx: &mut App) -> Option<String> {
+    assert!(
+        window
+            .try_find("popup-menu")
+            .is_some_and(|menu| menu.visible())
+    );
+    window.press("down", cx);
+    window.press("enter", cx);
+    cx.read_from_clipboard().and_then(|item| item.text())
+}
+
+#[gpui_kit::test]
+fn plan_panel_multiline_selection_stays_isolated_from_main_session(cx: &mut TestAppContext) {
+    let markdown = "Plan first\n\nPlan middle\n\nPlan last";
+    for (width, overlay) in [(1920., false), (1240., true)] {
+        let (window, view, controller, _receiver) = setup_at_size(cx, width, 840.);
+        multiline_transcript(&controller, None, cx);
+        event(
+            &controller,
+            E::Plan(PlanEvent::StateChanged {
+                state: Box::new(PlanWorkflowState::Ready {
+                    artifact: PlanArtifact {
+                        version: PlanVersion {
+                            id: PlanId::new(),
+                            revision: 1,
+                        },
+                        title: "Plan".into(),
+                        markdown: markdown.into(),
+                        source_turn_id: TurnId::new(2),
+                    },
+                }),
+            }),
+            cx,
+        );
+        interact(window, cx, |window, cx| {
+            assert_eq!(view.read(cx).plan_overlay, overlay);
+            let (start, gap) = transcript_drag_points(window, false);
+            let end = point(start.x, gap.y);
+            selection_down(window, start, false, cx);
+            selection_move(window, end, true, cx);
+            selection_up(window, end, cx);
+            assert_transcript_selected(window, cx, "Main", "Plan");
+            window.right_click("plan-review-body", cx);
+        });
+        // Kit builds the context menu in a deferred callback after the right click.
+        interact(window, cx, |window, cx| {
+            assert_eq!(copy_context_menu(window, cx).as_deref(), Some(markdown));
+        });
+        interact(window, cx, |window, cx| {
+            let bounds = window.find("plan-review-body").bounds();
+            let start = point(
+                bounds.left() + px(1.),
+                bounds.top() + px(style::DOCUMENT.leading / 2.),
+            );
+            let end = point(bounds.center().x, bounds.bottom() - px(8.));
+            selection_down(window, start, false, cx);
+            selection_move(window, end, true, cx);
+            selection_up(window, end, cx);
+        });
+        interact(window, cx, |_, _| {});
+        interact(window, cx, |window, cx| {
+            assert_eq!(view.read(cx).selection.active(), SelectionPane::Plan);
+            let selected = TextSelection::selected_text(window, cx);
+            assert!(
+                selected.contains("Plan middle") && selected.contains("Plan last"),
+                "{selected:?}"
+            );
+            assert!(!selected.contains("Main"), "{selected:?}");
+            window
+                .within(("transcript-row", 1_usize))
+                .click_with_options(
+                    "answer",
+                    ClickOptions::new()
+                        .with_button(MouseButton::Right)
+                        .with_offset(point(px(3.), px(12.))),
+                    cx,
+                );
+        });
+        interact(window, cx, |window, cx| {
+            assert_eq!(
+                copy_context_menu(window, cx),
+                Some(multiline_answer("Main", "one"))
+            );
+        });
+    }
 }
