@@ -40,6 +40,13 @@ pub(super) struct SideChatLayout {
     pub expanded_max_drag: f32,
 }
 
+impl SideChatLayout {
+    pub(super) fn can_expand(self, expanded: bool) -> bool {
+        // A docked panel can free the main pane even without getting wider.
+        expanded || !self.overlay || self.expanded_width - self.width >= SIDE_CHAT_EXPAND_MIN_DELTA
+    }
+}
+
 pub(super) fn compute_side_chat_layout(
     main_width: f32,
     custom_width: Option<f32>,
@@ -83,7 +90,8 @@ pub(super) fn compute_side_chat_layout(
     } else {
         (normal_width, normal_max_drag)
     };
-    let overlay = main_width - width < SIDE_CHAT_MIN_MAIN_DOCKED;
+    // Keep the main session at full width throughout expanded drags.
+    let overlay = expanded || main_width - width < SIDE_CHAT_MIN_MAIN_DOCKED;
 
     SideChatLayout {
         width,
@@ -263,7 +271,7 @@ impl DesktopWindow {
             return;
         }
         let layout = self.side_ui.layout;
-        if layout.expanded_width - layout.width < SIDE_CHAT_EXPAND_MIN_DELTA {
+        if !layout.can_expand(false) {
             return;
         }
         if self.side_ui.expanded_custom_width.is_some_and(|saved| {
@@ -391,8 +399,7 @@ impl DesktopWindow {
             .map(|pane| super::status::working_activity(&pane.model, false));
         let layout = self.side_ui.layout;
         let expanded = self.side_ui.expanded;
-        let can_expand =
-            expanded || layout.expanded_width - layout.width >= SIDE_CHAT_EXPAND_MIN_DELTA;
+        let can_expand = layout.can_expand(expanded);
         let (expand_icon, expand_label) = if expanded {
             (Lucide::Minimize2, "Restore Side Chat width")
         } else {

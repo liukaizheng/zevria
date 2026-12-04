@@ -56,14 +56,14 @@ fn request(receiver: &mut Receiver) -> (String, zevria_content::UserPrompt) {
 
 #[test]
 fn side_chat_layout_keeps_normal_drags_in_the_same_mode_and_expansion_at_least_as_wide() {
-    for (main, width, overlay, max_drag, expanded_width, expanded_overlay) in [
-        (720., 420., true, 720., 633.6, true),
-        (800., 360., false, 360., 704., true),
-        (820., 380., false, 380., 721.6, true),
-        (860., 420., false, 420., 756.8, true),
-        (984., 420., false, 544., 865.92, true),
-        (1184., 473.6, false, 744., 880., true),
-        (1664., 600., false, 880., 880., false),
+    for (main, width, overlay, max_drag, expanded_width) in [
+        (720., 420., true, 720., 633.6),
+        (800., 360., false, 360., 704.),
+        (820., 380., false, 380., 721.6),
+        (860., 420., false, 420., 756.8),
+        (984., 420., false, 544., 865.92),
+        (1184., 473.6, false, 744., 880.),
+        (1664., 600., false, 880., 880.),
     ] {
         let normal = compute_side_chat_layout(main, None, None, false);
         assert_eq!((normal.min_drag, normal.max_drag), (360., max_drag));
@@ -79,7 +79,8 @@ fn side_chat_layout_keeps_normal_drags_in_the_same_mode_and_expansion_at_least_a
             "{main}: {expanded:?}"
         );
         assert_eq!(normal.expanded_width, expanded.width);
-        assert_eq!(expanded.overlay, expanded_overlay, "{main}: {expanded:?}");
+        assert!(expanded.overlay, "{main}: {expanded:?}");
+        assert!(expanded.can_expand(true));
 
         for (saved, clamped) in [(200., 360.), (1000., max_drag)] {
             let custom = compute_side_chat_layout(main, Some(saved), None, false);
@@ -87,6 +88,19 @@ fn side_chat_layout_keeps_normal_drags_in_the_same_mode_and_expansion_at_least_a
             assert!(compute_side_chat_layout(main, Some(saved), None, true).width >= custom.width);
         }
     }
+    // Docked expansion is useful even when the panel does not get wider.
+    let capped = compute_side_chat_layout(1664., Some(880.), None, false);
+    assert!(!capped.overlay);
+    assert_eq!(capped.expanded_width, capped.width);
+    assert!(capped.can_expand(false));
+
+    // Normal overlays can expand only when they have at least 16px to gain.
+    for (width, can_expand) in [(704., true), (705., false)] {
+        let normal = compute_side_chat_layout(720., Some(width), Some(720.), false);
+        assert!(normal.overlay);
+        assert_eq!(normal.can_expand(false), can_expand, "{width}: {normal:?}");
+    }
+
     // A wide custom overlay must not shrink to the usual 88% on expansion.
     assert_eq!(
         compute_side_chat_layout(720., Some(700.), None, true).width,
@@ -104,22 +118,22 @@ fn side_chat_layout_keeps_normal_drags_in_the_same_mode_and_expansion_at_least_a
 
 #[test]
 fn side_chat_expanded_custom_width_clamps_to_main_width_and_falls_back_when_narrow() {
-    for (main, saved, width, overlay) in [
-        (984., 340., 360., false),
-        (984., 480., 480., false),
-        (984., 544., 544., false), // Exactly 440px left for the main pane.
-        (984., 545., 545., true),
-        (984., 900., 900., true),
-        (984., 1200., 984., true),
-        (300., 200., 300., true),
-        (-1., 600., 0., true),
+    for (main, saved, width) in [
+        (984., 340., 360.),
+        (984., 480., 480.),
+        (984., 544., 544.), // Exactly 440px would remain if docked.
+        (984., 545., 545.),
+        (984., 900., 900.),
+        (984., 1200., 984.),
+        (1664., 480., 480.),
+        (1664., 880., 880.),
+        (1664., 1000., 1000.),
+        (300., 200., 300.),
+        (-1., 600., 0.),
     ] {
         let expanded = compute_side_chat_layout(main, Some(500.), Some(saved), true);
-        assert_eq!(
-            (expanded.width, expanded.overlay),
-            (width, overlay),
-            "{main}, {saved}"
-        );
+        assert_eq!(expanded.width, width, "{main}, {saved}");
+        assert!(expanded.overlay, "{main}, {saved}: {expanded:?}");
     }
 
     let normal = |saved| compute_side_chat_layout(984., Some(500.), saved, false);
@@ -147,12 +161,53 @@ fn assert_side_chat_width(window: &NativeWindow, expected: f32) {
     assert_eq!(bounds.right(), window.viewport_size().width);
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MainSessionLayout {
+    status_bar: Bounds<Pixels>,
+    composer_column: Bounds<Pixels>,
+    compact: bool,
+}
+
+impl MainSessionLayout {
+    fn capture(window: &NativeWindow, view: &Entity<DesktopWindow>, cx: &App) -> Self {
+        Self {
+            status_bar: window.find("status-bar").bounds(),
+            composer_column: window.find("composer-column").bounds(),
+            compact: view.read(cx).compact,
+        }
+    }
+}
+
+#[track_caller]
+fn assert_expanded_side_chat(
+    window: &NativeWindow,
+    view: &Entity<DesktopWindow>,
+    cx: &App,
+    baseline: MainSessionLayout,
+) {
+    let side = &view.read(cx).side_ui;
+    assert!(side.expanded && side.layout.overlay, "{:#?}", side.layout);
+    assert_eq!(
+        MainSessionLayout::capture(window, view, cx),
+        baseline,
+        "main session changed with Side Chat expanded to {}px",
+        side.layout.width
+    );
+}
+
+enum DragLayout {
+    Docked,
+    Overlay,
+    Expanded(MainSessionLayout),
+}
+
 #[track_caller]
 fn drag_side_chat(
     window: &mut NativeWindow,
     view: &Entity<DesktopWindow>,
     cx: &mut App,
-    moves: &[(f32, f32, bool)],
+    moves: &[(f32, f32)],
+    layout: DragLayout,
 ) {
     let start = window.find("side-chat-resize").bounds().center();
     let button = MouseButton::Left;
@@ -169,7 +224,7 @@ fn drag_side_chat(
     );
     window.render_frame(cx);
     let mut position = start;
-    for &(delta, expected, overlay) in moves {
+    for &(delta, expected) in moves {
         position.x = start.x + px(delta);
         window.dispatch_event(
             PlatformInput::MouseMove(MouseMoveEvent {
@@ -181,11 +236,11 @@ fn drag_side_chat(
         );
         window.render_frame(cx);
         assert_side_chat_width(window, expected);
-        assert_eq!(
-            view.read(cx).side_ui.layout.overlay,
-            overlay,
-            "at {expected}px"
-        );
+        match layout {
+            DragLayout::Docked => assert!(!view.read(cx).side_ui.layout.overlay, "at {expected}px"),
+            DragLayout::Overlay => assert!(view.read(cx).side_ui.layout.overlay, "at {expected}px"),
+            DragLayout::Expanded(baseline) => assert_expanded_side_chat(window, view, cx, baseline),
+        }
     }
     window.dispatch_event(
         PlatformInput::MouseUp(MouseUpEvent {
@@ -293,15 +348,22 @@ fn side_chat_resize_tracks_the_first_move_clamps_and_double_clicks_to_reset(
                 &view,
                 cx,
                 &[
-                    (-24., default + 24., false),
-                    (100. - (viewport - default), max_drag, false),
+                    (-24., default + 24.),
+                    (100. - (viewport - default), max_drag),
                 ],
+                DragLayout::Docked,
             );
             assert_eq!(view.read(cx).side_ui.custom_width, Some(max_drag));
             if viewport == 1920. {
-                assert_eq!(window.find("side-chat-expand").disabled(), Some(true));
+                assert_ne!(window.find("side-chat-expand").disabled(), Some(true));
             }
-            drag_side_chat(window, &view, cx, &[(max_drag - 340., 360., false)]);
+            drag_side_chat(
+                window,
+                &view,
+                cx,
+                &[(max_drag - 340., 360.)],
+                DragLayout::Docked,
+            );
             assert_eq!(view.read(cx).side_ui.custom_width, Some(360.));
             window.double_click("side-chat-resize", cx);
             assert_side_chat_width(window, default);
@@ -317,7 +379,7 @@ fn side_chat_expand_and_escape_restore_custom_width_before_closing(cx: &mut Test
     let id = SideChatId::random();
     event(&controller, created(id, "new side".into(), false), cx);
     interact(window, cx, |window, cx| {
-        drag_side_chat(window, &view, cx, &[(-80., 500., false)]);
+        drag_side_chat(window, &view, cx, &[(-80., 500.)], DragLayout::Docked);
         assert_eq!(
             window.find("side-chat-expand").label(),
             Some("Expand Side Chat")
@@ -374,43 +436,77 @@ fn side_chat_resizes_and_resets_while_expanded_independently_of_normal_width(
 ) {
     cx.update(|cx| cx.set_reduce_motion(true));
     let (window, view, controller, _receiver) = setup(cx);
+    let (with_sidebar, without_sidebar) = cx
+        .update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let with_sidebar = MainSessionLayout::capture(window, &view, cx);
+            window.click("toggle-sidebar", cx);
+            let without_sidebar = MainSessionLayout::capture(window, &view, cx);
+            window.click("toggle-sidebar", cx);
+            (with_sidebar, without_sidebar)
+        })
+        .unwrap();
+    assert_eq!(with_sidebar.status_bar.size.width, px(984.));
+    assert_eq!(without_sidebar.status_bar.size.width, px(1240.));
+
     event(
         &controller,
         created(SideChatId::random(), "new side".into(), false),
         cx,
     );
     interact(window, cx, |window, cx| {
-        drag_side_chat(window, &view, cx, &[(-80., 500., false)]);
+        drag_side_chat(window, &view, cx, &[(-80., 500.)], DragLayout::Docked);
+        let docked = MainSessionLayout::capture(window, &view, cx);
+        assert_eq!(docked.status_bar.size.width, px(484.));
+        assert!(docked.composer_column.size.width < with_sidebar.composer_column.size.width);
+        assert!(docked.compact);
+        assert!(!with_sidebar.compact);
+
         window.click("side-chat-expand", cx);
         assert_side_chat_width(window, 865.92);
+        assert_expanded_side_chat(window, &view, cx, with_sidebar);
         assert!(window.try_find("side-chat-resize").is_some());
 
-        drag_side_chat(window, &view, cx, &[(-200., 984., true)]);
+        drag_side_chat(
+            window,
+            &view,
+            cx,
+            &[(-200., 984.)],
+            DragLayout::Expanded(with_sidebar),
+        );
         assert_eq!(window.find("side-chat-panel").bounds().origin.x, px(256.));
         let side = &view.read(cx).side_ui;
         assert_eq!(side.expanded_custom_width, Some(984.));
         assert_eq!(side.custom_width, Some(500.));
 
-        // Keep tracking the same drag as it crosses from overlay to docked.
+        // Cross the normal docking threshold without moving the main session.
         drag_side_chat(
             window,
             &view,
             cx,
-            &[(284., 700., true), (504., 480., false)],
+            &[(284., 700.), (504., 480.)],
+            DragLayout::Expanded(with_sidebar),
         );
         let side = &view.read(cx).side_ui;
-        assert!(side.expanded);
         assert_eq!(side.expanded_custom_width, Some(480.));
         assert_eq!(side.custom_width, Some(500.));
 
         window.click("side-chat-expand", cx);
         assert_side_chat_width(window, 500.);
+        assert_eq!(MainSessionLayout::capture(window, &view, cx), docked);
         assert_eq!(view.read(cx).side_ui.expanded_custom_width, Some(480.));
         assert_ne!(window.find("side-chat-expand").disabled(), Some(true));
         window.click("side-chat-expand", cx);
         assert_side_chat_width(window, 865.92);
+        assert_expanded_side_chat(window, &view, cx, with_sidebar);
         assert_eq!(view.read(cx).side_ui.expanded_custom_width, None);
-        drag_side_chat(window, &view, cx, &[(865.92 - 720., 720., true)]);
+        drag_side_chat(
+            window,
+            &view,
+            cx,
+            &[(865.92 - 720., 720.)],
+            DragLayout::Expanded(with_sidebar),
+        );
     });
     cx.dispatch_action(window.into(), actions::Cancel);
     interact(window, cx, |window, cx| {
@@ -419,17 +515,26 @@ fn side_chat_resizes_and_resets_while_expanded_independently_of_normal_width(
         assert_eq!(view.read(cx).side_ui.expanded_custom_width, Some(720.));
         window.click("side-chat-expand", cx);
         assert_side_chat_width(window, 720.);
+        assert_expanded_side_chat(window, &view, cx, with_sidebar);
         window.double_click("side-chat-resize", cx);
         assert_side_chat_width(window, 865.92);
+        assert_expanded_side_chat(window, &view, cx, with_sidebar);
         let side = &view.read(cx).side_ui;
         assert_eq!(side.expanded_custom_width, None);
         assert_eq!(side.custom_width, Some(500.));
 
-        drag_side_chat(window, &view, cx, &[(865.92 - 760., 760., true)]);
+        drag_side_chat(
+            window,
+            &view,
+            cx,
+            &[(865.92 - 760., 760.)],
+            DragLayout::Expanded(with_sidebar),
+        );
         window.click("side-chat-close", cx);
     });
     interact(window, cx, |window, cx| {
         assert!(window.try_find("side-chat-panel").is_none());
+        assert_eq!(MainSessionLayout::capture(window, &view, cx), with_sidebar);
         window.click("open-side-chat", cx);
     });
     interact(window, cx, |window, cx| {
@@ -437,6 +542,7 @@ fn side_chat_resizes_and_resets_while_expanded_independently_of_normal_width(
         assert!(!view.read(cx).side_ui.expanded);
         window.click("side-chat-expand", cx);
         assert_side_chat_width(window, 760.);
+        assert_expanded_side_chat(window, &view, cx, with_sidebar);
         // The reopened empty panel has no composer to route the key action through.
         let focus = view.read(cx).window_focus.clone();
         window.focus(&focus, cx);
@@ -444,12 +550,20 @@ fn side_chat_resizes_and_resets_while_expanded_independently_of_normal_width(
 
     cx.dispatch_action(window.into(), actions::ToggleSidebar);
     interact(window, cx, |window, cx| {
-        drag_side_chat(window, &view, cx, &[(-482., 1240., true)]);
+        assert_expanded_side_chat(window, &view, cx, without_sidebar);
+        drag_side_chat(
+            window,
+            &view,
+            cx,
+            &[(-482., 1240.)],
+            DragLayout::Expanded(without_sidebar),
+        );
         assert_eq!(window.find("side-chat-panel").bounds().origin.x, px(0.));
     });
     cx.dispatch_action(window.into(), actions::ToggleSidebar);
     interact(window, cx, |window, cx| {
         assert_side_chat_width(window, 984.);
+        assert_expanded_side_chat(window, &view, cx, with_sidebar);
         assert_eq!(window.find("side-chat-panel").bounds().origin.x, px(256.));
         assert_eq!(view.read(cx).side_ui.expanded_custom_width, Some(1240.));
 
@@ -469,6 +583,15 @@ fn wide_expanded_side_chat_resizes_past_default_cap_and_updates_expand_availabil
 ) {
     cx.update(|cx| cx.set_reduce_motion(true));
     let (window, view, controller, _) = setup_at_size(cx, 1920., 1080.);
+    let baseline = cx
+        .update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            MainSessionLayout::capture(window, &view, cx)
+        })
+        .unwrap();
+    assert_eq!(baseline.status_bar.size.width, px(1664.));
+    assert!(!baseline.compact);
+
     event(
         &controller,
         created(SideChatId::random(), "new side".into(), false),
@@ -476,34 +599,52 @@ fn wide_expanded_side_chat_resizes_past_default_cap_and_updates_expand_availabil
     );
     interact(window, cx, |window, cx| {
         assert_side_chat_width(window, 600.);
+        assert_eq!(window.find("status-bar").bounds().size.width, px(1064.));
         window.click("side-chat-expand", cx);
         assert_side_chat_width(window, 880.);
-        assert!(!view.read(cx).side_ui.layout.overlay);
+        assert_expanded_side_chat(window, &view, cx, baseline);
 
         drag_side_chat(
             window,
             &view,
             cx,
-            &[(-420., 1300., true), (-940., 1664., true)],
+            &[(-420., 1300.), (-940., 1664.)],
+            DragLayout::Expanded(baseline),
         );
         assert_eq!(window.find("side-chat-panel").bounds().origin.x, px(256.));
-        drag_side_chat(window, &view, cx, &[(664., 1000., false)]);
+        drag_side_chat(
+            window,
+            &view,
+            cx,
+            &[(664., 1000.)],
+            DragLayout::Expanded(baseline),
+        );
         assert_eq!(view.read(cx).side_ui.expanded_custom_width, Some(1000.));
 
         window.click("side-chat-expand", cx);
         assert_side_chat_width(window, 600.);
-        drag_side_chat(window, &view, cx, &[(-280., 880., false)]);
+        drag_side_chat(window, &view, cx, &[(-280., 880.)], DragLayout::Docked);
+        let docked = MainSessionLayout::capture(window, &view, cx);
+        assert_eq!(docked.status_bar.size.width, px(784.));
         assert_ne!(window.find("side-chat-expand").disabled(), Some(true));
         window.click("side-chat-expand", cx);
         assert_side_chat_width(window, 1000.);
+        assert_expanded_side_chat(window, &view, cx, baseline);
         window.double_click("side-chat-resize", cx);
         assert_side_chat_width(window, 880.);
+        assert_expanded_side_chat(window, &view, cx, baseline);
         let side = &view.read(cx).side_ui;
         assert_eq!(side.expanded_custom_width, None);
         assert_eq!(side.custom_width, Some(880.));
 
         window.click("side-chat-expand", cx);
-        assert_eq!(window.find("side-chat-expand").disabled(), Some(true));
+        assert_side_chat_width(window, 880.);
+        assert!(!view.read(cx).side_ui.layout.overlay);
+        assert_eq!(MainSessionLayout::capture(window, &view, cx), docked);
+        assert_ne!(window.find("side-chat-expand").disabled(), Some(true));
+        window.click("side-chat-expand", cx);
+        assert_side_chat_width(window, 880.);
+        assert_expanded_side_chat(window, &view, cx, baseline);
     });
 }
 
@@ -528,7 +669,7 @@ fn minimum_window_side_chat_stays_inside_the_viewport_and_resets_on_close(cx: &m
     cx.dispatch_action(window.into(), actions::Cancel);
     interact(window, cx, |window, cx| {
         assert_side_chat_width(window, 420.);
-        drag_side_chat(window, &view, cx, &[(-80., 500., true)]);
+        drag_side_chat(window, &view, cx, &[(-80., 500.)], DragLayout::Overlay);
         window.click("side-chat-expand", cx);
         assert!(view.read(cx).side_ui.expanded);
         window.click("side-chat-close", cx);
@@ -543,6 +684,9 @@ fn minimum_window_side_chat_stays_inside_the_viewport_and_resets_on_close(cx: &m
         assert!(view.read(cx).side_ui.layout.overlay);
         assert_eq!(view.read(cx).side_ui.custom_width, Some(500.));
         assert!(window.try_find("side-chat-resize").is_some());
+
+        drag_side_chat(window, &view, cx, &[(-205., 705.)], DragLayout::Overlay);
+        assert_eq!(window.find("side-chat-expand").disabled(), Some(true));
     });
 }
 
