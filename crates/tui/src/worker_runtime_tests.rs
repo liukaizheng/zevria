@@ -393,7 +393,7 @@ fn visible_selection_uses_workspace_header_geometry_in_root_worker_and_inspect_p
                 lower,
                 true,
             );
-            assert!(layout.workspace_header_enabled);
+            assert!(layout.header_enabled);
             let window = crate::viewport::RowRange::from_start_len(
                 3,
                 usize::from(layout.conversation_content.height),

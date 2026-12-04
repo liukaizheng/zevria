@@ -4499,10 +4499,16 @@ fn explore_panes_inherit_profiles_and_override_nominal_build_turns() {
         })),
     }));
     views.handle_event(ctrl('i'));
-    let rendered = rendered_views_text(&mut views, 360, 12);
-    assert!(rendered.contains("explore · inspect routing · starting"));
-    assert!(rendered.contains("runtime-explore/explore-v2"));
-    assert!(rendered.contains("next 7.5k/50.0k"));
+    let rows = rendered_views_rows(&mut views, 160, 12);
+    assert!(rows[0].contains("◂ Explore · inspect routing"));
+    assert!(rows[0].trim_end().ends_with("◐ starting · inspect"));
+    assert!(
+        rows[11].contains("Explore · Compacting · runtime-explore/explore-v2"),
+        "{}",
+        rows[11]
+    );
+    assert!(rows[11].contains("next 7.5k/50.0k"));
+    let rendered = rows.concat();
     assert!(!rendered.contains("provider count"));
     assert!(!rendered.contains("provider-build/build-model"));
 
@@ -4514,9 +4520,10 @@ fn explore_panes_inherit_profiles_and_override_nominal_build_turns() {
         vec![TranscriptItem::Message(Message::assistant("historical"))],
     );
     restored.handle_event(ctrl('i'));
-    let rendered = rendered_views_text(&mut restored, 180, 10);
-    assert!(rendered.contains("explore · restored routing · historical"));
-    assert!(rendered.contains("provider-explore/explore-model"));
+    let rows = rendered_views_rows(&mut restored, 180, 10);
+    assert!(rows[0].contains("◂ Explore · restored routing"));
+    assert!(rows[0].trim_end().ends_with("historical · inspect"));
+    assert!(rows[9].contains("Explore · Normal · provider-explore/explore-model"));
 }
 
 #[test]
@@ -4577,11 +4584,15 @@ fn session_views_route_child_events_navigate_and_never_cancel_or_submit() {
         "hidden pane received live updates"
     );
     assert!(child.inspect_only());
-    assert!(
-        child
-            .subsession_title()
-            .is_some_and(|title| title.contains("explore · map config loading · running")),
-        "the hidden child title receives the lifecycle transition"
+    let header = child
+        .pane_header_for_test()
+        .expect("hidden child context header");
+    assert_eq!(header.kind, "Explore");
+    assert_eq!(header.title, "map config loading");
+    assert_eq!(
+        header.lifecycle_label(),
+        Some("running"),
+        "the hidden child header receives the lifecycle transition"
     );
     assert_eq!(
         attached_subtask_status(views.root(), &child_id),
@@ -4697,14 +4708,13 @@ fn status_before_launch_is_reconciled_into_running_and_terminal_root_rows() {
             Some(status),
             "launch attachment must not regress cached {case} status"
         );
-        assert!(
-            views
-                .child(&child_id)
-                .and_then(App::subsession_title)
-                .is_some_and(|child_title| {
-                    child_title.contains(&format!("explore · {title} · {status}"))
-                })
-        );
+        let header = views
+            .child(&child_id)
+            .and_then(App::pane_header_for_test)
+            .expect("child header");
+        assert_eq!(header.kind, "Explore");
+        assert_eq!(header.title, title);
+        assert_eq!(header.lifecycle_label(), Some(status.to_string().as_str()));
         assert_eq!(tool_status(views.root(), 1, 0), ToolCallStatus::Executing);
     }
 }
@@ -4725,9 +4735,11 @@ fn restored_child_panes_are_historical_inspectable_and_reachable() {
     let child = views.child(&child_id).expect("restored pane");
     assert_eq!(child.history().len(), 2);
     assert!(child.inspect_only());
-    let title = child.subsession_title().expect("subsession title set");
-    assert!(title.contains("explore · old explore task"));
-    assert!(title.contains("historical"));
+    let header = child.pane_header_for_test().expect("subtask header");
+    assert_eq!(header.kind, "Explore");
+    assert_eq!(header.title, "old explore task");
+    assert!(header.has_badge("historical"));
+    assert!(header.has_badge("inspect"));
 
     // With no previously entered child, Ctrl-I falls back to the latest one.
     assert_eq!(views.handle_event(ctrl('i')), None);
@@ -7139,9 +7151,13 @@ fn acp_pane_title_tracks_safe_mode_status_usage_and_diagnostic_hint() {
         KeyCode::Char('i'),
         KeyModifiers::CONTROL,
     )));
-    let hidden = rendered_views_text(&mut views, 360, 24);
-    assert!(hidden.contains("ACP · Fake ACP · read-only · running"));
-    assert!(hidden.contains("context 1.2k/8.0k"));
+    let rows = rendered_views_rows(&mut views, 160, 24);
+    assert!(rows[0].contains("◂ ACP · Fake ACP"));
+    assert!(rows[0].contains("read-only · ◐ running"));
+    assert!(rows[21].contains("d diagnostics"));
+    assert!(rows[23].contains("ACP · Normal"));
+    assert!(rows[23].trim_end().ends_with("context 1.2k/8.0k"));
+    let hidden = rows.concat();
     assert!(context_help(views.agent(&descriptor.id).unwrap()).contains("d diagnostics"));
     assert!(!hidden.contains("provider-review/review-model"));
     assert!(!hidden.contains("usd"));
@@ -7174,9 +7190,10 @@ fn acp_pane_title_tracks_safe_mode_status_usage_and_diagnostic_hint() {
             unavailable_decisions: Vec::new(),
         }),
     }));
-    let terminal = rendered_views_text(&mut views, 360, 24);
-    assert!(terminal.contains("ACP · Fake ACP · read-only · completed"));
-    assert!(terminal.contains("context 3.0k/8.0k"));
+    let rows = rendered_views_rows(&mut views, 160, 24);
+    assert!(rows[0].contains("◂ ACP · Fake ACP"));
+    assert!(rows[0].contains("read-only · ✓ completed · inspect"));
+    assert!(rows[23].trim_end().ends_with("context 3.0k/8.0k"));
 }
 
 #[test]
@@ -7204,9 +7221,9 @@ fn acp_pane_transitions_from_resuming_to_running_without_losing_plan() {
         KeyCode::Char('i'),
         KeyModifiers::CONTROL,
     )));
-    assert!(
-        rendered_views_text(&mut views, 180, 24).contains("ACP · Recovery ACP · plan · resuming")
-    );
+    let rows = rendered_views_rows(&mut views, 160, 24);
+    assert!(rows[0].contains("◂ ACP · Recovery ACP"));
+    assert!(rows[0].contains("plan · ◐ resuming"));
     for event in [
         AgentRunEvent::Plan {
             plan: AgentStructuredPlan {
@@ -7236,9 +7253,10 @@ fn acp_pane_transitions_from_resuming_to_running_without_losing_plan() {
             event: Box::new(event),
         }));
     }
-    let rendered = rendered_views_text(&mut views, 180, 24);
-    assert!(rendered.contains("ACP · Recovery ACP · plan · running"));
-    assert_eq!(rendered.matches("Retained recovery proof").count(), 1);
+    let rows = rendered_views_rows(&mut views, 160, 24);
+    assert!(rows[0].contains("◂ ACP · Recovery ACP"));
+    assert!(rows[0].contains("plan · ◐ running"));
+    assert_eq!(rows.concat().matches("Retained recovery proof").count(), 1);
 }
 
 #[test]
@@ -7283,9 +7301,15 @@ fn restored_acp_outcome_supplies_context_without_fabricating_a_model() {
         },
     ]);
     views.handle_event(ctrl('i'));
-    let rendered = rendered_views_text(&mut views, 180, 12);
-    assert!(rendered.contains("ACP · Historical ACP · read-only · completed · historical"));
-    assert!(rendered.contains("context 2.5k/16.0k"));
+    let rows = rendered_views_rows(&mut views, 160, 12);
+    assert!(rows[0].contains("◂ ACP · Historical ACP"));
+    assert!(
+        rows[0]
+            .trim_end()
+            .ends_with("read-only · ✓ completed · historical · inspect")
+    );
+    assert!(rows[11].trim_end().ends_with("context 2.5k/16.0k"));
+    let rendered = rows.concat();
     assert!(!rendered.contains("provider-review/review-model"));
     assert!(!rendered.contains("usd"));
 }

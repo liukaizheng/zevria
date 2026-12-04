@@ -227,15 +227,12 @@ fn plural_terminal_fallback_and_restore_create_both_rows_and_panes_without_launc
                 .child(&descriptor(index).id)
                 .expect("accepted child pane even without a launch event or child transcript");
             assert!(child.inspect_only());
-            assert!(child.subsession_title().unwrap().contains(if index == 0 {
-                "completed"
-            } else {
-                "cancelled"
-            }));
+            let header = child.pane_header_for_test().unwrap();
             assert_eq!(
-                child.subsession_title().unwrap().contains("historical"),
-                restored
+                header.lifecycle_label(),
+                Some(if index == 0 { "completed" } else { "cancelled" })
             );
+            assert_eq!(header.has_badge("historical"), restored);
         }
     }
 }

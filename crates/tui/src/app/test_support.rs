@@ -156,8 +156,8 @@ impl App {
     }
 
     #[cfg(test)]
-    pub(crate) fn subsession_title(&self) -> Option<&str> {
-        self.pane.title()
+    pub(crate) fn pane_header_for_test(&self) -> Option<crate::pane_header::PaneHeaderView> {
+        self.pane_header(self.status_accent())
     }
 
     #[cfg(test)]

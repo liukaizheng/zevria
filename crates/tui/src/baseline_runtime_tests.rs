@@ -262,9 +262,9 @@ fn live_transfer_uses_one_root_id_for_all_rows_and_panes() {
     assert!(
         views.workspace.agents[0]
             .app
-            .subsession_title()
+            .pane_header_for_test()
             .unwrap()
-            .contains("baseline")
+            .has_badge("baseline")
     );
     mark(&start, &mut states, &mut items, 1);
     // New target arrives before the old target's displacement snapshot.
@@ -274,9 +274,9 @@ fn live_transfer_uses_one_root_id_for_all_rows_and_panes() {
     assert!(
         !views.workspace.agents[0]
             .app
-            .subsession_title()
+            .pane_header_for_test()
             .unwrap()
-            .contains("baseline")
+            .has_badge("baseline")
     );
     publish(&mut views, &start, &states[0]);
     assert!(views.workspace.agents[1].baseline);
@@ -420,7 +420,10 @@ fn historical_badges_follow_root_transfer_clear_and_absence_not_sidecar_text() {
             assert!(pane.historical);
             assert_eq!(pane.baseline, selected_index == Some(index));
             assert_eq!(
-                pane.app.subsession_title().unwrap().contains("baseline"),
+                pane.app
+                    .pane_header_for_test()
+                    .unwrap()
+                    .has_badge("baseline"),
                 selected_index == Some(index)
             );
         }

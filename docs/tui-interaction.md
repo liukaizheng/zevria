@@ -54,10 +54,10 @@ Backspace/Left/`b` returns to the list. `x` terminates a running background job.
 In **Block** scope of Selection, use `x` to terminate a live root command or `m`
 to move a running foreground command to the background without opening Jobs.
 The moved command immediately appears in Jobs and counts toward the root status
-bar's lowest-priority `1 job` / `N jobs` count, which includes only running
-background jobs. Ineligible controls are omitted from hints. Escape or Ctrl+C
-dismisses the overlay without cancelling the turn; `?` opens help. Background
-rows keep their `background · job-xxxxxx` badge with colored live status when available.
+bar's `1 job` / `N jobs` count, which includes only running background jobs.
+Ineligible controls are omitted from hints. Escape or Ctrl+C dismisses the
+overlay without cancelling the turn; `?` opens help. Background rows keep their
+`background · job-xxxxxx` badge with colored live status when available.
 Background jobs survive turn cancellation but end when the session closes or is
 replaced. Restoring a transcript does not restart processes.
 
@@ -77,6 +77,31 @@ editable during work. Historical/frozen panes cannot compose. Engine work admiss
 locks before acknowledgement; root prompt-like follow-ups can instead enter a local
 queue. A hidden Ready Plan admits only direct, exact-version message or `$skill`
 revision feedback from an idle root composer; queueing and other work stay blocked.
+
+## Pane chrome
+
+The top row identifies the visible pane. The root shows the workspace path and
+Git branch; child panes show their kind, title, and available scope and lifecycle
+metadata. `inspect` means the pane cannot compose, as with subtasks and frozen
+ACP workers. Side Chat is `read-only` for tools but still accepts input. ACP
+workers can also show their own tool safety mode, proposal revision, and baseline.
+Returning to the root restores the workspace header in the same row. The header
+is hidden below six rows; its rule appears above 20 rows.
+
+Every pane has a dedicated hints row above the footer when the terminal is taller
+than 16 rows, except while the Plan dialog shows its own choices and controls.
+The row fits whole bindings; `?` opens the full context help where offered.
+Modal overlays stay within the body so the header, rule, hints, and status rows
+remain visible.
+
+The footer separates interaction state on the left (`Build · Normal`,
+`Explore · Select`, `Plan · VISUAL`, `ACP · Waiting`) from token usage on the
+right. Native panes show the model and request settings on the left, and
+projected `next` context (`~` marks an estimate) and the last response's
+`cached N%` on the right when available. ACP panes show reported
+`context used/limit` instead. The root places counts for running jobs, active
+subtasks, and Side Chats before the model. As width shrinks, the cache rate and
+provider prefix yield before those counts.
 
 ## Transactions and activation
 

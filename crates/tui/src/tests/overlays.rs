@@ -194,17 +194,41 @@ fn live_worker_chrome_tracks_idle_popup_busy_and_frozen_composer_availability() 
         worker_id: descriptor.id.clone(),
     };
     let mut state = WorkerReviewState::new(descriptor);
-    let title = "ACP · Worker · read-only · idle";
-    let mut app = App::acp_inspect(title).with_model_profiles(configured_profiles());
+    let mut app = App::acp_inspect("Worker").with_model_profiles(configured_profiles());
     app.bind_worker_review(target.clone(), Box::new(state.clone()));
-    app.update_pane_metadata(
-        title,
-        Some(crate::status::ExternalContextUsage {
-            used: 1_200,
-            size: 8_000,
-        }),
+    let usage = Some(crate::status::ExternalContextUsage {
+        used: 1_200,
+        size: 8_000,
+    });
+    app.update_agent_header(
+        "Worker".into(),
+        Some("read-only".into()),
+        state.status(),
+        false,
+        false,
+        usage,
     );
-    let normal = format!("{}{}", rendered_text(&mut app, 180, 20), context_help(&app));
+    let rows = rendered_rows(&mut app, 180, 20);
+    assert!(rows[0].contains("◂ ACP · Worker"));
+    assert!(rows[0].contains("read-only"));
+    assert!(!rows[0].contains("inspect"));
+    for hint in [
+        "i input",
+        "v select",
+        "Ctrl+O root",
+        "Ctrl+C clear/cancel worker",
+        "? help",
+    ] {
+        assert!(rows[18].contains(hint), "{}", rows[18]);
+        assert_eq!(
+            rows.concat().matches(hint).count(),
+            1,
+            "{hint} is duplicated"
+        );
+    }
+    assert!(rows[19].trim_start().starts_with("ACP · Normal"));
+    assert!(rows[19].trim_end().ends_with("context 1.2k/8.0k"));
+    let normal = format!("{}{}", rows.concat(), context_help(&app));
     for hint in [
         "i input",
         "j/↓ scroll down",
@@ -213,7 +237,6 @@ fn live_worker_chrome_tracks_idle_popup_busy_and_frozen_composer_availability() 
         "Ctrl+C clear/cancel worker",
         "d diagnostics",
         "context 1.2k/8.0k",
-        title,
     ] {
         assert!(normal.contains(hint), "missing {hint}: {normal}");
     }
@@ -238,6 +261,7 @@ fn live_worker_chrome_tracks_idle_popup_busy_and_frozen_composer_availability() 
     assert!(!cursor_visible_after_render(&mut app, 100, 20));
 
     enter_insert(&mut app);
+    assert_eq!(app.status_for_test().primary, "ACP · Insert");
     let wide_insert = rendered_text(&mut app, 180, 20);
     assert!(wide_insert.contains("Ctrl+Z undo"));
     assert!(wide_insert.contains("Ctrl+Y redo"));
@@ -279,6 +303,16 @@ fn live_worker_chrome_tracks_idle_popup_busy_and_frozen_composer_availability() 
         })
         .unwrap();
     app.bind_worker_review(target.clone(), Box::new(state.clone()));
+    app.update_agent_header(
+        "Worker".into(),
+        Some("read-only".into()),
+        state.status(),
+        false,
+        false,
+        usage,
+    );
+    assert!(app.pane_header_for_test().unwrap().has_badge("1 queued"));
+    assert_eq!(app.status_for_test().primary, "ACP · Command");
     let busy = rendered_text(&mut app, 100, 20);
     assert!(busy.contains("busy"));
     assert!(!busy.contains("locked"));
@@ -288,6 +322,7 @@ fn live_worker_chrome_tracks_idle_popup_busy_and_frozen_composer_availability() 
     assert!(cursor_visible_after_render(&mut app, 100, 20));
     // Leave completion/editor deliberately before using transcript shortcuts.
     app.set_focus_for_test(crate::app::FocusState::Normal);
+    assert_eq!(app.status_for_test().primary, "ACP · Waiting");
     app.handle_event(key(KeyCode::Char('d')));
     assert!(context_help(&app).contains("d hide diagnostics"));
     app.seed_history_entry(history_message(Message::assistant(
@@ -303,6 +338,7 @@ fn live_worker_chrome_tracks_idle_popup_busy_and_frozen_composer_availability() 
     assert!(!app.view_follow());
     assert_eq!(app.input(), "/re");
     let selected = rendered_text(&mut app, 180, 20);
+    assert_eq!(app.status_for_test().primary, "ACP · Select");
     assert_eq!(app.view_scroll(), scroll);
     assert!(selected.contains("y copy"));
     assert!(selected.contains("Enter blocks"));
@@ -331,10 +367,16 @@ fn live_worker_chrome_tracks_idle_popup_busy_and_frozen_composer_availability() 
     assert!(cursor_visible_after_render(&mut app, 100, 20));
 
     app.freeze_worker();
-    let frozen = rendered_text(&mut app, 360, 20);
-    assert!(frozen.contains("inspect only"), "{frozen}");
+    let rows = rendered_rows(&mut app, 180, 20);
+    assert!(rows[0].contains("◂ ACP · Worker"));
+    assert!(rows[0].trim_end().ends_with("inspect"));
     assert!(!app.can_submit_work());
-    assert!(frozen.contains("Ctrl+O root"));
+    assert!(rows[18].contains("Ctrl+O root"));
+    assert!(rows[18].contains("d hide diagnostics"));
+    assert!(rows[19].trim_start().starts_with("ACP · Normal"));
+    assert!(rows[19].trim_end().ends_with("context 1.2k/8.0k"));
+    let frozen = rows.concat();
+    assert_eq!(frozen.matches("Ctrl+O root").count(), 1);
     assert!(!frozen.contains("Ctrl+Y confirm"));
     assert!(!frozen.contains("Ctrl+Z undo"));
     assert!(!frozen.contains("Ctrl+Y redo"));
@@ -345,6 +387,91 @@ fn live_worker_chrome_tracks_idle_popup_busy_and_frozen_composer_availability() 
         "freezing hides, but does not discard, the draft"
     );
     assert!(!cursor_visible_after_render(&mut app, 100, 20));
+}
+
+#[test]
+fn frozen_worker_header_keeps_proposal_but_not_live_queue_or_connection() {
+    use zevria_workflow::{
+        AgentStructuredPlan, WorkerControlId, WorkerControlTarget, WorkerInput, WorkerPromptKind,
+        WorkerReviewEvent, WorkerReviewState,
+    };
+
+    let descriptor = AgentRunDescriptor {
+        id: AgentRunId::new(),
+        agent: "worker".into(),
+        label: "Worker".into(),
+        safe_mode: "read-only".into(),
+    };
+    let target = WorkerControlTarget {
+        turn_id: TEST_TURN_ID,
+        run_id: EnsembleRunId::new(),
+        worker_id: descriptor.id.clone(),
+    };
+    let mut app = App::acp_inspect("Worker");
+    let mut state = WorkerReviewState::new(descriptor);
+    app.bind_worker_review(target.clone(), Box::new(state.clone()));
+    app.update_agent_header(
+        "Worker".into(),
+        Some("read-only".into()),
+        state.status(),
+        false,
+        false,
+        None,
+    );
+
+    for event in [
+        WorkerReviewEvent::InputAccepted {
+            input: WorkerInput {
+                generation: 1,
+                request_id: WorkerControlId::new(),
+                kind: WorkerPromptKind::Initial,
+                text: "initial".into(),
+            },
+        },
+        WorkerReviewEvent::Dispatched {
+            generation: 1,
+            attempt: 1,
+        },
+        WorkerReviewEvent::Published {
+            generation: 1,
+            plan: AgentStructuredPlan {
+                plan_id: None,
+                markdown: Some("# Plan".into()),
+                entries: Vec::new(),
+            },
+            replay: false,
+        },
+        WorkerReviewEvent::Settled {
+            generation: 1,
+            failure: None,
+            connected: false,
+            evidence: Box::new(state.evidence.clone()),
+        },
+        WorkerReviewEvent::InputAccepted {
+            input: WorkerInput {
+                generation: 2,
+                request_id: WorkerControlId::new(),
+                kind: WorkerPromptKind::UserFeedback,
+                text: "follow-up".into(),
+            },
+        },
+    ] {
+        state.apply(&event).unwrap();
+    }
+    // No identity refresh: the header follows the new binding directly.
+    app.bind_worker_review(target, Box::new(state));
+    let live = &rendered_rows(&mut app, 120, 20)[0];
+    for badge in ["proposal r1", "1 queued", "disconnected"] {
+        assert!(live.contains(badge), "missing {badge}: {live}");
+    }
+
+    app.freeze_worker();
+    let frozen = &rendered_rows(&mut app, 120, 20)[0];
+    assert!(frozen.contains("proposal r1"), "{frozen}");
+    assert!(frozen.trim_end().ends_with("inspect"), "{frozen}");
+    for badge in ["1 queued", "disconnected"] {
+        assert!(!frozen.contains(badge), "stale {badge}: {frozen}");
+    }
 }
 
 #[test]
@@ -1433,7 +1560,7 @@ fn mode_and_approval_states_render_distinct_titles_bodies_and_cursor_visibility(
 #[test]
 fn token_usage_renders_in_the_footer_and_survives_failures() {
     let mut app = App::new();
-    let stats = "cached 10.2k (83%) · total 13.7k";
+    let stats = "cached 83%";
     assert!(
         !rendered_text(&mut app, 120, 8).contains("cached"),
         "the footer stays empty until the first completed response"
@@ -1512,9 +1639,10 @@ fn projected_and_last_response_usage_render_separately_and_survive_failure() {
             }),
         }),
     );
-    let summary = "next ~17.8k/100.0k · cached 10.2k (83%) · total 13.7k";
-    // Leave room for the active engine-local turn suffix as well as telemetry.
-    assert!(rendered_text(&mut app, 100, 8).contains(summary));
+    let summary = "next ~17.8k/100.0k · cached 83%";
+    let rows = rendered_rows(&mut app, 100, 8);
+    assert!(rows[7].trim_end().ends_with(summary));
+    assert!(!rows[7].contains("total "));
 
     apply_turn_event(
         &mut app,

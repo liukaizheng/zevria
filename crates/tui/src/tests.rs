@@ -707,7 +707,7 @@ fn conversation_content_area(
             requested_height: 3,
         }
     };
-    crate::frame_layout::FrameLayout::compute(buffer.area, inspect, lower, false)
+    crate::frame_layout::FrameLayout::compute(buffer.area, inspect, lower, inspect)
         .conversation_content
 }
 
@@ -1462,7 +1462,7 @@ fn assert_reconciliation_status(
 
 fn acp_transcript_app() -> (App, AgentTranscriptReducer) {
     (
-        App::acp_inspect("ACP · Test · read-only · running"),
+        App::acp_inspect("Test worker"),
         AgentTranscriptReducer::default(),
     )
 }

@@ -9,7 +9,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::Paragraph,
 };
-use zevria_foundation::ModelProfileRef;
+use zevria_foundation::{ModelProfileRef, ModelRole};
 use zevria_model::ContextTokenSnapshot;
 use zevria_model::TokenUsage;
 
@@ -36,6 +36,16 @@ pub(crate) enum StatusAccent {
 }
 
 impl StatusAccent {
+    pub(crate) const fn for_role(role: Option<ModelRole>) -> Self {
+        match role {
+            Some(ModelRole::Build | ModelRole::Builder) => Self::Build,
+            Some(ModelRole::Plan) => Self::Plan,
+            Some(ModelRole::Review) => Self::Review,
+            Some(ModelRole::Explore) => Self::Explore,
+            None => Self::Inspect,
+        }
+    }
+
     pub(crate) fn color(self) -> Color {
         match self {
             Self::Build => theme().workflow.build,
@@ -63,7 +73,7 @@ pub(crate) struct StatusBarView {
     pub(crate) primary: String,
     pub(crate) accent: StatusAccent,
     pub(crate) tone: StatusTone,
-    /// Optional secondary state, retained with inspect controls while space permits.
+    /// The ordinary pane state when a warning takes over the primary segment.
     pub(crate) detail: Option<String>,
     pub(crate) profile: Option<ModelProfileRef>,
     pub(crate) reasoning: Option<zevria_foundation::ReasoningLevel>,
@@ -71,16 +81,6 @@ pub(crate) struct StatusBarView {
     pub(crate) context: Option<ContextTokenSnapshot>,
     pub(crate) response: Option<TokenUsage>,
     pub(crate) external_context: Option<ExternalContextUsage>,
-    pub(crate) controls: Option<String>,
-    /// Essential controls retained before dropping telemetry or the whole hint.
-    pub(crate) compact_controls: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ResponseDetail {
-    Full,
-    Total,
-    Omitted,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -93,10 +93,9 @@ enum ModelDetail {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct RenderOptions {
+    cached: bool,
     work_counts: bool,
-    response: ResponseDetail,
-    optional_left: bool,
-    compact_controls: bool,
+    detail: bool,
     model: ModelDetail,
     context: bool,
 }
@@ -104,10 +103,9 @@ struct RenderOptions {
 impl Default for RenderOptions {
     fn default() -> Self {
         Self {
+            cached: true,
             work_counts: true,
-            response: ResponseDetail::Full,
-            optional_left: true,
-            compact_controls: false,
+            detail: true,
             model: ModelDetail::Full,
             context: true,
         }
@@ -199,28 +197,23 @@ fn select_candidate(view: &StatusBarView, width: usize) -> StatusCandidate {
         return candidate;
     }
 
-    // Work counts are informative and never displace activity, controls, or telemetry.
-    options.work_counts = false;
-    if let Some(candidate) = fitting_candidate(view, options, width) {
-        return candidate;
-    }
-
-    options.response = ResponseDetail::Total;
-    if let Some(candidate) = fitting_candidate(view, options, width) {
-        return candidate;
-    }
-
-    options.response = ResponseDetail::Omitted;
-    if let Some(candidate) = fitting_candidate(view, options, width) {
-        return candidate;
-    }
-
-    options.optional_left = false;
+    // The last response's cache rate and the provider prefix yield before live work counts.
+    options.cached = false;
     if let Some(candidate) = fitting_candidate(view, options, width) {
         return candidate;
     }
 
     options.model = ModelDetail::ModelOnly;
+    if let Some(candidate) = fitting_candidate(view, options, width) {
+        return candidate;
+    }
+
+    options.work_counts = false;
+    if let Some(candidate) = fitting_candidate(view, options, width) {
+        return candidate;
+    }
+
+    options.detail = false;
     if let Some(candidate) = fitting_candidate(view, options, width) {
         return candidate;
     }
@@ -294,6 +287,11 @@ fn push_segment(tail: &mut String, label: &str) {
 fn build_candidate(view: &StatusBarView, options: RenderOptions) -> StatusCandidate {
     let mut tail = String::new();
     let mut tier = None;
+    if options.detail
+        && let Some(detail) = view.detail.as_deref().filter(|value| !value.is_empty())
+    {
+        push_segment(&mut tail, detail);
+    }
     if options.work_counts {
         if view.jobs > 0 {
             push_segment(
@@ -312,13 +310,13 @@ fn build_candidate(view: &StatusBarView, options: RenderOptions) -> StatusCandid
             );
         }
         if view.side_chats > 0 {
-            push_segment(&mut tail, &format!("{} side", view.side_chats));
+            let noun = if view.side_chats == 1 {
+                "side chat"
+            } else {
+                "side chats"
+            };
+            push_segment(&mut tail, &format!("{} {noun}", view.side_chats));
         }
-    }
-    if options.optional_left
-        && let Some(detail) = view.detail.as_deref().filter(|value| !value.is_empty())
-    {
-        push_segment(&mut tail, detail);
     }
     if let Some(profile) = &view.profile {
         let model = match options.model {
@@ -337,16 +335,6 @@ fn build_candidate(view: &StatusBarView, options: RenderOptions) -> StatusCandid
                 push_segment(&mut tail, active.as_str());
                 tier = Some(start..tail.len());
             }
-        }
-    }
-    if options.optional_left {
-        let controls = if options.compact_controls {
-            view.compact_controls.as_ref().or(view.controls.as_ref())
-        } else {
-            view.controls.as_ref()
-        };
-        if let Some(controls) = controls.filter(|value| !value.is_empty()) {
-            push_segment(&mut tail, controls);
         }
     }
 
@@ -379,19 +367,10 @@ fn build_candidate(view: &StatusBarView, options: RenderOptions) -> StatusCandid
             right.push(summary);
         }
     }
-    if let Some(usage) = view.response {
-        match options.response {
-            ResponseDetail::Full => right.push(format!(
-                "cached {} ({:.0}%) · total {}",
-                format_token_count(usage.cached_tokens),
-                usage.cached_percent(),
-                format_token_count(usage.total_tokens),
-            )),
-            ResponseDetail::Total => {
-                right.push(format!("total {}", format_token_count(usage.total_tokens)))
-            }
-            ResponseDetail::Omitted => {}
-        }
+    if options.cached
+        && let Some(usage) = view.response
+    {
+        right.push(format!("cached {:.0}%", usage.cached_percent()));
     }
 
     StatusCandidate {
@@ -416,7 +395,6 @@ pub(crate) fn format_token_count(count: u64) -> String {
 #[cfg(test)]
 mod tests {
     use ratatui::{Terminal, backend::TestBackend};
-    use zevria_foundation::ModelRole;
     use zevria_model::ContextTokenSource;
 
     use super::*;
@@ -444,7 +422,6 @@ mod tests {
                 output_tokens: 1_400,
                 total_tokens: 13_700,
             }),
-            controls: Some("Ctrl+O back".to_string()),
             ..StatusBarView::default()
         }
     }
@@ -512,7 +489,7 @@ mod tests {
                     &view,
                     RenderOptions {
                         model: detail,
-                        optional_left: false,
+                        detail: false,
                         ..RenderOptions::default()
                     },
                 );
@@ -603,109 +580,81 @@ mod tests {
     }
 
     #[test]
-    fn jobs_and_subtasks_drop_together_before_any_other_status_segment() {
+    fn side_chat_count_uses_singular_and_plural_and_omits_zero() {
         let mut view = complete_view();
+        for (count, expected) in [(0, ""), (1, " · 1 side chat"), (2, " · 2 side chats")] {
+            view.side_chats = count;
+            assert_eq!(
+                build_candidate(&view, RenderOptions::default()).tail,
+                format!(" · secondary{expected} · provider/model-wide")
+            );
+        }
+    }
+
+    #[test]
+    fn cache_rate_does_not_require_a_context_snapshot() {
+        let mut view = complete_view();
+        view.context = None;
+        assert_eq!(
+            build_candidate(&view, RenderOptions::default()).right,
+            "cached 83%"
+        );
+    }
+
+    #[test]
+    fn compression_drops_cache_then_provider_before_live_counts_and_warning_detail() {
+        let mut view = complete_view();
+        view.primary = "Persistence degraded".into();
+        view.detail = Some("Explore · Normal".into());
         view.jobs = 2;
         view.subtasks = 3;
-        let full = build_candidate(&view, RenderOptions::default());
-        assert!(full.tail.contains("2 jobs · 3 subtasks"));
-        let without_counts = build_candidate(
-            &view,
-            RenderOptions {
-                work_counts: false,
-                ..RenderOptions::default()
-            },
-        );
-        assert_eq!(select_candidate(&view, full.minimum_width()), full);
-        assert_eq!(
-            select_candidate(&view, full.minimum_width() - 1),
-            without_counts
-        );
-        assert!(without_counts.right.contains("cached"));
-        assert!(!without_counts.tail.contains("jobs"));
-        assert!(!without_counts.tail.contains("subtasks"));
-    }
-
-    #[test]
-    fn response_detail_is_compressed_before_controls() {
-        let mut view = complete_view();
-        view.compact_controls = Some("short".into());
-        view.controls = Some("Ctrl+O back, Ctrl+B/F page, Ctrl+U/D half page".into());
-        let full = build_candidate(&view, RenderOptions::default());
-        let total = build_candidate(
-            &view,
-            RenderOptions {
-                response: ResponseDetail::Total,
-                ..RenderOptions::default()
-            },
-        );
-        assert_eq!(select_candidate(&view, full.minimum_width()), full);
-        assert_eq!(select_candidate(&view, total.minimum_width()), total);
-        assert!(total.tail.contains("Ctrl+O back, Ctrl+B/F page"));
-        assert!(total.right.contains("total"));
-        assert!(!total.right.contains("cached"));
-    }
-
-    #[test]
-    fn compression_follows_the_fixed_priority_order() {
-        let view = complete_view();
-        let options = [
+        view.side_chats = 1;
+        let no_cache = RenderOptions {
+            cached: false,
+            ..RenderOptions::default()
+        };
+        let no_provider = RenderOptions {
+            model: ModelDetail::ModelOnly,
+            ..no_cache
+        };
+        let no_counts = RenderOptions {
+            work_counts: false,
+            ..no_provider
+        };
+        let no_detail = RenderOptions {
+            detail: false,
+            ..no_counts
+        };
+        let no_model = RenderOptions {
+            model: ModelDetail::Omitted,
+            ..no_detail
+        };
+        let candidates = [
             RenderOptions::default(),
+            no_cache,
+            no_provider,
+            no_counts,
+            no_detail,
             RenderOptions {
-                response: ResponseDetail::Total,
-                ..RenderOptions::default()
-            },
-            RenderOptions {
-                response: ResponseDetail::Omitted,
-                ..RenderOptions::default()
-            },
-            RenderOptions {
-                response: ResponseDetail::Omitted,
-                optional_left: false,
-                ..RenderOptions::default()
-            },
-            RenderOptions {
-                response: ResponseDetail::Omitted,
-                optional_left: false,
-                model: ModelDetail::ModelOnly,
-                ..RenderOptions::default()
-            },
-            RenderOptions {
-                response: ResponseDetail::Omitted,
-                optional_left: false,
                 model: ModelDetail::Compact(3),
-                ..RenderOptions::default()
+                ..no_detail
             },
+            no_model,
             RenderOptions {
-                response: ResponseDetail::Omitted,
-                optional_left: false,
-                model: ModelDetail::Omitted,
-                ..RenderOptions::default()
-            },
-            RenderOptions {
-                response: ResponseDetail::Omitted,
-                optional_left: false,
-                compact_controls: true,
-                model: ModelDetail::Omitted,
                 context: false,
-                work_counts: false,
+                ..no_model
             },
-        ];
-        let candidates = options
-            .into_iter()
-            .map(|options| build_candidate(&view, options))
-            .collect::<Vec<_>>();
-        for pair in candidates.windows(2) {
-            assert!(pair[0].minimum_width() > pair[1].minimum_width());
-        }
+        ]
+        .map(|options| build_candidate(&view, options));
         for (index, candidate) in candidates.iter().enumerate() {
             assert_eq!(
                 select_candidate(&view, candidate.minimum_width()),
                 *candidate
             );
             if let Some(next) = candidates.get(index + 1) {
+                assert!(candidate.minimum_width() > next.minimum_width());
                 let compressed = select_candidate(&view, candidate.minimum_width() - 1);
-                if matches!(options[index + 1].model, ModelDetail::Compact(_)) {
+                if index == 4 {
                     assert!(compressed.tail.ends_with('…'));
                     assert_eq!(compressed.right, candidate.right);
                 } else {
@@ -713,21 +662,22 @@ mod tests {
                 }
             }
         }
-
+        let counts = "2 jobs · 3 subtasks · 1 side chat";
         assert_eq!(
-            candidates[0].right,
-            "next ~17.8k/100.0k · cached 10.2k (83%) · total 13.7k"
+            candidates[0].tail,
+            format!(" · Explore · Normal · {counts} · provider/model-wide")
         );
-        assert!(candidates[1].right.contains("total 13.7k"));
-        assert!(!candidates[2].right.contains("total"));
-        assert!(!candidates[3].tail.contains("Ctrl+O back"));
-        assert!(candidates[3].tail.contains("provider/model-wide"));
-        assert!(candidates[4].tail.contains("model-wide"));
-        assert!(!candidates[4].tail.contains("provider/"));
-        assert!(candidates[5].tail.contains("mo…"));
-        assert!(candidates[5].right.contains("next"));
+        assert_eq!(candidates[0].right, "next ~17.8k/100.0k · cached 83%");
+        assert_eq!(candidates[1].right, "next ~17.8k/100.0k");
+        assert_eq!(
+            candidates[2].tail,
+            format!(" · Explore · Normal · {counts} · model-wide")
+        );
+        assert_eq!(candidates[3].tail, " · Explore · Normal · model-wide");
+        assert_eq!(candidates[4].tail, " · model-wide");
+        assert_eq!(candidates[5].tail, " · mo…");
         assert!(candidates[6].tail.is_empty());
-        assert!(candidates[6].right.contains("next"));
+        assert_eq!(candidates[6].right, "next ~17.8k/100.0k");
         assert!(candidates[7].right.is_empty());
     }
 

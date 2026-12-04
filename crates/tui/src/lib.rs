@@ -11,6 +11,7 @@ mod jobs;
 mod layout;
 mod mcp;
 mod models;
+mod pane_header;
 mod picker;
 pub(crate) use zevria_presentation::blocks as presentation;
 mod render;

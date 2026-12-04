@@ -231,9 +231,11 @@ fn footer_owns_state_and_accounting_while_composer_chrome_is_action_only() {
     let footer = rows.last().expect("footer");
     let body = rows[..rows.len() - 1].concat();
     assert!(footer.contains("test/model"));
-    assert!(footer.contains("cached 10.2k"));
+    assert!(footer.contains("cached 83%"));
+    assert!(!footer.contains("10.2k"));
+    assert!(!footer.contains("total "));
     assert!(!body.contains("test/model"));
-    assert!(!body.contains("cached 10.2k"));
+    assert!(!body.contains("cached 83%"));
 
     let artifact = test_plan_artifact();
     let version = artifact.version;
@@ -598,36 +600,39 @@ fn footer_thresholds_preserve_tiny_interactive_and_inspect_surfaces() {
     let threshold = rendered_rows(&mut root, 40, 5);
     assert!(threshold.last().expect("footer").contains("Build · Normal"));
 
-    let mut inspect = App::subtask_inspect("◆ explore · tiny ◐");
+    let mut inspect = App::subtask_inspect("tiny subtask");
     inspect.seed_history_entry(history_message(Message::assistant("only content")));
-    let tiny = rendered_rows(&mut inspect, 40, 3);
-    assert!(!tiny.concat().contains("◆ explore · tiny ◐"));
-    assert!(tiny.concat().contains("only content"));
-    assert!(!tiny.concat().contains("Conversation"));
+    let tiny = rendered_rows(&mut inspect, 40, 3).concat();
+    assert!(!tiny.contains("◂ Explore"));
+    assert!(!tiny.contains("Explore · Normal"));
+    assert!(tiny.contains("only content"));
+    assert!(!tiny.contains("Conversation"));
     let threshold = rendered_rows(&mut inspect, 40, 4);
-    assert!(
-        threshold
-            .last()
-            .expect("inspect footer")
-            .contains("◆ explore · tiny ◐")
-    );
+    assert!(threshold[3].contains("Explore · Normal"));
+    assert!(!threshold.concat().contains("tiny subtask"));
+    let short = rendered_rows(&mut inspect, 40, 16);
+    assert!(short[0].contains("◂ Explore · tiny subtask"));
+    assert!(!short.concat().contains("? help"));
+    assert!(short[15].contains("Explore · Normal"));
 }
 
 #[test]
 fn inspect_panes_use_the_complete_body_without_a_composer() {
-    let mut inspect = App::subtask_inspect("◆ explore · child ✓");
+    let mut inspect = App::subtask_inspect("Map config loading");
     inspect.seed_history_entry(history_message(Message::assistant("finding")));
-    let rows = rendered_rows(&mut inspect, 120, 8);
-    assert!(!rows[..7].concat().contains("Conversation"));
-    assert!(rows[..7].concat().contains("Assistant"));
-    assert!(rows[..7].concat().contains("finding"));
-    assert!(rows[7].contains("◆ explore · child ✓"));
-    assert!(
-        !rows[7].contains("Ctrl+O back"),
-        "optional controls are omitted as one compression stage"
-    );
-    assert!(!rows[..7].concat().contains("Ctrl+O back"));
-    assert!(!cursor_visible_after_render(&mut inspect, 120, 8));
+    for (height, hints) in [(24, 21), (20, 18)] {
+        let rows = rendered_rows(&mut inspect, 120, height);
+        assert!(rows[0].trim().starts_with("◂ Explore · Map config loading"));
+        assert!(rows[0].trim().ends_with("inspect"));
+        let body = rows[1..hints].concat();
+        assert!(!body.contains("Conversation"));
+        assert!(body.contains("Assistant"));
+        assert!(body.contains("finding"));
+        assert!(rows[hints].trim().starts_with("Ctrl+O root"));
+        assert!(rows[hints].trim().ends_with("? help"));
+        assert_eq!(rows.last().unwrap().trim(), "Explore · Normal");
+        assert!(!cursor_visible_after_render(&mut inspect, 120, height));
+    }
 }
 
 #[test]
@@ -678,8 +683,17 @@ fn status_line_uses_insets_default_background_and_semantic_accents() {
     }));
     assert_primary(&mut review, "Review · Waiting", ZEVRIA_DARK.workflow.review);
 
-    let mut inspect = App::subtask_inspect("◆ explore · child ◐");
-    assert_primary(&mut inspect, "◆ explore · child ◐", ZEVRIA_DARK.roles.tools);
+    let mut inspect = App::subtask_inspect("child");
+    assert_primary(
+        &mut inspect,
+        "Explore · Normal",
+        ZEVRIA_DARK.workflow.explore,
+    );
+    inspect.set_inspect_model_role(ModelRole::Builder);
+    assert_primary(&mut inspect, "Build · Normal", ZEVRIA_DARK.workflow.build);
+
+    let mut worker = App::acp_inspect("worker");
+    assert_primary(&mut worker, "ACP · Normal", ZEVRIA_DARK.roles.tools);
 
     let mut warning = App::new();
     warning.reduce_without_effects(SessionEvent::PersistenceChanged {
@@ -2098,18 +2112,12 @@ fn workspace_header_preserves_identity_across_panes_and_global_modals() {
     );
     assert_eq!(views.handle_event(ctrl('i')), None);
     let inspect_header = rendered_views_row_cells(&mut views, width, 24, 0);
-    assert_eq!(
-        cell_row_text(&inspect_header),
-        cell_row_text(&root_header),
-        "subtask inspection must retain the same workspace identity"
-    );
-    assert_workspace_header_cells(
-        &inspect_header,
-        &workspace_display,
-        " main",
-        2,
-        ZEVRIA_DARK.roles.tools,
-    );
+    let inspect_text = cell_row_text(&inspect_header);
+    assert!(inspect_text.starts_with("  ◂ Explore · header inspection"));
+    assert!(inspect_text.trim_end().ends_with("historical · inspect"));
+    assert!(!inspect_text.contains(" main"));
+    assert_eq!(inspect_header[2].fg, ZEVRIA_DARK.workflow.explore);
+    assert_eq!(inspect_header[2].modifier, Modifier::BOLD);
     assert_eq!(
         inspect_header[2].fg,
         rendered_views_status_cells(&mut views, width, 24)[2].fg
@@ -2120,7 +2128,32 @@ fn workspace_header_preserves_identity_across_panes_and_global_modals() {
         "subtask inspection must retain the workspace header rule"
     );
 
+    let inspect_hints = rendered_views_row_cells(&mut views, width, 24, 21);
+    let inspect_status = rendered_views_status_cells(&mut views, width, 24);
+    assert!(cell_row_text(&inspect_hints).contains("Ctrl+O root"));
+    assert!(cell_row_text(&inspect_status).contains("Explore · Normal"));
+    views.open_session_picker(vec![session_summary("header-picker-child", None)]);
+    for (y, expected) in [
+        (0, inspect_header),
+        (1, root_rule.clone()),
+        (21, inspect_hints),
+        (23, inspect_status),
+    ] {
+        assert_eq!(
+            rendered_views_row_cells(&mut views, width, 24, y),
+            expected,
+            "modal covered row {y}"
+        );
+    }
+    assert_eq!(views.handle_event(key(KeyCode::Esc)), None);
     assert_eq!(views.handle_event(ctrl('o')), None);
+    assert_eq!(
+        rendered_views_row_cells(&mut views, width, 24, 0),
+        root_header
+    );
+    assert!(
+        cell_row_text(&rendered_views_row_cells(&mut views, width, 24, 21)).contains("i input")
+    );
     views.open_session_picker(vec![session_summary("header-picker", None)]);
     assert_eq!(
         rendered_views_row_cells(&mut views, width, 24, 0),

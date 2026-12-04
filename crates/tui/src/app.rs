@@ -42,8 +42,9 @@ use rig_core::message::Message;
 use zevria_foundation::ModelProfileRef;
 use zevria_foundation::ModelRole;
 use zevria_foundation::SessionMode;
+use zevria_foundation::SideChatStatus;
 use zevria_foundation::TurnId;
-use zevria_foundation::subtask::SubtaskId;
+use zevria_foundation::subtask::{SubtaskId, SubtaskKind, SubtaskStatus};
 use zevria_instructions::SkillMeta;
 use zevria_session_api::SessionEvent;
 use zevria_session_api::TranscriptEdit;
@@ -78,6 +79,7 @@ use interaction::{InteractionState, SelectionEntry};
 use ratatui::crossterm::event::KeyEventKind;
 
 use pane::PaneState;
+pub(crate) use pane::{AgentIdentity, PaneIdentity};
 pub(crate) use session::{
     ActivePhase, ConfiguredModelProfiles, OperationKind, RetryCountdown, SessionActivity, TurnTail,
 };
@@ -190,13 +192,14 @@ impl App {
         insert: bool,
     ) -> Self {
         let role = side.model.scope().model_role_override().expect("side role");
-        let label = format!(
-            "{}  |  Side Chat {}  |  Read-only",
-            side.descriptor.title, side.descriptor.short_id
-        );
         let mut app = Self {
             model: side.model,
-            pane: PaneState::side_chat(label, role),
+            pane: PaneState::side_chat(
+                side.descriptor.short_id,
+                side.descriptor.title,
+                side.descriptor.status,
+                role,
+            ),
             side_excerpt: side.quoted_excerpt,
             side_starting: side.awaiting_initial_turn,
             ..Self::default()
@@ -320,7 +323,7 @@ impl App {
 
     pub(crate) fn subtask_inspect(title: impl Into<String>) -> Self {
         Self {
-            pane: PaneState::subtask_inspect(title, ModelRole::Explore),
+            pane: PaneState::subtask_inspect(title),
             model: {
                 let mut model = SessionModel::default();
                 model.set_scope(PaneScope::Inspect {
@@ -511,24 +514,49 @@ impl App {
             .reviewed_worker_status(run_id, worker_id)
     }
 
-    pub(crate) fn update_pane_metadata(
+    pub(crate) fn update_subtask_header(
         &mut self,
-        title: impl Into<String>,
+        kind: SubtaskKind,
+        title: String,
+        workspace: Option<String>,
+        status: Option<SubtaskStatus>,
+        historical: bool,
+    ) {
+        let role = kind.model_role();
+        let role_changed = self.pane.model_role_override() != Some(role);
+        if self
+            .pane
+            .update_subtask_identity(kind, title, workspace, status, historical)
+            && role_changed
+        {
+            self.model
+                .set_scope(PaneScope::Inspect { role: Some(role) });
+        }
+    }
+
+    pub(crate) fn update_side_chat_status(&mut self, status: SideChatStatus) {
+        self.pane.update_side_chat_status(status);
+    }
+
+    pub(crate) fn update_agent_header(
+        &mut self,
+        label: String,
+        safe_mode: Option<String>,
+        status: AgentRunStatus,
+        historical: bool,
+        baseline: bool,
         external_context: Option<crate::status::ExternalContextUsage>,
     ) {
-        let mut title = title.into();
-        if let Some((_, state)) = &self.worker.bound {
-            if let Some(snapshot) = &state.proposals.retained {
-                title.push_str(&format!(" · proposal r{}", snapshot.revision.revision));
-            }
-            if !state.inputs.pending.is_empty() {
-                title.push_str(&format!(" · {} queued", state.inputs.pending.len()));
-            }
-            if !state.connection.connected && !state.is_sealed() && !state.is_abandoned() {
-                title.push_str(" · disconnected");
-            }
-        }
-        let _ = self.pane.update_metadata(title, external_context);
+        self.pane.update_agent_identity(
+            AgentIdentity {
+                label,
+                safe_mode,
+                status: Some(status),
+                historical,
+                baseline,
+            },
+            external_context,
+        );
     }
 
     /// Seed configured provider/model identities for status display before the
@@ -962,11 +990,20 @@ impl App {
                 hints.disabled.push(action);
             }
         }
-        if self.surface().id.kind == SurfaceKind::Transcript
-            && self.model.workflow.fresh_retry_version().is_none()
-            && !(self.composer.is_blank() && self.can_send_queued())
-        {
-            hints.disabled.push(Action::Confirm);
+        if self.surface().id.kind == SurfaceKind::Transcript {
+            if !self.pane.can_compose() {
+                hints.promoted.push((Action::ReturnRoot, 1));
+                if self.pane.diagnostics_supported() {
+                    hints.promoted.push((Action::Diagnostics, 3));
+                }
+            } else if self.pane.is_worker() {
+                hints.promoted.push((Action::Cancel, 3));
+            }
+            if self.model.workflow.fresh_retry_version().is_none()
+                && !(self.composer.is_blank() && self.can_send_queued())
+            {
+                hints.disabled.push(Action::Confirm);
+            }
         }
         if self.model.workflow.dialog().is_some() && self.model.session.is_busy() {
             hints.disabled.push(Action::Confirm);

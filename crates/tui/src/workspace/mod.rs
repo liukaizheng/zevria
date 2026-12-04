@@ -10,8 +10,7 @@ use std::{
     time::Instant,
 };
 
-use ratatui::crossterm::event::{KeyCode, KeyModifiers};
-use ratatui::{crossterm::event::Event, style::Style};
+use ratatui::crossterm::event::{Event, KeyCode, KeyModifiers};
 use tokio::sync::mpsc::UnboundedSender;
 use zevria_foundation::subtask::SubtaskId;
 use zevria_foundation::subtask::SubtaskKind;
@@ -39,13 +38,11 @@ use zevria_workflow::EnsembleRunId;
 
 use crate::agent_transcript::AgentTranscriptReducer;
 use crate::app::{App, AppEffect, ConfiguredModelProfiles, UiAction};
-use crate::chrome::paint_rule;
 use crate::input::{Action, InputEvent, PaneId, SurfaceKind, UserInput};
 use crate::picker::SessionPicker;
 use crate::question::QuestionDialog;
 use crate::status::ExternalContextUsage;
 use crate::subtasks::SubtaskRow;
-use crate::theme::theme;
 use crate::workspace_header::WorkspaceHeader;
 
 #[cfg(test)]
@@ -190,17 +187,14 @@ impl AgentPane {
     }
 
     fn refresh_pane_metadata(&mut self) {
-        let mut label = format!(
-            "ACP · {} · {} · {}",
-            self.label, self.safe_mode, self.status
+        self.app.update_agent_header(
+            self.label.clone(),
+            Some(self.safe_mode.clone()),
+            self.status,
+            self.historical,
+            self.baseline,
+            self.usage,
         );
-        if self.historical {
-            label.push_str(" · historical");
-        }
-        if self.baseline {
-            label.push_str(" · baseline");
-        }
-        self.app.update_pane_metadata(label, self.usage);
     }
 }
 
@@ -221,17 +215,13 @@ enum VisiblePane {
 
 impl ChildPane {
     fn refresh_pane_metadata(&mut self) {
-        let mut label = format!("{} · {}", self.kind, self.title);
-        if let Some(workspace) = &self.workspace {
-            label.push_str(&format!(" · {workspace}"));
-        }
-        if let Some(status) = self.status {
-            label.push_str(&format!(" · {status}"));
-        }
-        if self.historical {
-            label.push_str(" · historical");
-        }
-        self.app.update_pane_metadata(label, None);
+        self.app.update_subtask_header(
+            self.kind,
+            self.title.clone(),
+            self.workspace.clone(),
+            self.status,
+            self.historical,
+        );
     }
 }
 
@@ -532,16 +522,15 @@ impl SessionViews {
         items: Vec<TranscriptItem>,
     ) {
         let index = self.ensure_child(&id);
+        let pane = &mut self.workspace.children[index];
         if let Some(metadata) = metadata {
-            let pane = &mut self.workspace.children[index];
             pane.kind = metadata.kind;
             pane.title = metadata.title;
             pane.workspace = metadata.workspace;
-            pane.app.set_inspect_model_role(pane.kind.model_role());
         }
-        self.workspace.children[index].historical = true;
-        self.workspace.children[index].app.restore(items);
-        self.workspace.children[index].refresh_pane_metadata();
+        pane.historical = true;
+        pane.refresh_pane_metadata();
+        pane.app.restore(items);
         self.refresh_subtasks();
     }
 
@@ -558,7 +547,6 @@ impl SessionViews {
         if !pane.status.is_some_and(SubtaskStatus::is_terminal) {
             pane.status = Some(status);
         }
-        pane.app.set_inspect_model_role(pane.kind.model_role());
         pane.refresh_pane_metadata();
     }
 
@@ -957,8 +945,8 @@ impl SessionViews {
         self.workspace.root.push_error(error);
     }
 
-    /// Draw the currently visible pane and global workspace chrome, then any
-    /// modal overlay above the protected header row.
+    /// Draw the visible pane and its context header, then any global overlay
+    /// within the body, outside the header and footer rows.
     pub fn render(&mut self, frame: &mut ratatui::Frame) {
         self.refresh_subtask_rows();
         self.workspace
@@ -967,21 +955,14 @@ impl SessionViews {
         if self.overlay_owns(SurfaceKind::SideChats) {
             self.workspace.controls.update_side_chats(self.side_rows());
         }
-        let accent = self.visible_app().status_accent().color();
         let snapshot = self.surface_snapshot(self.visible_app());
         let owner = snapshot.owner;
         let cursor = !owner.captures && owner.cursor;
         let layout = self.visible_app_mut().render_surface(frame, true, cursor);
-        if layout.workspace_header_enabled {
+        if self.visible.is_none() && layout.header_enabled {
+            let accent = self.workspace.root.status_accent().color();
             self.workspace_header
-                .render(frame.buffer_mut(), layout.workspace_header, accent);
-            paint_rule(
-                frame.buffer_mut(),
-                layout.workspace_header_rule,
-                Style::new()
-                    .fg(theme().surfaces.border)
-                    .bg(theme().surfaces.canvas),
-            );
+                .render(frame.buffer_mut(), layout.header, accent);
         }
         self.workspace.controls.render(
             &snapshot,
@@ -1166,7 +1147,6 @@ impl SessionViews {
                 pane.kind = descriptor.kind;
                 pane.title = descriptor.title.clone();
                 pane.workspace = descriptor.workspace.clone();
-                pane.app.set_inspect_model_role(pane.kind.model_role());
                 pane.refresh_pane_metadata();
                 self.apply_root_event(SessionEvent::Subtask(SubtaskEvent::Launched {
                     turn_id,
@@ -1901,6 +1881,7 @@ impl SessionViews {
                 }
                 _ => unreachable!(),
             }
+            pane.app.update_side_chat_status(pane.descriptor.status);
         }
     }
 
@@ -2126,6 +2107,99 @@ mod side_chat_tests {
         views.handle_event(key(KeyCode::Esc));
         assert_ne!(views.root().surface().id.kind, SurfaceKind::PlanReview);
         assert_eq!(views.root().input(), "Read @side:");
+    }
+
+    #[test]
+    fn side_chat_keeps_identity_hints_and_forked_state_on_separate_rows() {
+        use ratatui::{Terminal, backend::TestBackend};
+        use rig_core::message::Message;
+        use zevria_session_api::SessionStreamState;
+
+        let mut views = SessionViews::new(App::new(), PathBuf::from("."));
+        let id = SideChatId::random();
+        let mut chat = descriptor(id, SessionMode::Plan);
+        chat.title = "Why is this cached?".into();
+        let short_id = chat.short_id.clone();
+        views.restore_side_chat(
+            chat,
+            None,
+            vec![TranscriptItem::Message(Message::assistant("Side answer"))],
+        );
+        views.open_side(id);
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        let mut chrome = |views: &mut SessionViews| {
+            terminal.draw(|frame| views.render(frame)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let row = |y| {
+                (0..100)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            };
+            let accent = crate::theme::theme().workflow.plan;
+            assert_eq!(buffer[(2, 0)].fg, accent);
+            assert_eq!(buffer[(2, 23)].fg, accent);
+            let hints = row(21);
+            let status = row(23);
+            let is_composer = views.visible_app().surface().id.kind == SurfaceKind::Composer;
+            assert_eq!(hints.contains("? help"), !is_composer);
+            for unexpected in ["? help", "Ctrl+O root", "m quote in main", "Esc normal"] {
+                assert!(!status.contains(unexpected), "duplicate hint in {status}");
+            }
+            (row(0), hints, status)
+        };
+        let (header, hints, status) = chrome(&mut views);
+        assert!(header.starts_with("  ◂ Side Chat · Why is this cached?"));
+        assert!(
+            header
+                .trim_end()
+                .ends_with(&format!("{short_id} · read-only"))
+        );
+        assert!(!header.contains('|'));
+        assert!(hints.contains("Ctrl+O root"));
+        assert!(hints.contains("m quote in main"));
+        assert!(status.contains("Plan · Normal · fixture/profile"));
+        assert!(!status.contains("side chat"));
+
+        views.handle_event(key(KeyCode::Char('i')));
+        assert!(chrome(&mut views).2.contains("Plan · Insert"));
+        views.handle_event(key(KeyCode::Esc));
+        views.handle_event(key(KeyCode::Char('v')));
+        assert!(chrome(&mut views).2.contains("Plan · Select"));
+        views.handle_event(key(KeyCode::Esc));
+
+        let turn_id = TurnId::new(12);
+        for event in [
+            TurnEvent::Started {
+                turn_id,
+                mode: SessionMode::Plan,
+                message: Message::user("Follow-up"),
+                references: Vec::new(),
+            },
+            TurnEvent::ModelCallStarted { turn_id, call: 1 },
+        ] {
+            views.apply(SessionEvent::SideChat(SideChatEvent::Session {
+                id,
+                event: Box::new(SessionEvent::Turn(event)),
+            }));
+        }
+        assert!(chrome(&mut views).2.contains("Plan · Waiting"));
+        views.apply_streams(SessionStreamBatch {
+            side_chats: HashMap::from([(
+                id,
+                SessionStreamState::new(turn_id, Message::assistant("Thinking it through").into()),
+            )]),
+            ..SessionStreamBatch::default()
+        });
+        let (header, _, status) = chrome(&mut views);
+        assert!(header.contains("◐ running · read-only"));
+        assert!(status.contains("Plan · Streaming"));
+        views.apply(SessionEvent::SideChat(SideChatEvent::Failed {
+            id,
+            error: "Offline".into(),
+        }));
+        let (header, _, status) = chrome(&mut views);
+        assert!(header.contains("✗ failed · read-only"));
+        assert!(status.contains("Plan · Normal"));
     }
 
     #[test]
@@ -2355,6 +2429,11 @@ mod side_chat_tests {
             awaiting_initial_turn: true,
         }));
         assert!(views.visible == Some(VisiblePane::SideChat(id)));
+        views.handle_event(key(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(
+            views.visible_app_mut().status_for_test().primary,
+            "Build · Waiting"
+        );
         assert_eq!(
             views.handle_event(key(KeyCode::Char('c'), KeyModifiers::CONTROL)),
             Some(UiAction::Session(SessionCommand::Control(

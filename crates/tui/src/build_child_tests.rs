@@ -107,12 +107,10 @@ fn late_build_descriptor_reconciles_activity_compaction_and_keeps_telemetry_sepa
         }));
         let child = views.child(&id).unwrap();
         assert_eq!(child.in_flight_role(), Some(ModelRole::Builder));
-        assert!(
-            child
-                .subsession_title()
-                .unwrap()
-                .contains("build · Create landing page · pages/book-1 · failed")
-        );
+        let header = child.pane_header_for_test().expect("Build subtask header");
+        assert_eq!(header.kind, "Build");
+        assert_eq!(header.title, "Create landing page");
+        assert_eq!(header.lifecycle_label(), Some("failed"));
         assert_eq!(
             attached_subtask_status(views.root(), &id),
             Some(SubtaskStatus::Failed)
@@ -197,13 +195,12 @@ fn build_restore_and_all_terminal_outcomes_keep_workspace_correlation() {
             ))],
         );
         let child = views.child(&SubtaskId::new("build-child")).unwrap();
-        assert_eq!(
-            child.subsession_title(),
-            Some("build · Create landing page · pages/book-1 · historical")
-        );
         assert!(child.inspect_only());
         views.handle_event(ctrl('i'));
-        assert!(rendered_views_text(&mut views, 180, 14).contains("configured/builder"));
+        let rows = rendered_views_rows(&mut views, 180, 14);
+        assert!(rows[0].contains("◂ Build · Create landing page"));
+        assert!(rows[0].contains("pages/book-1 · historical · inspect"));
+        assert!(rows[13].contains("Build · Normal · configured/builder"));
     }
 }
 

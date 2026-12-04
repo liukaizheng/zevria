@@ -619,7 +619,7 @@ fn gap_rows_keep_user_and_acp_card_surfaces_without_item_selection() {
                 buffer.area,
                 true,
                 crate::frame_layout::LowerSurface::None,
-                false,
+                true,
             )
             .selection_band;
             for row in selected.start()..selected.end() {

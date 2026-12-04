@@ -17,13 +17,15 @@ use zevria_foundation::SessionMode;
 use crate::app::{App, ComposerChrome, ConversationTail, PlanChoice, RetryCountdown};
 use crate::chrome::{
     CHROME_PAD_LEFT, PROMPT_PREFIX, PROMPT_PREFIX_WIDTH, PromptInfo, ScreenRows, paint_accent,
-    paint_rounded_prompt, paint_selection, paint_surface, selection_style, style_selected_line,
+    paint_rounded_prompt, paint_rule, paint_selection, paint_surface, selection_style,
+    style_selected_line,
 };
 use crate::composer::ComposerLayout;
 use crate::frame_layout::{FrameLayout, LowerSurface};
 use crate::layout::prepare::{
     message_separator_line, presentation_role, push_plain_text, wrapped_height,
 };
+use crate::pane_header::render_pane_header;
 use crate::presentation::{PresentationRole, TranscriptAppearance};
 use crate::status::render_status_bar;
 use crate::status_icon::{StatusIcon, StatusIconColor};
@@ -50,7 +52,7 @@ impl App {
         let surface = self.surface();
         let context = self.key_context(surface);
         let eligibility = self.hint_eligibility();
-        let mut parts = self.render_parts_with_hints(surface, &eligibility);
+        let mut parts = self.render_parts();
         let frame_area = frame.area();
         paint_surface(
             frame.buffer_mut(),
@@ -95,8 +97,20 @@ impl App {
                 requested_height: rows_to_u16(requested_height),
             }
         };
-        let mut layout =
-            FrameLayout::compute(frame_area, inspect, lower, workspace_header_required);
+        let header_required = workspace_header_required || parts.pane_header.is_some();
+        let mut layout = FrameLayout::compute(frame_area, inspect, lower, header_required);
+        if layout.header_enabled {
+            if let Some(header) = &parts.pane_header {
+                render_pane_header(frame.buffer_mut(), layout.header, header);
+            }
+            paint_rule(
+                frame.buffer_mut(),
+                layout.header_rule,
+                Style::new()
+                    .fg(theme().surfaces.border)
+                    .bg(theme().surfaces.canvas),
+            );
+        }
         let banner_width = layout.conversation_content.width;
         let max_height = layout.conversation_content.height.saturating_sub(1);
         if banner_width > 0 && max_height > 0 {

@@ -568,13 +568,21 @@ fn accepted_tail_edits_and_worker_retirement_discard_alignment_and_queued_jumps(
     worker.set_view_for_test(0, false);
     draw(&mut worker, 80, 30);
     jump(&mut worker, ']');
+    let settled_scroll = worker.view_scroll();
     worker.handle_event(Event::Resize(80, 30));
     jump(&mut worker, ']');
     worker.freeze_worker();
-    draw(&mut worker, 80, 30);
+    let (_, content) = draw(&mut worker, 80, 30);
+    let max_scroll = worker
+        .view_cache()
+        .entries()
+        .iter()
+        .map(|entry| entry.extent())
+        .sum::<usize>()
+        .saturating_sub(usize::from(content.height));
     assert_eq!(
         worker.view_scroll(),
-        0,
+        settled_scroll.min(max_scroll),
         "retired panes do not replay pending alignment"
     );
     assert!(!worker.view_follow());

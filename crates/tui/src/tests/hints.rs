@@ -82,7 +82,7 @@ fn navigation_hints_keep_shortcuts_and_essential_narrow_fallbacks_readable() {
     let narrow = rendered_text(&mut app, 36, 20);
     assert!(narrow.contains("y copy/params · ? help"));
 
-    let mut inspect = App::acp_inspect("ACP inspect");
+    let mut inspect = App::acp_inspect("Worker");
     inspect.seed_history_entry(history_message(Message::user("prompt")));
     let wide = context_help(&inspect);
     for hint in [
@@ -95,8 +95,17 @@ fn navigation_hints_keep_shortcuts_and_essential_narrow_fallbacks_readable() {
     ] {
         assert!(wide.contains(hint), "missing {hint}: {wide}");
     }
-    let compact = rendered_text(&mut inspect, 120, 20);
-    assert!(compact.contains("ACP inspect"));
+    let rows = rendered_rows(&mut inspect, 120, 20);
+    assert!(rows[0].contains("◂ ACP · Worker"));
+    assert!(
+        rows[18]
+            .trim()
+            .starts_with("Ctrl+O root · v select · d diagnostics")
+    );
+    assert_eq!(rows[19].trim(), "ACP · Normal");
+    let rows = rendered_rows(&mut inspect, 22, 20);
+    assert_eq!(rows[18].trim(), "Ctrl+O root · ? help");
+    assert_eq!(rows[19].trim(), "ACP · Normal");
     inspect.select_for_test(cursor(0, 0));
     let wide = context_help(&inspect);
     for hint in [
@@ -108,8 +117,10 @@ fn navigation_hints_keep_shortcuts_and_essential_narrow_fallbacks_readable() {
     ] {
         assert!(wide.contains(hint), "missing {hint}: {wide}");
     }
-    let compact = rendered_text(&mut inspect, 100, 20);
-    assert!(compact.contains("ACP inspect"));
+    let rows = rendered_rows(&mut inspect, 100, 20);
+    assert!(rows[0].contains("◂ ACP · Worker"));
+    assert!(rows[18].contains("y copy/params"));
+    assert_eq!(rows[19].trim(), "ACP · Select");
     inspect.handle_event(key(KeyCode::Esc));
     let wide = context_help(&inspect);
     for hint in [

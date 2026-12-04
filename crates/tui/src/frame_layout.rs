@@ -13,7 +13,7 @@ pub(crate) const AUTO_COMPACT_MAX_ROWS: u16 = 20;
 pub(crate) const SHORT_TERMINAL_ROWS: u16 = 16;
 pub(crate) const ORDINARY_LOWER_MIN_ROWS: u16 = 2;
 pub(crate) const PLAN_LOWER_MIN_ROWS: u16 = 3;
-pub(crate) const WORKSPACE_HEADER_MIN_ROWS: u16 = 6;
+pub(crate) const HEADER_MIN_ROWS: u16 = 6;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Metrics {
@@ -56,9 +56,9 @@ pub(crate) enum LowerSurface {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct FrameLayout {
     pub(crate) metrics: Metrics,
-    pub(crate) workspace_header_enabled: bool,
-    pub(crate) workspace_header: Rect,
-    pub(crate) workspace_header_rule: Rect,
+    pub(crate) header_enabled: bool,
+    pub(crate) header: Rect,
+    pub(crate) header_rule: Rect,
     pub(crate) conversation: Rect,
     pub(crate) conversation_content: Rect,
     pub(crate) conversation_scrollbar: Rect,
@@ -74,32 +74,27 @@ impl FrameLayout {
         frame: Rect,
         inspect: bool,
         lower: LowerSurface,
-        workspace_header_required: bool,
+        header_required: bool,
     ) -> Self {
         let metrics = Metrics::for_height(frame.height);
-        let workspace_header_enabled =
-            workspace_header_required && frame.height >= WORKSPACE_HEADER_MIN_ROWS;
-        let workspace_header_height = u16::from(workspace_header_enabled).min(frame.height);
-        let workspace_header_gap = if workspace_header_enabled {
-            metrics.gap
-        } else {
-            0
-        };
-        let workspace_header = inset_passive_row(
+        let header_enabled = header_required && frame.height >= HEADER_MIN_ROWS;
+        let header_height = u16::from(header_enabled).min(frame.height);
+        let header_gap = if header_enabled { metrics.gap } else { 0 };
+        let header = inset_passive_row(
             Rect {
                 x: frame.x,
                 y: frame.y,
                 width: frame.width,
-                height: workspace_header_height,
+                height: header_height,
             },
             metrics,
         );
-        let workspace_header_rule = inset_passive_row(
+        let header_rule = inset_passive_row(
             Rect {
                 x: frame.x,
-                y: workspace_header.bottom(),
+                y: header.bottom(),
                 width: frame.width,
-                height: workspace_header_gap,
+                height: header_gap,
             },
             metrics,
         );
@@ -129,15 +124,13 @@ impl FrameLayout {
             body,
             metrics.hpad_left,
             metrics.hpad_right,
-            metrics
-                .vpad
-                .max(workspace_header_height.saturating_add(workspace_header_gap)),
+            metrics.vpad.max(header_height.saturating_add(header_gap)),
             metrics.vpad,
         );
 
         let has_lower = !matches!(lower, LowerSurface::None);
         let hints_height =
-            u16::from(matches!(lower, LowerSurface::Composer { .. }) && metrics.hints_enabled)
+            u16::from(!matches!(lower, LowerSurface::Plan { .. }) && metrics.hints_enabled)
                 .min(padded.height);
         let transcript_gap = if has_lower { metrics.gap } else { 0 };
         let hints_gap = if hints_height > 0 { metrics.gap } else { 0 };
@@ -253,9 +246,9 @@ impl FrameLayout {
 
         Self {
             metrics,
-            workspace_header_enabled,
-            workspace_header,
-            workspace_header_rule,
+            header_enabled,
+            header,
+            header_rule,
             conversation,
             conversation_content,
             conversation_scrollbar,
@@ -353,17 +346,17 @@ mod tests {
             true,
         );
 
-        assert!(layout.workspace_header_enabled);
-        assert_eq!(layout.workspace_header, Rect::new(2, 0, 76, 1));
-        assert_eq!(layout.workspace_header_rule, Rect::new(2, 1, 76, 1));
-        assert_eq!(layout.workspace_header.x, layout.prompt.x);
-        assert_eq!(layout.workspace_header.right(), layout.prompt.right());
-        assert_eq!(layout.workspace_header.x, layout.status.x);
-        assert_eq!(layout.workspace_header.right(), layout.status.right());
+        assert!(layout.header_enabled);
+        assert_eq!(layout.header, Rect::new(2, 0, 76, 1));
+        assert_eq!(layout.header_rule, Rect::new(2, 1, 76, 1));
+        assert_eq!(layout.header.x, layout.prompt.x);
+        assert_eq!(layout.header.right(), layout.prompt.right());
+        assert_eq!(layout.header.x, layout.status.x);
+        assert_eq!(layout.header.right(), layout.status.right());
         assert_eq!(layout.metrics, baseline.metrics);
         assert_eq!(
             layout.conversation.y,
-            layout.workspace_header.bottom() + layout.metrics.gap
+            layout.header.bottom() + layout.metrics.gap
         );
         assert_eq!(layout.conversation.y, baseline.conversation.y + 1);
         assert_eq!(layout.conversation.height + 1, baseline.conversation.height);
@@ -407,15 +400,15 @@ mod tests {
             true,
         );
 
-        assert!(layout.workspace_header_enabled);
-        assert_eq!(layout.workspace_header, Rect::new(1, 0, 78, 1));
-        assert_eq!(layout.workspace_header_rule.height, 0);
-        assert_eq!(layout.workspace_header.x, layout.prompt.x);
-        assert_eq!(layout.workspace_header.right(), layout.prompt.right());
-        assert_eq!(layout.workspace_header.x, layout.status.x);
-        assert_eq!(layout.workspace_header.right(), layout.status.right());
+        assert!(layout.header_enabled);
+        assert_eq!(layout.header, Rect::new(1, 0, 78, 1));
+        assert_eq!(layout.header_rule.height, 0);
+        assert_eq!(layout.header.x, layout.prompt.x);
+        assert_eq!(layout.header.right(), layout.prompt.right());
+        assert_eq!(layout.header.x, layout.status.x);
+        assert_eq!(layout.header.right(), layout.status.right());
         assert_eq!(layout.metrics.gap, 0);
-        assert_eq!(layout.conversation.y, layout.workspace_header.bottom());
+        assert_eq!(layout.conversation.y, layout.header.bottom());
         assert_eq!(layout.conversation.y, baseline.conversation.y + 1);
         assert_eq!(layout.conversation.height + 1, baseline.conversation.height);
         assert_eq!(
@@ -448,7 +441,7 @@ mod tests {
 
     #[test]
     fn global_header_is_suppressed_below_six_rows() {
-        for height in 0..WORKSPACE_HEADER_MIN_ROWS {
+        for height in 0..HEADER_MIN_ROWS {
             let frame = Rect::new(3, 4, 40, height);
             let baseline = FrameLayout::compute(
                 frame,
@@ -467,8 +460,8 @@ mod tests {
                 true,
             );
             assert_eq!(requested, baseline);
-            assert!(!requested.workspace_header_enabled);
-            assert_eq!(requested.workspace_header.height, 0);
+            assert!(!requested.header_enabled);
+            assert_eq!(requested.header.height, 0);
         }
     }
 
@@ -485,8 +478,8 @@ mod tests {
                 true,
             );
             for area in [
-                layout.workspace_header,
-                layout.workspace_header_rule,
+                layout.header,
+                layout.header_rule,
                 layout.conversation,
                 layout.conversation_content,
                 layout.conversation_scrollbar,
@@ -502,11 +495,8 @@ mod tests {
                 assert!(area.bottom() <= frame.bottom());
             }
 
-            if layout.workspace_header_enabled {
-                let protected_bottom = layout
-                    .workspace_header
-                    .bottom()
-                    .saturating_add(layout.metrics.gap);
+            if layout.header_enabled {
+                let protected_bottom = layout.header.bottom().saturating_add(layout.metrics.gap);
                 for area in [
                     layout.conversation,
                     layout.conversation_content,
@@ -584,6 +574,70 @@ mod tests {
     }
 
     #[test]
+    fn inspect_layout_shares_header_and_footer_slots_without_a_lower_surface() {
+        for (height, body_top, body_end, hints_row, status_row) in [
+            (21, 2, 17, Some(18), Some(20)),
+            (20, 1, 18, Some(18), Some(19)),
+            (16, 1, 15, None, Some(15)),
+            (8, 1, 7, None, Some(7)),
+            (5, 0, 4, None, Some(4)),
+            (4, 0, 3, None, Some(3)),
+            (3, 0, 3, None, None),
+        ] {
+            let frame = Rect::new(5, 7, 80, height);
+            let inspect = FrameLayout::compute(frame, true, LowerSurface::None, true);
+            let composer = FrameLayout::compute(
+                frame,
+                false,
+                LowerSurface::Composer {
+                    requested_height: 3,
+                },
+                true,
+            );
+            assert_eq!(inspect.header, composer.header, "height {height}");
+            assert_eq!(inspect.header_rule, composer.header_rule, "height {height}");
+            assert_eq!(
+                inspect.hints.height, composer.hints.height,
+                "height {height}"
+            );
+            if height != 4 {
+                assert_eq!(inspect.status, composer.status, "height {height}");
+                assert_eq!(inspect.modal_body, composer.modal_body, "height {height}");
+            }
+            let relative_row = |area: Rect| (area.height > 0).then(|| area.y - frame.y);
+            assert_eq!(relative_row(inspect.hints), hints_row, "height {height}");
+            assert_eq!(relative_row(inspect.status), status_row, "height {height}");
+            assert_eq!(inspect.prompt.height, 0);
+            assert_eq!(inspect.conversation.y, frame.y + body_top);
+            assert_eq!(inspect.conversation.bottom(), frame.y + body_end);
+            assert_eq!(inspect.modal_body.y, inspect.conversation.y);
+            assert_eq!(inspect.modal_body.bottom(), inspect.conversation.bottom());
+            assert!(inspect.header_rule.bottom() <= inspect.modal_body.y);
+            assert!(inspect.modal_body.bottom() <= inspect.hints.y);
+            assert!(inspect.modal_body.bottom() <= inspect.status.y);
+        }
+    }
+
+    #[test]
+    fn plan_dialog_does_not_reserve_the_shared_hints_row() {
+        for height in [20, 21] {
+            let frame = Rect::new(0, 0, 80, height);
+            let plan = FrameLayout::compute(
+                frame,
+                false,
+                LowerSurface::Plan {
+                    requested_height: 5,
+                },
+                true,
+            );
+            let inspect = FrameLayout::compute(frame, true, LowerSurface::None, true);
+            assert_eq!(plan.hints.height, 0);
+            assert_eq!(plan.status, inspect.status);
+            assert_eq!(plan.header, inspect.header);
+        }
+    }
+
+    #[test]
     fn modal_body_excludes_shared_hints_and_status() {
         let layout = composer_layout(80, 21);
         assert_eq!(layout.modal_body, Rect::new(2, 1, 76, 16));
@@ -619,8 +673,8 @@ mod tests {
                 true,
             );
             for area in [
-                layout.workspace_header,
-                layout.workspace_header_rule,
+                layout.header,
+                layout.header_rule,
                 layout.conversation,
                 layout.conversation_content,
                 layout.conversation_scrollbar,
@@ -642,7 +696,7 @@ mod tests {
     }
 
     #[test]
-    fn workspace_header_gutters_clamp_safely_in_empty_and_narrow_frames() {
+    fn header_gutters_clamp_safely_in_empty_and_narrow_frames() {
         for (width, height, expected) in [
             (0, 8, Rect::new(5, 7, 0, 1)),
             (1, 8, Rect::new(6, 7, 0, 1)),
@@ -662,11 +716,11 @@ mod tests {
                 true,
             );
 
-            assert_eq!(layout.workspace_header, expected);
-            assert_eq!(layout.workspace_header.x, layout.prompt.x);
-            assert_eq!(layout.workspace_header.right(), layout.prompt.right());
-            assert_eq!(layout.workspace_header.x, layout.status.x);
-            assert_eq!(layout.workspace_header.right(), layout.status.right());
+            assert_eq!(layout.header, expected);
+            assert_eq!(layout.header.x, layout.prompt.x);
+            assert_eq!(layout.header.right(), layout.prompt.right());
+            assert_eq!(layout.header.x, layout.status.x);
+            assert_eq!(layout.header.right(), layout.status.right());
         }
     }
 }

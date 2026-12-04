@@ -962,7 +962,11 @@ fn prompt_metadata_only_rebuilds_native_header_and_never_changes_copy_recall_or_
     start(&mut acp, 1, "ACP prompt");
     call(&mut acp, TEST_TURN_ID, 1);
     assert_eq!(active_header(&mut acp), None);
-    assert_eq!(acp.status_for_test().primary, "ACP worker title");
+    assert_eq!(acp.status_for_test().primary, "ACP · Waiting");
+    assert_eq!(
+        acp.pane_header_for_test().unwrap().title,
+        "ACP worker title"
+    );
     assert!(!rendered_text(&mut acp, 120, 15).contains('#'));
     acp.reduce_without_effects(SessionStreamState::new(
         TEST_TURN_ID,

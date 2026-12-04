@@ -1,13 +1,13 @@
 //! Derived render state, never authoritative session state.
 use super::*;
+use crate::pane_header::{PaneHeaderView, WorkerHeaderBadges};
 
 const fn role_label(role: ModelRole) -> &'static str {
     match role {
-        ModelRole::Build => "Build",
+        ModelRole::Build | ModelRole::Builder => "Build",
         ModelRole::Plan => "Plan",
         ModelRole::Review => "Review",
         ModelRole::Explore => "Explore",
-        ModelRole::Builder => "Builder",
     }
 }
 
@@ -118,42 +118,56 @@ pub(crate) struct RenderParts<'a> {
     pub(crate) observed_at: Instant,
     pub(crate) pending_header: bool,
     pub(crate) status: StatusBarView,
+    pub(crate) pane_header: Option<PaneHeaderView>,
     pub(crate) view: &'a mut ViewState,
 }
 
 impl App {
-    pub(crate) fn status_accent(&self) -> StatusAccent {
-        if !self.pane.is_root() {
-            StatusAccent::Inspect
+    fn status_role(&self) -> Option<ModelRole> {
+        if self.pane.is_root() {
+            Some(self.model.session.display_role(None))
         } else {
-            match self
-                .model
-                .session
-                .display_role(self.pane.model_role_override())
-            {
-                ModelRole::Build | ModelRole::Builder => StatusAccent::Build,
-                ModelRole::Plan => StatusAccent::Plan,
-                ModelRole::Review => StatusAccent::Review,
-                ModelRole::Explore => StatusAccent::Explore,
-            }
+            self.pane.model_role_override()
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn render_parts(&mut self) -> RenderParts<'_> {
-        let surface = self.surface();
-        let eligibility = self.hint_eligibility();
-        self.render_parts_with_hints(surface, &eligibility)
+    pub(crate) fn status_accent(&self) -> StatusAccent {
+        StatusAccent::for_role(self.status_role())
     }
 
-    pub(crate) fn render_parts_with_hints(
-        &mut self,
-        surface: Surface,
-        eligibility: &crate::hints::Eligibility,
-    ) -> RenderParts<'_> {
-        let accent = self.status_accent();
-        let context = self.key_context(surface);
+    pub(super) fn pane_header(&self, accent: StatusAccent) -> Option<PaneHeaderView> {
+        let identity = self.pane.identity()?;
+        // Freezing retains the snapshot for inspection, not its live queue or connection.
+        let worker =
+            self.worker
+                .bound
+                .as_ref()
+                .map_or(WorkerHeaderBadges::default(), |(_, state)| {
+                    let live = self.pane.is_worker();
+                    WorkerHeaderBadges {
+                        proposal_revision: state
+                            .proposals
+                            .retained
+                            .as_ref()
+                            .map(|snapshot| snapshot.revision.revision),
+                        queued_inputs: if live { state.inputs.pending.len() } else { 0 },
+                        disconnected: live && !state.connection.connected,
+                    }
+                });
+        Some(PaneHeaderView::from_identity(
+            identity,
+            accent.color(),
+            self.pane.can_compose(),
+            worker,
+        ))
+    }
+
+    pub(crate) fn render_parts(&mut self) -> RenderParts<'_> {
+        let role = self.status_role();
+        let accent = StatusAccent::for_role(role);
+        let pane_header = self.pane_header(accent);
         let work_pending = self.work_pending();
+        let pane_waiting = self.side_starting || self.worker_busy();
         let composer_locked = !self.can_edit_draft();
         #[cfg(test)]
         let editor_active = self.composer_editable();
@@ -211,6 +225,7 @@ impl App {
             ..
         } = &*model;
         let selected = interaction.active_selection();
+        let text_selection = text_selection.as_ref().filter(|_| selected.is_some());
         let diagnostics_visible = pane.diagnostics_visible();
         let mode = session.next_mode();
         let retained_plan = workflow.submitted_artifact().is_some();
@@ -276,12 +291,12 @@ impl App {
             }
         };
 
-        let role = session.display_role(pane.model_role_override());
-        let role_name = role_label(role);
+        let role_name = role.map_or("ACP", role_label);
         let activity_primary = if session.is_compacting() || pending_manual {
             Some(format!("{role_name} · Compacting"))
         } else {
             match session.activity() {
+                SessionActivity::Idle if pane_waiting => Some(format!("{role_name} · Waiting")),
                 SessionActivity::Idle => None,
                 SessionActivity::Managing(_) if session.mode_selection().is_some() => {
                     Some("Selecting mode".to_string())
@@ -310,8 +325,8 @@ impl App {
             } else {
                 "Plan ready".to_string()
             }
-        } else if let Some(title) = pane.title() {
-            title.to_string()
+        } else if let Some(text) = text_selection {
+            format!("{role_name} · {}", text.mode_label())
         } else if selected.is_some() {
             format!("{role_name} · Select")
         } else if command_menu_active {
@@ -326,14 +341,14 @@ impl App {
         } else {
             format!(
                 "{role_name} · {}",
-                if interaction.is_insert() {
+                if pane.can_compose() && interaction.is_insert() {
                     "Insert"
                 } else {
                     "Normal"
                 }
             )
         };
-        let (mut primary, tone, detail) = if session.persistence_error().is_some() {
+        let (primary, tone, detail) = if session.persistence_error().is_some() {
             (
                 "Persistence degraded".to_string(),
                 StatusTone::Warning,
@@ -348,24 +363,7 @@ impl App {
         } else {
             (ordinary_primary, StatusTone::Normal, None)
         };
-        if let Some(text) = text_selection.as_ref().filter(|_| selected.is_some()) {
-            primary.insert_str(0, &format!("{}  ", text.mode_label()));
-        }
-        let controls = pane.title().map(|_| {
-            let generated_controls = crate::hints::hint_line(context, eligibility, 100).to_string();
-            if !pane.can_compose() {
-                format!("inspect only · {generated_controls}")
-            } else {
-                generated_controls
-            }
-        });
-        let compact_controls = controls.clone();
-        let telemetry_role = if pane.is_root() {
-            Some(role)
-        } else {
-            pane.model_role_override()
-        };
-        let snapshot = telemetry_role.map(|role| {
+        let snapshot = role.map(|role| {
             zevria_presentation::status::StatusSnapshot::observe(session, model_profiles, role)
         });
         let status = StatusBarView {
@@ -382,8 +380,6 @@ impl App {
             context: snapshot.and_then(|snapshot| snapshot.context.cloned()),
             response: snapshot.and_then(|snapshot| snapshot.response),
             external_context: pane.external_context(),
-            controls,
-            compact_controls,
         };
         RenderParts {
             history: conversation.history(),
@@ -397,7 +393,7 @@ impl App {
             selected,
             side_excerpt: side_excerpt.as_deref(),
             side_error: side_error.as_deref(),
-            text_selection: text_selection.as_ref().filter(|_| selected.is_some()),
+            text_selection,
             selection_reveal: interaction.selection_reveal(),
             diagnostics_visible,
             appearance: pane.appearance(),
@@ -426,6 +422,7 @@ impl App {
             observed_at: session.observed_at(),
             pending_header,
             status,
+            pane_header,
             view,
         }
     }

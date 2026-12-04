@@ -1,6 +1,10 @@
 //! Pane identity and appearance. Capabilities never depend on a title or theme.
 
-use zevria_foundation::ModelRole;
+use zevria_foundation::{
+    ModelRole, SideChatStatus,
+    subtask::{SubtaskKind, SubtaskStatus},
+};
+use zevria_workflow::AgentRunStatus;
 
 use crate::{presentation::TranscriptAppearance, status::ExternalContextUsage};
 
@@ -21,11 +25,36 @@ pub(crate) enum PaneKind {
     SideChat,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum PaneIdentity {
+    Subtask {
+        kind: SubtaskKind,
+        title: String,
+        workspace: Option<String>,
+        status: Option<SubtaskStatus>,
+        historical: bool,
+    },
+    SideChat {
+        short_id: String,
+        title: String,
+        status: SideChatStatus,
+    },
+    Agent(AgentIdentity),
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct AgentIdentity {
+    pub(crate) label: String,
+    pub(crate) safe_mode: Option<String>,
+    pub(crate) status: Option<AgentRunStatus>,
+    pub(crate) historical: bool,
+    pub(crate) baseline: bool,
+}
+
 #[derive(Debug, Eq, PartialEq)]
 struct PaneMetadata {
-    title: String,
+    identity: PaneIdentity,
     diagnostics: DiagnosticsState,
-    appearance: TranscriptAppearance,
     model_role: Option<ModelRole>,
     external_context: Option<ExternalContextUsage>,
 }
@@ -37,40 +66,72 @@ pub(crate) struct PaneState {
 }
 
 impl PaneState {
-    pub(crate) fn subtask_inspect(title: impl Into<String>, model_role: ModelRole) -> Self {
+    pub(crate) fn subtask_inspect(title: impl Into<String>) -> Self {
         Self {
             kind: PaneKind::SubtaskInspect,
             metadata: Some(PaneMetadata {
-                title: title.into(),
+                identity: PaneIdentity::Subtask {
+                    kind: SubtaskKind::Explore,
+                    title: title.into(),
+                    workspace: None,
+                    status: None,
+                    historical: false,
+                },
                 diagnostics: DiagnosticsState::Unsupported,
-                appearance: TranscriptAppearance::Native,
-                model_role: Some(model_role),
+                model_role: Some(ModelRole::Explore),
                 external_context: None,
             }),
         }
     }
 
-    pub(crate) fn side_chat(title: String, role: ModelRole) -> Self {
-        let mut pane = Self::subtask_inspect(title, role);
-        pane.kind = PaneKind::SideChat;
-        pane
+    pub(crate) fn side_chat(
+        short_id: String,
+        title: String,
+        status: SideChatStatus,
+        role: ModelRole,
+    ) -> Self {
+        Self {
+            kind: PaneKind::SideChat,
+            metadata: Some(PaneMetadata {
+                identity: PaneIdentity::SideChat {
+                    short_id,
+                    title,
+                    status,
+                },
+                diagnostics: DiagnosticsState::Unsupported,
+                model_role: Some(role),
+                external_context: None,
+            }),
+        }
     }
 
     pub(crate) fn set_inspect_model_role(&mut self, role: ModelRole) -> bool {
-        let Some(metadata) = self.metadata.as_mut() else {
+        let Some(PaneMetadata {
+            identity: PaneIdentity::Subtask { kind, .. },
+            model_role,
+            ..
+        }) = self.metadata.as_mut()
+        else {
             return false;
         };
-        metadata.model_role = Some(role);
+        *kind = match role {
+            ModelRole::Build | ModelRole::Builder => SubtaskKind::Build,
+            ModelRole::Explore => SubtaskKind::Explore,
+            ModelRole::Plan | ModelRole::Review => *kind,
+        };
+        *model_role = Some(role);
         true
     }
 
-    pub(crate) fn acp_inspect(title: impl Into<String>) -> Self {
+    pub(crate) fn acp_inspect(label: impl Into<String>) -> Self {
         Self {
             kind: PaneKind::HistoricalAgent,
             metadata: Some(PaneMetadata {
-                title: title.into(),
+                identity: PaneIdentity::Agent(AgentIdentity {
+                    label: label.into(),
+                    ..AgentIdentity::default()
+                }),
                 diagnostics: DiagnosticsState::Hidden,
-                appearance: TranscriptAppearance::Acp,
                 model_role: None,
                 external_context: None,
             }),
@@ -104,23 +165,61 @@ impl PaneState {
         matches!(self.kind, PaneKind::Root)
     }
 
-    pub(crate) fn title(&self) -> Option<&str> {
-        self.metadata
-            .as_ref()
-            .map(|metadata| metadata.title.as_str())
+    pub(crate) fn identity(&self) -> Option<&PaneIdentity> {
+        self.metadata.as_ref().map(|metadata| &metadata.identity)
     }
 
-    pub(crate) fn update_metadata(
+    pub(crate) fn update_subtask_identity(
         &mut self,
-        title: impl Into<String>,
-        external_context: Option<ExternalContextUsage>,
+        kind: SubtaskKind,
+        title: String,
+        workspace: Option<String>,
+        status: Option<SubtaskStatus>,
+        historical: bool,
     ) -> bool {
         let Some(metadata) = self.metadata.as_mut() else {
             return false;
         };
-        metadata.title = title.into();
-        metadata.external_context = external_context;
+        if !matches!(metadata.identity, PaneIdentity::Subtask { .. }) {
+            return false;
+        }
+        metadata.identity = PaneIdentity::Subtask {
+            kind,
+            title,
+            workspace,
+            status,
+            historical,
+        };
+        metadata.model_role = Some(kind.model_role());
         true
+    }
+
+    pub(crate) fn update_side_chat_status(&mut self, status: SideChatStatus) {
+        if let Some(PaneMetadata {
+            identity: PaneIdentity::SideChat {
+                status: current, ..
+            },
+            ..
+        }) = self.metadata.as_mut()
+        {
+            *current = status;
+        }
+    }
+
+    pub(crate) fn update_agent_identity(
+        &mut self,
+        identity: AgentIdentity,
+        external_context: Option<ExternalContextUsage>,
+    ) {
+        if let Some(PaneMetadata {
+            identity: PaneIdentity::Agent(current),
+            external_context: usage,
+            ..
+        }) = self.metadata.as_mut()
+        {
+            *current = identity;
+            *usage = external_context;
+        }
     }
 
     pub(crate) fn model_role_override(&self) -> Option<ModelRole> {
@@ -135,10 +234,13 @@ impl PaneState {
             .and_then(|metadata| metadata.external_context)
     }
 
-    pub(crate) fn appearance(&self) -> TranscriptAppearance {
-        self.metadata
-            .as_ref()
-            .map_or(TranscriptAppearance::Native, |metadata| metadata.appearance)
+    pub(crate) const fn appearance(&self) -> TranscriptAppearance {
+        match self.kind {
+            PaneKind::HistoricalAgent | PaneKind::LivePlanWorker => TranscriptAppearance::Acp,
+            PaneKind::Root | PaneKind::SubtaskInspect | PaneKind::SideChat => {
+                TranscriptAppearance::Native
+            }
+        }
     }
 
     pub(crate) fn diagnostics(&self) -> DiagnosticsState {
@@ -178,7 +280,13 @@ mod tests {
     fn appearance_survives_worker_freeze_and_metadata_changes() {
         let mut pane = PaneState::acp_inspect("not an ACP-looking title");
         pane.enable_worker();
-        pane.update_metadata("native-looking", None);
+        pane.update_agent_identity(
+            AgentIdentity {
+                label: "native-looking".into(),
+                ..AgentIdentity::default()
+            },
+            None,
+        );
         pane.toggle_diagnostics();
         assert_eq!(pane.appearance(), TranscriptAppearance::Acp);
         assert!(pane.can_compose());
@@ -189,7 +297,7 @@ mod tests {
             PaneState::default().appearance(),
             TranscriptAppearance::Native
         );
-        let mut child = PaneState::subtask_inspect("ACP", ModelRole::Explore);
+        let mut child = PaneState::subtask_inspect("ACP");
         child.enable_worker();
         assert!(
             !child.can_compose(),
@@ -203,7 +311,7 @@ mod tests {
         let mut root = PaneState::default();
         assert!(!root.toggle_diagnostics());
         assert_eq!(root.diagnostics(), DiagnosticsState::Unsupported);
-        let mut subtask = PaneState::subtask_inspect("child", ModelRole::Explore);
+        let mut subtask = PaneState::subtask_inspect("child");
         assert!(!subtask.toggle_diagnostics());
         let mut acp = PaneState::acp_inspect("agent");
         assert!(acp.toggle_diagnostics());
