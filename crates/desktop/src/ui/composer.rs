@@ -5,12 +5,76 @@ use super::{
 };
 use crate::{actions::Shortcut, controller::Phase};
 use gpui_kit::component::{
-    Disableable, Icon, IconName, Sizable, ThemeStyled,
+    Disableable, Icon, Sizable, ThemeStyled,
     button::{Button, ButtonVariants, Toggle, ToggleGroup},
     input::Textarea,
 };
 use gpui_kit::{assets::IconName as Lucide, prelude::*, *};
 use zevria_foundation::SessionMode;
+
+const COMPOSER_INSET: f32 = 12.;
+// GPUI's xsmall Textarea has 4 px of editor padding horizontally and none
+// vertically, even with appearance(false). Give the toolbar its own inset.
+const EDITOR_INSET: f32 = 4.;
+pub(super) const ACTIVITY_GAP: f32 = 8.;
+const ACTION_HEIGHT: f32 = 30.;
+const ICON_ACTION_SIZE: f32 = 28.;
+
+pub(super) fn action_button(id: &'static str) -> Button {
+    Button::new(id)
+        .small()
+        .h(px(ACTION_HEIGHT))
+        .px(px(12.))
+        .rounded(px(style::RADIUS_M))
+        .flex_shrink_0()
+}
+
+pub(super) fn stop_turn_button(
+    id: &'static str,
+    side_chat: bool,
+    stopping: bool,
+    cx: &App,
+) -> Button {
+    let t = palette(cx);
+    let label = if stopping { "Stopping" } else { "Stop" };
+    let accessible = if stopping {
+        "Stopping turn"
+    } else if side_chat {
+        "Stop Side Chat turn"
+    } else {
+        "Stop turn"
+    };
+    let square = div().size(px(8.)).when_else(
+        side_chat,
+        |icon| icon.border_1().border_color(t.feedback.error),
+        |icon| icon.bg(t.feedback.error),
+    );
+    action_button(id)
+        .outline()
+        .min_w(px(75.))
+        .bg(t.surfaces.overlay)
+        .border_1()
+        .border_color(t.surfaces.border_strong)
+        .accessibility_label(accessible)
+        .child(
+            style::LABEL
+                .apply(div())
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .size(px(16.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(square),
+                )
+                .child(label),
+        )
+}
+
 impl DesktopWindow {
     pub(super) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let controller = self.controller.read(cx);
@@ -290,30 +354,35 @@ impl DesktopWindow {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(12.))
+            .gap(px(10.))
             .bg(t.surfaces.panel)
             .rounded(px(style::RADIUS_L))
             .border_1()
-            .border_color(tone.hairline)
+            .border_color(t.surfaces.border)
             .track_focus(&focus)
-            .px(px(14.))
-            .py(px(12.))
+            .px(px(COMPOSER_INSET - EDITOR_INSET))
+            .py(px(COMPOSER_INSET))
             .when(recalling || applying_edit, |d| {
-                d.child(self.edit_banner(applying_edit, cx))
+                d.child(
+                    div()
+                        .mx(px(EDITOR_INSET))
+                        .child(self.edit_banner(applying_edit, cx)),
+                )
             })
             .when(has_images, |d| {
-                d.child(attachments(
+                d.child(div().mx(px(EDITOR_INSET)).child(attachments(
                     &self.controller,
                     None,
                     &self.controller.read(cx).draft_images,
                     editable,
                     cx,
-                ))
+                )))
             })
             .child(
-                div().id("composer").child(
-                    style::CHROME.apply(
+                div().id("composer").test_support().child(
+                    style::READING.apply(
                         Textarea::new(&self.composer)
+                            .xsmall()
                             .appearance(false)
                             .disabled(!editable)
                             .aria_label("Message to Zevria")
@@ -326,61 +395,92 @@ impl DesktopWindow {
         if !matches.is_empty() {
             field = field.child(completions);
         }
-        let mut footer = div().flex().flex_wrap().items_center().gap(px(8.)).child(
-            images::attach_button("attach-image")
-                .disabled(!editable)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    images::choose(this.controller.clone(), None, cx);
-                })),
-        );
+        let mut leading = div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                images::attach_button("attach-image", editable, cx).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        images::choose(this.controller.clone(), None, cx);
+                    },
+                )),
+            );
         let mut group = ToggleGroup::new("mode-switch")
-            .segmented()
+            .gap_0()
             .small()
             .disabled(mode_disabled);
-        for (id, label, value, ink, tint) in [
+        for (id, label, icon, value, ink, width) in [
             (
                 "mode-build",
                 "Build",
+                Lucide::Wrench,
                 SessionMode::Build,
                 t.workflow.build,
-                tone.build_tint,
+                72.,
             ),
             (
                 "mode-plan",
                 "Plan",
+                Lucide::FileText,
                 SessionMode::Plan,
                 t.workflow.plan,
-                tone.plan_tint,
+                67.,
             ),
         ] {
+            let selected = mode == value;
+            let ink = if selected { ink } else { t.text.secondary };
             group = group.child(
                 style::LABEL
                     .apply(Toggle::new(id))
+                    .h(px(24.))
+                    .w(px(width))
+                    .gap(px(6.))
+                    .rounded(px(style::RADIUS_S))
+                    .text_color(ink)
+                    .icon(Icon::new(icon).size(px(14.)).text_color(ink))
                     .label(label)
-                    .checked(mode == value)
+                    .checked(selected)
                     .tooltip(format!("Next turn runs in {label} mode"))
-                    .when(mode == value, |b| b.bg(tint).text_color(ink)),
+                    .when(selected, |b| {
+                        b.bg(t.surfaces.overlay).font_weight(FontWeight::SEMIBOLD)
+                    }),
             );
         }
         // Kit owns the item callbacks in a ToggleGroup. Resolve the one
         // changed segment here, including reselecting the active segment:
         // a mode switch must never become a multi-select or turnless state.
-        footer = footer.child(group.on_click(cx.listener(
-            move |this, values: &Vec<bool>, _, cx| {
-                let value = if values.first().copied() != Some(mode == SessionMode::Build) {
-                    SessionMode::Build
-                } else {
-                    SessionMode::Plan
-                };
-                this.controller
-                    .update(cx, |this, cx| this.select_mode(value, cx));
-            },
-        )));
+        leading = leading.child(
+            div()
+                .id("composer-modes")
+                .test_support()
+                .flex()
+                .items_center()
+                .rounded(px(style::RADIUS_M))
+                .border_1()
+                .border_color(t.surfaces.border)
+                .bg(t.surfaces.canvas)
+                .p(px(2.))
+                .child(
+                    group.on_click(cx.listener(move |this, values: &Vec<bool>, _, cx| {
+                        let value = if values.first().copied() != Some(mode == SessionMode::Build) {
+                            SessionMode::Build
+                        } else {
+                            SessionMode::Plan
+                        };
+                        this.controller
+                            .update(cx, |this, cx| this.select_mode(value, cx));
+                    })),
+                ),
+        );
         if mode == SessionMode::Build {
-            footer = footer.child(
+            leading = leading.child(
                 Toggle::new("orchestrate")
                     .small()
-                    .icon(Icon::new(Lucide::Workflow).size(px(14.)))
+                    .size(px(ICON_ACTION_SIZE))
+                    .text_color(t.text.secondary)
+                    .icon(Icon::new(Lucide::Waypoints).size(px(16.)))
                     // Kit also uses an icon-only Toggle's tooltip as its accessible name.
                     .tooltip("Orchestrate subtasks")
                     .checked(orchestrate)
@@ -398,7 +498,15 @@ impl DesktopWindow {
                     })),
             );
         }
-        footer = footer.child(div().flex_1());
+        let mut footer = div()
+            .id("composer-actions")
+            .test_support()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.))
+            .child(leading)
+            .child(div().flex_1().min_w_0());
         let (inline_hints, stacked_hints) = if self.compact {
             (None, hints)
         } else {
@@ -420,12 +528,8 @@ impl DesktopWindow {
         }
         if busy {
             footer = footer.child(
-                Button::new("stop")
-                    .outline()
-                    .small()
-                    .icon(IconName::Square)
-                    .label(if cancelling { "Stopping" } else { "Stop" })
-                    .tooltip(format!("Stop {}", Shortcut::STOP.label()))
+                stop_turn_button("stop", false, cancelling, cx)
+                    .tooltip(format!("Stop turn {}", Shortcut::STOP.label()))
                     .disabled(cancelling)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.controller.update(cx, |this, cx| this.cancel(cx))
@@ -433,7 +537,7 @@ impl DesktopWindow {
             );
         } else {
             footer = footer.child(
-                Button::new("send")
+                action_button("send")
                     .map(|button| {
                         if empty_send {
                             button.outline()
@@ -441,7 +545,6 @@ impl DesktopWindow {
                             button.custom(style::mode_button(mode, cx))
                         }
                     })
-                    .small()
                     .label(send_label)
                     .tooltip(format!(
                         "{send_label} {}\nNew line {}",
@@ -453,13 +556,15 @@ impl DesktopWindow {
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
             );
         }
-        field = field.child(footer).children(stacked_hints);
+        field = field
+            .child(div().mx(px(EDITOR_INSET)).child(footer))
+            .children(stacked_hints.map(|hints| hints.mx(px(EDITOR_INSET))));
         if focused {
             field = field.focus_ring_style(window, cx);
         }
         div()
             .px(px(style::COLUMN_INSET))
-            .pt(px(if compact_top { 6. } else { 12. }))
+            .pt(px(if compact_top { ACTIVITY_GAP } else { 12. }))
             .pb(px(16.))
             .child(
                 style::Measure::column()

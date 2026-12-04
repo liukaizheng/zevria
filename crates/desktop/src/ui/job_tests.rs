@@ -325,7 +325,7 @@ fn compact_jobs_chip_toggles_a_panel_that_starts_closed_and_hides_under_plan(
         let panel = window.find("jobs-panel").bounds();
         assert!(panel.bottom() <= window.find("status-bar").bounds().top());
         assert!(window.find("status-jobs").visible());
-        window.press("up", cx);
+        window.press("down", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -380,6 +380,91 @@ fn compact_jobs_chip_toggles_a_panel_that_starts_closed_and_hides_under_plan(
         assert!(window.try_find("jobs-panel").is_none());
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn jobs_output_follows_only_from_the_end_and_copies_the_selected_raw_tail(cx: &mut TestAppContext) {
+    let (window, desktop, controller, mut receiver) = setup_at_size(cx, 720., 520.);
+    let running = job("tail", CommandJobMode::Background);
+    event(
+        &controller,
+        E::Job(JobEvent::Updated {
+            job: Box::new(running.clone()),
+        }),
+        cx,
+    );
+    interact(window, cx, |window, cx| window.click("status-jobs", cx));
+    let list = request(&mut receiver);
+    reply(
+        &controller,
+        list,
+        Reply::Inspected(vec![view(running.clone())]),
+        cx,
+    );
+    let inspection = request(&mut receiver);
+    let publish = |inspection, stdout: &str, stderr: &str, cx: &mut TestAppContext| {
+        let mut snapshot = running.clone();
+        snapshot.stdout_bytes = stdout.len();
+        snapshot.stderr_bytes = stderr.len();
+        reply(
+            &controller,
+            inspection,
+            Reply::Inspected(vec![CommandJobView {
+                snapshot,
+                stdout_tail: stdout.into(),
+                stderr_tail: stderr.into(),
+            }]),
+            cx,
+        );
+        interact(window, cx, |window, _| {
+            assert!(window.find("job-copy-output").visible());
+        });
+    };
+    let refresh = |receiver: &mut Receiver, cx: &mut TestAppContext| {
+        controller.update(cx, |c, cx| {
+            c.model.root.jobs_inspector_mut().refresh();
+            c.flush_job_commands(cx);
+        });
+        let inspect = request(receiver);
+        assert_eq!(
+            inspect.action,
+            Request::Inspect {
+                id: Some(running.id.clone())
+            }
+        );
+        inspect
+    };
+    let mut stdout = "task is running\n".repeat(60);
+    let stderr = "\x1b[31moriginal diagnostic\x1b[0m";
+    publish(inspection, &stdout, stderr, cx);
+    let scroll = desktop.read_with(cx, |d, _| d.jobs_ui.output_scroll());
+    let at_end = || (scroll.max_offset().y + scroll.offset().y).abs() <= px(1.);
+    assert!(scroll.max_offset().y > px(100.));
+    assert!(at_end());
+    scroll.set_offset(gpui_kit::point(px(0.), px(-50.)));
+    interact(window, cx, |_, _| {});
+    let reading = scroll.offset();
+    stdout.push_str(&"additional stdout\n".repeat(15));
+    publish(refresh(&mut receiver, cx), &stdout, stderr, cx);
+    assert_eq!(
+        scroll.offset(),
+        reading,
+        "output must not jump while reading"
+    );
+    scroll.scroll_to_bottom();
+    interact(window, cx, |_, _| {});
+    stdout.push_str("end of tail\n");
+    publish(refresh(&mut receiver, cx), &stdout, stderr, cx);
+    assert!(at_end());
+    interact(window, cx, |window, cx| {
+        window.click("job-copy-output", cx);
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some(format!("{stdout}{stderr}").as_str())
+        );
+    });
 }
 
 #[gpui_kit::test]
@@ -483,6 +568,180 @@ fn foreground_commands_do_not_show_a_jobs_chip_or_panel_row(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+fn status_cache_yields_to_live_entries_and_network_warning_in_the_main_column(
+    cx: &mut TestAppContext,
+) {
+    use zevria_foundation::{
+        ModelProfileRef, ModelRole, ReasoningLevel, SideChatDescriptor, SideChatId, SideChatStatus,
+    };
+    use zevria_model::{ContextTokenSnapshot, ContextTokenSource, TokenUsage};
+    use zevria_session_api::SideChatEvent;
+
+    let (window, _, controller, _receiver) = setup_at_size(cx, 1440., 900.);
+    event(
+        &controller,
+        E::Turn(TurnEvent::Started {
+            turn_id: TURN,
+            mode: SessionMode::Build,
+            message: Message::user("Check cache and layout"),
+            references: vec![],
+        }),
+        cx,
+    );
+    event(
+        &controller,
+        E::Turn(TurnEvent::ModelCallStarted {
+            turn_id: TURN,
+            call: 1,
+        }),
+        cx,
+    );
+    let update_usage = |profile: ModelProfileRef, cached_tokens, cx: &mut TestAppContext| {
+        event(
+            &controller,
+            E::Turn(TurnEvent::UsageUpdated {
+                turn_id: TURN,
+                usage: TokenUsage {
+                    input_tokens: 100,
+                    cached_tokens,
+                    output_tokens: 20,
+                    total_tokens: 120,
+                },
+                profile: profile.clone(),
+                model_role: ModelRole::Build,
+                input_token_limit: 100_000,
+                context_window_tokens: 128_000,
+            }),
+            cx,
+        );
+        event(
+            &controller,
+            E::Turn(TurnEvent::ContextUsageUpdated {
+                turn_id: TURN,
+                snapshot: Box::new(ContextTokenSnapshot {
+                    profile,
+                    model_role: ModelRole::Build,
+                    projected_input_tokens: Some(15_360),
+                    known_input_tokens: 15_360,
+                    unresolved_media: Default::default(),
+                    source: ContextTokenSource::UsagePlusDelta,
+                    automatic_trigger: 80_000,
+                    input_token_limit: 100_000,
+                    context_window_tokens: 128_000,
+                }),
+            }),
+            cx,
+        );
+    };
+    let model = ModelProfileRef::new("demo", "build");
+    update_usage(model.clone(), 0, cx);
+    interact(window, cx, |window, _| {
+        assert!(window.find("status-cache-hit").visible());
+        assert!(painted(window, "Cache hit 0%"));
+        assert!(painted(window, "Context 12%"));
+    });
+    let id =
+        serde_json::from_str::<SideChatId>("\"52b8a180-5696-43cb-9db0-e3e2c401f4b7\"").unwrap();
+    event(
+        &controller,
+        E::SideChat(SideChatEvent::Created {
+            request_id: "width".into(),
+            descriptor: Box::new(SideChatDescriptor {
+                id,
+                short_id: id.short(),
+                title: "Side Chat specimen".into(),
+                forked_mode: SessionMode::Build,
+                forked_profile: model,
+                forked_reasoning: ReasoningLevel::Medium,
+                forked_service_tier: None,
+                inherited_turn_count: 0,
+                turn_count: 1,
+                status: SideChatStatus::Running,
+            }),
+            quoted_excerpt: None,
+            awaiting_initial_turn: false,
+        }),
+        cx,
+    );
+    event(
+        &controller,
+        E::Subtask(SubtaskEvent::Launched {
+            turn_id: TURN,
+            call_id: "subtask".into(),
+            entry_index: 0,
+            descriptor: Box::new(SubtaskDescriptor {
+                id: SubtaskId::new("child"),
+                parent_session_id: "root".into(),
+                title: "Review status".into(),
+                kind: SubtaskKind::Explore,
+                workspace: None,
+                status: SubtaskStatus::Starting,
+            }),
+        }),
+        cx,
+    );
+    event(
+        &controller,
+        E::Job(JobEvent::Updated {
+            job: Box::new(job("width", CommandJobMode::Background)),
+        }),
+        cx,
+    );
+    update_usage(
+        ModelProfileRef::new("demo", "long-model-".repeat(16)),
+        83,
+        cx,
+    );
+    event(
+        &controller,
+        E::Turn(TurnEvent::NetworkStatus {
+            turn_id: TURN,
+            call: 1,
+            attempt: 2,
+            transport: zevria_session_api::event::NetworkTransport::Http,
+            status: zevria_session_api::event::NetworkStatus::Quiet {
+                idle_for: Duration::from_secs(15),
+                retry_in: Duration::from_secs(5),
+                will_retry: true,
+            },
+        }),
+        cx,
+    );
+    interact(window, cx, |window, cx| window.click("status-jobs", cx));
+    let check = |window: &mut NativeWindow, _: &mut App| {
+        assert!(window.try_find("status-cache-hit").is_none());
+        let bar = window.find("status-bar").bounds();
+        for id in [
+            "status-model",
+            "status-network",
+            "status-context-label",
+            "status-context-gauge",
+            "status-jobs",
+            "status-side-chat",
+            "status-subtasks",
+        ] {
+            let element = window.find(id);
+            assert!(element.visible(), "{id}");
+            assert!(
+                element.bounds().left() >= bar.left() && element.bounds().right() <= bar.right(),
+                "{id}"
+            );
+        }
+        assert!(
+            window
+                .find("status-context")
+                .label()
+                .unwrap()
+                .contains("cached 83 (83%)")
+        );
+        assert!(painted(window, "Context 12%"));
+    };
+    interact(window, cx, check);
+    cx.simulate_window_resize(window.into(), size(px(720.), px(520.)));
+    interact(window, cx, check);
+}
+
+#[gpui_kit::test]
 fn command_row_controls_background_then_stop_without_cancelling_the_turn(cx: &mut TestAppContext) {
     let (window, view, controller, mut receiver) = setup(cx);
     event(
@@ -561,6 +820,14 @@ fn command_row_controls_background_then_stop_without_cancelling_the_turn(cx: &mu
                     Some(true)
                 );
             }
+            window.press("tab", cx);
+            assert_eq!(window.find("job-stop").focused(), Some(true));
+            assert_eq!(
+                window.find("command-stop-focus-ring").bounds(),
+                window.find("job-stop").bounds()
+            );
+            window.press("shift-tab", cx);
+            assert_eq!(window.find("job-background").focused(), Some(true));
             window.click("job-background", cx);
             window.render_frame(cx);
             assert_eq!(collapsed_height(window), height);

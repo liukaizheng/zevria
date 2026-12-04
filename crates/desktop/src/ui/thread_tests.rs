@@ -390,7 +390,7 @@ fn live_activity_strip_stays_fixed_across_all_turn_phases(cx: &mut TestAppContex
                 assert_eq!(label, expected);
             }
             assert_eq!(
-                bounds.bottom() + px(6.),
+                bounds.bottom() + px(8.),
                 window.find("composer-panel").bounds().top()
             );
             assert_eq!(bounds, *initial.get_or_insert(bounds), "{label}");
@@ -1349,9 +1349,24 @@ fn stop_shortcut_works_even_with_a_non_dismissible_question(cx: &mut TestAppCont
 fn appearance_adapter_refreshes_palette_and_highlighter_and_named_themes_stay_pinned(
     cx: &mut TestAppContext,
 ) {
-    let (window, _, _, _) = setup(cx);
+    use rig_core::message::{AssistantContent, AssistantMessage, Reasoning};
+    use zevria_transcript::transcript::TranscriptItem;
+    let (window, view, controller, _receiver) = setup(cx);
+    controller.update(cx, |c, cx| {
+        c.model.root.conversation.restore(vec![
+            TranscriptItem::Message(Message::user("Review the layout")),
+            TranscriptItem::Message(Message::Assistant(AssistantMessage::new(vec![
+                AssistantContent::Reasoning(Reasoning::new("Check the native focus treatment.")),
+            ]))),
+        ]);
+        c.edit_draft("Keep this draft".into(), cx);
+    });
+    cx.run_until_parked();
+    interact(window, cx, |window, cx| {
+        window.click("block-disclosure", cx)
+    });
     cx.update(|cx| theme::select(theme::Selection::System, cx));
-    // Kit 0.9's TestWindow::simulate_appearance_change is public, but the
+    // TestWindow::simulate_appearance_change is public, but the
     // TestAppContext accessor is crate-private. Exercise the exact adapter
     // called by the native observer without reaching into Kit internals.
     cx.update(|cx| theme::apply_appearance(gpui_kit::WindowAppearance::Dark, cx));
@@ -1363,7 +1378,12 @@ fn appearance_adapter_refreshes_palette_and_highlighter_and_named_themes_stay_pi
         )
     });
     cx.update(|cx| theme::apply_appearance(gpui_kit::WindowAppearance::Light, cx));
-    render(window, cx);
+    interact(window, cx, |window, _| {
+        let disclosure = window.find("block-disclosure");
+        assert_eq!(disclosure.expanded(), Some(true));
+        assert_eq!(disclosure.focused(), Some(true));
+    });
+    assert_composer(&view, "Keep this draft", cx);
     cx.update(|cx| {
         let t = theme::palette(cx);
         assert_eq!(t, zevria_theme::ZEVRIA_GRAPHITE_LIGHT.map(theme::color));
@@ -1375,7 +1395,7 @@ fn appearance_adapter_refreshes_palette_and_highlighter_and_named_themes_stay_pi
                 .style("keyword")
                 .unwrap()
                 .color,
-            Some(t.syntax.keyword)
+            theme::native_syntax_style(t, t.syntax.keyword).color
         );
         theme::select(theme::Selection::Named(zevria_theme::ZEVRIA_DARK), cx);
     });

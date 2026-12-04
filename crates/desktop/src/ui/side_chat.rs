@@ -1,6 +1,6 @@
 //! The Side Chat rail reuses native transcript cards and keeps a separate draft.
 use super::{
-    composer::attachments,
+    composer::{ACTIVITY_GAP, action_button, attachments, stop_turn_button},
     images,
     selection::SelectionPane,
     style,
@@ -183,8 +183,8 @@ impl DesktopWindow {
         self.side_ui.focus.get_or_insert_with(|| cx.focus_handle());
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .auto_grow(2, 6)
-                .placeholder("Ask a follow-up without changing the main chat")
+                .auto_grow(1, 6)
+                .placeholder("Ask a follow-up")
                 .submit_on_enter(true)
         });
         input.update(cx, |input, cx| {
@@ -407,12 +407,20 @@ impl DesktopWindow {
         };
         let header = div()
             .h(px(46.))
+            .flex_shrink_0()
             .px(px(14.))
             .gap(px(8.))
             .flex()
             .items_center()
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Side Chat"))
-            .child(style::tag("Read-only", t.text.muted, cx))
+            .child(
+                style::meta()
+                    .rounded(px(style::RADIUS_S))
+                    .bg(t.surfaces.panel)
+                    .text_color(t.text.secondary)
+                    .px(px(5.))
+                    .child("Read-only"),
+            )
             .child(div().flex_1())
             .child(
                 Button::new("side-chat-new")
@@ -450,6 +458,8 @@ impl DesktopWindow {
             .flex()
             .flex_col()
             .bg(t.surfaces.canvas)
+            .border_l_1()
+            .border_color(t.surfaces.border)
             .when_some(self.side_ui.focus.clone(), |d, focus| d.track_focus(&focus))
             .when(layout.overlay, |d| {
                 d.absolute().right_0().top_0().occlude().shadow_lg()
@@ -476,18 +486,16 @@ impl DesktopWindow {
             .flex()
             .gap(px(4.))
             .overflow_x_scroll()
+            .flex_shrink_0()
             .px(px(12.))
-            .pb(px(6.));
+            .pt(px(2.))
+            .pb(px(8.));
         for (id, state, short_title, tooltip) in tabs {
             let active = Some(id) == selected;
-            let ink = if active {
-                t.surfaces.canvas
-            } else {
-                match state {
-                    SideChatStatus::Running => running_ink,
-                    SideChatStatus::Failed => t.feedback.error,
-                    SideChatStatus::Idle => t.text.muted,
-                }
+            let (ink, state_label) = match state {
+                SideChatStatus::Running => (running_ink, "running"),
+                SideChatStatus::Failed => (t.feedback.error, "failed"),
+                SideChatStatus::Idle => (t.text.muted, "idle"),
             };
             let icon = match state {
                 SideChatStatus::Running => style::active_dot(px(12.), ink)
@@ -499,27 +507,36 @@ impl DesktopWindow {
                     .text_color(ink)
                     .into_any_element(),
                 SideChatStatus::Idle => Icon::new(Lucide::Circle)
-                    .size(px(12.))
+                    .size(px(9.))
                     .text_color(ink)
                     .into_any_element(),
             };
             let button = Button::new(SharedString::from(format!("side-tab-{id}")))
+                .ghost()
                 .small()
-                .accessibility_label(tooltip.clone())
-                .tooltip(tooltip)
+                .h(px(26.))
+                .px(px(8.))
+                .gap(px(5.))
+                .flex_shrink_0()
+                .accessibility_label(format!(
+                    "{tooltip}, {state_label}{}",
+                    if active { ", selected" } else { "" }
+                ))
+                .tooltip(format!("{tooltip} · {state_label}"))
+                .when(active, |b| {
+                    b.bg(tone.list_selected)
+                        .border_1()
+                        .border_color(t.surfaces.border)
+                })
                 .child(icon)
                 .child(
-                    div()
+                    style::LABEL
+                        .apply(div())
                         .min_w_0()
                         .whitespace_nowrap()
                         .text_ellipsis()
                         .child(style::observed_text(short_title)),
                 );
-            let button = if active {
-                button.primary()
-            } else {
-                button.ghost()
-            };
             thread_list = thread_list.child(button.on_click(cx.listener(move |this, _, _, cx| {
                 this.controller
                     .update(cx, |controller, cx| controller.select_side_chat(id, cx))
@@ -529,12 +546,20 @@ impl DesktopWindow {
         if let Some((title, banner)) = banner {
             panel = panel.child(
                 div()
-                    .px(px(14.))
-                    .py(px(7.))
+                    .px(px(16.))
+                    .py(px(8.))
+                    .flex_shrink_0()
+                    .bg(t.surfaces.panel)
                     .border_t_1()
                     .border_b_1()
-                    .border_color(tone.hairline)
-                    .child(style::CHROME.apply(div()).truncate().child(title))
+                    .border_color(t.surfaces.border)
+                    .child(
+                        style::SECONDARY
+                            .apply(div())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate()
+                            .child(title),
+                    )
                     .child(
                         style::META
                             .apply(div())
@@ -547,12 +572,12 @@ impl DesktopWindow {
             panel = panel.child(
                 style::SECONDARY
                     .apply(div())
-                    .mx(px(14.))
-                    .my(px(10.))
-                    .pl(px(9.))
+                    .mx(px(16.))
+                    .mt(px(12.))
+                    .pl(px(10.))
                     .border_l_1()
-                    .border_color(tone.hairline)
-                    .text_color(t.text.muted)
+                    .border_color(tone.thread)
+                    .text_color(t.text.secondary)
                     .child(excerpt),
             );
         }
@@ -578,7 +603,8 @@ impl DesktopWindow {
                     .w_full()
                     .bg(t.surfaces.canvas)
                     .px(px(12.))
-                    .py(px(6.))
+                    .pt(px(6.))
+                    .pb(px(ACTIVITY_GAP))
                     .child(
                         style::Measure::column().child(super::status::live_activity_row(
                             "side-turn-live-activity",
@@ -600,9 +626,15 @@ impl DesktopWindow {
             );
         }
         if let (Some(id), Some(input)) = (selected, self.side_ui.input.as_ref()) {
-            let send = Button::new("side-send")
-                .small()
-                .label(if running { "Stop" } else { "Send" })
+            let send = if running {
+                stop_turn_button("side-send", true, false, cx).tooltip("Stop Side Chat turn")
+            } else {
+                action_button("side-send")
+                    .outline()
+                    .bg(t.surfaces.overlay)
+                    .label("Send")
+            };
+            let send = send
                 .disabled(capturing || (!running && empty))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.controller.update(cx, |controller, cx| {
@@ -624,41 +656,57 @@ impl DesktopWindow {
                             images::drop_paths(&drop_target, Some(id), paths.0.to_vec(), cx)
                         })
                     })
-                    .p(px(12.))
+                    .mx(px(12.))
+                    .mb(px(12.))
+                    // The xsmall editor adds 4 px of horizontal text inset.
+                    // Keep the footer's independent 10 px inset below.
+                    .px(px(9.))
+                    .py(px(8.))
                     .flex()
                     .flex_col()
-                    .gap(px(6.))
-                    .border_t_1()
-                    .border_color(tone.hairline)
+                    .flex_shrink_0()
+                    .gap(px(4.))
+                    .bg(t.surfaces.panel)
+                    .rounded(px(style::RADIUS_L))
+                    .border_1()
+                    .border_color(t.surfaces.border)
                     .when(!draft_images.is_empty(), |d| {
-                        d.child(attachments(
+                        d.child(div().mx(px(1.)).child(attachments(
                             &self.controller,
                             Some(id),
                             &draft_images,
                             editable,
                             cx,
-                        ))
+                        )))
                     })
                     .child(
-                        style::CHROME
-                            .apply(Textarea::new(input))
-                            .disabled(!editable)
-                            .aria_label("Side Chat message")
-                            .on_paste(move |clip, _, cx| {
-                                editable && images::paste(&paste_target, Some(id), clip, cx)
-                            }),
+                        div()
+                            .id("side-composer-editor")
+                            .test_support()
+                            .min_h(px(29.))
+                            .py(px(3.))
+                            .child(
+                                style::LABEL
+                                    .apply(Textarea::new(input).xsmall().appearance(false))
+                                    .disabled(!editable)
+                                    .aria_label("Side Chat message")
+                                    .on_paste(move |clip, _, cx| {
+                                        editable && images::paste(&paste_target, Some(id), clip, cx)
+                                    }),
+                            ),
                     )
                     .child(
                         div()
+                            .mx(px(1.))
                             .flex()
                             .justify_between()
                             .items_center()
                             .child(
-                                images::attach_button("side-attach-image")
-                                    .disabled(!editable)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                images::attach_button("side-attach-image", editable, cx).on_click(
+                                    cx.listener(move |this, _, _, cx| {
                                         images::choose(this.controller.clone(), Some(id), cx);
-                                    })),
+                                    }),
+                                ),
                             )
                             .child(send),
                     ),

@@ -281,10 +281,10 @@ fn running_failed_and_idle_tabs_use_icons_and_clean_accessible_titles(cx: &mut T
     paths.borrow_mut().clear();
     interact(window, cx, |window, _| {
         let texts = test_support::texts(window);
-        for id in [running, failed, idle] {
+        for (id, state) in [(running, "running"), (failed, "failed"), (idle, "idle")] {
             let tab = window.find(format!("side-tab-{id}"));
-            let label = format!("Parser investigation ({})", id.short());
-            assert_eq!(tab.label(), Some(label.as_str()));
+            let label = format!("Parser investigation ({}), {state}", id.short());
+            assert!(tab.label().is_some_and(|name| name.starts_with(&label)));
             let titles: Vec<_> = texts
                 .iter()
                 .filter(|text| text.visible() && text.path().starts_with(tab.path()))
@@ -787,11 +787,32 @@ fn side_live_activity_stays_above_its_composer_until_the_turn_finishes(cx: &mut 
         interact(window, cx, |window, _| {
             let bounds = assert_live_activity(window, strip, label);
             assert_eq!(bounds, *initial.get_or_insert(bounds));
+            let panel = window.find("side-composer-panel").bounds();
+            let editor = window.find("side-composer-editor").bounds();
+            let attach = window.find("side-attach-image");
+            let stop = window.find("side-send");
+            assert_eq!(bounds.bottom() + px(8.), panel.top());
+            assert_eq!(panel.size.height, px(81.));
             assert_eq!(
-                bounds.bottom() + px(6.),
-                window.find("side-composer-panel").bounds().top()
+                panel.bottom() + px(12.),
+                window.find("side-chat-panel").bounds().bottom()
             );
+            assert_eq!(editor.size.height, px(29.));
+            assert_eq!(editor.top(), panel.top() + px(9.));
+            assert_eq!(stop.bounds().top(), editor.bottom() + px(4.));
+            assert_eq!(stop.bounds().size.height, px(30.));
+            assert!(stop.bounds().size.width >= px(75.));
+            assert_eq!(stop.bounds().right(), panel.right() - px(11.));
+            assert_eq!(stop.label(), Some("Stop Side Chat turn"));
             assert!(window.try_find("turn-live-activity").is_none());
+            assert_eq!(attach.bounds().left(), panel.left() + px(11.));
+            assert_eq!(attach.disabled(), Some(true));
+            assert!(
+                window
+                    .within("status-side-chat")
+                    .find("panel-chip-active")
+                    .visible()
+            );
             assert_eq!(spinner_count(&paths), 1);
         });
     };
@@ -844,6 +865,14 @@ fn side_live_activity_stays_above_its_composer_until_the_turn_finishes(cx: &mut 
     interact(window, cx, |window, _| {
         assert!(window.try_find(strip).is_none());
         assert!(window.find("side-composer-panel").visible());
+        let chip = window.find("status-side-chat");
+        assert_eq!(chip.label(), Some("Hide side chat: Side Chat 1"));
+        assert!(
+            window
+                .within("status-side-chat")
+                .try_find("panel-chip-active")
+                .is_none()
+        );
         assert_eq!(spinner_count(&paths), 0);
     });
 }

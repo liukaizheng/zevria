@@ -1210,10 +1210,12 @@ impl<'a> Timeline<'a> {
                 24
             } else if position.is_some_and(|p| !p.starts()) {
                 0
-            } else if previous.is_some_and(step) || matches!(row.data.kind, BlockKind::Divider) {
+            } else if previous.is_some_and(|p| matches!(p.data.kind, BlockKind::Prompt { .. })) {
+                16
+            } else if matches!(row.data.kind, BlockKind::Divider) {
                 14
             } else {
-                10
+                8
             };
             let thread = row
                 .data
@@ -1790,7 +1792,7 @@ mod tests {
             assert_eq!(prose.data.primary_copy(), answer);
             assert_eq!(
                 projection.rows.iter().map(|r| r.gap).collect::<Vec<_>>(),
-                [16, 10, 10, 0, 0, 0, 14, 10]
+                [16, 16, 8, 0, 0, 0, 8, 8]
             );
         }
     }

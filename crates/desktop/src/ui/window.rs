@@ -557,10 +557,14 @@ impl DesktopWindow {
     pub(super) fn sidebar_visible(&self, width: f32) -> bool {
         self.sidebar_override.unwrap_or(width >= 900.)
     }
-    fn title_strip(&self, visible: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn title_strip(&self, width: f32, visible: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = palette(cx);
         let tone = tones(cx);
         let path = self.workspace_display(cx).unwrap_or_default();
+        // The caption spans the inspector as well as the transcript. Leave
+        // room for the breadcrumb and (on Windows) the menu and caption buttons.
+        let leading = if visible { style::SIDEBAR } else { 176. };
+        let show_detail_label = width - leading >= 480.;
         let mut main = div()
             .flex_1()
             .min_w_0()
@@ -568,8 +572,7 @@ impl DesktopWindow {
             .flex()
             .items_center()
             .gap(px(8.))
-            .px(px(16.))
-            .bg(t.surfaces.canvas);
+            .px(px(style::COLUMN_INSET));
         let transcript_shown = self.screen(cx).is_none();
         let controller = self.controller.read(cx);
         let model = &controller.model;
@@ -647,7 +650,7 @@ impl DesktopWindow {
                     .ghost()
                     .small()
                     .icon(gpui_kit::assets::IconName::ChevronsUpDown)
-                    .when(!self.compact, |button| button.label(label))
+                    .when(show_detail_label, |button| button.label(label))
                     .accessibility_label(label)
                     .tooltip(format!("{label} {}", shortcut.label()))
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -729,8 +732,8 @@ impl DesktopWindow {
             .h(px(style::TITLE_BAR))
             .pl_0()
             .border_b_1()
-            .border_color(tone.hairline)
-            .bg(t.surfaces.canvas)
+            .border_color(t.surfaces.border)
+            .bg(t.surfaces.panel)
             .child(left)
             .child(main)
             .into_any_element()
@@ -782,7 +785,8 @@ impl Render for DesktopWindow {
         } else {
             0.
         };
-        self.compact = main_width - docked_right < 760.;
+        let transcript_width = main_width - docked_right;
+        self.compact = transcript_width < 760.;
         let mut root = div()
             .id("zevria-desktop")
             .test_support()
@@ -1006,7 +1010,7 @@ impl Render for DesktopWindow {
                     cx.notify();
                 },
             ));
-        root = root.child(self.title_strip(visible, cx));
+        root = root.child(self.title_strip(width, visible, cx));
         if let Some(screen) = self.screen(cx) {
             root = root.child(div().flex_1().min_h_0().child(screen));
         } else {
@@ -1035,7 +1039,7 @@ impl Render for DesktopWindow {
                 center = center.child(self.composer_view(has_live_strip, window, cx));
             }
             let center = center
-                .child(self.status_bar(cx))
+                .child(self.status_bar(transcript_width, window, cx))
                 .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                     this.selection
                         .on_pane_mouse_move(SelectionPane::Main, event, window, cx);

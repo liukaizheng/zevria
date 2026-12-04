@@ -19,7 +19,7 @@ gpui_kit::assets::icon_assets!(
         Scale,
         ListChecks,
         Wrench,
-        Workflow,
+        Waypoints,
     ]
 );
 
@@ -69,12 +69,13 @@ mod tests {
             Info,
             Keyboard,
             ListChecks,
+            Paperclip,
             Replace,
             Scale,
             Search,
             SquareTerminal,
             Wrench,
-            Workflow,
+            Waypoints,
         ] {
             let path = icon.path();
             assert!(

@@ -18,6 +18,7 @@ pub const TITLE_BAR: f32 = 40.;
 pub const COLUMN: f32 = 800.;
 pub const COLUMN_INSET: f32 = 16.;
 pub const THREAD_RAIL: f32 = 20.;
+pub const THREAD_CONTENT_GAP: f32 = 8.;
 pub const ROW_HEADER: f32 = 32.;
 pub const RADIUS_S: f32 = 4.;
 pub const RADIUS_M: f32 = 8.;
@@ -157,6 +158,26 @@ pub fn focus_ring(radius: f32, cx: &App) -> Div {
         .border_color(tones(cx).focus)
         .rounded(px(radius + 4.))
 }
+/// Paint an explicit keyboard ring without changing the control's measured size.
+pub(super) fn control_focus_ring(
+    id: &'static str,
+    radius: f32,
+    outset: f32,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    div()
+        .id(id)
+        .test_support()
+        .absolute()
+        .top(px(-outset))
+        .bottom(px(-outset))
+        .left(px(-outset))
+        .right(px(-outset))
+        .rounded(px(radius + outset))
+        .border_2()
+        .border_color(tones(cx).focus)
+}
+
 pub fn step_icon(icon: Lucide, ink: Hsla) -> Icon {
     Icon::new(icon).size(px(14.)).text_color(ink)
 }
@@ -210,6 +231,18 @@ pub fn step_status(status: StatusIcon, ink: Hsla, cx: &App) -> AnyElement {
     status_icon(status, px(14.), ink, cx)
 }
 
+pub(super) fn inspector_status(status: StatusIcon, ink: Hsla, cx: &App) -> AnyElement {
+    let glyph = match status {
+        StatusIcon::Done | StatusIcon::Updated => Lucide::CircleCheck,
+        StatusIcon::Interrupted | StatusIcon::Dismissed => Lucide::CircleMinus,
+        _ => return status_icon(status, px(12.), ink, cx),
+    };
+    Icon::new(glyph)
+        .size(px(12.))
+        .text_color(status_color(status, ink, cx))
+        .into_any_element()
+}
+
 pub fn observed_text(text: impl Into<SharedString>) -> impl IntoElement {
     let text = text.into();
     text.clone().test_text(text)
@@ -242,11 +275,12 @@ pub fn tnum() -> FontFeatures {
     FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
 }
 pub fn group_label(text: impl Into<SharedString>, cx: &App) -> Div {
-    label()
+    LABEL
+        .apply(div())
         .text_color(palette(cx).text.muted)
-        .px(px(8.))
-        .pt(px(16.))
-        .pb(px(8.))
+        .px(px(10.))
+        .pt(px(2.))
+        .pb(px(3.))
         .child(observed_text(text))
 }
 
@@ -447,7 +481,7 @@ pub(super) fn inspector_panel(
         .bg(palette(cx).surfaces.overlay)
         .rounded(px(RADIUS_L))
         .border_l_1()
-        .border_color(tones(cx).hairline)
+        .border_color(palette(cx).surfaces.border)
 }
 
 pub(super) fn inspector_header(
@@ -462,7 +496,7 @@ pub(super) fn inspector_header(
         .justify_between()
         .flex_shrink_0()
         .px(px(20.))
-        .py(px(14.))
+        .py(px(12.))
         .child(
             div()
                 .flex()

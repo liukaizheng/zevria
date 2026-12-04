@@ -9,6 +9,8 @@ use crate::{
     session::ChildPane,
 };
 use gpui_kit::{
+    assets::IconName as Lucide,
+    base::FocusableExt as _,
     component::{
         IconName,
         button::{Button, ButtonVariants},
@@ -136,42 +138,70 @@ impl DesktopWindow {
                     "Conversation".into(),
                     status::accent(&model.root, cx),
                     style::body()
+                        .flex()
+                        .items_center()
+                        .gap(px(ICON_GAP))
                         .w_full()
                         .text_left()
-                        .pl(px(ICON_WIDTH + ICON_GAP))
+                        .child(
+                            div()
+                                .w(px(ICON_WIDTH))
+                                .flex()
+                                .justify_center()
+                                .child(style::step_icon(Lucide::ArrowLeft, t.text.secondary)),
+                        )
                         .child("Conversation"),
                 ),
             };
             let controller = self.controller.clone();
             let focus = focus.clone();
-            let marker = (active || focus.is_focused(window)).then(|| {
+            let marker = active.then(|| {
                 style::selection_marker(SharedString::from(format!("{element_id}-marker")), ink)
             });
+            let keyboard_focus = focus.is_focused(window) && window.last_input_was_keyboard();
+            let conversation = child.is_none();
             list = list.child(
                 div()
-                    .relative()
+                    .flex()
+                    .flex_col()
                     .flex_shrink_0()
                     .child(
-                        Button::new(SharedString::from(element_id))
-                            .ghost()
-                            .w_full()
-                            .h_auto()
-                            .justify_start()
-                            .pl(px(10.))
-                            .pr(px(8.))
-                            .py(px(6.))
-                            .track_focus(&focus)
-                            .accessibility_label(accessible)
-                            .when(active, |row| row.bg(tone.list_active))
-                            .child(row)
-                            .on_click(move |_, window, cx| {
-                                window.focus(&focus, cx);
-                                controller.update(cx, |controller, cx| {
-                                    controller.select_pane(id.clone(), cx)
-                                });
+                        div()
+                            .relative()
+                            .child(
+                                Button::new(SharedString::from(element_id))
+                                    .ghost()
+                                    .w_full()
+                                    .h_auto()
+                                    .justify_start()
+                                    .pl(px(10.))
+                                    .pr(px(8.))
+                                    .py(px(7.))
+                                    .track_focus(&focus)
+                                    .focus_ring(false)
+                                    .accessibility_label(accessible)
+                                    .when(active, |row| row.bg(tone.list_selected))
+                                    .child(row)
+                                    .on_click(move |_, window, cx| {
+                                        window.focus(&focus, cx);
+                                        controller.update(cx, |controller, cx| {
+                                            controller.select_pane(id.clone(), cx)
+                                        });
+                                    }),
+                            )
+                            .children(marker)
+                            .when(keyboard_focus, |row| {
+                                row.child(style::control_focus_ring(
+                                    "subtask-focus-ring",
+                                    style::RADIUS_M,
+                                    2.,
+                                    cx,
+                                ))
                             }),
                     )
-                    .children(marker),
+                    .when(conversation, |root| {
+                        root.child(div().mx(px(8.)).my(px(6.)).h(px(1.)).bg(t.surfaces.border))
+                    }),
             );
         }
         Some(
@@ -226,7 +256,7 @@ fn subtask_row(child: &ChildPane, ink: Hsla, cx: &App) -> Div {
                 .justify_center()
                 .pt(px(4.))
                 .flex_shrink_0()
-                .child(style::step_status(icon, ink, cx)),
+                .child(style::inspector_status(icon, ink, cx)),
         )
         .child(
             div()

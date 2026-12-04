@@ -10,7 +10,12 @@ fn main() -> anyhow::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
+#[path = "fixtures/desktop_panels.rs"]
+mod desktop_panels;
+
+#[cfg(target_os = "macos")]
 mod native {
+    use super::desktop_panels::{self, PanelScene};
     use gpui_kit::{
         AnyWindowHandle, AppContext as _, Bounds, Entity, HeadlessAppContext, WindowBounds,
         WindowOptions, px, size, test::TestWindowExt as _,
@@ -59,6 +64,7 @@ mod native {
         Jobs,
         Subtasks,
         SideChat,
+        Fieldnote(PanelScene),
         ThinkingLive,
         ThinkingRestored,
         ThinkingInterrupted,
@@ -96,6 +102,7 @@ mod native {
                 Self::Jobs => "jobs",
                 Self::Subtasks => "subtasks",
                 Self::SideChat => "side-chat",
+                Self::Fieldnote(scene) => scene.name(),
                 Self::ThinkingLive => "thinking-live",
                 Self::ThinkingRestored => "thinking-restored",
                 Self::ThinkingInterrupted => "thinking-interrupted",
@@ -176,6 +183,10 @@ mod native {
                     }
                 }
             }
+            return Ok(());
+        }
+        capture_panels(&directory)?;
+        if std::env::var_os("ZEVRIA_DESKTOP_GALLERY_PANELS_ONLY").is_some() {
             return Ok(());
         }
         for scene in [Scene::CodingSession, Scene::CodingSessionExpanded] {
@@ -349,6 +360,45 @@ mod native {
         );
         Ok(())
     }
+    fn capture_panels(directory: &Path) -> anyhow::Result<()> {
+        for (width, height) in [(1440., 900.), (1240., 840.), (720., 520.)] {
+            for scene in PanelScene::ALL {
+                for (name, tokens) in [
+                    ("dark", zevria_theme::ZEVRIA_GRAPHITE),
+                    ("light", zevria_theme::ZEVRIA_GRAPHITE_LIGHT),
+                ] {
+                    capture(
+                        Scene::Fieldnote(scene),
+                        width,
+                        height,
+                        tokens,
+                        &directory.join(format!(
+                            "{}-{name}-{width:.0}x{height:.0}.png",
+                            scene.name()
+                        )),
+                    )?;
+                }
+            }
+        }
+        // Capture both sides of the sidebar-driven Side Chat switch and the
+        // shared inspector breakpoint. No fixture data or panel options change.
+        for (scene, widths) in [
+            (PanelScene::SideChat, [899., 900.]),
+            (PanelScene::Jobs, [1274., 1276.]),
+        ] {
+            for width in widths {
+                capture(
+                    Scene::Fieldnote(scene),
+                    width,
+                    840.,
+                    zevria_theme::ZEVRIA_GRAPHITE,
+                    &directory.join(format!("{}-dark-{width:.0}x840.png", scene.name())),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     fn capture_shortcuts(directory: &Path) -> anyhow::Result<()> {
         for (width, height) in [(1240., 840.), (720., 520.)] {
             for (name, tokens) in [
@@ -401,7 +451,7 @@ mod native {
             gpui_kit::platform::current_headless_renderer,
         );
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-        let (window,controller) = cx.update(|cx| -> anyhow::Result<_> {
+        let (window, controller, fieldnote_jobs) = cx.update(|cx| -> anyhow::Result<_> {
             gpui_kit::init(cx); theme::apply(tokens,cx); actions::install(cx); cx.set_reduce_motion(true);
             let controller = cx.new(|cx| {
                 let mut c = SessionController::fixture(sender,cx);
@@ -418,6 +468,7 @@ mod native {
                     Scene::Stopping => c.phase = Phase::Stopping,
                     Scene::Failed => c.phase = Phase::Failed("The model connection closed before the turn could finish.".into()),
                     Scene::Idle => c.phase = Phase::Idle,
+                    Scene::Fieldnote(_) => desktop_panels::history(&mut c),
                     _ => {}
                 }
                 c
@@ -591,13 +642,28 @@ mod native {
                 });
             }
             if scene == Scene::Completion { controller.update(cx, |c,cx| c.edit_draft("/".into(),cx)); }
+            let fieldnote_jobs = match scene {
+                Scene::Fieldnote(panel) => controller.update(cx, |c, cx| desktop_panels::seed(panel, c, cx)),
+                _ => Vec::new(),
+            };
             let (window,_view) = gpui_kit::open_window(WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds { origin: Default::default(),size: size(px(width),px(height)) })),
                 focus: false,show: false,..gpui_kit::component::TitleBar::window_options()
             },cx,|window,cx| cx.new(|cx| DesktopWindow::new(controller.clone(),window,cx)))?;
-            Ok((window,controller))
+            Ok((window, controller, fieldnote_jobs))
         })?;
         settle(&mut cx, window)?;
+        if let Scene::Fieldnote(panel) = scene {
+            prepare_panels(
+                panel,
+                width,
+                &controller,
+                &fieldnote_jobs,
+                &mut receiver,
+                &mut cx,
+                window,
+            )?;
+        }
         if matches!(
             scene,
             Scene::ImageRead
@@ -690,16 +756,152 @@ mod native {
             })?;
             settle(&mut cx, window)?;
         }
-        cx.update_window(window, |_, window, cx| {
-            window.blur(cx);
-            window.render_frame(cx);
-        })?;
-        settle(&mut cx, window)?;
+        if !matches!(scene, Scene::Fieldnote(_)) {
+            cx.update_window(window, |_, window, cx| {
+                window.blur(cx);
+                window.render_frame(cx);
+            })?;
+            settle(&mut cx, window)?;
+        }
         let screenshot: image::RgbaImage = cx.capture_screenshot(window)?;
         screenshot.save(output)?;
         println!("{}", output.display());
         Ok(())
     }
+    fn prepare_panels(
+        scene: PanelScene,
+        width: f32,
+        controller: &Entity<SessionController>,
+        jobs: &[CommandJobSnapshot],
+        receiver: &mut tokio::sync::mpsc::UnboundedReceiver<SessionCommand>,
+        cx: &mut HeadlessAppContext,
+        window: AnyWindowHandle,
+    ) -> anyhow::Result<()> {
+        if scene == PanelScene::Jobs {
+            cx.update_window(window, |_, window, cx| window.click("status-jobs", cx))?;
+            cx.update(|cx| desktop_panels::respond_to_inspect(controller, jobs, receiver, cx))?;
+            settle(cx, window)?;
+        } else if scene == PanelScene::Subtasks {
+            cx.update_window(window, |_, window, cx| window.click("status-subtasks", cx))?;
+            settle(cx, window)?;
+            cx.update_window(window, |_, window, cx| {
+                window.press("down", cx);
+                window.press("down", cx);
+                window.press("enter", cx);
+            })?;
+            settle(cx, window)?;
+            assert!(cx.update(|cx| controller.read(cx).model.controls.selected_child.is_some()));
+        }
+        // The minimum viewport deliberately retains default folds. Wider shots
+        // expand the failed command and native diff via the real disclosure.
+        if width >= 1240. {
+            cx.update_window(window, |_, window, cx| {
+                window.dispatch_action(Box::new(actions::JumpToBeginning), cx)
+            })?;
+            settle(cx, window)?;
+            let keys = cx.update(|cx| {
+                use zevria_presentation::conversation::HistoryEntry;
+                let c = controller.read(cx);
+                let conversation = &c.model.visible().conversation;
+                conversation
+                    .history()
+                    .iter()
+                    .filter_map(|entry| match entry {
+                        HistoryEntry::Conversation(entry) => Some(&entry.blocks),
+                        _ => None,
+                    })
+                    .flatten()
+                    .filter_map(|block| {
+                        let (call, _) = block.native_tool()?;
+                        let call = call.id.wire();
+                        matches!(
+                            call.as_ref(),
+                            "title-failed" | "restore-edit" | "child-edit" | "title-retry"
+                        )
+                        .then(|| {
+                            (
+                                call.into_owned(),
+                                format!("{:?}-{}", conversation.epoch(), block.id.0),
+                            )
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            });
+            for (call, key) in keys {
+                let retry = call == "title-retry";
+                let focus_retry = retry && scene == PanelScene::BuildRunning && width == 1440.;
+                cx.update_window(window, |_, window, cx| {
+                    let mut row = window.within(key.clone());
+                    let disclosure = row.find("block-disclosure");
+                    if focus_retry
+                        || (!retry && disclosure.visible() && disclosure.expanded() == Some(false))
+                    {
+                        row.click("block-disclosure", cx);
+                    }
+                })?;
+                settle(cx, window)?;
+                if focus_retry {
+                    cx.update_window(window, |_, window, cx| {
+                        let mut row = window.within(key.clone());
+                        if row.find("block-disclosure").expanded() == Some(true) {
+                            row.click("block-disclosure", cx);
+                        }
+                    })?;
+                    settle(cx, window)?;
+                    cx.update_window(window, |_, window, cx| {
+                        let mut row = window.within(key);
+                        assert_eq!(row.find("block-disclosure").expanded(), Some(false));
+                        for _ in 0..4 {
+                            if row.find("job-stop").focused() == Some(true) {
+                                break;
+                            }
+                            row.press("tab", cx);
+                        }
+                        assert!(row.find("command-stop-focus-ring").visible());
+                    })?;
+                }
+            }
+        }
+        if width == 1440. {
+            use gpui_kit::base::test_support::texts;
+            cx.update_window(window, |_, window, cx| {
+                match scene {
+                    PanelScene::Jobs => {
+                        let mut row = window.within("job-row-job-7");
+                        row.click("select-job", cx);
+                        row.press("tab", cx);
+                        assert_eq!(row.find("job-stop").focused(), Some(true));
+                    }
+                    PanelScene::Subtasks => {
+                        window.click(format!("subtask-row-{}", desktop_panels::CHILD), cx);
+                        window.press("enter", cx);
+                    }
+                    PanelScene::SideChat => window.hover("status-bar", cx),
+                    PanelScene::BuildRunning => {
+                        assert!(window.find("command-stop-focus-ring").visible())
+                    }
+                }
+                if scene == PanelScene::SideChat {
+                    assert_eq!(
+                        window.find("status-side-chat").label(),
+                        Some("Hide side chat: Side Chat 2")
+                    );
+                }
+                assert!(window.find("status-cache-hit").visible());
+                for label in ["Cache hit 83%", "Context 12%"] {
+                    assert!(
+                        texts(window)
+                            .iter()
+                            .any(|text| text.visible() && text.text() == label),
+                        "{label}"
+                    );
+                }
+            })?;
+            settle(cx, window)?;
+        }
+        Ok(())
+    }
+
     fn image_read_items() -> Vec<zevria_transcript::transcript::TranscriptItem> {
         use zevria_transcript::transcript::TranscriptItem as T;
 

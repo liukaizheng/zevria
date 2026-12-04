@@ -578,16 +578,36 @@ pub fn counts(changes: &[FileChangeOutput]) -> (usize, usize) {
     })
 }
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-pub fn diff_height(changes: &[FileChangeOutput]) -> f32 {
-    let lines: usize = changes
+pub fn diff_height(changes: &[FileChangeOutput], file_headers: bool) -> f32 {
+    // The patch envelope (--- / +++) isn't a rendered row. A hunk starts
+    // with one metadata row. Keep a capped native scroller for long patches.
+    let height = changes
         .iter()
-        .map(|file| match &file.change {
-            FileChange::Add { content } | FileChange::Delete { content } => content.lines().count(),
-            FileChange::Update { unified_diff, .. } => unified_diff.lines().count(),
-            FileChange::Omitted { .. } => 0,
+        .map(|file| {
+            let (lines, hunks) = match &file.change {
+                FileChange::Add { content } | FileChange::Delete { content } => {
+                    (content.lines().count(), 1)
+                }
+                FileChange::Update { unified_diff, .. } => {
+                    let mut lines = 0;
+                    let mut hunks = 0;
+                    for line in unified_diff.lines() {
+                        if line.starts_with("@@ ") {
+                            hunks += 1;
+                        } else if hunks > 0
+                            && matches!(line.as_bytes().first(), Some(b' ' | b'+' | b'-'))
+                        {
+                            lines += 1;
+                        }
+                    }
+                    (lines, hunks)
+                }
+                FileChange::Omitted { .. } => return 0.,
+            };
+            22. * lines as f32 + 24. * hunks as f32 + if file_headers { 28. } else { 0. }
         })
-        .sum();
-    (lines as f32 * 20. + 40.).clamp(120., 420.)
+        .sum::<f32>();
+    height.clamp(72., 420.)
 }
 
 fn question_details(state: &NativeToolState) -> Vec<QuestionDetail> {

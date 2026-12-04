@@ -6,7 +6,7 @@ use super::{
 };
 use crate::actions::Shortcut;
 use gpui_kit::component::{
-    Disableable, Selectable, Sizable,
+    Disableable, Icon, Sizable,
     button::{Button, ButtonVariants},
     tooltip::Tooltip,
 };
@@ -21,6 +21,10 @@ use zevria_presentation::{
 use zevria_session_api::TurnEvent;
 
 pub(super) const HEIGHT: f32 = 28.;
+const SEGMENT_GAP: f32 = 8.;
+const CHIP_INSET: f32 = 6.;
+const CHIP_GAP: f32 = 4.;
+const CHIP_DOT: f32 = 8.;
 
 #[derive(Debug, PartialEq)]
 pub struct ContextGauge {
@@ -77,6 +81,7 @@ pub struct StatusLine {
     pub profile: String,
     pub reasoning: Option<String>,
     pub service_tier: Option<String>,
+    pub cached_percent: Option<f64>,
     pub context: Option<ContextGauge>,
     pub network: Option<String>,
 }
@@ -119,15 +124,18 @@ impl StatusLine {
             &model.model_profiles,
             role,
         );
+        let cached_percent = snapshot
+            .response
+            .as_ref()
+            .map(|usage| usage.cached_percent());
         let mut context = snapshot.context.map(ContextGauge::from_snapshot);
-        if let Some(usage) = snapshot.response {
+        if let (Some(usage), Some(percent)) = (snapshot.response, cached_percent) {
             context
                 .get_or_insert_with(|| ContextGauge::unknown("Next context is not available"))
                 .detail
                 .push_str(&format!(
-                    "\ncached {} ({:.0}%)\ntotal {}",
+                    "\ncached {} ({percent:.0}%)\ntotal {}",
                     compact_number(usage.cached_tokens),
-                    usage.cached_percent(),
                     compact_number(usage.total_tokens),
                 ));
         }
@@ -147,6 +155,7 @@ impl StatusLine {
                 .map_or_else(|| "No model".into(), ToString::to_string),
             reasoning: snapshot.reasoning.map(|level| level.to_string()),
             service_tier: snapshot.service_tier.map(|tier| tier.to_string()),
+            cached_percent,
             context,
             network: model.session.network_message().map(|(m, _)| m),
         }
@@ -163,7 +172,8 @@ impl StatusLine {
 }
 fn model_segments(status: &StatusLine, cx: &App) -> Div {
     let t = palette(cx);
-    div()
+    style::meta()
+        .font_weight(FontWeight::NORMAL)
         .flex()
         .items_center()
         .gap(px(5.))
@@ -207,6 +217,38 @@ fn model_segments(status: &StatusLine, cx: &App) -> Div {
                     .child(style::observed_text(tier.clone())),
             )
         })
+}
+
+// Measure the same font and tabular figures used by the native segments.
+fn status_text_width(window: &Window, text: &str, weight: FontWeight) -> Pixels {
+    let font = style::ui_font();
+    let text_style = TextStyle {
+        font_family: font.family,
+        font_fallbacks: font.fallbacks,
+        font_features: style::tnum(),
+        font_weight: weight,
+        ..window.text_style()
+    };
+    text.lines()
+        .map(|line| {
+            window
+                .text_system()
+                .shape_line(
+                    line.to_owned().into(),
+                    px(style::META.size),
+                    &[text_style.to_run(line.len())],
+                    None,
+                )
+                .width
+                .ceil()
+        })
+        .max()
+        .unwrap_or(px(0.))
+}
+
+fn panel_chip_width(window: &Window, label: &str, running: bool) -> Pixels {
+    status_text_width(window, label, FontWeight::NORMAL)
+        + px(2. * CHIP_INSET + 2. + if running { CHIP_DOT + CHIP_GAP } else { 0. })
 }
 
 fn activity(
@@ -395,7 +437,7 @@ pub(super) fn live_activity_row(
             .id((ElementId::from(id), "spinner"))
             .test_support()
             .flex()
-            .child(style::running_spinner(px(12.), tones(cx).thread, cx))
+            .child(style::running_spinner(px(12.), active_ink, cx))
     } else {
         style::active_dot(px(12.), active_ink)
             .id((ElementId::from(id), "paused"))
@@ -408,17 +450,11 @@ pub(super) fn live_activity_row(
         .flex()
         .items_center()
         .min_w_0()
+        .pl(px(4.))
+        .gap(px(8.))
+        .child(div().flex().flex_shrink_0().child(indicator))
         .child(
-            div()
-                .w(px(style::THREAD_RAIL))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(indicator),
-        )
-        .child(
-            style::label()
+            style::meta()
                 .min_w_0()
                 .truncate()
                 .text_color(t.text.secondary)
@@ -442,18 +478,28 @@ fn panel_chip(
         .small()
         .h(px(22.))
         .flex_shrink_0()
-        .selected(selected)
+        .px(px(CHIP_INSET))
+        .gap(px(CHIP_GAP))
+        .rounded(px(style::RADIUS_S))
+        .bg(if selected {
+            tones(cx).list_selected
+        } else {
+            t.surfaces.overlay
+        })
+        .aria_expanded(selected)
         .tooltip(format!("{action} {name} ({})", shortcut.label()))
         .accessibility_label(format!("{action} {name}: {label}"))
         .when_some(running_ink, |button, ink| {
             button.child(
-                style::active_dot(px(10.), ink)
+                style::active_dot(px(CHIP_DOT), ink)
                     .id("panel-chip-active")
                     .test_support(),
             )
         })
         .child(
-            div()
+            style::meta()
+                .font_weight(FontWeight::NORMAL)
+                .whitespace_nowrap()
                 .text_color(if running_ink.is_some() {
                     t.text.secondary
                 } else {
@@ -494,7 +540,12 @@ impl DesktopWindow {
         )
     }
 
-    pub(super) fn status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn status_bar(
+        &self,
+        main_width: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let controller = self.controller.read(cx);
         let model = controller.model.visible();
         let root = controller.model.controls.selected_child.is_none();
@@ -525,6 +576,16 @@ impl DesktopWindow {
             status.activity = "Editing message".into();
         }
         let t = palette(cx);
+        // Each segment reserves its preferred (untruncated) width plus the
+        // gap to the next segment. The flexible spacer has a zero minimum.
+        let cache_label = status
+            .cached_percent
+            .map(|percent| format!("Cache hit {percent:.0}%"));
+        let mut preferred = px(2. * style::COLUMN_INSET);
+        let text = |value: &str| status_text_width(window, value, FontWeight::NORMAL);
+        let mut measure = |width: Pixels| {
+            preferred += width + px(SEGMENT_GAP);
+        };
         let mut row = style::meta()
             .id("status-bar")
             .test_support()
@@ -532,20 +593,26 @@ impl DesktopWindow {
             .flex_shrink_0()
             .flex()
             .items_center()
-            .gap(px(16.))
-            .px(px(16.))
-            .bg(t.surfaces.canvas)
+            .gap(px(SEGMENT_GAP))
+            .px(px(style::COLUMN_INSET))
+            .bg(t.surfaces.panel)
             .border_t_1()
-            .border_color(tones(cx).hairline)
+            .border_color(t.surfaces.border)
             .overflow_hidden();
         let label = status.model_label();
         let model_segments = model_segments(&status, cx);
         let model_max_w = px(if self.compact { 220. } else { 420. });
+        let full_mode = if status.persistence_failed {
+            px(0.)
+        } else {
+            status_text_width(window, &status.mode, FontWeight::MEDIUM) + px(8.)
+        };
+        let has_activity_icon = matches!(status.status, StatusIcon::Running | StatusIcon::Failed);
+        measure(text(&status.activity) + full_mode + px(if has_activity_icon { 20. } else { 0. }));
         let mut activity = div()
             .id("status-activity")
             .test_support()
-            // Keep activity readable without letting long tool titles crowd out warnings.
-            .flex_shrink_0()
+            // Long activity can shrink before any inspector chip or Context.
             .max_w(relative(1. / 3.))
             .flex()
             .items_center()
@@ -567,11 +634,17 @@ impl DesktopWindow {
                 ))
             });
         if !status.persistence_failed {
-            activity = activity.child(div().font_weight(FontWeight::MEDIUM).child(status.mode));
+            activity = activity.child(
+                div()
+                    .flex_shrink_0()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(status.mode),
+            );
         }
         row = row.child(
             activity.child(
                 div()
+                    .min_w_0()
                     .truncate()
                     .text_color(if status.persistence_failed {
                         t.feedback.error
@@ -582,7 +655,22 @@ impl DesktopWindow {
             ),
         );
         let plan_open = controller.model.root.workflow.dialog().is_some();
-        if controller.model.controls.selected_child.is_none() {
+        measure(
+            text(&status.profile)
+                + status
+                    .reasoning
+                    .as_ref()
+                    .map_or(px(0.), |s| px(5.) + text(&format!("· {s}")))
+                + status.service_tier.as_ref().map_or(px(0.), |s| {
+                    px(17.) + status_text_width(window, s, FontWeight::MEDIUM)
+                })
+                + if root {
+                    px(2. + 2. * CHIP_INSET)
+                } else {
+                    px(0.)
+                },
+        );
+        if root {
             let unavailable = controller.model_selection_available().err();
             let tooltip = format!(
                 "{label}\nChange model, thinking effort and optional service tier for this session only ({}).{}",
@@ -594,8 +682,11 @@ impl DesktopWindow {
                     .ghost()
                     .small()
                     .h(px(22.))
-                    .min_w_0()
+                    .px(px(CHIP_INSET))
+                    .min_w(px(36.))
                     .max_w(model_max_w)
+                    .justify_start()
+                    .overflow_hidden()
                     .accessibility_label(format!("Change session model settings: {label}"))
                     .tooltip(tooltip)
                     .disabled(unavailable.is_some())
@@ -615,6 +706,7 @@ impl DesktopWindow {
                 } else {
                     format!("{running} jobs")
                 };
+                measure(panel_chip_width(window, &label, running != 0));
                 row = row.child(
                     panel_chip(
                         "status-jobs",
@@ -640,9 +732,9 @@ impl DesktopWindow {
                     .role(Role::Group)
                     .aria_label(label)
                     .flex()
-                    .flex_shrink_0()
                     .min_w_0()
                     .max_w(model_max_w)
+                    .overflow_hidden()
                     .child(model_segments),
             );
         }
@@ -655,16 +747,13 @@ impl DesktopWindow {
                 .iter()
                 .filter(|pane| pane.is_running())
                 .count();
-            let count = controller.model.side_chats.len();
+            let label = format!("Side Chat {}", controller.model.side_chats.len());
+            measure(panel_chip_width(window, &label, running != 0));
             row = row.child(
                 panel_chip(
                     "status-side-chat",
                     "side chat",
-                    if running == 0 {
-                        format!("Side Chat {count}")
-                    } else {
-                        format!("Side Chat {count}")
-                    },
+                    label,
                     (running != 0).then(|| accent(&controller.model.root, cx)),
                     controller.model.controls.side_chat_open,
                     Shortcut::TOGGLE_SIDE_CHAT,
@@ -679,11 +768,13 @@ impl DesktopWindow {
         if !controller.model.children.is_empty() {
             let running =
                 subtasks::active_count(controller.model.children.iter().map(|child| child.status));
+            let label = subtasks::chip_label(running);
+            measure(panel_chip_width(window, &label, running != 0));
             row = row.child(
                 panel_chip(
                     "status-subtasks",
                     "subtasks",
-                    subtasks::chip_label(running),
+                    label,
                     (running != 0).then(|| accent(&controller.model.root, cx)),
                     controller.model.subtasks_panel_visible(),
                     Shortcut::TOGGLE_SUBTASKS,
@@ -696,8 +787,75 @@ impl DesktopWindow {
                 })),
             );
         }
-        row = row.child(div().flex_1());
+        row = row.child(div().flex_1().min_w_0());
+        if let Some(network) = status.network {
+            use gpui_kit::assets::IconName;
+            measure(text(&network) + px(18.));
+            let detail = network.clone();
+            row = row.child(
+                div()
+                    .id("status-network")
+                    .test_support()
+                    .role(Role::Group)
+                    .aria_label(network.clone())
+                    .min_w(px(14.))
+                    .max_w(relative(0.25))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_color(t.feedback.warning)
+                    .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .child(Icon::new(IconName::TriangleAlert).size(px(12.))),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(style::observed_text(network)),
+                    ),
+            );
+        }
         if let Some(context) = status.context {
+            let track = if main_width < 500. {
+                16.
+            } else if self.compact {
+                32.
+            } else {
+                64.
+            };
+            measure(
+                text(&context.percent_label)
+                    + px(if context.fraction.is_some() {
+                        track + SEGMENT_GAP
+                    } else {
+                        0.
+                    }),
+            );
+            if let Some(cache) = cache_label
+                && preferred + text(&cache) + px(2. * SEGMENT_GAP + 1.) <= px(main_width)
+            {
+                row = row
+                    .child(
+                        div()
+                            .id("status-cache-hit")
+                            .test_support()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .text_color(t.text.muted)
+                            .child(style::observed_text(cache)),
+                    )
+                    .child(
+                        div()
+                            .h(px(12.))
+                            .w(px(1.))
+                            .flex_shrink_0()
+                            .bg(t.surfaces.border),
+                    );
+            }
             row = row.child(
                 div()
                     .id("status-context")
@@ -706,8 +864,8 @@ impl DesktopWindow {
                     .aria_label(format!("{}\n{}", context.percent_label, context.detail))
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .min_w_0()
+                    .gap(px(SEGMENT_GAP))
+                    .flex_shrink_0()
                     .text_color(t.text.muted)
                     .tooltip(move |window, cx| {
                         Tooltip::new(context.detail.clone()).build(window, cx)
@@ -716,7 +874,7 @@ impl DesktopWindow {
                         div()
                             .id("status-context-label")
                             .test_support()
-                            .truncate()
+                            .whitespace_nowrap()
                             .child(style::observed_text(context.percent_label)),
                     )
                     .when_some(context.fraction, |d, fraction| {
@@ -724,9 +882,7 @@ impl DesktopWindow {
                             div()
                                 .id("status-context-gauge")
                                 .test_support()
-                                // Let the track shrink before squeezing the label.
-                                .w(px(if self.compact { 32. } else { 64. }))
-                                .min_w_0()
+                                .w(px(track))
                                 .h(px(3.))
                                 .rounded_full()
                                 .bg(tones(cx).hairline)
@@ -740,21 +896,11 @@ impl DesktopWindow {
                                         .bg(if context.warning {
                                             t.feedback.warning
                                         } else {
-                                            t.text.muted
+                                            accent(model, cx)
                                         }),
                                 ),
                         )
                     }),
-            );
-        }
-        if let Some(network) = status.network {
-            row = row.child(
-                div()
-                    .id("status-network")
-                    .test_support()
-                    .truncate()
-                    .text_color(t.feedback.warning)
-                    .child(network),
             );
         }
         row.into_any_element()
@@ -944,13 +1090,18 @@ mod tests {
             model.reduce(response_event(input, cached, 2_100));
             let status = StatusLine::new(&model, false);
             assert_eq!(usage_details(&status), [expected_cache, expected_total]);
+            let percent = status.cached_percent.expect("even a real zero is usage");
+            assert!(expected_cache.ends_with(&format!("({percent:.0}%)")));
+            assert_eq!(status.context.unwrap().percent_label, "Context —");
         }
     }
 
     #[::core::prelude::v1::test]
     fn absent_response_usage_has_no_cache_or_total_in_tooltip() {
         let mut model = running_model();
-        assert!(StatusLine::new(&model, false).context.is_none());
+        let empty = StatusLine::new(&model, false);
+        assert!(empty.context.is_none());
+        assert_eq!(empty.cached_percent, None);
         model.reduce(context_event(
             ModelProfileRef::new("test", "model"),
             ModelRole::Build,
@@ -958,6 +1109,7 @@ mod tests {
         ));
         let status = StatusLine::new(&model, false);
         assert!(status.context.is_some());
+        assert_eq!(status.cached_percent, None);
         assert!(usage_details(&status).is_empty());
     }
 
@@ -988,6 +1140,7 @@ mod tests {
             usage_details(&status),
             ["cached 10.2k (83%)", "total 14.4k"]
         );
+        assert_eq!(status.cached_percent, Some(10_200. / 12_300. * 100.));
         let gauge = status.context.unwrap();
         assert_eq!(gauge.detail.lines().next(), Some("next 41k of 128k"));
         assert_eq!(gauge.percent_label, "Context 32%");
@@ -1031,6 +1184,7 @@ mod tests {
         ));
         let status = StatusLine::new(&model, false);
         assert_eq!(status.profile, "test/replacement");
+        assert_eq!(status.cached_percent, None);
         assert!(usage_details(&status).is_empty());
         model.reduce(response_event(12_300, 10_200, 2_100));
         model.reduce(E::Turn(TurnEvent::Completed {
@@ -1045,6 +1199,7 @@ mod tests {
         assert_eq!(status.mode, "Plan");
         assert_eq!(status.profile, "test/plan");
         assert!(status.context.is_some());
+        assert_eq!(status.cached_percent, None);
         assert!(usage_details(&status).is_empty());
     }
 

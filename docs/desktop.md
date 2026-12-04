@@ -163,7 +163,10 @@ rounded ends are reserved for switches, radio marks, progress and rail markers.
 
 Windows places the menu immediately after the sidebar toggle in the same 40 px
 title bar as the caption buttons. A single rule runs below the full bar. macOS
-keeps native menus. The title bar shows the first prompt line or **New session**;
+keeps native menus and window buttons. The title bar, history sidebar and
+28 px status bar share a chrome surface. The title bar keeps action labels
+when its own width allows, independent of the docked transcript width.
+It shows the first prompt line or **New session**;
 when the sidebar is hidden it prefixes `workspace ›`. The sidebar path and the
 caption tooltip hide Windows verbatim prefixes and abbreviate the home directory
 as `~`, retaining native backslashes on Windows. This only formats display text;
@@ -195,10 +198,15 @@ In the Model Picker, loading, applying and cancelling use a static dot; browsing
 conversion confirmation and errors do not. Local model and mode management
 never open the live turn strip. Active Jobs, Side Chat and Subtasks chips keep
 their counts and use static dots, as do running Side Chat tabs.
-**Context** shows a percentage and a thin progress track when the next request
-can be estimated. Hover for the token estimate, last-response cache hits and
-total usage. When the estimate is incomplete, the tooltip explains what is
-missing instead of showing a percentage.
+**Cache hit** reports the input cache hit rate from the last response for the
+visible pane and model. A reported 0% is shown; missing usage has no rate.
+**Context** separately estimates the next request and shows a percentage and a
+thin progress track when known. The 28 px bar ends at the edge of the main
+column, not under a docked inspector. If the complete cache segment does not
+fit alongside the other controls, network warning and Context, the bar drops
+just that segment. The Context tooltip and accessible description still include
+last-response cached and total tokens. If the estimate is incomplete, Context
+explains what is missing, never substituting the cache rate.
 
 Questions **dock at the end of the thread in place of the composer**, without a
 scrim. The transcript stays scrollable, and the dock scrolls internally above
@@ -350,6 +358,20 @@ and job notices also remain exact, as do agent-supplied titles in TUI ACP worker
 rows. Native terminal mouse selection naturally copies rendered, stripped text;
 the TUI's own copy actions are the exact-source route.
 
+### Side Chat: follow a branch without leaving the root
+
+The resizable Side Chat pane is about 474 px at a 1440 px window with the
+history sidebar visible. It keeps **Read-only**, **+ New**, expand/restore and
+close in its 46 px header. **Read-only** applies to the workspace, not the
+follow-up field. Tabs distinguish a neutral selected fill from running (static
+dot), idle (hollow circle) and failed states. The fork and any quote appear
+above the branch transcript, not as messages. Each branch has its own scroll
+position, draft and live activity; while working, its field and attachment
+button are disabled. Its **Stop** cancels the branch's turn only. Use
+`Shift+Cmd+S` (`Ctrl+Shift+L` on Windows) to toggle Side Chat, or drag the
+leading divider to resize it. Narrow and expanded overlays occupy the same
+right-hand slot as the other panels, never beside one another.
+
 ### Jobs: inspect and control shell commands
 
 The root status bar shows a **Jobs** chip when the session has background jobs,
@@ -361,16 +383,21 @@ only that slash-command draft. The panel starts closed and stays hidden during
 Plan review. It docks on the right when there is room and overlays the thread in
 narrower windows.
 
-The panel lists only background jobs and selects the first running one on open.
-Click a row or use the arrow keys to inspect another. Rows show the command, job
-ID, `bg` mode, elapsed time, and status. Running rows use static dots and offer
-**Stop command** on hover or keyboard focus. The detail shows bounded stdout/stderr
-tails with byte counts. It follows new output while scrolled to the end; scroll
-up to read without jumping. **Copy output** copies the retained tails.
+Jobs and Subtasks share an inspector (about 518 px at 1440 px) with 18/24 px
+headings, 11/14 px summaries and 12 px list insets. Two-line rows distinguish a
+neutral selected fill and short marker from the keyboard focus ring. The Jobs
+list shows running background processes first and selects the first running
+one on open. Click a row or use Up/Down to inspect another. Rows show the
+command, job ID, `bg` mode, elapsed time and status. Running rows use static dots
+and offer **Stop command** on hover or keyboard focus. Bounded stdout and stderr
+tails share one scroll area, with a divider and separate byte counts. It follows
+new output only while at the end; scroll up to read without jumping.
+**Copy output** copies the selected job's retained tails without reformatting.
 
 On a running foreground command's transcript row, **Stop command** stops just
-that command, and **Move command to background** releases the blocked call so the
-turn can continue. Once moved, the job appears in the status bar and panel, and
+that command. At narrow widths the control becomes an icon with the same
+accessible name. **Move command to background** releases the blocked call so
+the turn can continue. The composer **Stop** stops the turn, not a job by ID. Once moved, the job appears in the status bar and panel, and
 **Show in Jobs** becomes available on the transcript row. Background command
 rows show a static rail dot and elapsed time while running. A restored command
 shows **Background** without implying a process is running.
@@ -406,8 +433,10 @@ kind, title, status, and workspace when available. Active subtask and ensemble
 rows use static mode-colored dots on the work rail; the panel also uses static
 status indicators. Restoring a session does not restart unfinished children.
 Click a row or focus it and press Enter or Space to switch panes. Up/Down also
-switches panes. The panel stays open while you read the child's transcript;
-select **Conversation** to return to the root. Close the panel with Escape,
+switches panes. The panel stays open while you read the child's transcript and
+live activity strip. The child has independent usage and no root composer,
+turn Stop or Jobs entry. Select **Conversation** in the pane or title bar to
+return to the root and its draft. Close the panel with Escape,
 the close button, or the same toggle.
 
 ### Appearance, focus and motion
@@ -469,6 +498,18 @@ The model picker and conversion-warning scenes also have dark/light minimum-size
 captures. To capture just model controls at 720×520, 1240×840 and 1920×1080 under
 Graphite, Graphite Light and a generated configured theme, set
 `ZEVRIA_DESKTOP_GALLERY_MODELS_ONLY=1` on the same gallery command.
+
+Set `ZEVRIA_DESKTOP_GALLERY_PANELS_ONLY=1` to capture just the native
+panel handoff comparison (`.stitch/desktop-panels.md` in the design workspace). Its `fieldnote-*`
+images cover Build Running, Side Chat, Jobs and a selected read-only Build
+subtask in both Graphite palettes at 1440×900, 1240×840 and 720×520, plus dark
+shots on either side of the Side Chat and inspector docking thresholds. The
+fixture uses events and native disclosure/focus actions; it does not run the
+sample commands. To compare a 1440×900 logical image with the local handoff PNG,
+resize the native 2880×1800 result to 1440×900 (`sips -Z 1440 … --out …` on
+macOS). Review alignment, text truncation, focus and controls rather than
+comparing image hashes. Use different absolute output directories to retain
+before/after captures of the same fixture.
 
 The gallery covers configuration errors, no workspace, starting, stopping,
 failed/idle/empty sessions, working prose and tool loops with an expanded native

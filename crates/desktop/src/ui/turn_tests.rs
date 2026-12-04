@@ -329,22 +329,24 @@ fn disclosure_tails_align_and_overlay_clicks_do_not_toggle_expansion(cx: &mut Te
         cx.simulate_window_resize(window.into(), size(px(width), px(840.)));
         render(window, cx);
         cx.update_window(window.into(), |_, window, _| {
+            let status = window.within(foreground.data.key.clone()).find("step-status").bounds();
             let reference = window.within(running.data.key.clone());
             let card = reference.find("timeline-step").bounds();
-            let status = reference.find("step-status").bounds();
             let tolerance = px(0.5);
-            assert!((status.right() - (card.right() - px(10.))).abs() <= tolerance);
+            assert!((status.right() - (card.right() - px(2.))).abs() <= tolerance);
             let stop = reference.find("job-stop").bounds();
             let move_to_background = reference.find("job-background").bounds();
             let hover = reference.find("floating-actions").bounds();
             for button in [move_to_background, stop] {
-                assert_eq!(button.size, size(px(20.), px(20.)));
+                assert_eq!(button.size.height, px(26.));
                 assert!(card.contains(&button.center()));
             }
+            assert_eq!(stop.size.width, px(if width == 1240. { 122. } else { 28. }));
+            assert_eq!(reference.find("job-stop").label(), Some("Stop command"));
             assert!(
                 hover.right() <= move_to_background.left()
                     && move_to_background.right() <= stop.left()
-                    && stop.right() <= status.left(),
+                    && stop.right() <= status.right(),
                 "overlapping command controls at {width}px: {hover:?}, {move_to_background:?}, {stop:?}, {status:?}"
             );
 
@@ -366,10 +368,10 @@ fn disclosure_tails_align_and_overlay_clicks_do_not_toggle_expansion(cx: &mut Te
             ] {
                 let row = window.within(step.data.key.clone());
                 let trigger = row.find("block-disclosure");
-                let bounds = row.find("step-status").bounds();
+                let bounds = row.try_find("step-status").map(|icon| icon.bounds());
                 assert!(
-                    (bounds.origin.x - status.origin.x).abs() <= tolerance
-                        && (bounds.right() - status.right()).abs() <= tolerance
+                    bounds.is_none_or(|bounds| (bounds.origin.x - status.origin.x).abs() <= tolerance
+                        && (bounds.right() - status.right()).abs() <= tolerance)
                         && (trigger.bounds().left() - left).abs() <= tolerance,
                     "misaligned header for {:?} at {width}px: {bounds:?} vs. {status:?}",
                     trigger.label(),
@@ -792,7 +794,7 @@ fn command_stays_collapsed_at_a_stable_height_and_copies_original_input_and_outp
         );
         assert!(window.try_find("command-stdout").is_some());
         assert!(window.try_find("command-stderr").is_some());
-        assert!(window.try_find("command-input").is_none());
+        assert!(window.find("command-input").visible());
         window.press(Shortcut::COPY_DISCLOSURE.key(), cx);
         assert_eq!(
             cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),

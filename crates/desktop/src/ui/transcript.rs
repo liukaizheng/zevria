@@ -734,7 +734,9 @@ impl TranscriptView {
             if let ThreadNode::Status(status) = part.node {
                 part.node = ThreadNode::Status(block.read(cx).display_step_status(status, cx));
             }
-            column.child(thread_rail(part, gap, active_ink, cx))
+            column
+                .gap(px(style::THREAD_CONTENT_GAP))
+                .child(thread_rail(part, gap, active_ink, cx))
         });
         div()
             .w_full()

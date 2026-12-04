@@ -1457,9 +1457,12 @@ fn shared_palette_drives_syntax_and_native_diff_card_expansion(cx: &mut TestAppC
             .syntax;
         assert_eq!(
             syntax.style("keyword").unwrap().color,
-            Some(t.syntax.keyword)
+            theme::native_syntax_style(t, t.syntax.keyword).color
         );
-        assert_eq!(syntax.style("string").unwrap().color, Some(t.syntax.string));
+        assert_eq!(
+            syntax.style("string").unwrap().color,
+            theme::native_syntax_style(t, t.syntax.string).color
+        );
     });
     let turn_id = TurnId::new(12);
     event(
@@ -1769,6 +1772,75 @@ fn compact_minimum_window_keeps_composer_controls_inside_the_viewport(cx: &mut T
     .unwrap();
     assert!(view.read_with(cx, |v, _| v.compact));
     assert!(!view.read_with(cx, |v, _| v.sidebar_visible(720.)));
+}
+
+#[gpui_kit::test]
+fn running_composer_keeps_the_review_layout_and_grows_with_the_draft(cx: &mut TestAppContext) {
+    let (window, view, controller, _receiver) = setup_at_size(cx, 1440., 900.);
+    event(
+        &controller,
+        E::Turn(TurnEvent::Started {
+            turn_id: TurnId::new(1),
+            mode: SessionMode::Build,
+            message: Message::user("Check the running composer"),
+            references: vec![],
+        }),
+        cx,
+    );
+    for (width, height) in [(1440., 900.), (720., 520.)] {
+        cx.simulate_window_resize(window.into(), size(px(width), px(height)));
+        interact(window, cx, |window, _| {
+            let panel = window.find("composer-panel").bounds();
+            let editor = window.find("composer").bounds();
+            let footer = window.find("composer-actions").bounds();
+            let modes = window.find("composer-modes").bounds();
+            let attach = window.find("attach-image").bounds();
+            let orchestrate = window.find("orchestrate").bounds();
+            let stop = window.find("stop");
+            assert_eq!(panel.size.height, px(89.));
+            assert_eq!(
+                panel.bottom() + px(16.),
+                window.find("status-bar").bounds().top()
+            );
+            assert_eq!(editor.size.height, px(23.));
+            assert_eq!(footer.top(), editor.bottom() + px(10.));
+            assert_eq!(footer.left(), panel.left() + px(13.));
+            assert_eq!(footer.right(), panel.right() - px(13.));
+            assert_eq!(attach.size, size(px(28.), px(28.)));
+            assert_eq!(modes.left(), attach.right() + px(8.));
+            assert_eq!(modes.size, size(px(145.), px(30.)));
+            assert_eq!(
+                window.find("mode-build").bounds().size,
+                size(px(72.), px(24.))
+            );
+            assert_eq!(
+                window.find("mode-plan").bounds().size,
+                size(px(67.), px(24.))
+            );
+            assert_eq!(orchestrate.left(), modes.right() + px(8.));
+            assert_eq!(stop.bounds().right(), footer.right());
+            assert_eq!(stop.bounds().size.height, px(30.));
+            // Let the native/fallback font size the label above the design minimum.
+            assert!(stop.bounds().size.width >= px(75.));
+            assert_eq!(stop.label(), Some("Stop turn"));
+        });
+    }
+    const DRAFT: &str = "A first line\nA second line";
+    controller.update(cx, |c, cx| c.edit_draft(DRAFT.into(), cx));
+    cx.run_until_parked();
+    assert_composer(&view, DRAFT, cx);
+    interact(window, cx, |window, _| {
+        let panel = window.find("composer-panel").bounds();
+        assert_eq!(panel.size.height, px(112.));
+        assert_eq!(
+            window.find("composer-actions").bounds().size.height,
+            px(30.)
+        );
+        assert_eq!(
+            panel.bottom() + px(16.),
+            window.find("status-bar").bounds().top()
+        );
+    });
 }
 
 #[gpui_kit::test]
@@ -2137,7 +2209,10 @@ fn code_block_header_clears_first_line_and_answer_copy_never_overlaps_code(
         interact(window, cx, |window, cx| {
             let answer = window.find("answer").bounds();
             if width == 1240. {
-                assert_eq!(answer.size.width, px(style::COLUMN - style::THREAD_RAIL));
+                assert_eq!(
+                    answer.size.width,
+                    px(style::COLUMN - style::THREAD_RAIL - style::THREAD_CONTENT_GAP)
+                );
             }
             let (lean, lean_code) =
                 assert_code_block_clearance(window, "answer", LEAN, Some("lean"));

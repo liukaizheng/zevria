@@ -23,6 +23,8 @@ pub struct Tones {
     pub build_tint: Hsla,
     pub plan_tint: Hsla,
     pub list_active: Hsla,
+    pub list_selected: Hsla,
+    pub stderr: Hsla,
     pub selection: Hsla,
     pub scrim: Hsla,
     pub drop_target: Hsla,
@@ -85,18 +87,53 @@ impl Tones {
                 },
             )
         };
+        // Inspectors distinguish selection from focus: the fill is neutral,
+        // and the blue ring belongs exclusively to keyboard navigation.
+        let list_selected = seek(
+            t.surfaces.overlay.mix_oklab(t.text.primary, 0.93),
+            t.surfaces.overlay,
+            |bg| {
+                [
+                    t.text.muted,
+                    t.syntax.function,
+                    t.syntax.constant,
+                    t.workflow.build,
+                    t.workflow.explore,
+                    t.feedback.success,
+                    t.feedback.error,
+                ]
+                .into_iter()
+                .all(|ink| contrast(ink, bg) >= 4.5)
+            },
+        );
+        let stderr = seek(t.feedback.warning, t.text.primary, |ink| {
+            [t.surfaces.canvas, t.surfaces.panel]
+                .into_iter()
+                .all(|bg| contrast(ink, bg) >= 4.5)
+        });
         Self {
             pencil,
             thread: seek(t.surfaces.border, t.surfaces.border_strong, |ink| {
                 contrast(ink, t.surfaces.canvas) >= 3.
             }),
-            focus: t.surfaces.selection_background,
+            focus: seek(t.surfaces.selection_background, t.text.primary, |ink| {
+                [
+                    t.surfaces.canvas,
+                    t.surfaces.panel,
+                    t.surfaces.overlay,
+                    list_selected,
+                ]
+                .into_iter()
+                .all(|bg| contrast(ink, bg) >= 3.)
+            }),
             hairline: t.surfaces.border.mix_oklab(t.surfaces.canvas, 0.55),
             hover: transcript_surface(t.surfaces.overlay.mix_oklab(t.surfaces.border, 0.65)),
             pressed: transcript_surface(t.surfaces.overlay.mix_oklab(t.surfaces.border, 0.45)),
             build_tint: mode_tint(t.workflow.build),
             plan_tint: mode_tint(t.workflow.plan),
             list_active: t.surfaces.selection_background.alpha(0.14),
+            list_selected,
+            stderr,
             selection: t.surfaces.selection_background.alpha(0.40),
             scrim: t.surfaces.canvas.alpha(0.72),
             drop_target: t.workflow.plan.alpha(0.12),
@@ -207,6 +244,7 @@ pub fn apply(tokens: ZevriaTheme, cx: &mut App) {
     }
     let t = tokens.map(color);
     let tones = Tones::new(t);
+    let diff_layers = diff_layers(t);
     Theme::change(mode(tokens), None, cx);
     Theme::update(cx, |theme| {
         let c = &mut theme.colors;
@@ -225,7 +263,11 @@ pub fn apply(tokens: ZevriaTheme, cx: &mut App) {
         c.secondary = t.surfaces.panel;
         c.secondary_foreground = t.text.primary;
         c.muted = t.surfaces.panel;
-        c.muted_foreground = t.text.muted;
+        c.muted_foreground = seek(t.text.muted, t.text.secondary, |ink| {
+            diff_layers
+                .iter()
+                .all(|(row, _)| contrast(ink, *row) >= 4.6)
+        });
         c.popover = t.surfaces.overlay;
         c.popover_foreground = t.text.primary;
         c.danger = t.feedback.error;
@@ -339,6 +381,7 @@ pub fn apply(tokens: ZevriaTheme, cx: &mut App) {
         highlight.style.status =
             serde_json::from_value(status.into()).expect("mapped highlight status");
         let syntax = &mut highlight.style.syntax;
+        let syntax_style = |ink| native_syntax_style(t, ink);
         syntax.keyword = Some(syntax_style(t.syntax.keyword));
         syntax.operator = Some(syntax_style(t.syntax.keyword));
         syntax.preproc = Some(syntax_style(t.syntax.keyword));
@@ -435,7 +478,25 @@ fn seek(from: Hsla, to: Hsla, passes: impl Fn(Hsla) -> bool) -> Hsla {
         .unwrap_or(to)
 }
 
-fn syntax_style(color: Hsla) -> gpui_kit::component::highlighter::ThemeStyle {
+// GPUI Diff blends the change color into its well, then blends the inline
+// change highlight into the row. Check both paints, not just unlayered tokens.
+fn diff_layers(t: ZevriaTheme<Hsla>) -> [(Hsla, Hsla); 2] {
+    [t.feedback.success, t.feedback.error].map(|ink| {
+        let row = t.surfaces.panel.blend(ink.alpha(0.12));
+        (row, row.blend(ink.alpha(0.30)))
+    })
+}
+
+pub(super) fn native_syntax_style(
+    t: ZevriaTheme<Hsla>,
+    ink: Hsla,
+) -> gpui_kit::component::highlighter::ThemeStyle {
+    let layers = diff_layers(t);
+    let color = seek(ink, t.text.primary, |ink| {
+        layers
+            .iter()
+            .all(|(row, span)| contrast(ink, *row) >= 4.6 && contrast(ink, *span) >= 4.6)
+    });
     // Kit exposes the portable theme document as the construction boundary.
     serde_json::from_value(serde_json::json!({"color": color}))
         .expect("opaque mapped sRGB is a valid syntax style")
@@ -508,6 +569,59 @@ mod tests {
             assert!(contrast(t.surfaces.canvas, ink) >= 4.5);
         }
     }
+    #[gpui_kit::test]
+    fn handoff_inks_meet_contrast_after_compositing(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            for tokens in [
+                zevria_theme::ZEVRIA_GRAPHITE,
+                zevria_theme::ZEVRIA_GRAPHITE_LIGHT,
+            ] {
+                apply(tokens, cx);
+                let t = palette(cx);
+                let tones = tones(cx);
+                let kit = Theme::global(cx);
+                let native = &kit.highlight_theme.style.syntax;
+                for bg in [t.surfaces.panel, t.surfaces.overlay, tones.list_selected] {
+                    for ink in [t.text.primary, t.text.secondary, t.text.muted] {
+                        assert!(contrast(ink, bg) >= 4.5);
+                    }
+                    for ink in [
+                        tones.focus,
+                        t.workflow.build,
+                        t.feedback.success,
+                        t.feedback.error,
+                    ] {
+                        assert!(contrast(ink, bg) >= 3.);
+                    }
+                }
+                assert!(contrast(tones.stderr, t.surfaces.panel) >= 4.5);
+                assert!(contrast(tones.thread, t.surfaces.canvas) >= 3.);
+                for ((row, inline), mark) in diff_layers(t)
+                    .into_iter()
+                    .zip([kit.colors.success, kit.colors.danger])
+                {
+                    assert!(contrast(kit.colors.muted_foreground, row) >= 4.5);
+                    assert!(contrast(mark, row) >= 4.5);
+                    for ink in [
+                        &native.keyword,
+                        &native.function,
+                        &native.string,
+                        &native.constant,
+                        &native.comment,
+                    ]
+                    .into_iter()
+                    .map(|style| style.as_ref().unwrap().color.unwrap())
+                    .chain([t.text.primary])
+                    {
+                        assert!(contrast(ink, row) >= 4.5);
+                        assert!(contrast(ink, inline) >= 4.5);
+                    }
+                }
+            }
+        });
+    }
+
     #[test]
     fn derived_reading_thread_and_focus_tones_meet_their_constraints() {
         let generated = ["#1E1E2E", "#F5EEDF"].map(|seed| {

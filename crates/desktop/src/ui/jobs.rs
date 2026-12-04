@@ -14,7 +14,7 @@ use gpui_kit::{
     *,
 };
 use std::collections::HashMap;
-use zevria_foundation::CommandJobId;
+use zevria_foundation::{CommandJobId, CommandJobSnapshot};
 use zevria_presentation::jobs::{
     JobOutput, JobRow, JobsInspector, JobsMessage, summary_title, tail_byte_label,
     terminal_tail_text,
@@ -45,6 +45,11 @@ impl JobsPanelView {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn output_scroll(&self) -> ScrollHandle {
+        self.output_scroll.clone()
+    }
+
     pub(super) fn sync_selection(&mut self, inspector: Option<&JobsInspector>) {
         let selected = inspector.and_then(JobsInspector::inspected);
         if self.selected.as_ref() == selected {
@@ -54,14 +59,24 @@ impl JobsPanelView {
         self.copy_feedback.clear();
         self.output_scroll = ScrollHandle::new();
         if let Some(inspector) = inspector
-            && let Some(index) = inspector
-                .jobs()
-                .iter()
-                .position(|job| Some(&job.id) == selected)
+            && let Some(index) =
+                inspector_order(inspector.jobs()).position(|job| Some(&job.id) == selected)
         {
             self.list_scroll.scroll_to_item(index);
         }
     }
+}
+
+// The inspector defaults to the first running job. Show running jobs
+// first without changing their order, then show the most recent history.
+fn inspector_order(jobs: &[CommandJobSnapshot]) -> impl Iterator<Item = &CommandJobSnapshot> {
+    jobs.iter()
+        .filter(|job| JobsInspector::can_terminate(job))
+        .chain(
+            jobs.iter()
+                .rev()
+                .filter(|job| !JobsInspector::can_terminate(job)),
+        )
 }
 
 impl DesktopWindow {
@@ -137,7 +152,7 @@ impl DesktopWindow {
                     return;
                 };
                 let inspector = this.controller.read(cx).model.root.jobs_inspector();
-                let jobs = inspector.jobs();
+                let jobs = inspector_order(inspector.jobs()).collect::<Vec<_>>();
                 let current = jobs
                     .iter()
                     .position(|job| {
@@ -173,7 +188,7 @@ impl DesktopWindow {
                     .child(style::observed_text("No background jobs in this session.")),
             );
         }
-        for job in jobs {
+        for job in inspector_order(jobs) {
             let id = job.id.clone();
             let row_focus = view
                 .row_focus
@@ -182,6 +197,7 @@ impl DesktopWindow {
                 .clone();
             let active = Some(&id) == selected;
             let focused = row_focus.contains_focused(window, cx);
+            let keyboard_focus = row_focus.is_focused(window) && window.last_input_was_keyboard();
             let show_controls = focused || (active && view.list_focus.is_focused(window));
             let row = JobRow::from(job);
             let select = self.controller.clone();
@@ -196,9 +212,11 @@ impl DesktopWindow {
                 .tab_stop(true)
                 .relative()
                 .rounded(px(style::RADIUS_M))
-                .when(active, |item| item.bg(tone.list_active))
-                .hover(|item| item.bg(tone.hover))
-                .focus_visible(|item| item.bg(tone.hover))
+                .role(Role::Group)
+                .aria_label(format!("{}: {}, {}", row.id, row.command.text, row.status))
+                .aria_selected(active)
+                .when(active, |item| item.bg(tone.list_selected))
+                .when(!active, |item| item.hover(|s| s.bg(tone.hover)))
                 .flex()
                 .items_center()
                 .gap(px(6.))
@@ -236,17 +254,27 @@ impl DesktopWindow {
                         .flex_shrink_0()
                         .opacity(if show_controls { 1. } else { 0. })
                         .group_hover("job-row", |s| s.opacity(1.))
-                        .child(stop_button(job.id.clone(), self.controller.clone())),
+                        .child(stop_button(job.id.clone(), self.controller.clone()).size(px(26.))),
                 );
             }
-            list = list.child(item.when(focused || active, |item| {
-                item.child(style::selection_marker("job-row-marker", ink))
-            }));
+            list = list.child(
+                item.when(active, |item| {
+                    item.child(style::selection_marker("job-row-marker", ink))
+                })
+                .when(keyboard_focus, |item| {
+                    item.child(style::control_focus_ring(
+                        "job-row-focus-ring",
+                        style::RADIUS_M,
+                        2.,
+                        cx,
+                    ))
+                }),
+            );
         }
         // Compare with the old extent before laying out the new tail. If the
         // reader has scrolled up, leave their offset alone until they reach the end.
         let scroll = &view.output_scroll;
-        if scroll.max_offset().y + scroll.offset().y <= px(6.) {
+        if scroll.max_offset().y + scroll.offset().y <= px(1.) {
             scroll.scroll_to_bottom();
         }
         let mut panel =
@@ -322,13 +350,13 @@ fn job_row(row: &JobRow, ink: Hsla, cx: &App) -> Div {
         .flex()
         .items_start()
         .gap(px(8.))
-        .py(px(5.))
+        .py(px(8.))
         .child(
             div()
                 .flex()
                 .flex_shrink_0()
                 .pt(px(2.))
-                .child(style::step_status(row.icon, ink, cx)),
+                .child(style::inspector_status(row.icon, ink, cx)),
         )
         .child(
             div()
@@ -385,14 +413,24 @@ fn detail(
     cx: &App,
 ) -> Div {
     let t = palette(cx);
+    let tone = tones(cx);
     let mut heading = div()
         .flex()
         .items_center()
         .justify_between()
         .flex_shrink_0()
         .px(px(20.))
-        .py(px(10.))
-        .child(style::tag(id.to_string(), t.text.muted, cx));
+        .py(px(8.))
+        .child(
+            style::meta()
+                .font_family(style::MONO_FONT)
+                .text_color(t.text.secondary)
+                .rounded(px(style::RADIUS_S))
+                .bg(tone.list_selected)
+                .px(px(5.))
+                .py(px(2.))
+                .child(id.to_string()),
+        );
     let mut output = div()
         .id("job-output")
         .test_support()
@@ -417,10 +455,26 @@ fn detail(
                 "Copied output",
                 cx,
             )
+            .label(if copied {
+                "Copied output"
+            } else {
+                "Copy output"
+            })
             .on_click(move |_, _, cx| {
                 owner.update(cx, |this, cx| this.copy_job_output(&job_id, cx));
             }),
         );
+        let mut well = div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .min_w_0()
+            .overflow_hidden()
+            .rounded(px(style::RADIUS_M))
+            .border_1()
+            .border_color(t.surfaces.border)
+            .bg(t.surfaces.panel);
+        let mut separate = false;
         for (label, tail, bytes, ink) in [
             (
                 "stdout",
@@ -428,34 +482,40 @@ fn detail(
                 view.stdout_bytes,
                 t.text.primary,
             ),
-            (
-                "stderr",
-                &view.stderr_tail,
-                view.stderr_bytes,
-                t.feedback.warning,
-            ),
+            ("stderr", &view.stderr_tail, view.stderr_bytes, tone.stderr),
         ] {
             if tail.is_empty() {
                 continue;
             }
-            output = output.child(
+            well = well.child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(4.))
-                    .flex_shrink_0()
+                    .min_w_0()
+                    .when(separate, |d| d.border_t_1().border_color(t.surfaces.border))
                     .child(
                         style::meta()
-                            .text_color(t.text.secondary)
-                            .child(format!("{label} · {}", tail_byte_label(bytes))),
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px(px(10.))
+                            .py(px(5.))
+                            .bg(t.surfaces.canvas)
+                            .text_color(t.text.muted)
+                            .child(label)
+                            .child(tail_byte_label(bytes)),
                     )
                     .child(
                         style::mono()
+                            .px(px(10.))
+                            .py(px(8.))
                             .text_color(ink)
-                            .child(terminal_tail_text(tail)),
+                            .child(terminal_tail_text(tail).trim_end_matches('\n').to_owned()),
                     ),
             );
+            separate = true;
         }
+        output = output.child(well);
     } else {
         output = output.child(style::meta().text_color(t.text.muted).child(if running {
             "No output yet."

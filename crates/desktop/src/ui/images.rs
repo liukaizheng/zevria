@@ -1,7 +1,15 @@
 //! Native image ingress shared by the main and Side Chat composers.
-use super::style;
+use super::theme::palette;
 use crate::controller::SessionController;
-use gpui_kit::{assets::IconName as Lucide, *};
+use gpui_kit::{
+    assets::IconName as Lucide,
+    component::{
+        Disableable, Sizable,
+        button::{Button, ButtonVariants},
+        resolve_icon_path,
+    },
+    *,
+};
 use std::{
     io::{Cursor, Read},
     path::PathBuf,
@@ -20,8 +28,29 @@ enum Source {
     Clipboard(Vec<u8>),
 }
 
-pub(super) fn attach_button(id: &'static str) -> gpui_kit::component::button::Button {
-    style::icon_button(id, Lucide::Paperclip, "Attach images")
+pub(super) fn attach_button(id: &'static str, editable: bool, cx: &App) -> Button {
+    let t = palette(cx);
+    let ink = if editable {
+        t.text.secondary
+    } else {
+        t.text.muted.alpha(0.55)
+    };
+    Button::new(id)
+        .ghost()
+        .xsmall()
+        .size(px(28.))
+        .tooltip("Attach images")
+        .accessibility_label("Attach images")
+        .disabled(!editable)
+        .child(
+            svg()
+                .path(resolve_icon_path(Lucide::Paperclip.path(), cx))
+                .text_color(ink)
+                .size(px(14.))
+                .with_transformation(Transformation::rotate(radians(
+                    -std::f32::consts::FRAC_PI_4,
+                ))),
+        )
 }
 
 pub(super) fn choose(controller: Entity<SessionController>, target: Target, cx: &mut App) {

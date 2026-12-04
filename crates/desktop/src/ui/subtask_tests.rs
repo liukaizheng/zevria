@@ -246,6 +246,80 @@ fn running_read_only_child_shows_live_activity_above_the_status_bar(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn child_cache_is_isolated_and_title_return_restores_the_root_draft(cx: &mut TestAppContext) {
+    use zevria_foundation::{ModelProfileRef, ModelRole};
+    use zevria_model::TokenUsage;
+
+    let (window, view, controller, _receiver) = setup(cx);
+    let started = || TurnEvent::Started {
+        turn_id: TURN,
+        mode: SessionMode::Build,
+        message: Message::user("Measure response cache"),
+        references: vec![],
+    };
+    let usage = |model_role, cached_tokens| TurnEvent::UsageUpdated {
+        turn_id: TURN,
+        usage: TokenUsage {
+            input_tokens: 100,
+            cached_tokens,
+            output_tokens: 1,
+            total_tokens: 101,
+        },
+        profile: ModelProfileRef::new("demo", "build"),
+        model_role,
+        input_token_limit: 96_000,
+        context_window_tokens: 128_000,
+    };
+    event(&controller, E::Turn(started()), cx);
+    event(&controller, E::Turn(usage(ModelRole::Build, 83)), cx);
+    controller.update(cx, |c, cx| {
+        c.edit_draft("The root still owns this draft.".into(), cx)
+    });
+    let id = launch(
+        &controller,
+        "child",
+        SubtaskKind::Build,
+        SubtaskStatus::Running,
+        cx,
+    );
+    let child = |turn| {
+        E::Subtask(SubtaskEvent::Session {
+            id: id.clone(),
+            event: Box::new(E::Turn(turn)),
+        })
+    };
+    event(&controller, child(started()), cx);
+    interact(window, cx, |window, cx| window.click("status-subtasks", cx));
+    interact(window, cx, |window, cx| {
+        window.click("subtask-row-child", cx)
+    });
+    interact(window, cx, |window, _| {
+        assert!(window.try_find("status-cache-hit").is_none());
+        assert!(window.try_find("status-context").is_none());
+        assert!(window.try_find("composer-panel").is_none());
+        assert!(window.try_find("status-jobs").is_none());
+    });
+    let assert_cache = |expected| {
+        move |window: &mut NativeWindow, _: &mut App| {
+            assert!(window.find("status-cache-hit").visible());
+            assert!(
+                test_support::texts(window)
+                    .iter()
+                    .any(|text| text.visible() && text.text() == expected)
+            );
+        }
+    };
+    event(&controller, child(usage(ModelRole::Builder, 0)), cx);
+    interact(window, cx, assert_cache("Cache hit 0%"));
+    interact(window, cx, |window, cx| window.click("back-to-root", cx));
+    interact(window, cx, assert_cache("Cache hit 83%"));
+    interact(window, cx, |window, _| {
+        assert!(window.find("subtasks-panel").visible())
+    });
+    assert_composer(&view, "The root still owns this draft.", cx);
+}
+
+#[gpui_kit::test]
 fn shortcut_and_slash_open_subtasks_while_busy_and_escape_closes(cx: &mut TestAppContext) {
     let (window, view, controller, mut receiver) = setup(cx);
     event(

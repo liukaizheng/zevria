@@ -90,23 +90,28 @@ impl DesktopWindow {
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .gap(px(16.))
-            .p(px(16.))
+            .gap(px(8.))
+            .px(px(12.))
+            .py(px(12.))
             .bg(t.surfaces.panel)
             .border_r_1()
-            .border_color(tone.hairline)
+            .border_color(t.surfaces.border)
             .child(
                 div()
                     .flex()
-                    .items_start()
+                    .items_center()
                     .gap(px(8.))
+                    .px(px(8.))
+                    .pt(px(4.))
+                    .pb(px(12.))
+                    .border_b_1()
+                    .border_color(tone.hairline)
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(px(4.))
                             .child(
                                 style::CHROME
                                     .apply(div())
@@ -117,7 +122,6 @@ impl DesktopWindow {
                             .child(
                                 style::meta()
                                     .id("workspace-path")
-                                    .font_family(style::MONO_FONT)
                                     .truncate()
                                     .text_color(t.text.muted)
                                     .tooltip(move |w, cx| {
@@ -141,6 +145,8 @@ impl DesktopWindow {
                     .ghost()
                     .small()
                     .w_full()
+                    .h(px(40.))
+                    .px(px(10.))
                     .justify_start()
                     .disabled(transitioning)
                     .icon(IconName::Plus)
@@ -161,9 +167,8 @@ impl DesktopWindow {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(4.))
-            .px(px(4.))
-            .py(px(4.))
+            .gap(px(2.))
+            .pb(px(4.))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let step = if Shortcut::UP.is_pressed(&event.keystroke) {
                     -1isize
@@ -195,27 +200,31 @@ impl DesktopWindow {
                             .ghost()
                             .small()
                             .w_full()
+                            .h(px(36.))
+                            .px(px(10.))
                             .justify_start()
                             .track_focus(&self.sidebar_focus[0])
                             .disabled(model_management)
                             .accessibility_label(format!("This session: {title}"))
-                            .when(selected, |b| b.bg(tone.list_active))
-                            .when(controller.root_actively_working(), |b| {
-                                b.child(
-                                    style::active_dot(px(12.), mode_ink)
-                                        .id("root-pane-active")
-                                        .test_support(),
-                                )
-                            })
+                            .when(selected, |b| b.bg(t.surfaces.overlay))
                             .child(
                                 style::CHROME
                                     .apply(div())
                                     .id("root-pane-title")
                                     .test_support()
+                                    .flex_1()
                                     .min_w_0()
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .truncate()
                                     .child(title),
                             )
+                            .when(controller.root_actively_working(), |b| {
+                                b.child(
+                                    style::active_dot(px(10.), mode_ink)
+                                        .id("root-pane-active")
+                                        .test_support(),
+                                )
+                            })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.controller
                                     .update(cx, |controller, cx| controller.select_pane(None, cx))
@@ -235,6 +244,7 @@ impl DesktopWindow {
                     },
                     cx,
                 )
+                .mt(px(10.))
                 .id("earlier-sessions-heading")
                 .test_support()
                 .when(controller.show_sessions, |l| l.text_color(t.workflow.plan)),
@@ -255,10 +265,9 @@ impl DesktopWindow {
                 Button::new(("resume", index))
                     .ghost()
                     .w_full()
-                    .h_auto()
+                    .h(px(32.))
                     .justify_start()
-                    .px(px(8.))
-                    .py(px(8.))
+                    .px(px(10.))
                     .track_focus(&self.sidebar_focus[1 + index])
                     .disabled(transitioning)
                     .tooltip(session.id.clone())

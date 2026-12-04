@@ -28,7 +28,7 @@ use gpui_kit::component::{
 use gpui_kit::{
     assets::IconName as Lucide,
     base::{
-        AccordionTrigger, GlobalState, TextSelection,
+        AccordionTrigger, FocusableExt, GlobalState, TextSelection,
         text::{CodeBlock, TextView},
     },
     prelude::*,
@@ -95,18 +95,23 @@ fn image_preview(image: Arc<Image>, (width, height): (u32, u32), cx: &App) -> Di
 
 type PromptAttachment = (String, (u32, u32), Arc<Image>);
 
-const JOB_ACTION_SIZE: f32 = 20.;
-const JOB_ACTION_GAP: f32 = 2.;
-const LIVE_CONTROLS_RIGHT: f32 = 10. + 14. + 8.; // Trigger padding, status icon, header gap.
+const JOB_ACTION_HEIGHT: f32 = 26.;
+const JOB_ACTION_SIZE: f32 = 28.;
+const JOB_ACTION_GAP: f32 = 4.;
+const STOP_LABEL_WIDTH: f32 = 122.;
+const TRIGGER_INSET: f32 = 2.;
+const HEADER_GAP: f32 = 6.;
+const STATUS_SLOT: f32 = 14.;
 const SHOW_IN_JOBS_ACTION: usize = 3;
 const EDIT_PROMPT_ACTION: usize = 4;
 
-fn live_controls_width(job: &CommandJobSnapshot) -> f32 {
-    if JobsInspector::can_background(job) {
-        JOB_ACTION_SIZE * 2. + JOB_ACTION_GAP
-    } else {
-        JOB_ACTION_SIZE
-    }
+fn live_controls_width(job: &CommandJobSnapshot, stop_width: f32) -> f32 {
+    stop_width
+        + if JobsInspector::can_background(job) {
+            JOB_ACTION_SIZE + JOB_ACTION_GAP
+        } else {
+            0.
+        }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -568,8 +573,8 @@ impl BlockView {
             .min_h(px(style::ROW_HEADER))
             .flex()
             .items_center()
-            .gap(px(8.))
-            .px(px(10.))
+            .gap(px(HEADER_GAP))
+            .px(px(TRIGGER_INSET))
             .rounded(px(style::RADIUS_M))
             .cursor_pointer()
             .hover(|s| s.bg(tones(cx).hover))
@@ -764,9 +769,9 @@ impl BlockView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let right = if matches!(&self.data.kind, BlockKind::Jobs { .. }) {
-            LIVE_CONTROLS_RIGHT
+            TRIGGER_INSET + STATUS_SLOT + HEADER_GAP
         } else {
-            job_controls_width.map_or(6., |width| LIVE_CONTROLS_RIGHT + width + 6.)
+            job_controls_width.map_or(6., |width| TRIGGER_INSET + width + HEADER_GAP)
         };
         Self::disclosure_overlay(right)
             .id("floating-actions")
@@ -782,20 +787,68 @@ impl BlockView {
             )
     }
 
-    fn live_job_controls(&self, job: &CommandJobSnapshot) -> Div {
-        Self::disclosure_overlay(LIVE_CONTROLS_RIGHT)
+    fn stop_width(&self, job: &CommandJobSnapshot, cx: &App) -> f32 {
+        if JobsInspector::can_background(job)
+            && self
+                .owner
+                .as_ref()
+                .and_then(WeakEntity::upgrade)
+                .is_some_and(|owner| !owner.read(cx).compact)
+        {
+            STOP_LABEL_WIDTH
+        } else {
+            JOB_ACTION_SIZE
+        }
+    }
+
+    fn live_job_controls(
+        &self,
+        job: &CommandJobSnapshot,
+        stop_width: f32,
+        window: &Window,
+        cx: &App,
+    ) -> Div {
+        let stop_focus = &self.job_action_focus[0];
+        let wide = stop_width == STOP_LABEL_WIDTH;
+        Self::disclosure_overlay(TRIGGER_INSET)
             .gap(px(JOB_ACTION_GAP))
             .when(JobsInspector::can_background(job), |controls| {
                 controls.child(
                     jobs::background_button(job.id.clone(), self.controller.clone())
-                        .size(px(JOB_ACTION_SIZE))
+                        .w(px(JOB_ACTION_SIZE))
+                        .h(px(JOB_ACTION_HEIGHT))
                         .track_focus(&self.job_action_focus[1]),
                 )
             })
             .child(
-                jobs::stop_button(job.id.clone(), self.controller.clone())
-                    .size(px(JOB_ACTION_SIZE))
-                    .track_focus(&self.job_action_focus[0]),
+                div()
+                    .relative()
+                    .child(
+                        jobs::stop_button(job.id.clone(), self.controller.clone())
+                            .when(wide, |button| {
+                                let t = palette(cx);
+                                style::LABEL
+                                    .apply(button.outline().label("Stop command"))
+                                    .border_1()
+                                    .border_color(t.surfaces.border_strong)
+                                    .bg(t.surfaces.overlay)
+                            })
+                            .w(px(stop_width))
+                            .h(px(JOB_ACTION_HEIGHT))
+                            .focus_ring(false)
+                            .track_focus(stop_focus),
+                    )
+                    .when(
+                        stop_focus.is_focused(window) && window.last_input_was_keyboard(),
+                        |control| {
+                            control.child(style::control_focus_ring(
+                                "command-stop-focus-ring",
+                                style::RADIUS_M,
+                                0.,
+                                cx,
+                            ))
+                        },
+                    ),
             )
     }
 
@@ -806,8 +859,10 @@ impl BlockView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let controls = self.running_job(cx).map(|job| self.live_job_controls(job));
-        let width = self.running_job(cx).map(live_controls_width);
+        let job = self.running_job(cx);
+        let controls =
+            job.map(|job| self.live_job_controls(job, self.stop_width(job, cx), window, cx));
+        let width = job.map(|job| live_controls_width(job, self.stop_width(job, cx)));
         div()
             .relative()
             .flex()
@@ -891,7 +946,15 @@ impl BlockView {
                     .flex_shrink_0()
                     .gap(px(8.))
                     .child(style::step_badge(
-                        format!("{}w", thought.word_count),
+                        format!(
+                            "{} {}",
+                            thought.word_count,
+                            if thought.word_count == 1 {
+                                "word"
+                            } else {
+                                "words"
+                            }
+                        ),
                         t.text.muted,
                     )),
             );
@@ -926,24 +989,29 @@ impl BlockView {
         let status = self.display_step_status(tool_status, cx);
         let (icon, label, target) = match step {
             Step::Tool(tool) => (
-                tool_icon(&tool.name),
+                (!matches!(
+                    tool.name.as_str(),
+                    "command" | "edit" | "read" | "write" | "delete"
+                ))
+                .then(|| tool_icon(&tool.name)),
                 tool_label(&tool.name).into_owned(),
                 tool.summary.clone(),
             ),
             Step::Web(web) => (
-                if web
-                    .single()
-                    .is_some_and(|a| a.kind == zevria_presentation::blocks::WebActionKind::Search)
-                {
-                    Lucide::Search
-                } else {
-                    Lucide::Globe
-                },
+                Some(
+                    if web.single().is_some_and(|a| {
+                        a.kind == zevria_presentation::blocks::WebActionKind::Search
+                    }) {
+                        Lucide::Search
+                    } else {
+                        Lucide::Globe
+                    },
+                ),
                 web.label().into(),
                 web.target(),
             ),
             Step::Subtask(task) => (
-                Lucide::Bot,
+                Some(Lucide::Bot),
                 style::kind_label(task.kind).into(),
                 task.title.clone(),
             ),
@@ -1042,18 +1110,21 @@ impl BlockView {
             .flex_1()
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(px(HEADER_GAP))
+            .when_some(icon, |header, icon| {
+                header.child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .child(style::step_icon(icon, t.text.muted)),
+                )
+            })
             .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .child(style::step_icon(icon, t.text.muted)),
-            )
-            .child(
-                style::label()
+                style::LABEL
+                    .apply(div())
                     .max_w(px(140.))
                     .truncate()
-                    .text_color(t.text.secondary)
+                    .text_color(t.text.primary)
                     .child(label),
             )
             .child(summary);
@@ -1076,21 +1147,25 @@ impl BlockView {
                 ))
             })
             .when_some(self.running_job(cx), |header, job| {
-                // Reserve space for the sibling overlay without moving the status icon.
-                header.child(div().flex_shrink_0().w(px(live_controls_width(job))))
+                // Reserve exactly the sibling controls' footprint; the rail
+                // already supplies the live dot, so no status slot follows it.
+                header.child(
+                    div()
+                        .flex_shrink_0()
+                        .w(px(live_controls_width(job, self.stop_width(job, cx)))),
+                )
             })
-            .child(
-                div()
-                    .id("step-status")
-                    .test_support()
-                    .flex()
-                    .flex_shrink_0()
-                    .size(px(14.))
-                    // The rail already marks active steps.
-                    .when(status != StatusIcon::Running, |slot| {
-                        slot.child(style::step_status(status, t.text.muted, cx))
-                    }),
-            );
+            .when(status != StatusIcon::Running, |header| {
+                header.child(
+                    div()
+                        .id("step-status")
+                        .test_support()
+                        .flex()
+                        .flex_shrink_0()
+                        .size(px(STATUS_SLOT))
+                        .child(style::step_status(status, t.text.muted, cx)),
+                )
+            });
         div()
             .id("timeline-step")
             .test_support()
@@ -1121,13 +1196,16 @@ impl BlockView {
                 card.child(
                     div()
                         .min_w_0()
-                        .ml(px(24.))
-                        .mr(px(4.))
-                        .mb(px(6.))
-                        .px(px(8.))
-                        .py(px(4.))
-                        .rounded(px(style::RADIUS_M))
-                        .bg(t.surfaces.panel)
+                        .mt(px(8.))
+                        .mb(px(8.))
+                        .when(self.diff.is_none(), |well| {
+                            well.px(px(12.))
+                                .py(px(10.))
+                                .rounded(px(style::RADIUS_M))
+                                .border_1()
+                                .border_color(t.surfaces.border)
+                                .bg(t.surfaces.panel)
+                        })
                         .child(details),
                 )
             })
@@ -1229,14 +1307,26 @@ impl BlockView {
             if let Some(exit) = exit {
                 badges.push(style::step_badge(exit.clone(), t.feedback.error));
             }
-            let elapsed = self
-                .running_job(cx)
-                .filter(|_| tool.status == StatusIcon::Running)
-                .map(|job| format_job_duration(job.started_at.elapsed().unwrap_or_default()));
+            if tool.status == StatusIcon::Running
+                && let Some(job) = self
+                    .target_model(cx)
+                    .and_then(|model| model.jobs_inspector().runtime_job(&tool.job.as_ref()?.id))
+                    .filter(|job| job.status == CommandJobStatus::Running)
+            {
+                badges.push(style::step_badge(
+                    "Running",
+                    super::status::accent(self.controller.read(cx).model.visible(), cx),
+                ));
+                badges.push(style::step_badge(
+                    format_job_duration(job.started_at.elapsed().unwrap_or_default()),
+                    t.text.muted,
+                ));
+            }
             let metadata = lines
+                .filter(|_| !self.row.expanded)
                 .map(|n| format!("{n} {}", if n == 1 { "line" } else { "lines" }))
                 .into_iter()
-                .chain(duration.clone().or(elapsed))
+                .chain(duration.clone())
                 .collect::<Vec<_>>()
                 .join(" · ");
             if !metadata.is_empty() {
@@ -1441,12 +1531,24 @@ impl BlockView {
             }
         }
         if let Some(diff) = &self.diff {
+            let single_update = matches!(tool.changes.as_ref(), [change]
+                if change.path == tool.summary && matches!(&change.change, FileChange::Update { move_path: None, .. }));
             content = content.child(
-                div().id("native-diff").test_support().child(
-                    Diff::new(diff)
-                        .h(px(tools::diff_height(&tool.changes)))
-                        .w_full(),
-                ),
+                div()
+                    .id("native-diff")
+                    .test_support()
+                    .rounded(px(style::RADIUS_M))
+                    .border_1()
+                    .border_color(t.surfaces.border)
+                    .overflow_hidden()
+                    .child(
+                        Diff::new(diff)
+                            .header_visible(!single_update)
+                            .border_0()
+                            .bg(t.surfaces.panel)
+                            .h(px(tools::diff_height(&tool.changes, !single_update)))
+                            .w_full(),
+                    ),
             );
         } else if let Some(error) = &self.diff_error {
             content = content.child(
@@ -1482,15 +1584,37 @@ impl BlockView {
         if let Some(id) = background_id {
             detail = detail.child(style::step_badge(id.to_string(), t.text.muted));
         }
-        if !input.is_empty() && (self.command_clipped || !is_redundant_input(&tool.summary, input))
+        if !input.is_empty()
+            && (tool.status == StatusIcon::Failed
+                || self.command_clipped
+                || !is_redundant_input(&tool.summary, input))
         {
-            detail = detail.child(
+            let text = tools::bounded(&sanitize_readable(input));
+            let highlights = if text == tool.summary {
+                tool.highlights
+                    .iter()
+                    .map(|(range, token)| {
+                        (
+                            range.clone(),
+                            HighlightStyle {
+                                color: Some(style::shell_ink(*token, &t)),
+                                ..Default::default()
+                            },
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            detail = detail.child(command_detail_row(
+                "Input",
                 style::mono()
                     .id("command-input")
                     .test_support()
-                    .text_color(t.text.secondary)
-                    .child(format!("$ {}", tools::bounded(&sanitize_readable(input)))),
-            );
+                    .min_w_0()
+                    .child(StyledText::new(text).with_highlights(highlights)),
+                cx,
+            ));
         }
         if let Some(output) = self.data.secondary.as_deref() {
             let output = CommandOutput::parse(output);
@@ -1516,16 +1640,13 @@ impl BlockView {
                 ),
             };
             if !stdout.is_empty() || !stderr.is_empty() {
-                detail = detail.child(
+                detail = detail.child(command_detail_row(
+                    "Output",
                     div()
                         .min_w_0()
                         .flex()
                         .flex_col()
                         .gap(px(3.))
-                        .bg(t.surfaces.canvas)
-                        .rounded(px(style::RADIUS_M))
-                        .px(px(10.))
-                        .py(px(7.))
                         .when(!stdout.is_empty(), |panel| {
                             panel.child(
                                 style::mono()
@@ -1539,11 +1660,12 @@ impl BlockView {
                                 style::mono()
                                     .id("command-stderr")
                                     .test_support()
-                                    .text_color(t.feedback.warning)
+                                    .text_color(tones(cx).stderr)
                                     .child(stderr),
                             )
                         }),
-                );
+                    cx,
+                ));
             }
             if let CommandOutput::Envelope(result) = &output {
                 if let Some(error) = result.error {
@@ -1892,7 +2014,7 @@ impl BlockView {
             .min_w_0()
             .gap(px(8.))
             .px(px(16.))
-            .py(px(12.))
+            .py(px(8.))
             .rounded(px(style::RADIUS_L))
             .when(editing, |card| card.border_1().border_color(tone.focus))
             .bg(t.surfaces.panel)
@@ -1939,6 +2061,24 @@ impl BlockView {
             });
         div().flex().child(card)
     }
+}
+
+fn command_detail_row(label: &'static str, body: impl IntoElement, cx: &App) -> Div {
+    div()
+        .flex()
+        .min_w_0()
+        .items_start()
+        .gap(px(8.))
+        .child(
+            style::LABEL
+                .apply(div())
+                .line_height(px(style::CODE.leading))
+                .w(px(52.))
+                .flex_shrink_0()
+                .text_color(palette(cx).text.secondary)
+                .child(label),
+        )
+        .child(div().flex_1().min_w_0().child(body))
 }
 
 fn settled_job_badge(status: &CommandJobStatus, cx: &App) -> Option<(String, Hsla)> {
