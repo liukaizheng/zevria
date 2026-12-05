@@ -776,7 +776,9 @@ Plan changes Plan, not Build, Review or child assignments. Both session-owned
 selections survive `/new`, fresh implementation and resume. Independent sessions
 still start from configuration defaults.
 
-The sheet opens with the current model and settings staged. The model list
+The sheet uses the same search field, close affordance and keycaps as Keyboard
+shortcuts. Its header states whether Apply also changes the default. The inset
+model list scrolls separately and aligns token windows under **Context**. It
 marks the staged model with a radio and labels the active model **Current**.
 Segmented settings use a checkmark for the staged option and a dot for the
 current setting when it differs from the staged option on the active model.
@@ -784,8 +786,9 @@ Shortcut hints are in the segment tooltips. Source and target are shown together
 only when conversion needs confirmation. If the selected model supports tiers,
 choose `unset (omit)` to leave the tier out of requests.
 
-Search filters configured profiles without clearing the staged selection. `↑`/`↓`
-stage a model from the results. Enter in search moves focus to the sheet without
+Search filters configured profiles without clearing the staged selection. The
+clear button resets only the query and returns focus to search. `↑`/`↓` stage a
+model from the results. Enter in search moves focus to the sheet without
 applying. Outside search, `←`/`→` cycle effort and `Shift+←`/`Shift+→` cycle tier,
 even when a button has focus. Enter applies from the sheet itself or the Apply
 button; other buttons keep their normal Enter/Space behavior. Tab/Shift-Tab stay
@@ -799,9 +802,11 @@ The status bar shows the active tier as a separate tag only when explicitly set.
 Long model names shorten independently, so they cannot cut off the effort or
 service tier.
 
-Escape cancels the picker before completion or turn cancellation and focus returns
-to the previous valid control on authoritative settlement. Cancellation racing an
-already-committed update still installs that acknowledged selection.
+The header’s close button and the footer’s **Cancel** request the same
+cancellation. Escape cancels the picker before completion or turn cancellation.
+Focus returns to the previous valid control on authoritative settlement.
+Cancellation racing an already-committed update still installs that acknowledged
+selection.
 
 Model selection is idle-only, never queued behind an active turn. Only a live,
 writable root with no pending operation, Plan approval (including a hidden Ready

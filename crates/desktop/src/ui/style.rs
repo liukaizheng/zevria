@@ -4,8 +4,9 @@ use crate::actions::Shortcut;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{TestTextExt, text::TextViewStyle};
 use gpui_kit::component::{
-    Icon, IconName, Sizable,
+    Icon, IconName, Sizable, Size as KitSize,
     button::{Button, ButtonCustomVariant, ButtonVariants},
+    input::{Textarea, TextareaState},
     resolve_icon_path,
 };
 use gpui_kit::{prelude::*, *};
@@ -539,6 +540,75 @@ pub fn sheet(cx: &App) -> Div {
         .border_color(tones(cx).hairline)
         .shadow_lg()
 }
+pub(super) fn sheet_search_field(
+    search: &Entity<TextareaState>,
+    label: &'static str,
+    clear: Option<Button>,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    let t = palette(cx);
+    let focus = search.read(cx).focus_handle(cx);
+    let size = KitSize::Medium;
+    let padding = size.input_px();
+    let border = if focus.is_focused(window) {
+        tones(cx).focus
+    } else {
+        t.surfaces.panel
+    };
+    div()
+        .flex()
+        .items_center()
+        .flex_shrink_0()
+        .h(px(40.))
+        .pl(px(16.))
+        .pr(if clear.is_some() {
+            px(10.)
+        } else {
+            px(16.) - padding
+        })
+        // The frameless editor still supplies its own input padding.
+        .gap(px(12.) - padding)
+        .bg(t.surfaces.panel)
+        .rounded(px(RADIUS_M))
+        .border_2()
+        .border_color(border)
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            window.focus(&focus, cx)
+        })
+        .child(
+            Icon::new(Lucide::Search)
+                .size(px(16.))
+                .flex_shrink_0()
+                .text_color(t.text.secondary),
+        )
+        .child(
+            CHROME
+                .apply(Textarea::new(search).with_size(size).appearance(false))
+                .aria_label(label)
+                .flex_1()
+                .min_w_0(),
+        )
+        .children(clear)
+}
+
+pub(super) fn keycap(label: impl Into<SharedString>, cx: &App) -> Div {
+    let t = palette(cx);
+    LABEL
+        .apply(div())
+        .min_w(px(26.))
+        .px(px(6.))
+        .py(px(2.))
+        .text_center()
+        .whitespace_nowrap()
+        .rounded(px(RADIUS_S))
+        .bg(t.surfaces.panel)
+        .border_1()
+        .border_color(tones(cx).hairline)
+        .text_color(t.text.primary)
+        .child(observed_text(label))
+}
+
 pub fn scrim(cx: &App) -> Div {
     div()
         .absolute()

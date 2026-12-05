@@ -10,9 +10,9 @@ use crate::{
 };
 use gpui_kit::base::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{
-    Icon, Selectable, Sizable, Size as KitSize,
+    Selectable, Sizable,
     button::{Button, ButtonVariants},
-    input::{InputEvent, Textarea, TextareaState},
+    input::{InputEvent, TextareaState},
 };
 use gpui_kit::{assets::IconName, prelude::*, *};
 
@@ -419,72 +419,25 @@ impl DesktopWindow {
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
-        let t = palette(cx);
-        let focus = view.search.focus_handle(cx);
-        let editor_size = KitSize::Medium;
-        let padding = editor_size.input_px();
-        let has_query = !view.search.read(cx).value().is_empty();
-        let border = if focus.is_focused(window) {
-            tones(cx).focus
-        } else {
-            t.surfaces.panel
-        };
-        div()
-            .flex()
-            .items_center()
-            .flex_shrink_0()
-            .h(px(40.))
-            .pl(px(16.))
-            .pr(if has_query {
-                px(10.)
-            } else {
-                px(16.) - padding
-            })
-            .gap(px(12.) - padding)
-            .bg(t.surfaces.panel)
-            .rounded(px(style::RADIUS_M))
-            .border_2()
-            .border_color(border)
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                window.focus(&focus, cx)
-            })
-            .child(
-                Icon::new(IconName::Search)
-                    .size(px(16.))
-                    .flex_shrink_0()
-                    .text_color(t.text.secondary),
+        let clear = (!view.search.read(cx).value().is_empty()).then(|| {
+            style::icon_button(
+                "shortcuts-clear-search",
+                IconName::X,
+                "Clear shortcut search",
             )
-            .child(
-                style::CHROME
-                    .apply(
-                        Textarea::new(&view.search)
-                            .with_size(editor_size)
-                            .appearance(false),
-                    )
-                    .aria_label("Filter keyboard shortcuts")
-                    .flex_1()
-                    .min_w_0(),
-            )
-            .when(has_query, |field| {
-                field.child(
-                    style::icon_button(
-                        "shortcuts-clear-search",
-                        IconName::X,
-                        "Clear shortcut search",
-                    )
-                    .tab_stop(false)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if let Some(view) = &this.shortcuts_ui {
-                            view.search.update(cx, |input, cx| {
-                                input.set_value("", window, cx);
-                                input.focus(window, cx);
-                            });
-                            view.scroll.set_offset(Point::default());
-                            cx.notify();
-                        }
-                    })),
-                )
-            })
+            .tab_stop(false)
+            .on_click(cx.listener(|this, _, window, cx| {
+                if let Some(view) = &this.shortcuts_ui {
+                    view.search.update(cx, |input, cx| {
+                        input.set_value("", window, cx);
+                        input.focus(window, cx);
+                    });
+                    view.scroll.set_offset(Point::default());
+                    cx.notify();
+                }
+            }))
+        });
+        style::sheet_search_field(&view.search, "Filter keyboard shortcuts", clear, window, cx)
     }
 }
 
@@ -518,7 +471,7 @@ fn shortcut_group(
                             .child("/"),
                     );
                 }
-                keys = keys.child(shortcut_keycap(shortcut.label_for(platform), cx));
+                keys = keys.child(style::keycap(shortcut.label_for(platform), cx));
             }
             div()
                 .flex()
@@ -549,23 +502,6 @@ fn shortcut_group(
                 )
                 .child(keys)
         }))
-}
-
-fn shortcut_keycap(label: String, cx: &App) -> Div {
-    let t = palette(cx);
-    style::LABEL
-        .apply(div())
-        .min_w(px(26.))
-        .px(px(6.))
-        .py(px(2.))
-        .text_center()
-        .whitespace_nowrap()
-        .rounded(px(style::RADIUS_S))
-        .bg(t.surfaces.panel)
-        .border_1()
-        .border_color(tones(cx).hairline)
-        .text_color(t.text.primary)
-        .child(style::observed_text(label))
 }
 
 pub(super) fn filter_shortcut_groups(

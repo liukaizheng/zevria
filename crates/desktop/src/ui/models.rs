@@ -9,10 +9,11 @@ use crate::{
     actions::{self, Shortcut},
     controller::Phase,
 };
+use gpui_kit::base::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{
-    Disableable, FocusableExt, Icon, Selectable, Sizable, Size as KitSize,
+    Disableable, FocusableExt, Icon, Selectable, Sizable,
     button::{Button, ButtonRounded, ButtonVariants},
-    input::{InputEvent, Textarea, TextareaState},
+    input::{InputEvent, TextareaState},
 };
 use gpui_kit::{assets::IconName, prelude::*, *};
 use zevria_foundation::SessionMode;
@@ -21,6 +22,13 @@ use zevria_presentation::models::{ModelPhase, ModelPicker, service_tier_label};
 
 const EFFORT_LABEL: &str = "Thinking effort";
 const TIER_LABEL: &str = "Service tier";
+const SEARCH_LABEL: &str = "Search configured models";
+const SHEET_INSET: f32 = 20.;
+const ROW_HEIGHT: f32 = 48.;
+const ROW_INSET: f32 = 12.;
+const ROW_GAP: f32 = 10.;
+const RADIO_SIZE: f32 = 14.;
+const LIST_INSET: f32 = 3.; // Room for Kit's row focus outline inside the scroll clip.
 
 pub(super) struct ModelPickerView {
     request_id: String,
@@ -64,6 +72,11 @@ impl DesktopWindow {
             this.open_model_picker(ModelSelectionScope::SessionOnly, cx);
         });
     }
+    fn cancel_models(&mut self, cx: &mut Context<Self>) {
+        self.controller
+            .update(cx, |this, cx| this.cancel_model_selection(cx));
+    }
+
     pub(super) fn sync_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let can_focus = !self.shortcuts_open();
         let picker = &self.controller.read(cx).model.controls.models;
@@ -115,7 +128,7 @@ impl DesktopWindow {
         let search = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 1)
-                .placeholder("Search configured models")
+                .placeholder(SEARCH_LABEL)
                 .submit_on_enter(true)
         });
         let subscription = cx.subscribe_in(&search, window, |this, search, event, _, cx| {
@@ -343,11 +356,15 @@ impl DesktopWindow {
         };
         let scope_description = match picker.scope {
             Some(ModelSelectionScope::SessionAndDefault) => {
-                "Applies to this session, including /new, fresh handoff and resume. Also saves as your default."
+                "Changes this session and sets the default for this mode."
             }
-            _ => {
-                "Applies to this session, including /new, fresh handoff and resume. Config stays unchanged."
-            }
+            _ => "Changes this session only. Your default stays the same.",
+        };
+        let browsing = !pending && preview.is_none();
+        let filtered = if browsing {
+            self.filtered_models(cx)
+        } else {
+            Vec::new()
         };
         let title = if preview.is_some() {
             "Convert conversation context?".into()
@@ -370,11 +387,9 @@ impl DesktopWindow {
             .max_w(relative(0.92))
             .max_h((window.viewport_size().height - px(36.)).max(px(0.)))
             .min_h_0()
-            .rounded(px(style::RADIUS_L))
-            .border_0()
-            .p(px(24.))
-            .pb(px(20.))
-            .gap(px(16.))
+            .relative()
+            .p_0()
+            .gap_0()
             .on_key_down(cx.listener(Self::model_sheet_key))
             .on_action(cx.listener(|this, _: &actions::ModelPrevious, _, cx| {
                 this.navigate_models(false, cx);
@@ -398,20 +413,39 @@ impl DesktopWindow {
             .child(
                 div()
                     .flex()
-                    .flex_col()
+                    .items_start()
+                    .gap(px(12.))
                     .flex_shrink_0()
-                    .gap(px(4.))
+                    .px(px(SHEET_INSET))
+                    .pt(px(16.))
+                    .pb(px(12.))
                     .child(
-                        style::HEADINGS[0]
-                            .apply(div())
-                            .font_weight(FontWeight::NORMAL)
-                            .child(title),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(
+                                style::HEADINGS[0]
+                                    .apply(div())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title),
+                            )
+                            .child(
+                                style::LABEL
+                                    .apply(div())
+                                    .id("model-picker-scope")
+                                    .test_support()
+                                    .text_color(t.text.secondary)
+                                    .child(style::observed_text(scope_description)),
+                            ),
                     )
                     .child(
-                        style::CHROME
-                            .apply(div())
-                            .text_color(t.text.secondary)
-                            .child(scope_description),
+                        style::icon_button("model-close", IconName::X, "Close model picker")
+                            .disabled(cancelling)
+                            .tab_stop(false)
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_models(cx))),
                     ),
             );
         let mut body = div()
@@ -425,16 +459,22 @@ impl DesktopWindow {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(8.));
+            .px(px(SHEET_INSET))
+            .pb(px(12.))
+            .gap(px(12.));
         if let Some(preview) = preview {
             body = body
-                .gap(px(16.))
                 .child(model_comparison(picker, &preview.source, &preview.target, cx))
                 .child(
                     div()
                         .flex()
                         .flex_shrink_0()
-                        .gap(px(12.))
+                        .gap(px(10.))
+                        .p(px(12.))
+                        .bg(t.surfaces.panel)
+                        .rounded(px(style::RADIUS_M))
+                        .border_1()
+                        .border_color(tones(cx).hairline)
                         .child(
                             Icon::new(IconName::TriangleAlert)
                                 .size(px(18.))
@@ -454,26 +494,35 @@ impl DesktopWindow {
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(t.text.primary)
                                     .child("Source-model call required"))
-                                .child(div().child(preview.reason.clone()))
-                                .child(div().child("Conversion uses tokens and may lose detail. Nothing switches until you confirm.")),
+                                .child(div().child("Conversion uses tokens and may lose detail. Nothing switches until you confirm."))
+                                .child(div().child(preview.reason.clone())),
                         ),
                 );
         } else if pending {
-            body = body.child(style::CHROME.apply(div()).child(if cancelling {
+            let message = if cancelling {
                 "Cancelling model selection…"
             } else if matches!(picker.phase, ModelPhase::Loading) {
                 "Loading configured models…"
             } else {
                 "Applying model selection…"
-            }));
+            };
+            body = body.child(
+                style::CHROME
+                    .apply(div())
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .p(px(12.))
+                    .rounded(px(style::RADIUS_M))
+                    .bg(t.surfaces.panel)
+                    .text_color(t.text.secondary)
+                    .child(style::active_dot(px(12.), mode_ink(mode, cx)))
+                    .child(style::observed_text(message)),
+            );
         } else {
-            // Reserve the viewport margin (36), sheet padding and gaps (44 + 32),
-            // header with two supporting lines (76), search (40), body gaps (24),
-            // both settings tracks (120), switching hint (20) and footer (40).
-            let list_height = (f32::from(window.viewport_size().height) - 432.).clamp(86., 220.);
             body = body
-                .child(model_search_field(view, mode, window, cx))
-                .child(self.model_options(picker, view, mode, list_height, cx));
+                .child(self.model_search_field(view, window, cx))
+                .child(self.model_options(picker, view, &filtered, window, cx));
             if let Some(staged) = picker.staged() {
                 let candidate = &picker.profiles[staged.profile];
                 let current = picker
@@ -536,13 +585,19 @@ impl DesktopWindow {
                 }
                 let switching = picker.current.is_some() && current.is_none();
                 body = body.child(settings).when(switching, |body| {
-                        body.child(style::SECONDARY.apply(div())
+                    body.child(
+                        style::LABEL
+                            .apply(div())
                             .id("model-context-hint")
                             .test_support()
-                            .text_color(t.text.secondary)
+                            .flex()
+                            .gap(px(6.))
                             .flex_shrink_0()
-                            .child(style::observed_text("Switching models may require a source-model call to convert context.")))
-                    });
+                            .text_color(t.text.secondary)
+                            .child(style::step_icon(IconName::Info, t.text.muted).flex_shrink_0())
+                            .child(style::observed_text("Switching models may require a source-model call to convert context.")),
+                    )
+                });
             }
         }
         let can_apply = !pending && (preview.is_some() || picker.staged_selection().is_some());
@@ -554,6 +609,11 @@ impl DesktopWindow {
                     .id("model-error")
                     .test_support()
                     .flex_shrink_0()
+                    .mx(px(SHEET_INSET))
+                    .mb(px(12.))
+                    .p(px(8.))
+                    .rounded(px(style::RADIUS_M))
+                    .bg(t.surfaces.panel)
                     .max_h(px(64.))
                     .overflow_y_scroll()
                     .text_color(t.feedback.error)
@@ -562,24 +622,52 @@ impl DesktopWindow {
         }
         sheet = sheet.child(
             div()
+                .id("model-picker-footer")
+                .test_support()
                 .flex()
                 .flex_shrink_0()
                 .items_center()
                 .justify_end()
                 .gap(px(8.))
+                .px(px(SHEET_INSET))
+                .py(px(10.))
+                .rounded_bl(px(style::RADIUS_L - 1.))
+                .rounded_br(px(style::RADIUS_L - 1.))
+                .bg(t.surfaces.panel)
+                .border_t_1()
+                .border_color(tones(cx).hairline)
+                .when(!filtered.is_empty(), |footer| {
+                    footer.child(
+                        div()
+                            .id("model-shortcut-hint")
+                            .test_support()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .mr_auto()
+                            .child(style::keycap("↑", cx))
+                            .child(style::keycap("↓", cx))
+                            .child(
+                                style::META
+                                    .apply(div())
+                                    .ml(px(4.))
+                                    .text_color(t.text.secondary)
+                                    .child(style::observed_text("Select model")),
+                            ),
+                    )
+                })
                 .child(
                     model_action("model-cancel")
+                        .ghost()
                         .track_focus(&view.cancel_focus)
                         .label("Cancel")
                         .disabled(cancelling)
                         .tab_stop(!cancelling)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.controller
-                                .update(cx, |this, cx| this.cancel_model_selection(cx));
-                        })),
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel_models(cx))),
                 )
                 .child(
                     model_action("model-apply")
+                        .outline()
                         .track_focus(&view.apply_focus)
                         .label(if preview.is_some() {
                             "Convert"
@@ -603,9 +691,7 @@ impl DesktopWindow {
                 ),
         );
         if view.focus.is_focused(window) {
-            sheet = sheet
-                .relative()
-                .child(style::focus_ring(style::RADIUS_L, cx));
+            sheet = sheet.child(style::focus_ring(style::RADIUS_L, cx));
         }
         Some(
             style::scrim(cx)
@@ -616,15 +702,45 @@ impl DesktopWindow {
         )
     }
 
+    fn model_search_field(
+        &self,
+        view: &ModelPickerView,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let clear = (!view.search.read(cx).value().is_empty()).then(|| {
+            style::icon_button("model-clear-search", IconName::X, "Clear model search")
+                .tab_stop(false)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if let Some(view) = &this.model_ui {
+                        view.search.update(cx, |input, cx| {
+                            input.set_value("", window, cx);
+                            input.focus(window, cx);
+                        });
+                    }
+                }))
+        });
+        style::sheet_search_field(&view.search, SEARCH_LABEL, clear, window, cx)
+    }
+
     fn model_options(
         &self,
         picker: &ModelPicker,
         view: &ModelPickerView,
-        mode: SessionMode,
-        height: f32,
+        filtered: &[usize],
+        window: &Window,
         cx: &Context<Self>,
     ) -> Div {
-        let filtered = self.filtered_models(cx);
+        let t = palette(cx);
+        let hairline = tones(cx).hairline;
+        let mode = picker.mode.unwrap_or(SessionMode::Build);
+        let list_height = |rows| px(ROW_HEIGHT * rows + LIST_INSET * 2.);
+        // Keep two full rows at the minimum window size and grow the list,
+        // not the settings or footer, when there is more vertical room.
+        let height =
+            (window.viewport_size().height - px(420.)).clamp(list_height(2.), list_height(4.));
+        let overflow = list_height(filtered.len() as f32) > height;
+        let right_inset = px(LIST_INSET) + if overflow { Scrollbar::width() } else { px(0.) };
         let mut list = div()
             .id("model-options")
             .test_support()
@@ -634,10 +750,10 @@ impl DesktopWindow {
             .flex()
             .flex_col()
             .flex_shrink_0()
-            .gap(px(2.))
-            // Leave room inside the clip for Kit's row focus outline.
-            .p(px(3.))
-            .max_h(px(height))
+            .py(px(LIST_INSET))
+            .pl(px(LIST_INSET))
+            .pr(right_inset)
+            .max_h(height)
             .overflow_y_scroll();
         let staged = picker.staged();
         for (position, index) in filtered.iter().copied().enumerate() {
@@ -662,11 +778,51 @@ impl DesktopWindow {
                 }),
             ));
         }
-        div().flex().flex_col().flex_shrink_0().child(list).when(filtered.is_empty(), |this| {
-            this.child(style::CHROME.apply(div()).text_color(palette(cx).text.secondary).child(
-                if view.search.read(cx).value().is_empty() { "No selectable models. Check your model configuration, then reopen this picker." } else { "No models match. Try another search." }
-            ))
-        })
+        if filtered.is_empty() {
+            let message = if view.search.read(cx).value().is_empty() {
+                "No selectable models. Check your model configuration, then reopen this picker."
+            } else {
+                "No models match. Try another search or clear the filter."
+            };
+            list = list.child(
+                style::SECONDARY
+                    .apply(div())
+                    .id("model-options-empty")
+                    .test_support()
+                    .px(px(ROW_INSET))
+                    .py(px(12.))
+                    .text_color(t.text.secondary)
+                    .child(style::observed_text(message)),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .rounded(px(style::RADIUS_M))
+            .bg(t.surfaces.panel)
+            .border_1()
+            .border_color(hairline)
+            .child(
+                style::META
+                    .apply(div())
+                    .id("model-list-heading")
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .h(px(26.))
+                    .pl(px(LIST_INSET + ROW_INSET + RADIO_SIZE + ROW_GAP))
+                    .pr(right_inset + px(ROW_INSET))
+                    .border_b_1()
+                    .border_color(hairline)
+                    .text_color(t.text.muted)
+                    .child(style::observed_text("Model"))
+                    .child(style::observed_text("Context")),
+            )
+            .child(div().relative().child(list).when(overflow, |region| {
+                region.child(Scrollbar::vertical(&view.scroll).mode(ScrollbarMode::Always))
+            }))
     }
 }
 
@@ -678,56 +834,11 @@ fn staged_position(picker: &ModelPicker, query: &str) -> Option<usize> {
         .position(|&index| index == staged.profile)
 }
 
-fn mode_colors(mode: SessionMode, cx: &App) -> (Hsla, Hsla) {
+fn mode_ink(mode: SessionMode, cx: &App) -> Hsla {
     match mode {
-        SessionMode::Build => (palette(cx).workflow.build, tones(cx).build_tint),
-        SessionMode::Plan => (palette(cx).workflow.plan, tones(cx).plan_tint),
+        SessionMode::Build => palette(cx).workflow.build,
+        SessionMode::Plan => palette(cx).workflow.plan,
     }
-}
-
-fn model_search_field(view: &ModelPickerView, mode: SessionMode, window: &Window, cx: &App) -> Div {
-    let t = palette(cx);
-    let focus = view.search.read(cx).focus_handle(cx);
-    // The editor contributes horizontal padding even without its own frame.
-    let editor_size = KitSize::Medium;
-    let editor_padding = editor_size.input_px();
-    let border = if focus.is_focused(window) {
-        mode_colors(mode, cx).0
-    } else {
-        t.surfaces.panel
-    };
-    div()
-        .flex()
-        .items_center()
-        .flex_shrink_0()
-        .h(px(40.))
-        .pl(px(16.))
-        .pr(px(16.) - editor_padding)
-        .gap(px(12.) - editor_padding)
-        .bg(t.surfaces.panel)
-        .rounded(px(style::RADIUS_M))
-        .border_2()
-        .border_color(border)
-        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-            window.focus(&focus, cx);
-        })
-        .child(
-            Icon::new(IconName::Search)
-                .size(px(16.))
-                .text_color(t.text.secondary)
-                .flex_shrink_0(),
-        )
-        .child(
-            style::CHROME
-                .apply(
-                    Textarea::new(&view.search)
-                        .with_size(editor_size)
-                        .appearance(false),
-                )
-                .aria_label("Search configured models")
-                .flex_1()
-                .min_w_0(),
-        )
 }
 
 fn model_comparison(
@@ -757,29 +868,44 @@ fn model_comparison(
             .role(Role::Group)
             .aria_label(format!("{title}: {} · {settings}", selection.profile))
             .flex()
-            .flex_col()
+            .items_center()
             .min_w_0()
-            .px(px(16.))
+            .gap(px(12.))
+            .px(px(12.))
             .py(px(8.))
             .text_color(t.text.secondary)
-            .child(style::LABEL.apply(div()).child(style::observed_text(title)))
             .child(
-                style::CHROME
-                    .apply(div())
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(t.text.primary)
-                    .truncate()
-                    .child(style::observed_text(selection.profile.model.clone())),
+                style::label()
+                    .w(px(80.))
+                    .flex_shrink_0()
+                    .child(style::observed_text(title)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        style::CHROME
+                            .apply(div())
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.text.primary)
+                            .truncate()
+                            .child(style::observed_text(selection.profile.model.clone())),
+                    )
+                    .child(
+                        style::LABEL
+                            .apply(div())
+                            .truncate()
+                            .text_color(t.text.muted)
+                            .child(style::observed_text(selection.profile.provider.clone())),
+                    ),
             )
             .child(
                 style::LABEL
                     .apply(div())
-                    .truncate()
-                    .child(style::observed_text(selection.profile.provider.clone())),
-            )
-            .child(
-                style::LABEL
-                    .apply(div())
+                    .flex_shrink_0()
                     .child(style::observed_text(settings)),
             )
     };
@@ -788,13 +914,17 @@ fn model_comparison(
         .flex_col()
         .flex_shrink_0()
         .rounded(px(style::RADIUS_M))
+        .bg(t.surfaces.panel)
         .border_1()
         .border_color(hairline)
         .child(row("model-summary-current", "Current", current, target))
         .child(
             row("model-summary-target", "Switching to", target, current)
                 .border_t_1()
-                .border_color(hairline),
+                .border_color(hairline)
+                .rounded_bl(px(style::RADIUS_M - 1.))
+                .rounded_br(px(style::RADIUS_M - 1.))
+                .bg(tones(cx).list_selected),
         )
 }
 
@@ -808,7 +938,7 @@ fn model_option(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let t = palette(cx);
-    let (ink, tint) = mode_colors(mode, cx);
+    let ink = mode_ink(mode, cx);
     let profile = &candidate.context.profile;
     let suffix = match (current, chosen) {
         (true, true) => " (current, selected)",
@@ -822,19 +952,23 @@ fn model_option(
         .items_center()
         .w_full()
         .min_w_0()
-        .gap(px(16.))
+        .gap(px(ROW_GAP))
         .child(
             div()
-                .size(px(20.))
+                .size(px(RADIO_SIZE))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded_full()
-                .border_2()
-                .border_color(if chosen { ink } else { t.surfaces.border })
+                .border_1()
+                .border_color(if chosen {
+                    ink
+                } else {
+                    t.surfaces.border_strong
+                })
                 .when(chosen, |radio| {
-                    radio.child(div().size(px(10.)).rounded_full().bg(ink))
+                    radio.child(div().size(px(6.)).rounded_full().bg(ink))
                 }),
         )
         .child(
@@ -860,18 +994,24 @@ fn model_option(
                     style::LABEL
                         .apply(div())
                         .truncate()
-                        .text_color(t.text.secondary)
+                        .text_color(t.text.muted)
                         .child(style::observed_text(profile.provider.clone())),
                 ),
         )
         .when(current, |this| {
             this.child(
-                style::LABEL
+                style::META
                     .apply(div())
                     .id(("model-option-badge", index))
                     .test_support()
                     .whitespace_nowrap()
                     .flex_shrink_0()
+                    .px(px(6.))
+                    .py(px(2.))
+                    .rounded(px(style::RADIUS_S))
+                    .border_1()
+                    .border_color(tones(cx).hairline)
+                    .bg(t.surfaces.overlay)
                     .text_color(t.text.secondary)
                     .child(style::observed_text("Current")),
             )
@@ -896,17 +1036,15 @@ fn model_option(
         .aria_label(label.clone())
         .aria_selected(chosen)
         .flex_shrink_0()
-        .rounded(px(style::RADIUS_M))
-        .when(chosen, |row| row.bg(tint))
         .child(
             Button::new(("choose-model", index))
                 .ghost()
-                // Keep the chosen row's mode tint even on pointer hover.
-                .when(chosen, |button| button.text())
-                .rounded(ButtonRounded::Size(px(style::RADIUS_M)))
+                .selected(chosen)
+                .when(chosen, |button| button.bg(tones(cx).list_selected))
+                .rounded(ButtonRounded::Size(px(style::RADIUS_S)))
                 .w_full()
-                .h(px(52.))
-                .px(px(16.))
+                .h(px(ROW_HEIGHT))
+                .px(px(ROW_INSET))
                 .accessibility_label(label.clone())
                 .tooltip(label)
                 .child(contents)
@@ -933,13 +1071,7 @@ fn setting_track(
         .flex_col()
         .flex_shrink_0()
         .gap(px(4.))
-        .child(
-            style::SECONDARY
-                .apply(div())
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(t.text.primary)
-                .child(label),
-        )
+        .child(style::label().text_color(t.text.secondary).child(label))
         .child(
             div()
                 .id(id)
@@ -949,8 +1081,9 @@ fn setting_track(
                 .flex()
                 .h(px(32.))
                 .rounded(px(style::RADIUS_M))
+                .bg(t.surfaces.panel)
                 .border_1()
-                .border_color(t.surfaces.border)
+                .border_color(tones(cx).hairline)
                 .overflow_hidden()
                 .children(segments),
         )
@@ -992,9 +1125,7 @@ impl RenderOnce for ModelSegment {
             .flex_1()
             .relative()
             .when(!first, |segment| {
-                segment
-                    .border_l_1()
-                    .border_color(palette(cx).surfaces.border)
+                segment.border_l_1().border_color(tones(cx).hairline)
             })
             .child(button)
             .when(focus.is_focused(window), |segment| {
@@ -1016,9 +1147,9 @@ impl RenderOnce for ModelSegment {
 
 fn model_action(id: &'static str) -> Button {
     Button::new(id)
-        .ghost()
+        .small()
         .rounded(ButtonRounded::Size(px(style::RADIUS_M)))
-        .h(px(40.))
+        .h(px(32.))
         .px(px(12.))
 }
 
@@ -1026,7 +1157,7 @@ fn model_primary_button(button: Button, mode: SessionMode, cx: &App) -> Button {
     // Use the opaque ink so the canvas foreground keeps its AA contrast.
     button
         .custom(style::mode_button(mode, cx))
-        .bg(mode_colors(mode, cx).0)
+        .bg(mode_ink(mode, cx))
 }
 
 fn model_setting(
@@ -1039,7 +1170,7 @@ fn model_setting(
     cx: &App,
 ) -> Button {
     let t = palette(cx);
-    let (ink, tint) = mode_colors(mode, cx);
+    let ink = mode_ink(mode, cx);
     let suffix = match (selected, current) {
         (true, true) => " (selected, current)",
         (true, false) => " (selected)",
@@ -1059,7 +1190,9 @@ fn model_setting(
         // Kit does not apply hover or pressed fills to a selected button.
         .selected(selected)
         .when(selected, |button| {
-            button.bg(tint).icon(style::step_icon(IconName::Check, ink))
+            button
+                .bg(tones(cx).list_selected)
+                .icon(style::step_icon(IconName::Check, ink))
         })
         .child(
             style::SECONDARY

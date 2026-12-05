@@ -158,9 +158,21 @@ fn compact_status_shortcut_and_menu_open_one_session_only_lifecycle(cx: &mut Tes
             }
         })
         .unwrap();
-        cx.update_window(window.into(), |_, window, cx| window.press("escape", cx))
-            .unwrap();
-        cx.run_until_parked();
+        interact(window, cx, |window, cx| {
+            assert_text_in(
+                window,
+                "model-picker-scope",
+                "Changes this session only. Your default stays the same.",
+            );
+            if entry == "click" {
+                window.click("model-close", cx);
+            } else {
+                window.press("escape", cx);
+            }
+        });
+        interact(window, cx, |window, _| {
+            assert_eq!(window.find("model-close").disabled(), Some(true));
+        });
         assert!(matches!(
             receiver.try_recv().unwrap(),
             SessionCommand::Manage(zevria_session_api::ManagementCommand::Models {
@@ -774,8 +786,20 @@ fn compact_sheet_keeps_model_metadata_and_settings_visible_above_the_actions(
                     && bounds.origin.y >= px(0.)
                     && bounds.bottom() <= px(520.)
             );
-            let footer_top = window.find("model-apply").bounds().origin.y;
-            assert!(window.find("model-options").bounds().size.height >= px(86.));
+            let footer_top = window.find("model-picker-footer").bounds().origin.y;
+            let list = window.find("model-options").bounds();
+            assert!(window.find("model-list-heading").bounds().bottom() <= list.origin.y);
+            // At the minimum viewport, the current and staged rows both fit.
+            for index in 0..2usize {
+                let row = window.find(("model-option", index)).bounds();
+                assert!(row.origin.y >= list.origin.y && row.bottom() <= list.bottom());
+            }
+            assert_text_in(window, "model-shortcut-hint", "Select model");
+            assert_text_in(
+                window,
+                "model-picker-scope",
+                "Changes this session and sets the default for this mode.",
+            );
             for id in [
                 "model-options",
                 "model-efforts",
@@ -872,6 +896,67 @@ fn compact_tier_track_fits_five_options_and_the_full_catalog(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+fn compact_catalog_scroll_keeps_heading_and_actions_pinned(cx: &mut TestAppContext) {
+    let (window, _, controller, mut receiver) = setup_at_size(cx, 720., 520.);
+    seed(&controller, cx);
+    interact(window, cx, |window, cx| {
+        window.press(Shortcut::OPEN_MODELS.key(), cx)
+    });
+    let (id, scope) = list(&mut receiver);
+    let profiles = (0..6)
+        .map(|index| ModelCandidate {
+            context: if index == 0 {
+                context()
+            } else {
+                ModelContextPolicy {
+                    profile: ModelProfileRef::new("fixture", format!("model-{index}")),
+                    ..context()
+                }
+            },
+            reasoning_levels: vec![Level::Medium],
+            service_tiers: vec![],
+        })
+        .collect();
+    event(
+        &controller,
+        E::Manage(ManagementEvent::ModelsResult {
+            request_id: id,
+            result: Box::new(Result::Catalog {
+                mode: SessionMode::Build,
+                scope,
+                current: ModelSelection::new(context().profile, Level::Medium),
+                profiles,
+                revision: "r".into(),
+            }),
+        }),
+        cx,
+    );
+    // The first switch adds the conversion hint; measure from that layout.
+    interact(window, cx, |window, cx| window.press("down", cx));
+    let chrome_ids = ["model-list-heading", "model-picker-footer"];
+    let mut before = None;
+    interact(window, cx, |window, _| {
+        before = Some(chrome_ids.map(|id| window.find(id).bounds()));
+    });
+    for _ in 0..4 {
+        interact(window, cx, |window, cx| window.press("down", cx));
+    }
+    interact(window, cx, |window, _| {
+        assert_eq!(before, Some(chrome_ids.map(|id| window.find(id).bounds())));
+        let list = window.find("model-options").bounds();
+        let last = window.find(("model-option", 5usize));
+        assert_eq!(last.selected(), Some(true));
+        assert!(last.visible());
+        let last = last.bounds();
+        assert!(last.origin.y >= list.origin.y && last.bottom() <= list.bottom());
+    });
+    assert!(
+        receiver.try_recv().is_err(),
+        "scrolling must not apply the model"
+    );
+}
+
+#[gpui_kit::test]
 fn search_arrows_edit_text_and_enter_stages_a_filtered_model_without_applying(
     cx: &mut TestAppContext,
 ) {
@@ -907,7 +992,22 @@ fn search_arrows_edit_text_and_enter_stages_a_filtered_model_without_applying(
         }),
         cx,
     );
-    // The text caret and selection must respond normally to horizontal arrows.
+    interact(window, cx, |window, cx| window.press("z", cx));
+    interact(window, cx, |window, cx| {
+        assert_text_in(
+            window,
+            "model-options-empty",
+            "No models match. Try another search or clear the filter.",
+        );
+        assert!(window.try_find("model-shortcut-hint").is_none());
+        window.click("model-clear-search", cx);
+    });
+    interact(window, cx, |window, _| {
+        assert!(window.try_find("model-options-empty").is_none());
+        assert!(window.try_find("model-clear-search").is_none());
+        assert_eq!(window.find(("model-option", 0usize)).selected(), Some(true));
+    });
+    // Clearing returns focus to search; horizontal arrows still edit the query.
     for key in ["o", "t", "h", "z", "left", "right", "shift-left", "e", "r"] {
         interact(window, cx, |window, cx| window.press(key, cx));
     }
