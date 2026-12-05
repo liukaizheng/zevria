@@ -613,24 +613,24 @@ fn oversized_selection_fills_viewport_edges_without_markers_or_bleed() {
 fn footer_thresholds_preserve_tiny_interactive_and_inspect_surfaces() {
     let mut root = App::new();
     let tiny = rendered_rows(&mut root, 40, 4);
-    assert!(!tiny.concat().contains("Build · Normal"));
+    assert!(!tiny.concat().contains("Build ·"));
     let threshold = rendered_rows(&mut root, 40, 5);
-    assert!(threshold.last().expect("footer").contains("Build · Normal"));
+    assert!(threshold.last().expect("footer").contains("Build · Nor…"));
 
     let mut inspect = App::subtask_inspect("tiny subtask");
     inspect.seed_history_entry(history_message(Message::assistant("only content")));
     let tiny = rendered_rows(&mut inspect, 40, 3).concat();
     assert!(!tiny.contains("◂ Explore"));
-    assert!(!tiny.contains("Explore · Normal"));
+    assert!(!tiny.contains("Explore · N"));
     assert!(tiny.contains("only content"));
     assert!(!tiny.contains("Conversation"));
     let threshold = rendered_rows(&mut inspect, 40, 4);
-    assert!(threshold[3].contains("Explore · Normal"));
+    assert!(threshold[3].contains("Explore · N…"));
     assert!(!threshold.concat().contains("tiny subtask"));
     let short = rendered_rows(&mut inspect, 40, 16);
     assert!(short[0].contains("◂ Explore · tiny subtask"));
     assert!(!short.concat().contains("? help"));
-    assert!(short[15].contains("Explore · Normal"));
+    assert!(short[15].contains("Explore · N…"));
 }
 
 #[test]
@@ -729,12 +729,18 @@ fn status_line_uses_insets_default_background_and_semantic_accents() {
         .expect("render warning metadata");
     let buffer = terminal.backend().buffer();
     let status_y = buffer.area.height - 1;
-    let detail_x = 1 + u16::try_from("Persistence degraded".len()).expect("detail offset");
-    assert_eq!(buffer[(detail_x, status_y)].fg, ZEVRIA_DARK.text.muted);
-    assert_eq!(
-        buffer[(buffer.area.width - 2, status_y)].fg,
-        ZEVRIA_DARK.text.primary
-    );
+    let detail = "Build · Normal";
+    let detail_end = buffer.area.width - 1;
+    let detail_start = detail_end - detail.chars().count() as u16;
+    let rendered = (detail_start..detail_end)
+        .map(|x| {
+            let cell = &buffer[(x, status_y)];
+            assert_eq!(cell.fg, ZEVRIA_DARK.text.muted);
+            assert_eq!(cell.modifier, Modifier::empty());
+            cell.symbol()
+        })
+        .collect::<String>();
+    assert_eq!(rendered, detail);
 }
 
 #[test]
@@ -787,7 +793,7 @@ fn modal_bounds_protect_then_reveal_the_unchanged_footer() {
     assert!(
         rows.last()
             .expect("restored footer")
-            .contains("Build · Waiting")
+            .contains("Build · Wai…")
     );
 }
 

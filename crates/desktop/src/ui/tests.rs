@@ -475,9 +475,36 @@ mod status {
         let mut activity_width = None;
         for width in [1920., 1240., 1016., 720.] {
             let (window, view, controller, _) = setup_at_size(cx, width, 840.);
+            interact(window, cx, |window, _| {
+                assert_status_activity(window, "Ready", false);
+                assert!(window.try_find("status-middle-divider").is_none());
+                let status = window.find("status-activity");
+                let text = test_support::texts(window);
+                for label in ["Build", "Ready"] {
+                    let text = text
+                        .iter()
+                        .find(|text| {
+                            text.visible()
+                                && text.path().starts_with(status.path())
+                                && text.text() == label
+                        })
+                        .unwrap_or_else(|| panic!("{width}px: missing full {label} label"));
+                    assert!(text.bounds().right() <= status.bounds().right());
+                }
+                let activity = status.bounds().size.width;
+                assert!(
+                    activity <= *activity_width.get_or_insert(activity),
+                    "{width}px: activity width grew as the pane narrowed"
+                );
+                activity_width = Some(activity);
+            });
             start(&controller, cx);
             event(&controller, context_event("model", 12_300), cx);
             event(&controller, usage_event("model", 12_300, 10_200, 2_100), cx);
+            interact(window, cx, |window, _| {
+                assert!(window.find("status-context").visible());
+                assert!(window.try_find("status-middle-divider").is_none());
+            });
             event(
                 &controller,
                 E::Turn(TurnEvent::NetworkStatus {
@@ -512,12 +539,10 @@ mod status {
                 assert_eq!(compact, width == 720.);
                 let bar = window.find("status-bar").bounds();
                 assert!(bar.origin.x >= px(0.) && bar.right() <= window.viewport_size().width);
-                // In-bounds boxes alone can miss activity squeezed to just an ellipsis.
-                let activity = window.find("status-activity").bounds().size.width;
                 assert_eq!(
-                    *activity_width.get_or_insert(activity),
-                    activity,
-                    "{width}px activity"
+                    Some(window.find("status-activity").bounds().size.width),
+                    activity_width,
+                    "{width}px: active status must use the same slot as idle"
                 );
                 assert!(window.try_find("status-cache").is_none());
                 assert!(window.try_find("status-total").is_none());
@@ -532,6 +557,7 @@ mod status {
                     "status-context-label",
                     "status-context-gauge",
                     "status-context-fill",
+                    "status-middle-divider",
                     "status-network",
                 ] {
                     let segment = window.find(id);
@@ -554,6 +580,369 @@ mod status {
             })
             .unwrap();
         }
+    }
+
+    #[gpui_kit::test]
+    fn status_bar_segments_stay_anchored_across_state_changes(cx: &mut TestAppContext) {
+        use rig_core::message::{
+            AssistantContent, AssistantMessage, CallId, Reasoning, ToolCall, ToolFunction, ToolName,
+        };
+        use std::collections::HashMap;
+        use zevria_foundation::{
+            COMMAND_TOOL_NAME, CommandJobMode, ReasoningLevel, SideChatDescriptor, SideChatId,
+            SideChatStatus, SubtaskDescriptor, SubtaskId, SubtaskKind, SubtaskStatus,
+        };
+        use zevria_session_api::{JobEvent, SideChatEvent, SubtaskEvent};
+
+        // Leave room for all three panel chips, the alert reserve, and both
+        // telemetry slots even with the headless platform's wider text metrics.
+        let (window, _, controller, _) = setup_at_size(cx, 1600., 900.);
+        let emit = |event_, cx: &mut TestAppContext| event(&controller, event_, cx);
+        let mut anchors = HashMap::new();
+        let mut check = |activity: &str,
+                         running: bool,
+                         cache: Option<&str>,
+                         context: Option<&str>,
+                         cx: &mut TestAppContext| {
+            let persistence_failed = controller.read_with(cx, |c, _| {
+                let status = StatusLine::new(c.model().visible(), false);
+                assert!(
+                    status.activity.starts_with(activity),
+                    "expected {activity}, got {}",
+                    status.activity
+                );
+                status.persistence_failed
+            });
+            interact(window, cx, |window, _| {
+                assert_eq!(
+                    window.try_find("status-active-dot").is_some(),
+                    running,
+                    "{activity}"
+                );
+                let text = test_support::texts(window);
+                let mut slot = |id: &'static str, expected: Option<&str>| {
+                    let node = window
+                        .try_find(id)
+                        .unwrap_or_else(|| panic!("{activity}: missing {id}"));
+                    assert!(node.visible(), "{activity}: {id}");
+                    let bounds = node.bounds();
+                    let x = (bounds.left(), bounds.right());
+                    assert_eq!(x, *anchors.entry(id).or_insert(x), "{activity}: {id}");
+                    if let Some(expected) = expected {
+                        assert!(
+                            text.iter().any(|t| t.visible()
+                                && t.path().starts_with(node.path())
+                                && t.text() == expected),
+                            "{activity}: missing {expected}"
+                        );
+                    }
+                };
+                for id in ["status-activity", "status-model-slot", "status-model"] {
+                    slot(id, None);
+                }
+                if persistence_failed {
+                    let activity = window.find("status-activity").bounds();
+                    let warning = window.find("status-activity-text").bounds();
+                    assert!(window.try_find("status-mode").is_none());
+                    // One 12 px indicator and one 8 px gap, with no mode spacer.
+                    assert_eq!(warning.left(), activity.left() + px(20.));
+                    assert_eq!(warning.right(), activity.right());
+                } else {
+                    slot("status-activity-text", None);
+                }
+                for id in [
+                    "status-mode",
+                    "status-jobs",
+                    "status-side-chat",
+                    "status-subtasks",
+                ] {
+                    if window.try_find(id).is_some() {
+                        slot(id, None);
+                    }
+                }
+                for (id, label) in [
+                    ("status-cache-hit", cache),
+                    ("status-context-label", context),
+                ] {
+                    if label.is_some() {
+                        slot(id, label);
+                    } else {
+                        assert!(window.try_find(id).is_none(), "{activity}: unexpected {id}");
+                    }
+                }
+                if context.is_some() {
+                    slot("status-context-gauge", None);
+                }
+            });
+        };
+        check("Ready", false, None, None, cx);
+        start(&controller, cx);
+
+        let add_side_chat = |status, cx: &mut TestAppContext| {
+            let id = SideChatId::random();
+            emit(
+                E::SideChat(SideChatEvent::Created {
+                    request_id: id.to_string(),
+                    descriptor: Box::new(SideChatDescriptor {
+                        id,
+                        short_id: id.short(),
+                        title: "Status fixture".into(),
+                        forked_mode: SessionMode::Build,
+                        forked_profile: ModelProfileRef::new("fixture", "model"),
+                        forked_reasoning: ReasoningLevel::Medium,
+                        forked_service_tier: None,
+                        inherited_turn_count: 0,
+                        turn_count: 1,
+                        status,
+                    }),
+                    quoted_excerpt: None,
+                    awaiting_initial_turn: false,
+                }),
+                cx,
+            );
+            // Keep the pane width fixed for this fixture; don't run close
+            // behavior that can also discard an empty Side Chat.
+            controller.update(cx, |controller, cx| {
+                controller
+                    .active_mut()
+                    .unwrap()
+                    .model
+                    .controls
+                    .side_chat_open = false;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let add_subtask = |index, cx: &mut TestAppContext| {
+            emit(
+                E::Subtask(SubtaskEvent::Launched {
+                    turn_id: TURN,
+                    call_id: "status-subtasks".into(),
+                    entry_index: index,
+                    descriptor: Box::new(SubtaskDescriptor {
+                        id: SubtaskId::new(format!("status-child-{index}")),
+                        parent_session_id: "root".into(),
+                        title: "Inspect status".into(),
+                        kind: SubtaskKind::Explore,
+                        workspace: None,
+                        status: SubtaskStatus::Starting,
+                    }),
+                }),
+                cx,
+            );
+        };
+        let update_job = |job, cx: &mut TestAppContext| {
+            emit(E::Job(JobEvent::Updated { job: Box::new(job) }), cx);
+        };
+        add_side_chat(SideChatStatus::Idle, cx);
+        add_subtask(0, cx);
+        let job = |i: usize| jobs::job(&format!("status-{i}"), CommandJobMode::Background);
+        update_job(job(0), cx);
+        check("Waiting for the model", true, None, None, cx);
+        interact(window, cx, |window, _| {
+            for id in [
+                "status-middle-divider",
+                "status-jobs",
+                "status-side-chat",
+                "status-subtasks",
+            ] {
+                assert!(window.find(id).visible());
+            }
+        });
+        emit(usage_event("model", 100, 0, 20), cx);
+        check(
+            "Waiting for the model",
+            true,
+            Some("Cache hit 0%"),
+            Some("Context —"),
+            cx,
+        );
+        interact(window, cx, |window, _| {
+            assert!(window.try_find("status-context-fill").is_none())
+        });
+
+        let intermediate = |message| {
+            E::Turn(TurnEvent::Intermediate {
+                turn_id: TURN,
+                message,
+                attempt_id: None,
+            })
+        };
+        emit(
+            intermediate(Message::Assistant(AssistantMessage::new(vec![
+                AssistantContent::Reasoning(Reasoning::new("Consider the layout")),
+            ]))),
+            cx,
+        );
+        emit(context_event("model", 3_840), cx);
+        check(
+            "Thinking",
+            true,
+            Some("Cache hit 0%"),
+            Some("Context 3%"),
+            cx,
+        );
+
+        add_side_chat(SideChatStatus::Running, cx);
+        for index in 1..12 {
+            update_job(job(index), cx);
+            add_subtask(index, cx);
+        }
+        emit(
+            intermediate(Message::Assistant(AssistantMessage::new(vec![
+                AssistantContent::ToolCall(ToolCall::new(
+                    CallId::from_wire("geometry-command"),
+                    ToolFunction::new(
+                        ToolName::new(COMMAND_TOOL_NAME).unwrap(),
+                        serde_json::json!({"command": "pwd"}),
+                    ),
+                )),
+            ]))),
+            cx,
+        );
+        emit(usage_event("model", 100, 83, 20), cx);
+        emit(context_event("model", 17_920), cx);
+        check(
+            "Running command",
+            true,
+            Some("Cache hit 83%"),
+            Some("Context 14%"),
+            cx,
+        );
+        interact(window, cx, |window, _| {
+            for (id, count) in [
+                ("status-jobs", "12 jobs"),
+                ("status-subtasks", "12 subtasks"),
+                ("status-side-chat", "Side Chat 2"),
+            ] {
+                assert!(window.find(id).label().unwrap().ends_with(count));
+            }
+        });
+
+        emit(
+            E::Turn(TurnEvent::ModelCallStarted {
+                turn_id: TURN,
+                call: 2,
+            }),
+            cx,
+        );
+        let long_model = "considerably-longer-profile-name-".repeat(5);
+        emit(usage_event(&long_model, 100, 100, 20), cx);
+        emit(context_event(&long_model, 128_000), cx);
+        emit(
+            intermediate(Message::assistant("The column should not move.")),
+            cx,
+        );
+        check(
+            "Writing",
+            true,
+            Some("Cache hit 100%"),
+            Some("Context 100%"),
+            cx,
+        );
+        interact(window, cx, |window, _| {
+            assert!(
+                window
+                    .find("status-model")
+                    .label()
+                    .unwrap()
+                    .contains(&long_model)
+            );
+        });
+        for seconds in [9, 10] {
+            emit(
+                E::Turn(TurnEvent::NetworkStatus {
+                    turn_id: TURN,
+                    call: 2,
+                    attempt: 2,
+                    transport: NetworkTransport::Http,
+                    status: NetworkStatus::Quiet {
+                        idle_for: Duration::from_secs(seconds),
+                        retry_in: Duration::from_secs(seconds),
+                        will_retry: true,
+                    },
+                }),
+                cx,
+            );
+            interact(window, cx, |window, _| {
+                assert!(window.find("status-network").visible())
+            });
+            check(
+                "Writing",
+                true,
+                Some("Cache hit 100%"),
+                Some("Context 100%"),
+                cx,
+            );
+        }
+        emit(
+            E::Turn(TurnEvent::Retrying {
+                turn_id: TURN,
+                call: 2,
+                attempt: 3,
+                retry_after: Duration::from_secs(2),
+                retrying_for: Duration::from_secs(10),
+                error: "connection lost".into(),
+            }),
+            cx,
+        );
+        check(
+            "Reconnecting",
+            true,
+            Some("Cache hit 100%"),
+            Some("Context 100%"),
+            cx,
+        );
+        for index in 0..12 {
+            update_job(jobs::exited(job(index), 0), cx);
+        }
+        emit(
+            E::Turn(TurnEvent::Completed {
+                turn_id: TURN,
+                message: Message::assistant("Done"),
+                attempt_id: None,
+            }),
+            cx,
+        );
+        check(
+            "Ready",
+            false,
+            Some("Cache hit 100%"),
+            Some("Context 100%"),
+            cx,
+        );
+        interact(window, cx, |window, _| {
+            assert!(
+                window
+                    .find("status-jobs")
+                    .label()
+                    .unwrap()
+                    .ends_with(": Jobs")
+            )
+        });
+        emit(
+            E::Turn(TurnEvent::ModeChanged {
+                mode: SessionMode::Plan,
+            }),
+            cx,
+        );
+        check("Ready", false, None, None, cx);
+        interact(window, cx, |window, _| {
+            let mode = window.find("status-mode");
+            assert!(
+                test_support::texts(window)
+                    .iter()
+                    .any(|t| t.path().starts_with(mode.path()) && t.text() == "Plan")
+            );
+        });
+        emit(
+            E::PersistenceChanged {
+                path: "/tmp/zevria-status-fixture.jsonl".into(),
+                error: Some("read only".into()),
+            },
+            cx,
+        );
+        check("Saving failed", false, None, None, cx);
     }
 
     #[gpui_kit::test]

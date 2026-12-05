@@ -707,11 +707,12 @@ fn narrow_mode_hints_keep_the_correct_complete_shortcut_and_pending_lock() {
                     panic!("idle mode shortcut");
                 };
                 let text = rendered_text(&mut app, width, 20);
-                if width < 50 {
-                    assert!(text.contains("Selecting mode"), "{text}");
+                let pending = if width == 40 {
+                    "Selecting m…"
                 } else {
-                    assert!(text.contains("Selecting mode"));
-                }
+                    "Selecting mode"
+                };
+                assert!(text.contains(pending), "{text}");
                 assert!(!text.contains("Shift+Tab"));
                 assert!(!text.contains("Ctrl+C to cancel turn"));
             }

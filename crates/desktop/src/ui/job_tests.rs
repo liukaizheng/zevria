@@ -21,7 +21,7 @@ use zevria_transcript::transcript::TranscriptItem;
 
 const TURN: TurnId = TurnId::new(8);
 
-fn job(key: &str, mode: CommandJobMode) -> CommandJobSnapshot {
+pub(super) fn job(key: &str, mode: CommandJobMode) -> CommandJobSnapshot {
     CommandJobSnapshot {
         id: CommandJobId::new(format!("job-{key}")),
         call_id: Some(format!("call-{key}")),
@@ -35,7 +35,7 @@ fn job(key: &str, mode: CommandJobMode) -> CommandJobSnapshot {
     }
 }
 
-fn exited(mut job: CommandJobSnapshot, code: i32) -> CommandJobSnapshot {
+pub(super) fn exited(mut job: CommandJobSnapshot, code: i32) -> CommandJobSnapshot {
     job.status = CommandJobStatus::Exited {
         code: Some(code),
         success: code == 0,

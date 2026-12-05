@@ -198,22 +198,31 @@ their tooltips. Send is disabled and outlined for an empty draft, not for an
 image-only draft or Resend. The icon-only **Orchestrate subtasks** toggle sits
 beside Build/Plan and takes the Build tint when selected.
 
-The status bar shows **Build Ready** without an idle glyph; active work uses a
-static mode-colored dot and errors keep their feedback icon. **Switching mode**,
-**Choosing a model**, **Plan approval**, and **Waiting for answer** are text-only.
-In the Model Picker, loading, applying and cancelling use a static dot; browsing,
-conversion confirmation and errors do not. Local model and mode management
-never open the live turn strip. Active Jobs, Side Chat and Subtasks chips keep
-their counts and use static dots, as do running Side Chat tabs.
-**Cache hit** reports the input cache hit rate from the last response for the
-visible pane and model. A reported 0% is shown; missing usage has no rate.
-**Context** separately estimates the next request and shows a percentage and a
-thin progress track when known. The 28 px bar ends at the edge of the main
-column, not under a docked inspector. If the complete cache segment does not
-fit alongside the other controls, network warning and Context, the bar drops
-just that segment. The Context tooltip and accessible description still include
-last-response cached and total tokens. If the estimate is incomplete, Context
-explains what is missing, never substituting the cache rate.
+The 28 px status bar ends at the edge of the main column, not under a docked
+inspector. A hairline divider separates the fixed status and model columns.
+Another marks the middle only when it contains panel chips on the left or a
+network warning on the right. The status column reserves space for its indicator
+and mode: **Build Ready** has no idle glyph, and active work uses a static
+mode-colored dot. If saving fails, the warning uses the mode's space beside the
+error icon without widening the column. **Switching mode**, **Choosing a model**,
+**Plan approval**, and **Waiting for answer** are text-only. In the Model Picker,
+loading, applying and cancelling use a static dot; browsing, conversion
+confirmation and errors do not. Local model and mode management never open the
+live turn strip. Hover
+truncated status or model text to read it in full. Jobs, Side Chat and Subtasks
+chips reserve fixed widths, so changes to their counts and running dots don't
+move neighboring controls. Narrow panes can shorten chip labels; the tooltip
+shows the full label. Panel shortcuts still work when a chip has no room.
+
+**Cache hit** and **Context** sit in fixed columns on the right, in that order.
+Cache hit reports the last response's input cache rate for the visible pane and
+model. A reported 0% is shown; missing usage has no rate. Cache visibility is
+budgeted from pane width and the reserved space for controls and any network
+warning, not the length of live activity text. Context estimates the next
+request. Its percent label and thin progress track reserve the same space even
+when the estimate is incomplete and the track is blank. The Context tooltip and
+accessible description explain what is missing and still include cached and
+total tokens from the last response when available.
 
 Questions **dock at the end of the thread in place of the composer**, without a
 scrim. The transcript stays scrollable, and the dock scrolls internally above

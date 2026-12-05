@@ -218,17 +218,25 @@ fn running_read_only_child_shows_live_activity_above_the_status_bar(cx: &mut Tes
         cx,
     );
     let strip = "turn-live-activity";
+    let model_inset = |window: &NativeWindow| {
+        window.find("status-model-profile").bounds().left()
+            - window.find("status-model-slot").bounds().left()
+    };
+    let mut root_model_inset = None;
     interact(window, cx, |window, _| {
         assert!(
             window.try_find(strip).is_none(),
             "the idle root is still selected"
         );
+        root_model_inset = Some(model_inset(window));
     });
     controller.update(cx, |c, cx| c.select_pane(Some(id.clone()), cx));
     paths.borrow_mut().clear();
     interact(window, cx, |window, _| {
         let bounds = assert_live_activity(window, strip, "Waiting for the model");
         assert!(window.try_find("composer-panel").is_none());
+        assert!(window.find("status-child-model").visible());
+        assert_eq!(Some(model_inset(window)), root_model_inset);
         assert_eq!(
             bounds.bottom() + px(8.),
             window.find("status-bar").bounds().top()

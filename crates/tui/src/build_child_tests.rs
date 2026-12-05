@@ -200,7 +200,11 @@ fn build_restore_and_all_terminal_outcomes_keep_workspace_correlation() {
         let rows = rendered_views_rows(&mut views, 180, 14);
         assert!(rows[0].contains("◂ Build · Create landing page"));
         assert!(rows[0].contains("pages/book-1 · historical · inspect"));
-        assert!(rows[13].contains("Build · Normal · configured/builder"));
+        assert!(
+            rows[13]
+                .trim_start()
+                .starts_with(&format!("{:<26} │ configured/builder", "Build · Normal"))
+        );
     }
 }
 

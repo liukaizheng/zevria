@@ -1501,7 +1501,8 @@ fn resumed_fresh_resolution_returns_to_build_and_exposes_typed_retry() {
     }));
 
     assert_eq!(app.next_mode(), SessionMode::Build);
-    assert!(rendered_text(&mut app, 120, 12).contains("Fresh Plan handoff pending"));
+    assert!(rendered_text(&mut app, 120, 12).contains("Fresh Plan handoff pe…"));
+    assert!(rendered_text(&mut app, 160, 12).contains("Fresh Plan handoff pending"));
     assert_eq!(
         app.handle_event(key(KeyCode::Enter)),
         Some(UiAction::Session(zevria_session_api::SessionCommand::Turn(
@@ -1639,7 +1640,7 @@ fn projected_and_last_response_usage_render_separately_and_survive_failure() {
             }),
         }),
     );
-    let summary = "next ~17.8k/100.0k · cached 83%";
+    let summary = "cached 83% │   next ~17.8k/100.0k";
     let rows = rendered_rows(&mut app, 100, 8);
     assert!(rows[7].trim_end().ends_with(summary));
     assert!(!rows[7].contains("total "));

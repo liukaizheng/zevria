@@ -94,14 +94,19 @@ The row fits whole bindings; `?` opens the full context help where offered.
 Modal overlays stay within the body so the header, rule, hints, and status rows
 remain visible.
 
-The footer separates interaction state on the left (`Build · Normal`,
-`Explore · Select`, `Plan · VISUAL`, `ACP · Waiting`) from token usage on the
-right. Native panes show the model and request settings on the left, and
-projected `next` context (`~` marks an estimate) and the last response's
-`cached N%` on the right when available. ACP panes show reported
-`context used/limit` instead. The root places counts for running jobs, active
-subtasks, and Side Chats before the model. As width shrinks, the cache rate and
-provider prefix yield before those counts.
+The footer follows a fixed-column order: `Status │ Model │ Work counts … Detail`
+on the left and middle, then `cached │ context` on the right. The status and
+model columns are sized for the terminal width, not the current label. In the
+root pane, counts for running jobs, active subtasks, and Side Chats appear after
+the model. Each visible count has a fixed width, and warning detail sits on the
+right of the middle column without moving the model or counts.
+
+Native panes show the last response's `cached N%` to the left of projected `next`
+context (`~` marks an estimate). The cache rate yields when the width budget
+for the fixed columns and visible counts is too small, not when the status text
+gets longer. Context stays right-aligned whether or not a cache rate is shown.
+ACP panes show reported `context used/limit` instead, and panes without a model
+or other metadata have no trailing divider.
 
 ## Transactions and activation
 
@@ -174,8 +179,10 @@ Type `/` to filter. Enter or Escape leaves the filter input without applying or
 clearing the query. Then Enter applies the staged model, effort, and tier; a
 filter with no matches cannot be applied. Only a required context conversion
 opens a separate confirmation. `?` shows the bindings from the picker. The
-status bar emphasizes the active tier only when explicitly set; at narrow
-widths it shortens the model name before dropping the settings.
+status bar emphasizes the active tier only when explicitly set. In narrow
+model columns it drops the provider prefix, then shortens the model name to
+keep thinking effort and the tier together. If even the short name and settings
+can't fit, the model label is omitted.
 Same-profile effort and tier changes preserve all history and telemetry
 without counting, compaction or a synthetic waiting-for-model row. Ordinary next
 turn capacity admission still runs.

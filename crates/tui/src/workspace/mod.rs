@@ -2162,7 +2162,11 @@ mod side_chat_tests {
         assert!(!header.contains('|'));
         assert!(hints.contains("Ctrl+O root"));
         assert!(hints.contains("m quote in main"));
-        assert!(status.contains("Plan · Normal · fixture/profile"));
+        assert!(
+            status
+                .trim_start()
+                .starts_with(&format!("{:<20} │ fixture/profile", "Plan · Normal"))
+        );
         assert!(!status.contains("side chat"));
 
         views.handle_event(key(KeyCode::Char('i')));
