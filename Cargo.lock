@@ -11314,10 +11314,14 @@ name = "zevria-desktop"
 version = "0.6.0"
 dependencies = [
  "anyhow",
+ "embed-resource",
  "gpui-kit",
  "gpui-pre-windows",
  "image",
  "markdown 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "ratex-font",
  "ratex-katex-fonts",
  "ratex-layout",

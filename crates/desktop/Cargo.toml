@@ -43,10 +43,18 @@ tiny-skia = { workspace = true }
 ttf-parser = { workspace = true }
 image = { workspace = true, features = ["bmp", "tiff"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "=0.6.4"
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSApplication", "NSImage"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSData"] }
+
 [target.'cfg(windows)'.dependencies]
 # Use Kit's locked backend directly for its fallible startup constructor.
 gpui-windows = { package = "gpui-pre-windows", version = "=0.3.14" }
 windows-sys = { version = "0.61.2", features = ["Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
+
+[build-dependencies]
+embed-resource = "=3.0.12"
 
 [dev-dependencies]
 image = { workspace = true }

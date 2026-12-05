@@ -1,0 +1,2 @@
+// GPUI loads icon resource 1 when registering its Win32 window class.
+1 ICON "assets/app-icon.ico"

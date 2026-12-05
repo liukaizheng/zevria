@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title">
+  <title id="title">Zevria — Prompt Z (macOS)</title>
+  <!-- Continuous corners fitted to the system icon silhouette on a centered 416 px tile. -->
+  <path fill="#191714" d="M204.834 48H307.166
+    C364.457 48 400.768 48 432.384 79.616
+    C464 111.232 464 147.543 464 204.834V307.166
+    C464 364.457 464 400.768 432.384 432.384
+    C400.768 464 364.457 464 307.166 464H204.834
+    C147.543 464 111.232 464 79.616 432.384
+    C48 400.768 48 364.457 48 307.166V204.834
+    C48 147.543 48 111.232 79.616 79.616
+    C111.232 48 147.543 48 204.834 48Z"/>
+  <!-- Preserve the mark and its placement from app-icon.svg. -->
+  <g transform="translate(48 48) scale(3.466666667) translate(-4 -4)">
+    <path fill="#ECE9E2" d="M26 26H102V41L44 87H74V102H26V87L84 41H26Z"/>
+    <rect x="82" y="87" width="20" height="15" fill="#63DFB1"/>
+  </g>
+</svg>

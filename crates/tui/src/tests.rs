@@ -1338,7 +1338,7 @@ fn expected_workspace_display(workspace: &std::path::Path) -> String {
 
 fn workspace_header_test_width(workspace: &str, git_label: &str, gutter: u16) -> u16 {
     u16::try_from(
-        crate::text::display_width(" ")
+        crate::text::display_width("Z_ ")
             + crate::text::display_width(workspace)
             + 1
             + crate::text::display_width(git_label),
@@ -1379,14 +1379,20 @@ fn assert_workspace_header_cells(
         "workspace header content must use the canvas surface"
     );
     assert!(
-        content_text.starts_with(&format!(" {workspace}")),
-        "workspace glyph and path must begin at the inset boundary: {content_text:?}"
+        content_text.starts_with(&format!("Z_ {workspace}")),
+        "Prompt Z and path must begin at the inset boundary: {content_text:?}"
     );
     assert!(
         content_text.ends_with(git_label),
         "Git label must end at the inset boundary: {content_text:?}"
     );
-    let workspace_start = horizontal_gutter + crate::text::display_width(" ");
+    let workspace_start = horizontal_gutter + crate::text::display_width("Z_ ");
+    assert_eq!(content[0].fg, ZEVRIA_DARK.text.primary);
+    assert_eq!(content[0].modifier, Modifier::BOLD);
+    assert_eq!(content[1].fg, ZEVRIA_DARK.workflow.build);
+    assert_eq!(content[1].modifier, Modifier::BOLD);
+    assert_eq!(content[2].fg, ZEVRIA_DARK.text.primary);
+    assert_eq!(content[2].modifier, Modifier::empty());
     let workspace_end = workspace_start + crate::text::display_width(workspace);
     let parent_end = workspace.rfind('/').map_or(0, |index| index + 1);
     let leaf_start = workspace_start + crate::text::display_width(&workspace[..parent_end]);
@@ -1400,9 +1406,8 @@ fn assert_workspace_header_cells(
         .checked_sub(git_width)
         .expect("Git label must fit inside the header content area");
     assert_eq!(cell_row_text(&cells[git_start..content_end]), git_label);
-    for cell in cells[horizontal_gutter..workspace_start]
+    for cell in cells[leaf_start..workspace_end]
         .iter()
-        .chain(cells[leaf_start..workspace_end].iter())
         .chain(cells[git_start..content_end].iter())
     {
         assert_eq!(cell.fg, accent);

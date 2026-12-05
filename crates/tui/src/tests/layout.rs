@@ -316,6 +316,23 @@ fn startup_frame_owns_the_same_zevria_canvas() {
     assert_eq!(status.fg, ZEVRIA_DARK.text.primary);
     assert_eq!(buffer[(0, 0)].symbol(), "╭");
     assert_eq!(buffer[(0, 0)].fg, ZEVRIA_DARK.surfaces.border_strong);
+    assert_eq!(buffer[(2, 0)].symbol(), "Z");
+    assert_eq!(buffer[(2, 0)].fg, ZEVRIA_DARK.text.primary);
+    assert_eq!(buffer[(2, 0)].modifier, Modifier::BOLD);
+    assert_eq!(buffer[(3, 0)].symbol(), "_");
+    assert_eq!(buffer[(3, 0)].fg, ZEVRIA_DARK.workflow.build);
+    assert_eq!(buffer[(3, 0)].modifier, Modifier::BOLD);
+}
+
+#[test]
+fn narrow_startup_title_keeps_zevria_without_a_partial_mark() {
+    let mut terminal = Terminal::new(TestBackend::new(12, 5)).expect("terminal");
+    terminal
+        .draw(|frame| render_startup_frame(frame, "Connecting…"))
+        .expect("startup frame");
+    let header = cell_row_text(&terminal.backend().buffer().content()[..12]);
+    assert!(header.contains(" Zevria "));
+    assert!(!header.contains('_'));
 }
 
 #[test]
@@ -2269,11 +2286,11 @@ fn workspace_header_and_rule_follow_resize_thresholds_and_narrow_widths() {
         assert_eq!(views.handle_event(Event::Resize(width, height)), None);
         let rows = rendered_views_rows(&mut views, width, height);
         if height < 6 {
-            assert!(rows.iter().all(|row| !row.contains('')));
+            assert!(rows.iter().all(|row| !row.contains("Z_")));
             continue;
         }
         let gutter = if height >= 21 { 2 } else { 1 };
-        assert!(rows[0].starts_with(&format!("{} ", " ".repeat(gutter))));
+        assert!(rows[0].starts_with(&format!("{}Z_ ", " ".repeat(gutter))));
         if width == 10 {
             assert!(rows[0].contains('…'));
         } else {
@@ -2306,14 +2323,15 @@ fn workspace_header_icon_visibility_respects_inset_width() {
             (0, ""),
             (1, "…"),
             (2, "…e"),
-            (3, " …"),
-            (4, " …e"),
-            (5, " …ce"),
-            (6, " …ace"),
-            (7, " …pace"),
-            (8, " …  v…"),
-            (9, " …e  v…"),
-            (10, " …ce  v…"),
+            (3, "…ce"),
+            (4, "Z_ …"),
+            (5, "Z_ …e"),
+            (6, "Z_ …ce"),
+            (7, "Z_ …ace"),
+            (8, "Z_ …pace"),
+            (9, "Z_ …  v…"),
+            (10, "Z_ …e  v…"),
+            (11, "Z_ …ce  v…"),
         ] {
             let width = content_width + 2 * gutter;
             assert_eq!(views.handle_event(Event::Resize(width, height)), None);
@@ -2323,7 +2341,7 @@ fn workspace_header_icon_visibility_respects_inset_width() {
                 format!("{padding}{expected}{padding}"),
                 "frame {width}x{height}"
             );
-            assert!(!rows[1].contains(['', '']));
+            assert!(!rows[1].contains("Z_") && !rows[1].contains(''));
         }
     }
 }

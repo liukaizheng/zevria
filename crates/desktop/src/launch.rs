@@ -23,6 +23,25 @@ fn application() -> anyhow::Result<Application> {
     Ok(gpui_kit::application())
 }
 
+#[cfg(target_os = "macos")]
+fn set_dock_icon() {
+    use objc2::{AnyThread as _, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
+
+    let mtm = MainThreadMarker::new().expect("GPUI starts on the AppKit main thread");
+    // Dock scales the whole canvas. Use a 48 px transparent inset on each
+    // side of the 512 px export to match the footprint of neighboring icons.
+    let data = NSData::with_bytes(include_bytes!("../assets/app-icon-macos.png"));
+    if let Some(icon) = NSImage::initWithData(NSImage::alloc(), &data) {
+        let app = NSApplication::sharedApplication(mtm);
+        // SAFETY: AppKit runs on the main thread and receives a non-null image.
+        unsafe { app.setApplicationIconImage(Some(&icon)) };
+    } else {
+        tracing::warn!("Could not load the embedded Zevria Dock icon");
+    }
+}
+
 pub fn run(cli: Cli) -> anyhow::Result<()> {
     let workspace = cli.workspace()?;
     let mut config = zevria_host::Config::load().map_err(|e| format!("{e:#}"));
@@ -44,6 +63,8 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         .with_assets(AppAssets)
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
+            #[cfg(target_os = "macos")]
+            set_dock_icon();
             gpui_kit::init(cx);
             theme::select(tokens, cx);
             actions::install(cx);

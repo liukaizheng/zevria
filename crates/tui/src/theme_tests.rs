@@ -151,6 +151,10 @@ fn installed_palette_child() {
                 .all(|cell| cell.bg == t.surfaces.canvas)
         );
         assert_eq!(buffer[(0, 0)].fg, t.surfaces.border_strong);
+        assert_eq!(buffer[(2, 0)].symbol(), "Z");
+        assert_eq!(buffer[(2, 0)].fg, t.text.primary);
+        assert_eq!(buffer[(3, 0)].symbol(), "_");
+        assert_eq!(buffer[(3, 0)].fg, t.workflow.build);
     }
 
     // Syntax, Markdown aliases, and final nested-style selection override.
@@ -294,10 +298,13 @@ fn installed_palette_child() {
     terminal.draw(|f| views.render(f)).unwrap();
     let original = terminal.backend().buffer().clone();
     assert!((0..100).all(|x| original[(x, 0)].bg == t.surfaces.canvas));
-    assert_eq!(original[(2, 0)].symbol(), "");
-    assert_eq!(original[(2, 0)].fg, t.workflow.build);
+    assert_eq!(original[(2, 0)].symbol(), "Z");
+    assert_eq!(original[(2, 0)].fg, t.text.primary);
     assert_eq!(original[(2, 0)].modifier, Modifier::BOLD);
-    assert_eq!(original[(5, 0)].fg, t.text.muted);
+    assert_eq!(original[(3, 0)].symbol(), "_");
+    assert_eq!(original[(3, 0)].fg, t.workflow.build);
+    assert_eq!(original[(3, 0)].modifier, Modifier::BOLD);
+    assert_eq!(original[(6, 0)].fg, t.text.muted);
     for x in 2..98 {
         assert_eq!(original[(x, 1)].symbol(), "─");
         assert_eq!(original[(x, 1)].fg, t.surfaces.border);

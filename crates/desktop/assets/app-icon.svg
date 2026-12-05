@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">Zevria — Prompt Z</title>
+  <path fill="#191714" d="M28 4H100C116 4 124 12 124 28V100C124 116 116 124 100 124H28C12 124 4 116 4 100V28C4 12 12 4 28 4Z"/>
+  <path fill="#ECE9E2" d="M26 26H102V41L44 87H74V102H26V87L84 41H26Z"/>
+  <rect x="82" y="87" width="20" height="15" fill="#63DFB1"/>
+</svg>
