@@ -335,6 +335,7 @@ pub struct SessionState {
     observed_at: Instant,
     next_mode: SessionMode,
     activity: SessionActivity,
+    mcp_loading: bool,
     stream_revision: u64,
     quiescent: bool,
     telemetry: [RoleTelemetry; ModelRole::COUNT],
@@ -349,6 +350,7 @@ impl Default for SessionState {
             observed_at: Instant::now(),
             next_mode: SessionMode::Build,
             activity: SessionActivity::Idle,
+            mcp_loading: false,
             stream_revision: 0,
             quiescent: true,
             telemetry: std::array::from_fn(|_| RoleTelemetry::default()),
@@ -536,6 +538,14 @@ impl SessionState {
         self.quiescent
     }
 
+    pub const fn is_mcp_loading(&self) -> bool {
+        self.mcp_loading
+    }
+
+    pub fn set_mcp_loading(&mut self, loading: bool) {
+        self.mcp_loading = loading;
+    }
+
     pub const fn is_compacting(&self) -> bool {
         matches!(
             self.activity,
@@ -684,6 +694,7 @@ impl SessionState {
         self.next_mode = SessionMode::Build;
         self.persistence_error = None;
         self.activity = SessionActivity::Idle;
+        self.mcp_loading = false;
         self.quiescent = true;
         self.telemetry = std::array::from_fn(|_| RoleTelemetry::default());
     }
@@ -780,6 +791,7 @@ impl SessionState {
             | SessionActivity::ActiveTurn(_) => return None,
         };
         self.quiescent = false;
+        self.mcp_loading = false;
         self.activity = SessionActivity::ActiveTurn(ActiveTurn {
             started_at,
             id,
@@ -833,6 +845,7 @@ impl SessionState {
             _ => (None, None, None),
         };
         self.quiescent = false;
+        self.mcp_loading = false;
         self.activity = SessionActivity::ActiveTurn(ActiveTurn {
             started_at,
             id,
@@ -1135,6 +1148,7 @@ impl SessionState {
             }
         };
         self.activity = SessionActivity::Idle;
+        self.mcp_loading = false;
         Some(kind)
     }
 

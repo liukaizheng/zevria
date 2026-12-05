@@ -271,6 +271,8 @@ pub enum ManagementEvent {
         revision: String,
         counts: crate::skill::SkillCatalogCounts,
     },
+    /// Transient lazy-startup notice while the first prompt connects MCP servers.
+    McpLoading { loading: bool, pending: usize },
     McpResult {
         request_id: String,
         result: Box<McpManagementResult>,
@@ -280,6 +282,7 @@ pub enum ManagementEvent {
         connected: usize,
         total: usize,
         tool_count: usize,
+        diagnostics: Vec<String>,
     },
 }
 

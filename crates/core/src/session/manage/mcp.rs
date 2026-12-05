@@ -5,6 +5,8 @@ use zevria_session_api::ManagementEvent;
 use zevria_session_api::{ModelProvider, SessionEvent, SessionEventSender, mcp::McpSessionService};
 
 use crate::session::SessionEngine;
+use crate::session::turn::execution::Rejection;
+use zevria_session_api::turn::TurnContext;
 
 pub(in crate::session) fn allows_tool(
     policy: &TurnPolicy,
@@ -27,6 +29,78 @@ pub(in crate::session) fn query(
 }
 
 impl<P: ModelProvider> SessionEngine<P> {
+    pub(in crate::session) async fn ensure_mcp_connected(
+        &mut self,
+        events: &SessionEventSender,
+        turn: &TurnContext,
+    ) -> Result<(), Rejection> {
+        if let Some(mcp) = self.side_chat.as_ref().and_then(|side| side.mcp.clone()) {
+            if mcp.pending_server_count() == 0 {
+                return Ok(());
+            }
+            let outcome = mcp
+                .ensure_connected(turn.cancellation().clone(), false)
+                .await;
+            if turn.is_cancelled() {
+                return Err(Rejection::Cancelled);
+            }
+            let outcome = outcome.map_err(|error| Rejection::Rejected(format!("{error:#}")))?;
+            if !outcome.required_failures.is_empty() {
+                return Err(Rejection::Rejected(format!(
+                    "required MCP servers failed: {}. Use /mcp to inspect or reconnect.",
+                    outcome.required_failures.join(", ")
+                )));
+            }
+            return Ok(());
+        }
+        let Some(mcp) = self.capabilities.mcp.clone() else {
+            return Ok(());
+        };
+        let pending = mcp.pending_server_count();
+        if pending == 0 {
+            return Ok(());
+        }
+        let _ = events
+            .send(SessionEvent::Manage(ManagementEvent::McpLoading {
+                loading: true,
+                pending,
+            }))
+            .await;
+        let outcome = mcp
+            .ensure_connected(turn.cancellation().clone(), true)
+            .await;
+        let _ = events
+            .send(SessionEvent::Manage(ManagementEvent::McpLoading {
+                loading: false,
+                pending: 0,
+            }))
+            .await;
+        if turn.is_cancelled() {
+            return Err(Rejection::Cancelled);
+        }
+        let outcome = outcome.map_err(|error| Rejection::Rejected(format!("{error:#}")))?;
+        if let Some(summary) = outcome.summary {
+            self.invalidate_mode_accounting();
+            self.publish_fork();
+            let _ = events
+                .send(SessionEvent::Manage(ManagementEvent::McpChanged {
+                    revision: summary.revision,
+                    connected: summary.connected,
+                    total: summary.total,
+                    tool_count: summary.tool_count,
+                    diagnostics: summary.diagnostics,
+                }))
+                .await;
+        }
+        if !outcome.required_failures.is_empty() {
+            return Err(Rejection::Rejected(format!(
+                "required MCP servers failed: {}. Use /mcp to inspect or reconnect.",
+                outcome.required_failures.join(", ")
+            )));
+        }
+        Ok(())
+    }
+
     pub(in crate::session) async fn sync_mcp(&mut self, events: &SessionEventSender) {
         if let Some(mcp) = self.capabilities.mcp.clone()
             && let Some(summary) = mcp.sync_pending_updates().await
@@ -39,6 +113,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                     connected: summary.connected,
                     total: summary.total,
                     tool_count: summary.tool_count,
+                    diagnostics: summary.diagnostics,
                 }))
                 .await;
         }
@@ -86,6 +161,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                     connected: *connected,
                     total: *total,
                     tool_count: *tool_count,
+                    diagnostics: Vec::new(),
                 }))
                 .await;
         }

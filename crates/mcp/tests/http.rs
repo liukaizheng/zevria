@@ -453,3 +453,74 @@ async fn http_refreshes_command_credentials_after_401_and_hides_url_query() {
     manager.shutdown(Duration::from_secs(5)).await;
     server.abort();
 }
+
+#[tokio::test]
+async fn lazy_http_manager_defers_connection_until_ensure_connected_and_cancellation_closes_socket()
+{
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let source = McpConfigSource {
+        revision: "lazy-http".into(),
+        config: serde_json::from_value(json!({
+            "servers": { "parked": { "url": format!("http://{address}/mcp") } }
+        }))
+        .unwrap(),
+    };
+    let manager = McpManager::new(
+        source,
+        vec![],
+        workspace.path().into(),
+        ToolServer::new().run(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(manager.pending_server_count(), 1);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(80), listener.accept())
+            .await
+            .is_err(),
+        "McpManager::new must not connect over HTTP"
+    );
+
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let connect = tokio::spawn({
+        let manager = manager.clone();
+        let cancel = cancel.clone();
+        async move { manager.ensure_connected(cancel, true).await }
+    });
+    let mut socket = tokio::time::timeout(Duration::from_secs(5), async {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut socket = BufReader::new(socket);
+        let mut line = String::new();
+        assert!(socket.read_line(&mut line).await.unwrap() > 0);
+        assert!(line.starts_with("POST "));
+        loop {
+            line.clear();
+            assert!(socket.read_line(&mut line).await.unwrap() > 0);
+            if line == "\r\n" {
+                break;
+            }
+        }
+        socket
+    })
+    .await
+    .expect("ensure_connected must open the HTTP handshake");
+    cancel.cancel();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), connect)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err()
+    );
+    let closed = tokio::time::timeout(Duration::from_secs(2), socket.read_to_end(&mut Vec::new()))
+        .await
+        .expect("cancelling ensure_connected must drop the HTTP request");
+    assert!(
+        closed.is_ok()
+            || closed.is_err_and(|error| error.kind() == std::io::ErrorKind::ConnectionReset)
+    );
+    assert_eq!(manager.pending_server_count(), 1);
+    manager.shutdown(Duration::from_secs(1)).await;
+}

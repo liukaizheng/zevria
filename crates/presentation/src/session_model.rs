@@ -186,6 +186,11 @@ impl SessionModel {
                 effects.mode_selection = self.accept_mode_selection(&request_id, result);
             }
             SessionEvent::Turn(TurnEvent::ModeChanged { mode }) => self.apply_selected_mode(mode),
+            SessionEvent::Manage(ManagementEvent::McpLoading { loading, .. }) => {
+                if self.scope.is_root() {
+                    self.session.set_mcp_loading(loading);
+                }
+            }
             // Management transport belongs to SessionViews. Inspect panes never
             // install root completion metadata or accept management actions.
             SessionEvent::Manage(ManagementEvent::ModelsResult { .. }) | SessionEvent::Manage(ManagementEvent::SkillsResult { .. }) | SessionEvent::Manage(ManagementEvent::SkillsChanged { .. }) | SessionEvent::Manage(ManagementEvent::McpResult { .. }) | SessionEvent::Manage(ManagementEvent::McpChanged { .. }) | SessionEvent::Ensemble(EnsembleEvent::WorkerControlResult { .. }) => {}
@@ -1016,6 +1021,7 @@ impl SessionModel {
     }
 
     pub fn disconnected(&mut self) -> Reduction {
+        self.session.set_mcp_loading(false);
         self.jobs.disconnect();
         if let Some((id, _)) = self.session.mode_selection() {
             let id = id.to_owned();

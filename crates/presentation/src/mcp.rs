@@ -258,6 +258,7 @@ pub fn status_label(status: &McpServerStatus) -> &'static str {
     match status {
         McpServerStatus::Connected => "Connected",
         McpServerStatus::Connecting => "Connecting",
+        McpServerStatus::Pending => "Pending",
         McpServerStatus::Disabled => "Disabled",
         McpServerStatus::Disconnected => "Disconnected",
         McpServerStatus::Failed { .. } => "Failed",

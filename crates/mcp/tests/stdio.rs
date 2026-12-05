@@ -20,7 +20,10 @@ use zevria_session_api::mcp::McpSessionService;
 
 fn serve() {
     eprintln!("fixture stderr");
-    if std::env::args().any(|arg| arg == "--fail") {
+    if std::env::args().any(|arg| arg == "--fail")
+        || (std::env::args().any(|arg| arg == "--fail-if-exists")
+            && Path::new("fail-flag").exists())
+    {
         eprintln!(
             "invalid fixture settings: {}",
             std::env::var("FIXTURE_SECRET").unwrap_or_default()
@@ -167,6 +170,9 @@ async fn main() {
     shutdown_interrupts_pending_handshake().await;
     shutdown_rejects_reload_and_enable_commits().await;
     aborted_disable_keeps_catalog_invalidation_pending().await;
+    lazy_manager_defers_spawning_until_ensure_connected().await;
+    lazy_connect_cancellation_aborts_handshake_and_restores_pending().await;
+    lazy_required_failure_retries_while_optional_failure_warns_once().await;
 }
 
 async fn disconnected_resource_server_denies_dispatch_before_registry_sync() {
@@ -485,4 +491,192 @@ async fn aborted_disable_keeps_catalog_invalidation_pending() {
         .unwrap()
         .unwrap();
     manager.shutdown(Duration::from_secs(1)).await;
+}
+
+async fn lazy_manager_defers_spawning_until_ensure_connected() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["alpha", "beta", "disabled"] {
+        std::fs::create_dir(dir.path().join(name)).unwrap();
+    }
+    let exe = std::env::current_exe().unwrap();
+    let source = McpConfigSource {
+        revision: "lazy".into(),
+        config: serde_json::from_value(json!({
+            "servers": {
+                "alpha": {"command": exe, "args": ["--serve", "--count"], "cwd": "alpha"},
+                "beta": {"command": exe, "args": ["--serve", "--count"], "cwd": "beta"},
+                "disabled": {"command": exe, "args": ["--serve", "--count"], "cwd": "disabled", "enabled": false}
+            }
+        }))
+        .unwrap(),
+    };
+    let tools = ToolServer::new().run();
+    let manager = McpManager::new(source, vec![], dir.path().into(), tools.clone(), None).unwrap();
+    for name in ["alpha", "beta", "disabled"] {
+        assert!(!dir.path().join(name).join("launches").exists(), "{name}");
+    }
+    assert_eq!(manager.pending_server_count(), 2);
+    let view = list_view(&manager);
+    assert_eq!(view.servers[0].status, McpServerStatus::Pending);
+    assert_eq!(view.servers[1].status, McpServerStatus::Pending);
+    assert_eq!(view.servers[2].status, McpServerStatus::Disabled);
+    assert!(view.diagnostics.is_empty());
+
+    // Connecting one server explicitly via /mcp Reconnect must leave other
+    // Pending servers unstarted until ensure_connected runs.
+    let alpha: McpServerName = "alpha".parse().unwrap();
+    assert!(matches!(
+        manager
+            .manage(McpManagementRequest::Reconnect { server: alpha })
+            .await,
+        McpManagementResult::Changed {
+            connected: 1,
+            total: 3,
+            ..
+        }
+    ));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("alpha/launches"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    assert!(!dir.path().join("beta/launches").exists());
+    assert_eq!(manager.pending_server_count(), 1);
+
+    let outcome = manager
+        .ensure_connected(tokio_util::sync::CancellationToken::new(), true)
+        .await
+        .unwrap();
+    assert!(outcome.required_failures.is_empty());
+    let summary = outcome.summary.expect("beta connected");
+    assert_eq!(summary.connected, 2);
+    assert_eq!(summary.total, 3);
+    assert!(summary.diagnostics.is_empty());
+    assert_eq!(manager.pending_server_count(), 0);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("alpha/launches"))
+            .unwrap()
+            .lines()
+            .count(),
+        1,
+        "already connected server must not be restarted"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("beta/launches"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    assert!(!dir.path().join("disabled/launches").exists());
+    assert!(tools.snapshot().contains("mcp__alpha__env"));
+    assert!(tools.snapshot().contains("mcp__beta__env"));
+
+    // Subsequent ensure_connected is an immediate no-op.
+    let second = manager
+        .ensure_connected(tokio_util::sync::CancellationToken::new(), true)
+        .await
+        .unwrap();
+    assert!(second.summary.is_none());
+    assert!(second.required_failures.is_empty());
+    manager.shutdown(Duration::from_secs(2)).await;
+}
+
+async fn lazy_connect_cancellation_aborts_handshake_and_restores_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["fast", "parked"] {
+        std::fs::create_dir(dir.path().join(name)).unwrap();
+    }
+    let exe = std::env::current_exe().unwrap();
+    let source = McpConfigSource {
+        revision: "cancel".into(),
+        config: serde_json::from_value(json!({
+            "servers": {
+                "fast": {"command": exe, "args": ["--serve", "--count"], "cwd": "fast"},
+                "parked": {"command": exe, "args": ["--serve", "--park"], "cwd": "parked"}
+            }
+        }))
+        .unwrap(),
+    };
+    let tools = ToolServer::new().run();
+    let manager = McpManager::new(source, vec![], dir.path().into(), tools.clone(), None).unwrap();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let connect = tokio::spawn({
+        let manager = manager.clone();
+        let cancel = cancel.clone();
+        async move { manager.ensure_connected(cancel, true).await }
+    });
+    wait_for_handshake(&dir.path().join("parked")).await;
+    assert!(
+        list_view(&manager)
+            .servers
+            .iter()
+            .all(|s| s.status == McpServerStatus::Connecting)
+    );
+    cancel.cancel();
+    let result = tokio::time::timeout(Duration::from_secs(3), connect)
+        .await
+        .expect("turn cancellation must abort MCP startup promptly")
+        .unwrap();
+    assert!(result.is_err());
+    assert_eq!(manager.pending_server_count(), 2);
+    assert!(
+        list_view(&manager)
+            .servers
+            .iter()
+            .all(|s| s.status == McpServerStatus::Pending)
+    );
+    assert!(!tools.snapshot().contains("mcp__fast__env"));
+    manager.shutdown(Duration::from_secs(2)).await;
+}
+
+async fn lazy_required_failure_retries_while_optional_failure_warns_once() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["opt", "req"] {
+        std::fs::create_dir(dir.path().join(name)).unwrap();
+    }
+    std::fs::write(dir.path().join("req/fail-flag"), "1").unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let source = McpConfigSource {
+        revision: "req".into(),
+        config: serde_json::from_value(json!({
+            "servers": {
+                "opt": {"command": exe, "args": ["--serve", "--fail"], "cwd": "opt", "required": false},
+                "req": {"command": exe, "args": ["--serve", "--fail-if-exists"], "cwd": "req", "required": true}
+            }
+        }))
+        .unwrap(),
+    };
+    let tools = ToolServer::new().run();
+    let manager = McpManager::new(source, vec![], dir.path().into(), tools.clone(), None).unwrap();
+    let first = manager
+        .ensure_connected(tokio_util::sync::CancellationToken::new(), true)
+        .await
+        .unwrap();
+    assert_eq!(first.required_failures, ["req"]);
+    let summary = first.summary.expect("first attempt reports change");
+    assert_eq!(summary.connected, 0);
+    assert_eq!(summary.diagnostics.len(), 1);
+    assert!(summary.diagnostics[0].contains("MCP 'opt'"));
+    assert_eq!(
+        manager.pending_server_count(),
+        1,
+        "only failed required server stays pending for retry"
+    );
+
+    // Fix the required server and retry; optional server must not be retried or warn again.
+    std::fs::remove_file(dir.path().join("req/fail-flag")).unwrap();
+    let second = manager
+        .ensure_connected(tokio_util::sync::CancellationToken::new(), true)
+        .await
+        .unwrap();
+    assert!(second.required_failures.is_empty());
+    let summary = second.summary.expect("required server now connected");
+    assert_eq!(summary.connected, 1);
+    assert!(summary.diagnostics.is_empty());
+    assert_eq!(manager.pending_server_count(), 0);
+    assert!(tools.snapshot().contains("mcp__req__env"));
+    manager.shutdown(Duration::from_secs(2)).await;
 }

@@ -2053,8 +2053,21 @@ impl BlockView {
                     .child(image_preview(image.clone(), *dimensions, cx))
             }))
             .when(preparing, |p| {
+                let label = if self.side_chat.is_none()
+                    && self
+                        .controller
+                        .read(cx)
+                        .model()
+                        .root
+                        .session
+                        .is_mcp_loading()
+                {
+                    "Loading MCP…"
+                } else {
+                    "Preparing…"
+                };
                 p.child(
-                    style::step_badge("Preparing…", t.text.muted)
+                    style::step_badge(label, t.text.muted)
                         .id("prompt-preparing")
                         .test_support(),
                 )

@@ -11,7 +11,7 @@ use zevria_foundation::{
     McpPromptInfo, McpResourceInfo, McpResourceTemplateInfo, McpServerInstruction, McpServerName,
     McpServerStatus, McpToolAccess,
 };
-use zevria_session_api::mcp::{McpSessionService, McpSyncSummary};
+use zevria_session_api::mcp::{McpEnsureOutcome, McpSessionService, McpSyncSummary};
 
 use super::{
     McpManager,
@@ -192,6 +192,21 @@ impl McpSessionService for McpManager {
 
     fn changes(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
+    }
+
+    fn pending_server_count(&self) -> usize {
+        self.pending_count()
+    }
+
+    fn ensure_connected(
+        &self,
+        cancellation: CancellationToken,
+        mark_synced: bool,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<McpEnsureOutcome>> + Send + '_>> {
+        Box::pin(async move {
+            self.ensure_connected_inner(cancellation, mark_synced, true)
+                .await
+        })
     }
 
     fn sync_pending_updates(

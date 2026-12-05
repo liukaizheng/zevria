@@ -268,6 +268,12 @@ impl McpOverlay {
                     );
                 }
             }
+            if matches!(detail.summary.status, McpServerStatus::Pending) {
+                header.push(Line::styled(
+                    "Will connect on first prompt, or press r to connect now.",
+                    Style::default().fg(ink.text.muted),
+                ));
+            }
             if let Some(instructions) = &detail.instructions {
                 header.push(Line::styled(
                     format!(
@@ -311,13 +317,14 @@ impl McpOverlay {
                         McpServerStatus::Failed { .. } => ("✗", ink.feedback.error),
                         _ => ("○", ink.text.muted),
                     };
-                    let text = if let McpServerStatus::Failed { error, .. } = &server.status {
-                        error.clone()
-                    } else {
-                        format!(
+                    let text = match &server.status {
+                        McpServerStatus::Failed { error, .. } => error.clone(),
+                        McpServerStatus::Pending => "connects on first prompt".into(),
+                        McpServerStatus::Connecting => "connecting…".into(),
+                        _ => format!(
                             "{} tools / {} resources / {} prompts",
                             server.tool_count, server.resource_count, server.prompt_count
-                        )
+                        ),
                     };
                     let transport = match server.transport {
                         zevria_foundation::McpTransportSummary::Stdio { .. } => "stdio",

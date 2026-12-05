@@ -27,10 +27,7 @@ use std::{
 use tokio::sync::mpsc::{Receiver, unbounded_channel};
 use zevria_acp::ExecutionProfile;
 use zevria_core::SessionEngine;
-use zevria_foundation::{
-    AcpMcpServerSpec, McpManagementRequest, McpManagementResult, McpToolAccess, ModelRole,
-    SessionMode, SessionPolicies,
-};
+use zevria_foundation::{AcpMcpServerSpec, McpToolAccess, ModelRole, SessionMode, SessionPolicies};
 use zevria_instructions::{SkillCatalog, SkillContext};
 use zevria_mcp::{McpConfigSource, McpManager};
 use zevria_provider::{OpenAiWebSearchExecutor, ProviderRouter, ProviderRouterFactory};
@@ -713,9 +710,9 @@ async fn build_engine(
             Ok((root, Arc::new(config)))
         })
         .transpose()?;
-    // Start external processes only after the writer, guidance, ensemble and
-    // child workspace have all been prepared. No runtime tasks are spawned
-    // until the MCP-dependent restoration snapshot is ready.
+    // Validate MCP configuration and construct the lazy manager after local
+    // setup. External processes and HTTP connections open on the first prompt
+    // (or explicit /mcp connect/reload) rather than blocking session opening.
     let mcp = if let Some(McpStartup {
         source,
         delegated,
@@ -726,12 +723,7 @@ async fn build_engine(
             Arc::new(crate::mcp::LocalMcpConfigStore::new(path))
                 as Arc<dyn zevria_mcp::McpConfigPersister>
         });
-        let manager =
-            McpManager::start(source, delegated, resolved.workspace.clone(), tools, store).await?;
-        if let McpManagementResult::View { view } = manager.query_view(&McpManagementRequest::List)
-        {
-            startup_notices.extend(view.diagnostics);
-        }
+        let manager = McpManager::new(source, delegated, resolved.workspace.clone(), tools, store)?;
         engine = engine.with_mcp(manager.clone());
         Some(manager)
     } else {

@@ -449,6 +449,14 @@ impl WorkspaceModel {
                     self.controls
                         .registry
                         .set_mcp_prompts(&self.controls.mcp.prompts);
+                    if let SessionEvent::Manage(ManagementEvent::McpChanged {
+                        diagnostics, ..
+                    }) = event
+                    {
+                        for notice in diagnostics {
+                            self.root.conversation.push_error(notice);
+                        }
+                    }
                     return WorkspaceReduction::default();
                 }
                 if let SessionEvent::Manage(ManagementEvent::ModelsResult { request_id, result }) =

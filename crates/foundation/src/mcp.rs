@@ -190,6 +190,8 @@ pub fn mcp_wire_tool_name_with_disambiguator(
 pub enum McpServerStatus {
     Connected,
     Connecting,
+    /// Enabled, waiting for the first prompt or an explicit /mcp connect/reload.
+    Pending,
     Disabled,
     Disconnected,
     Failed {

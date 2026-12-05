@@ -139,10 +139,15 @@ impl LiveSession {
             }
             // Model management is local TUI traffic, never assistant/tool content.
             SessionEvent::Manage(ManagementEvent::ModelsResult { .. })
+            | SessionEvent::Manage(ManagementEvent::McpLoading { .. })
             | SessionEvent::Manage(ManagementEvent::McpResult { .. })
-            | SessionEvent::Manage(ManagementEvent::McpChanged { .. })
             | SessionEvent::Ensemble(EnsembleEvent::WorkerReviewUpdated { .. })
             | SessionEvent::Ensemble(EnsembleEvent::WorkerControlResult { .. }) => {}
+            SessionEvent::Manage(ManagementEvent::McpChanged { diagnostics, .. }) => {
+                for (index, notice) in diagnostics.iter().enumerate() {
+                    self.send_update(diagnostic_update(None, &format!("mcp-{index}"), notice))?;
+                }
+            }
             SessionEvent::Manage(ManagementEvent::ModeResult { request_id, result }) => {
                 self.handle_mode_result(request_id, result)?;
             }

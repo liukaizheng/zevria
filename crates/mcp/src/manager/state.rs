@@ -27,8 +27,10 @@ pub(super) struct State {
     pub(super) wire_index: HashMap<String, ToolPolicyFlags>,
     pub(super) resource_access: Vec<ToolPolicyFlags>,
     pub(super) generation: u64,
-    // SetEnabled can change the live catalog before reaching its final commit.
+    // SetEnabled and Side-Chat lazy startup can change the live catalog outside
+    // the root engine's direct command path.
     pub(super) sync_needed: bool,
+    pub(super) pending_diagnostics: Vec<String>,
 }
 
 pub(super) struct Entry {
@@ -36,6 +38,7 @@ pub(super) struct Entry {
     pub(super) origin: McpServerOrigin,
     pub(super) config: McpServerConfig,
     pub(super) status: McpServerStatus,
+    pub(super) initialized: bool,
     pub(super) stderr: StderrTail,
     pub(super) connect_ms: Option<u64>,
     pub(super) catalog: Catalog,
@@ -86,6 +89,38 @@ pub(crate) struct Target {
 }
 
 impl Entry {
+    pub(super) fn initial(
+        server: McpServerName,
+        origin: McpServerOrigin,
+        config: McpServerConfig,
+        global_enabled: bool,
+    ) -> Self {
+        let enabled = global_enabled && config.enabled;
+        Self {
+            server,
+            origin,
+            config,
+            status: if enabled {
+                McpServerStatus::Pending
+            } else {
+                McpServerStatus::Disabled
+            },
+            initialized: !enabled,
+            stderr: StderrTail::default(),
+            connect_ms: None,
+            catalog: Catalog::default(),
+            wire_names: BTreeMap::new(),
+            connection: None,
+        }
+    }
+
+    pub(super) fn needs_initial_connect(&self, global_enabled: bool) -> bool {
+        global_enabled
+            && self.config.enabled
+            && !self.initialized
+            && !self.connection.as_ref().is_some_and(Connection::live)
+    }
+
     pub(super) fn target(&self, global: &McpConfig) -> Option<Target> {
         let conn = self.connection.as_ref().filter(|conn| conn.live())?;
         Some(Target {
@@ -217,7 +252,7 @@ impl State {
         format!("{}:{}", self.source.revision, self.generation)
     }
 
-    pub(super) fn sync_summary(&self) -> McpSyncSummary {
+    pub(super) fn sync_summary(&self, diagnostics: Vec<String>) -> McpSyncSummary {
         let mut connected = 0;
         let mut tool_count = 0;
         for entry in self
@@ -238,6 +273,7 @@ impl State {
             connected,
             total: self.entries.len(),
             tool_count,
+            diagnostics,
         }
     }
 
@@ -247,7 +283,8 @@ impl State {
             connected,
             total,
             tool_count,
-        } = self.sync_summary();
+            ..
+        } = self.sync_summary(Vec::new());
         McpManagementResult::Changed {
             revision,
             connected,

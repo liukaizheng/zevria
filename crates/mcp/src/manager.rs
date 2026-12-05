@@ -16,7 +16,7 @@ use zevria_foundation::{
     AcpMcpServerSpec, McpManagementRequest, McpManagementResult, McpServerName, McpServerOrigin,
     McpServerStatus, McpToolAccess,
 };
-use zevria_session_api::mcp::{McpSessionService, McpSyncSummary};
+use zevria_session_api::mcp::{McpEnsureOutcome, McpSessionService, McpSyncSummary};
 
 use crate::{
     catalog::Catalog,
@@ -48,7 +48,9 @@ pub struct McpManager {
 }
 
 impl McpManager {
-    pub async fn start(
+    /// Validate configuration and build a lazy manager without opening any
+    /// subprocesses, HTTP connections, or credential helpers.
+    pub fn new(
         source: McpConfigSource,
         delegated: Vec<AcpMcpServerSpec>,
         workspace: PathBuf,
@@ -80,6 +82,7 @@ impl McpManager {
                 resource_access: Vec::new(),
                 generation: 0,
                 sync_needed: false,
+                pending_diagnostics: Vec::new(),
             }),
             http: tokio::sync::OnceCell::new(),
             mutations: tokio::sync::Mutex::new(()),
@@ -94,36 +97,197 @@ impl McpManager {
         });
         manager.validate_delegation(&source.config)?;
         let entries = manager
-            .open_servers(&source.config, manager.server_configs(&source.config))
-            .boxed()
-            .await;
-        let required_failures: Vec<_> = entries
-            .values()
-            .filter_map(|entry| {
-                (entry.config.required
-                    && matches!(
-                        entry.status(),
-                        McpServerStatus::Failed { .. } | McpServerStatus::Disconnected
-                    ))
-                .then_some(entry.server.to_string())
+            .server_configs(&source.config)
+            .map(|(name, spec, origin)| {
+                (
+                    name.clone(),
+                    Entry::initial(name.clone(), origin, spec.clone(), source.config.enabled),
+                )
             })
             .collect();
-        {
-            let mut state = manager.state.write().unwrap();
-            state.entries = entries;
-            if required_failures.is_empty() {
-                state.rebuild_access_index();
-            }
-        }
-        if !required_failures.is_empty() {
+        manager.state.write().unwrap().entries = entries;
+        Ok(manager)
+    }
+
+    /// Validate and eagerly connect all enabled servers (used by CLI probes and tests).
+    pub async fn start(
+        source: McpConfigSource,
+        delegated: Vec<AcpMcpServerSpec>,
+        workspace: PathBuf,
+        tools: ToolServerHandle,
+        store: Option<Arc<dyn McpConfigPersister>>,
+    ) -> anyhow::Result<Arc<Self>> {
+        let manager = Self::new(source, delegated, workspace, tools, store)?;
+        let outcome = manager
+            .ensure_connected_inner(CancellationToken::new(), true, false)
+            .boxed()
+            .await?;
+        if !outcome.required_failures.is_empty() {
             manager.shutdown(Duration::from_secs(5)).await;
             anyhow::bail!(
                 "required MCP servers failed: {}",
-                required_failures.join(", ")
+                outcome.required_failures.join(", ")
             );
         }
-        manager.publish_registry();
         Ok(manager)
+    }
+
+    pub(super) fn pending_count(&self) -> usize {
+        let state = self.state.read().unwrap();
+        if self.stop.is_cancelled() || !state.source.config.enabled {
+            return 0;
+        }
+        state
+            .entries
+            .values()
+            .filter(|entry| entry.needs_initial_connect(true))
+            .count()
+    }
+
+    pub(super) async fn ensure_connected_inner(
+        &self,
+        cancellation: CancellationToken,
+        mark_synced: bool,
+        bump_generation: bool,
+    ) -> anyhow::Result<McpEnsureOutcome> {
+        if self.pending_count() == 0 {
+            return Ok(McpEnsureOutcome::default());
+        }
+        let _operation = tokio::select! {
+            biased;
+            () = self.stop.cancelled() => anyhow::bail!("The MCP session is shutting down."),
+            () = cancellation.cancelled() => anyhow::bail!("MCP startup cancelled."),
+            guard = self.mutations.lock() => guard,
+        };
+        let (source, to_open, previous_statuses) = {
+            let mut state = self.state.write().unwrap();
+            if self.stop.is_cancelled() {
+                anyhow::bail!("The MCP session is shutting down.");
+            }
+            if cancellation.is_cancelled() {
+                anyhow::bail!("MCP startup cancelled.");
+            }
+            let global_enabled = state.source.config.enabled;
+            let mut to_open = Vec::new();
+            let mut previous_statuses = Vec::new();
+            for (name, entry) in &mut state.entries {
+                if entry.needs_initial_connect(global_enabled) {
+                    previous_statuses.push((name.clone(), entry.status.clone()));
+                    entry.status = McpServerStatus::Connecting;
+                    to_open.push((name.clone(), entry.config.clone(), entry.origin));
+                }
+            }
+            if to_open.is_empty() {
+                return Ok(McpEnsureOutcome::default());
+            }
+            (state.source.clone(), to_open, previous_statuses)
+        };
+        struct RollbackConnecting<'a> {
+            manager: &'a McpManager,
+            previous: Vec<(McpServerName, McpServerStatus)>,
+            armed: bool,
+        }
+        impl Drop for RollbackConnecting<'_> {
+            fn drop(&mut self) {
+                if self.armed {
+                    let mut state = self.manager.state.write().unwrap();
+                    for (name, status) in std::mem::take(&mut self.previous) {
+                        if let Some(entry) = state.entries.get_mut(&name)
+                            && matches!(entry.status, McpServerStatus::Connecting)
+                        {
+                            entry.status = status;
+                        }
+                    }
+                }
+            }
+        }
+        let mut rollback = RollbackConnecting {
+            manager: self,
+            previous: previous_statuses,
+            armed: true,
+        };
+        let opened = self
+            .open_servers_cancellable(
+                &source.config,
+                to_open
+                    .iter()
+                    .map(|(name, spec, origin)| (name, spec, *origin)),
+                Some(&cancellation),
+            )
+            .boxed()
+            .await;
+        if cancellation.is_cancelled() || self.stop.is_cancelled() {
+            let retiring = opened
+                .into_values()
+                .filter_map(|entry| entry.connection)
+                .map(|conn| (conn.stop.clone(), conn.closed.clone()));
+            close_connections(retiring, Duration::from_secs(2)).await;
+            if self.stop.is_cancelled() {
+                anyhow::bail!("The MCP session is shutting down.");
+            }
+            anyhow::bail!("MCP startup cancelled.");
+        }
+        let (summary, required_failures, notify_root) = {
+            let mut state = self.state.write().unwrap();
+            if self.stop.is_cancelled() {
+                drop(state);
+                let retiring = opened
+                    .into_values()
+                    .filter_map(|entry| entry.connection)
+                    .map(|conn| (conn.stop.clone(), conn.closed.clone()));
+                close_connections(retiring, Duration::from_secs(2)).await;
+                anyhow::bail!("The MCP session is shutting down.");
+            }
+            rollback.armed = false;
+            let mut diagnostics = Vec::new();
+            for (name, entry) in opened {
+                if !entry.config.required
+                    && let McpServerStatus::Failed { error, .. } = entry.status()
+                {
+                    diagnostics.push(format!("MCP '{name}': {error}"));
+                }
+                state.entries.insert(name, entry);
+            }
+            let required_failures: Vec<_> = state
+                .entries
+                .values()
+                .filter_map(|entry| {
+                    (state.source.config.enabled
+                        && entry.config.enabled
+                        && entry.config.required
+                        && matches!(
+                            entry.status(),
+                            McpServerStatus::Failed { .. }
+                                | McpServerStatus::Disconnected
+                                | McpServerStatus::Pending
+                        ))
+                    .then_some(entry.server.to_string())
+                })
+                .collect();
+            if bump_generation {
+                state.generation += 1;
+            }
+            state.rebuild_access_index();
+            if mark_synced {
+                state.sync_needed = false;
+                let mut combined = std::mem::take(&mut state.pending_diagnostics);
+                combined.extend(diagnostics);
+                let summary = state.sync_summary(combined);
+                (Some(summary), required_failures, false)
+            } else {
+                state.sync_needed = true;
+                state.pending_diagnostics.extend(diagnostics);
+                (None, required_failures, true)
+            }
+        };
+        self.publish_registry();
+        if notify_root {
+            signal(&self.changes);
+        }
+        Ok(McpEnsureOutcome {
+            summary,
+            required_failures,
+        })
     }
 
     fn validate_delegation(&self, config: &McpConfig) -> anyhow::Result<()> {
@@ -221,8 +385,10 @@ impl McpManager {
             state.generation += 1;
             state.rebuild_access_index();
         }
+        let diagnostics = std::mem::take(&mut state.pending_diagnostics);
         let summary =
-            (std::mem::take(&mut state.sync_needed) || changed).then(|| state.sync_summary());
+            (std::mem::take(&mut state.sync_needed) || changed || !diagnostics.is_empty())
+                .then(|| state.sync_summary(diagnostics));
         drop(state);
         if changed {
             self.publish_registry();
@@ -426,11 +592,13 @@ impl McpManager {
                         return closed();
                     }
                     let conn = entry.connection.take();
-                    entry.status = if source.config.enabled && config.enabled {
+                    let active = source.config.enabled && config.enabled;
+                    entry.status = if active {
                         McpServerStatus::Disconnected
                     } else {
                         McpServerStatus::Disabled
                     };
+                    entry.initialized = !active;
                     entry.connect_ms = None;
                     entry.stderr = StderrTail::default();
                     entry.set_catalog(Catalog::default());

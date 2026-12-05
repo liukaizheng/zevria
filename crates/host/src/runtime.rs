@@ -907,4 +907,83 @@ mod tests {
         .expect("clean shutdown");
         assert_session_lease_reclaimed(&path).await;
     }
+
+    #[tokio::test]
+    async fn start_session_defers_mcp_connections_until_first_prompt() {
+        let workspace = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut config = crate::config::test_config();
+        config.mcp = serde_json::from_value(serde_json::json!({
+            "servers": {
+                "parked": { "url": format!("http://{}/mcp", listener.local_addr().unwrap()) }
+            }
+        }))
+        .unwrap();
+        let mut started = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            start_session(
+                &config,
+                workspace.path(),
+                SessionStart::New {
+                    inherited_models: None,
+                },
+            ),
+        )
+        .await
+        .expect("session open must not wait for MCP servers")
+        .expect("session starts cleanly with lazy MCP");
+        assert!(started.running.mcp.is_some());
+        assert!(started.restored.mcp_prompts.is_empty());
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(80), listener.accept())
+                .await
+                .is_err(),
+            "opening a session must not connect to MCP servers"
+        );
+
+        // /mcp List query succeeds immediately and reports Pending status.
+        let commands = started.running.command_sender();
+        let mut events = started.running.take_event_receiver().unwrap();
+        commands
+            .send(SessionCommand::Manage(
+                zevria_session_api::ManagementCommand::Mcp {
+                    request_id: "list-1".into(),
+                    request: zevria_foundation::McpManagementRequest::List,
+                },
+            ))
+            .unwrap();
+        let (request_id, result) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                match events.recv().await.expect("event stream open") {
+                    zevria_session_api::SessionUpdate::Lifecycle(
+                        zevria_session_api::SessionEvent::Manage(
+                            zevria_session_api::ManagementEvent::McpResult { request_id, result },
+                        ),
+                    ) => break (request_id, result),
+                    _ => continue,
+                }
+            }
+        })
+        .await
+        .expect("expected McpResult");
+        assert_eq!(request_id, "list-1");
+        let zevria_foundation::McpManagementResult::View { view } = *result else {
+            panic!("expected view, got {result:?}");
+        };
+        assert_eq!(view.servers.len(), 1);
+        assert_eq!(
+            view.servers[0].status,
+            zevria_foundation::McpServerStatus::Pending
+        );
+
+        drop(commands);
+        drop(events);
+        started.running.shutdown().await.unwrap();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(80), listener.accept())
+                .await
+                .is_err(),
+            "closing an unused session must never connect to MCP servers"
+        );
+    }
 }

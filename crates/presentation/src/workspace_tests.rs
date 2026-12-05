@@ -358,3 +358,57 @@ fn closing_or_preempting_an_unused_empty_side_chat_discards_it() {
         Some(blocked)
     );
 }
+
+#[test]
+fn mcp_loading_and_lazy_startup_diagnostics_update_workspace_state() {
+    use zevria_foundation::McpServerStatus;
+    use zevria_session_api::ManagementEvent;
+
+    assert_eq!(
+        crate::mcp::status_label(&McpServerStatus::Pending),
+        "Pending"
+    );
+
+    let mut workspace = restore_workspace(vec![], vec![]);
+    workspace.apply(SessionUpdate::Lifecycle(SessionEvent::Manage(
+        ManagementEvent::McpLoading {
+            loading: true,
+            pending: 2,
+        },
+    )));
+    assert!(workspace.root.session.is_mcp_loading());
+
+    workspace.apply(SessionUpdate::Lifecycle(SessionEvent::Manage(
+        ManagementEvent::McpLoading {
+            loading: false,
+            pending: 0,
+        },
+    )));
+    assert!(!workspace.root.session.is_mcp_loading());
+
+    workspace.apply(SessionUpdate::Lifecycle(SessionEvent::Manage(
+        ManagementEvent::McpChanged {
+            revision: "rev:1".into(),
+            connected: 1,
+            total: 2,
+            tool_count: 3,
+            diagnostics: vec!["MCP 'broken': failed to start".into()],
+        },
+    )));
+    assert!(
+        workspace
+            .root
+            .conversation
+            .history()
+            .iter()
+            .any(|entry| matches!(
+                entry,
+                crate::conversation::HistoryEntry::Error(msg) if msg.contains("MCP 'broken'")
+            )),
+        "lazy MCP diagnostics must appear in root conversation notices"
+    );
+    assert!(
+        !workspace.controls.mcp.commands.is_empty(),
+        "McpChanged must queue an inspector/prompt refresh"
+    );
+}

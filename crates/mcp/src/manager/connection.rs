@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use futures_util::future::join_all;
+use futures_util::{FutureExt as _, future::join_all};
 use rmcp::{
     RoleClient,
     model::{ProtocolVersion, SubscriptionFilterBuilder},
@@ -46,11 +46,25 @@ impl McpManager {
         global: &McpConfig,
         servers: impl IntoIterator<Item = (&'a McpServerName, &'a McpServerConfig, McpServerOrigin)>,
     ) -> BTreeMap<McpServerName, Entry> {
-        join_all(servers.into_iter().map(|(name, spec, origin)| async move {
-            (
-                name.clone(),
-                self.open(name.clone(), spec.clone(), origin, global).await,
-            )
+        self.open_servers_cancellable(global, servers, None).await
+    }
+
+    pub(super) async fn open_servers_cancellable<'a>(
+        &self,
+        global: &McpConfig,
+        servers: impl IntoIterator<Item = (&'a McpServerName, &'a McpServerConfig, McpServerOrigin)>,
+        cancel: Option<&CancellationToken>,
+    ) -> BTreeMap<McpServerName, Entry> {
+        join_all(servers.into_iter().map(|(name, spec, origin)| {
+            async move {
+                (
+                    name.clone(),
+                    self.open_cancellable(name.clone(), spec.clone(), origin, global, cancel)
+                        .boxed()
+                        .await,
+                )
+            }
+            .boxed()
         }))
         .await
         .into_iter()
@@ -64,18 +78,35 @@ impl McpManager {
         origin: McpServerOrigin,
         global: &McpConfig,
     ) -> Entry {
+        self.open_cancellable(name, config, origin, global, None)
+            .await
+    }
+
+    pub(super) async fn open_cancellable(
+        &self,
+        name: McpServerName,
+        config: McpServerConfig,
+        origin: McpServerOrigin,
+        global: &McpConfig,
+        cancel: Option<&CancellationToken>,
+    ) -> Entry {
+        let disabled = !global.enabled || !config.enabled;
         let mut entry = Entry {
             server: name,
             origin,
             config,
             status: McpServerStatus::Disabled,
+            initialized: disabled,
             stderr: StderrTail::default(),
             catalog: Catalog::default(),
             wire_names: BTreeMap::new(),
             connection: None,
             connect_ms: None,
         };
-        if !global.enabled || !entry.config.enabled || self.stop.is_cancelled() {
+        if disabled
+            || self.stop.is_cancelled()
+            || cancel.is_some_and(CancellationToken::is_cancelled)
+        {
             return entry;
         }
         if entry.config.kind() == crate::config::McpTransportKind::Stdio {
@@ -106,11 +137,21 @@ impl McpManager {
             .await?;
             Ok::<_, anyhow::Error>((service, catalog))
         });
+        let cancelled = async {
+            match cancel {
+                Some(cancel) => tokio::select! {
+                    biased;
+                    () = stop.cancelled() => {}
+                    () = cancel.cancelled() => {}
+                },
+                None => stop.cancelled().await,
+            }
+        };
         // Dropping the handshake drops the transport; cancellation does not
         // have to wait for the server or hold the mutation lock until timeout.
         let result = tokio::select! {
             biased;
-            () = stop.cancelled() => return entry,
+            () = cancelled => return entry,
             result = opening => result,
         };
         entry.connect_ms = Some(start.elapsed().as_millis() as u64);
@@ -118,6 +159,7 @@ impl McpManager {
             Ok(Ok((service, catalog))) => {
                 entry.set_catalog(catalog);
                 entry.status = McpServerStatus::Connected;
+                entry.initialized = true;
                 entry.connection = Some(supervise(
                     service,
                     entry.server.clone(),
@@ -137,6 +179,7 @@ impl McpManager {
                     ),
                     _ => unreachable!(),
                 };
+                entry.initialized = !entry.config.required;
                 entry.status = McpServerStatus::Failed {
                     error,
                     stderr_tail: None,

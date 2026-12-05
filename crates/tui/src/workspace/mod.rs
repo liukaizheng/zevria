@@ -1077,6 +1077,11 @@ impl SessionViews {
             self.workspace
                 .root
                 .replace_mcp_prompts(&self.workspace.controls.mcp.inspector.prompts);
+            if let SessionEvent::Manage(ManagementEvent::McpChanged { diagnostics, .. }) = event {
+                for notice in diagnostics {
+                    self.show_root_error(notice);
+                }
+            }
             return;
         }
         let refresh_workspace_header =

@@ -40,6 +40,7 @@ pub(in crate::session) struct RequestPlan {
     pub(in crate::session) catalog_available: bool,
     pub(in crate::session) bodies_enabled: bool,
     pub(in crate::session) mcp_instructions: Vec<zevria_foundation::McpServerInstruction>,
+    pub(in crate::session) mcp_pending: bool,
     validation: Option<String>,
     pub(in crate::session) frozen: bool,
 }
@@ -130,6 +131,12 @@ impl<P: ModelProvider> SessionEngine<P> {
                 .mcp
                 .as_ref()
                 .map_or_else(Vec::new, |mcp| mcp.active_instructions(policy.mcp_access)),
+            mcp_pending: !policy.mcp_access.is_none()
+                && self
+                    .capabilities
+                    .mcp
+                    .as_ref()
+                    .is_some_and(|mcp| mcp.pending_server_count() > 0),
             validation,
             frozen: self.side_chat.is_some(),
         })

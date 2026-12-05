@@ -662,6 +662,25 @@ impl zevria_session_api::mcp::McpSessionService for McpFixture {
         self.changes.subscribe()
     }
 
+    fn pending_server_count(&self) -> usize {
+        0
+    }
+
+    fn ensure_connected(
+        &self,
+        _: CancellationToken,
+        _: bool,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = anyhow::Result<zevria_session_api::mcp::McpEnsureOutcome>,
+                > + Send
+                + '_,
+        >,
+    > {
+        Box::pin(async { Ok(zevria_session_api::mcp::McpEnsureOutcome::default()) })
+    }
+
     fn sync_pending_updates(
         &self,
     ) -> std::pin::Pin<
@@ -679,6 +698,7 @@ impl zevria_session_api::mcp::McpSessionService for McpFixture {
                     connected: 1,
                     total: 1,
                     tool_count: 1,
+                    diagnostics: Vec::new(),
                 })
         })
     }
@@ -808,4 +828,524 @@ async fn mcp_additions_preserve_prefix_and_stale_tools_are_denied() {
     assert!(
         zevria_transcript::InstructionReplayState::replay(engine.conversation().items()).is_ok()
     );
+}
+
+struct LazyMcpFixture {
+    tools: rig_agent::tool::server::ToolServerHandle,
+    pending: std::sync::atomic::AtomicUsize,
+    connected: std::sync::atomic::AtomicBool,
+    connect_calls: std::sync::atomic::AtomicUsize,
+    side_chat_calls: std::sync::atomic::AtomicUsize,
+    required_fail: std::sync::atomic::AtomicBool,
+    park_connect: std::sync::atomic::AtomicBool,
+    connect_entered: tokio::sync::Notify,
+    changes: tokio::sync::watch::Sender<u64>,
+}
+
+impl LazyMcpFixture {
+    fn new(tools: rig_agent::tool::server::ToolServerHandle) -> Self {
+        Self {
+            tools,
+            pending: 1.into(),
+            connected: false.into(),
+            connect_calls: 0.into(),
+            side_chat_calls: 0.into(),
+            required_fail: false.into(),
+            park_connect: false.into(),
+            connect_entered: tokio::sync::Notify::new(),
+            changes: tokio::sync::watch::channel(0).0,
+        }
+    }
+}
+
+impl zevria_session_api::mcp::McpSessionService for LazyMcpFixture {
+    fn tool_allowed(&self, access: zevria_foundation::McpToolAccess, name: &str) -> bool {
+        use zevria_foundation::McpToolAccess::*;
+        self.connected.load(std::sync::atomic::Ordering::Relaxed)
+            && matches!(
+                (access, name),
+                (AllEnabled, _) | (PlanScoped | ReadOnlyPlanScoped, "mcp__lazy__read")
+            )
+    }
+
+    fn active_instructions(
+        &self,
+        access: zevria_foundation::McpToolAccess,
+    ) -> Vec<zevria_foundation::McpServerInstruction> {
+        if self.tool_allowed(access, "mcp__lazy__read") {
+            vec![
+                zevria_foundation::McpServerInstruction::from_body(
+                    "lazy".parse().unwrap(),
+                    "Use the lazy MCP server.",
+                )
+                .unwrap(),
+            ]
+        } else {
+            vec![]
+        }
+    }
+
+    fn prompt_catalog(
+        &self,
+    ) -> Vec<(
+        zevria_foundation::McpServerName,
+        zevria_foundation::McpPromptInfo,
+    )> {
+        vec![]
+    }
+
+    fn query_view(
+        &self,
+        _: &zevria_foundation::McpManagementRequest,
+    ) -> zevria_foundation::McpManagementResult {
+        zevria_foundation::McpManagementResult::error("fixture", "not queried")
+    }
+
+    fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    fn pending_server_count(&self) -> usize {
+        self.pending.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn ensure_connected(
+        &self,
+        cancellation: CancellationToken,
+        mark_synced: bool,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = anyhow::Result<zevria_session_api::mcp::McpEnsureOutcome>,
+                > + Send
+                + '_,
+        >,
+    > {
+        use rig_core::tool::{DynamicTool, ManagedToolSink, ToolOutput};
+        use std::sync::atomic::Ordering::Relaxed;
+        Box::pin(async move {
+            if self.pending.load(Relaxed) == 0 {
+                return Ok(zevria_session_api::mcp::McpEnsureOutcome::default());
+            }
+            self.connect_calls.fetch_add(1, Relaxed);
+            if !mark_synced {
+                self.side_chat_calls.fetch_add(1, Relaxed);
+            }
+            if self.park_connect.load(Relaxed) {
+                self.connect_entered.notify_one();
+                cancellation.cancelled().await;
+                anyhow::bail!("MCP startup cancelled.");
+            }
+            if self.required_fail.load(Relaxed) {
+                return Ok(zevria_session_api::mcp::McpEnsureOutcome {
+                    summary: Some(zevria_session_api::mcp::McpSyncSummary {
+                        revision: "lazy:failed".into(),
+                        connected: 0,
+                        total: 1,
+                        tool_count: 0,
+                        diagnostics: vec![],
+                    }),
+                    required_failures: vec!["lazy".into()],
+                });
+            }
+            self.tools.add_managed_tools(vec![DynamicTool::new(
+                rig_core::message::ToolName::new("mcp__lazy__read").unwrap(),
+                "lazy read tool",
+                json!({"type":"object","properties":{}}),
+                |_| Box::pin(async { Ok(ToolOutput::text("lazy ok")) }),
+            )]);
+            self.connected.store(true, Relaxed);
+            self.pending.store(0, Relaxed);
+            Ok(zevria_session_api::mcp::McpEnsureOutcome {
+                summary: mark_synced.then(|| zevria_session_api::mcp::McpSyncSummary {
+                    revision: "lazy:1".into(),
+                    connected: 1,
+                    total: 1,
+                    tool_count: 1,
+                    diagnostics: vec!["MCP 'optional': offline".into()],
+                }),
+                required_failures: vec![],
+            })
+        })
+    }
+
+    fn sync_pending_updates(
+        &self,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Option<zevria_session_api::mcp::McpSyncSummary>>
+                + Send
+                + '_,
+        >,
+    > {
+        Box::pin(async { None })
+    }
+
+    fn manage(
+        &self,
+        request: zevria_foundation::McpManagementRequest,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = zevria_foundation::McpManagementResult> + Send + '_>,
+    > {
+        Box::pin(async move { self.query_view(&request) })
+    }
+
+    fn get_prompt(
+        &self,
+        _: zevria_foundation::McpToolAccess,
+        server: zevria_foundation::McpServerName,
+        prompt: String,
+        _: std::collections::BTreeMap<String, String>,
+        _: CancellationToken,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = anyhow::Result<zevria_content::UserPrompt>>
+                + Send
+                + '_,
+        >,
+    > {
+        Box::pin(async move {
+            anyhow::ensure!(
+                self.connected.load(std::sync::atomic::Ordering::Relaxed),
+                "MCP server not connected"
+            );
+            Ok(format!("[MCP prompt: {server}:{prompt}]\nExpanded lazily").into())
+        })
+    }
+}
+
+#[tokio::test]
+async fn lazy_mcp_connects_on_first_prompt_and_preserves_prefix_across_fresh_and_resumed() {
+    use std::sync::atomic::Ordering::Relaxed;
+    use zevria_foundation::McpToolAccess;
+    use zevria_session_api::ManagementEvent;
+
+    let mut session_policies = policies();
+    session_policies.policy_mut(SessionMode::Build).mcp_access = McpToolAccess::AllEnabled;
+    session_policies.policy_mut(SessionMode::Plan).mcp_access = McpToolAccess::PlanScoped;
+    let tools = registry("command", Arc::new(Mutex::new(vec![])));
+    let fixture = Arc::new(LazyMcpFixture::new(tools.clone()));
+    let provider = ScriptedProvider::new([
+        Ok(Message::assistant("first")),
+        Ok(Message::assistant("second")),
+    ]);
+    let (_dir, transcript) = test_transcript();
+    let mut engine = SessionEngine::builder(
+        provider,
+        tools.clone(),
+        session_policies.clone(),
+        transcript,
+        Arc::new(SkillCatalog::default()),
+    )
+    .unwrap()
+    .with_mcp(fixture.clone())
+    .build()
+    .unwrap();
+
+    // Construction and startup context snapshots never connect MCP.
+    assert!(engine.restored_model_contexts().is_ok());
+    assert_eq!(fixture.connect_calls.load(Relaxed), 0);
+
+    // Non-MCP commands (e.g. Compact before a prompt) never connect MCP.
+    let (events, mut rx) = session_event_channel(64);
+    engine
+        .handle_command(
+            SessionCommand::Turn(TurnCommand::Compact {
+                mode: SessionMode::Build,
+            }),
+            &events,
+        )
+        .await
+        .unwrap();
+    let _ = collect_events(&mut rx).await;
+    assert_eq!(fixture.connect_calls.load(Relaxed), 0);
+
+    // First prompt lazily connects MCP before pinning Initial tools and instructions.
+    let (events, mut rx) = session_event_channel(64);
+    engine
+        .handle_command(
+            SessionCommand::Turn(TurnCommand::Submit {
+                text: "first prompt".into(),
+                mode: SessionMode::Build,
+                behavior: zevria_foundation::RequestBehavior::Standard,
+                references: vec![],
+            }),
+            &events,
+        )
+        .await
+        .unwrap();
+    let first_events = collect_events(&mut rx).await;
+    assert_eq!(fixture.connect_calls.load(Relaxed), 1);
+    let loading_true = first_events
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                SessionEvent::Manage(ManagementEvent::McpLoading {
+                    loading: true,
+                    pending: 1
+                })
+            )
+        })
+        .expect("McpLoading(true)");
+    let loading_false = first_events
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                SessionEvent::Manage(ManagementEvent::McpLoading {
+                    loading: false,
+                    pending: 0
+                })
+            )
+        })
+        .expect("McpLoading(false)");
+    let changed = first_events
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                SessionEvent::Manage(ManagementEvent::McpChanged { diagnostics, .. })
+                    if diagnostics == &["MCP 'optional': offline"]
+            )
+        })
+        .expect("McpChanged with diagnostics");
+    let started = first_events
+        .iter()
+        .position(|e| matches!(e, SessionEvent::Turn(TurnEvent::Started { .. })))
+        .expect("TurnStarted");
+    assert!(loading_true < loading_false && loading_false < changed && changed < started);
+
+    // Second prompt takes the fast path (no reconnect) and extends the exact prefix.
+    submit(&mut engine, SessionMode::Build, "second prompt").await;
+    assert_eq!(fixture.connect_calls.load(Relaxed), 1);
+    {
+        let requests = engine.provider.requests.lock().unwrap();
+        assert_eq!(requests[0].instructions, requests[1].instructions);
+        assert_eq!(requests[0].tools, requests[1].tools);
+        assert!(
+            names(&requests[0].tools).contains(&"mcp__lazy__read"),
+            "Initial tool window must already include lazily connected MCP tools"
+        );
+        assert!(requests[1].input.starts_with(&requests[0].input));
+        assert!(
+            !requests[0]
+                .input
+                .iter()
+                .any(|item| matches!(item, OwnedModelRequestItem::AdditionalTools(_))),
+            "fresh session must pin MCP tools in Initial, not AdditionalTools"
+        );
+    }
+
+    // Resumed session with a fresh lazy MCP manager must not connect on restore,
+    // must not compute phantom revocations, and must preserve the exact prefix on first turn.
+    let saved_items = engine.conversation().items().to_vec();
+    let first_saved_input = engine.provider.requests.lock().unwrap()[1].input.clone();
+    let resumed_tools = registry("command", Arc::new(Mutex::new(vec![])));
+    let resumed_fixture = Arc::new(LazyMcpFixture::new(resumed_tools.clone()));
+    let (_dir2, transcript2) = test_transcript();
+    let mut resumed = SessionEngine::builder(
+        ScriptedProvider::new([Ok(Message::assistant("resumed reply"))]),
+        resumed_tools,
+        session_policies,
+        transcript2,
+        Arc::new(SkillCatalog::default()),
+    )
+    .unwrap()
+    .with_transcript_items(saved_items)
+    .unwrap()
+    .with_mcp(resumed_fixture.clone())
+    .build()
+    .unwrap();
+    assert!(resumed.restored_model_contexts().is_ok());
+    assert_eq!(resumed_fixture.connect_calls.load(Relaxed), 0);
+
+    submit(&mut resumed, SessionMode::Build, "third prompt").await;
+    assert_eq!(resumed_fixture.connect_calls.load(Relaxed), 1);
+    let resumed_requests = resumed.provider.requests.lock().unwrap();
+    assert!(
+        resumed_requests[0].input.starts_with(&first_saved_input),
+        "resumed lazy MCP turn must extend the exact prior prefix"
+    );
+    assert!(
+        !resumed_requests[0].input.iter().any(|item| matches!(
+            item,
+            OwnedModelRequestItem::DeveloperInstruction(d) if d.text.contains("revoke \"lazy\"")
+        )),
+        "resumed lazy MCP turn must emit zero spurious revocations"
+    );
+    assert!(
+        !resumed_requests[0]
+            .input
+            .iter()
+            .any(|item| matches!(item, OwnedModelRequestItem::AdditionalTools(_))),
+        "resumed lazy MCP turn must emit zero spurious AdditionalTools"
+    );
+}
+
+#[tokio::test]
+async fn lazy_mcp_handles_required_failure_retry_cancellation_and_side_chat() {
+    use std::sync::atomic::Ordering::Relaxed;
+    use zevria_foundation::McpToolAccess;
+
+    let mut session_policies = policies();
+    session_policies.policy_mut(SessionMode::Build).mcp_access = McpToolAccess::AllEnabled;
+    let tools = registry("command", Arc::new(Mutex::new(vec![])));
+    let fixture = Arc::new(LazyMcpFixture::new(tools.clone()));
+    fixture.required_fail.store(true, Relaxed);
+    let (_dir, transcript) = test_transcript();
+    let mut engine = SessionEngine::builder(
+        ScriptedProvider::new([Ok(Message::assistant("after retry"))]),
+        tools.clone(),
+        session_policies.clone(),
+        transcript,
+        Arc::new(SkillCatalog::default()),
+    )
+    .unwrap()
+    .with_mcp(fixture.clone())
+    .build()
+    .unwrap();
+
+    // Required failure rejects before committing the prompt.
+    let (events, mut rx) = session_event_channel(64);
+    engine
+        .handle_command(
+            SessionCommand::Turn(TurnCommand::Submit {
+                text: "blocked by required mcp".into(),
+                mode: SessionMode::Build,
+                behavior: zevria_foundation::RequestBehavior::Standard,
+                references: vec![],
+            }),
+            &events,
+        )
+        .await
+        .unwrap();
+    let rejected = collect_events(&mut rx).await;
+    assert!(rejected.iter().any(|event| matches!(
+        event,
+        SessionEvent::Turn(TurnEvent::Rejected { error, .. })
+            if error.contains("required MCP servers failed: lazy")
+    )));
+    assert!(engine.history().is_empty());
+
+    // Cancellation during lazy MCP startup emits Cancelled without committing.
+    fixture.required_fail.store(false, Relaxed);
+    fixture.park_connect.store(true, Relaxed);
+    let (events, mut rx) = session_event_channel(64);
+    let cancel = CancellationToken::new();
+    let turn = zevria_session_api::TurnContext::new(
+        zevria_foundation::TurnId::new(9),
+        SessionMode::Build,
+        cancel.clone(),
+    );
+    let handle = {
+        let fixture = fixture.clone();
+        async move {
+            fixture.connect_entered.notified().await;
+            cancel.cancel();
+        }
+    };
+    let (turn_result, ()) = tokio::join!(
+        engine.handle_turn(
+            TurnCommand::Submit {
+                text: "cancelled during mcp".into(),
+                mode: SessionMode::Build,
+                behavior: zevria_foundation::RequestBehavior::Standard,
+                references: vec![],
+            },
+            &turn,
+            &events,
+        ),
+        handle
+    );
+    turn_result.unwrap();
+    let cancelled = collect_events(&mut rx).await;
+    assert!(
+        cancelled
+            .iter()
+            .any(|event| matches!(event, SessionEvent::Turn(TurnEvent::Cancelled { .. })))
+    );
+    assert!(engine.history().is_empty());
+
+    // After unblocking, InvokeMcpPrompt as the very first committed turn connects MCP and succeeds.
+    fixture.park_connect.store(false, Relaxed);
+    let (events, mut rx) = session_event_channel(64);
+    engine
+        .handle_command(
+            SessionCommand::Turn(TurnCommand::InvokeMcpPrompt {
+                server: "lazy".parse().unwrap(),
+                prompt: "hello".into(),
+                arguments: Default::default(),
+                mode: SessionMode::Build,
+            }),
+            &events,
+        )
+        .await
+        .unwrap();
+    let completed = collect_events(&mut rx).await;
+    assert!(
+        completed
+            .iter()
+            .any(|event| matches!(event, SessionEvent::Turn(TurnEvent::Completed { .. })))
+    );
+    assert!(
+        format!("{:?}", engine.provider.requests.lock().unwrap()[0].prompt)
+            .contains("[MCP prompt: lazy:hello]")
+    );
+
+    // Side Chat connects lazy MCP only when its frozen/inherited tools include an MCP tool.
+    for with_mcp_tool in [false, true] {
+        let side_tools = registry("command", Arc::new(Mutex::new(vec![])));
+        let side_fixture = Arc::new(LazyMcpFixture::new(side_tools.clone()));
+        let mut frozen = vec![zevria_model::ToolDeclaration {
+            name: "command".into(),
+            description: "cmd".into(),
+            parameters: json!({"type":"object","properties":{}}),
+            strict: None,
+        }];
+        if with_mcp_tool {
+            frozen.push(zevria_model::ToolDeclaration {
+                name: "mcp__lazy__read".into(),
+                description: "lazy".into(),
+                parameters: json!({"type":"object","properties":{}}),
+                strict: Some(false),
+            });
+        }
+        let (_dir, transcript) = test_transcript();
+        let mut side = SessionEngine::builder(
+            ScriptedProvider::new([Ok(Message::assistant("side answer"))]),
+            side_tools.clone(),
+            session_policies.clone(),
+            transcript,
+            Arc::new(SkillCatalog::default()),
+        )
+        .unwrap()
+        .with_read_only_side_chat(crate::session::SideChatReadOnlyConfig {
+            quoted_excerpt: None,
+            skills_enabled: false,
+            mode: SessionMode::Build,
+            instructions: Arc::from("side instructions"),
+            frozen_tools: Arc::new(zevria_model::ToolDeclarations::new(frozen).unwrap()),
+            mcp_tools: Some(side_tools),
+            mcp: Some(side_fixture.clone()),
+        })
+        .build()
+        .unwrap();
+        let (events, _rx) = session_event_channel(32);
+        side.handle_command(
+            SessionCommand::Turn(TurnCommand::Submit {
+                text: "side question".into(),
+                mode: SessionMode::Build,
+                behavior: zevria_foundation::RequestBehavior::SideChat,
+                references: vec![],
+            }),
+            &events,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            side_fixture.side_chat_calls.load(Relaxed),
+            usize::from(with_mcp_tool)
+        );
+    }
 }

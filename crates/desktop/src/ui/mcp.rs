@@ -295,6 +295,12 @@ impl DesktopWindow {
                     if let Some(tail) = stderr_tail {
                         body = body.child(div().text_color(p.text.muted).child(tail));
                     }
+                } else if matches!(detail.summary.status, McpServerStatus::Pending) {
+                    body = body.child(
+                        div()
+                            .text_color(p.text.muted)
+                            .child("Connects on first prompt, or use Connect to start now."),
+                    );
                 }
                 if let Some(instr) = detail.instructions {
                     body = body.child(div().text_color(p.text.muted).child(format!(
@@ -396,6 +402,15 @@ impl DesktopWindow {
                         McpServerStatus::Failed { .. } => p.feedback.error,
                         _ => p.text.muted,
                     };
+                    let is_pending = matches!(server.status, McpServerStatus::Pending);
+                    let subtitle = match &server.status {
+                        McpServerStatus::Pending => "Connects on first prompt".into(),
+                        McpServerStatus::Connecting => "Connecting…".into(),
+                        _ => format!(
+                            "{} tools / {} resources / {} prompts",
+                            server.tool_count, server.resource_count, server.prompt_count
+                        ),
+                    };
                     let row = div()
                         .border_b_1()
                         .border_color(p.surfaces.border)
@@ -433,10 +448,7 @@ impl DesktopWindow {
                                 .text_color(p.text.muted)
                                 .child(transport_label(&server.transport)),
                         )
-                        .child(div().text_color(p.text.muted).child(format!(
-                            "{} tools / {} resources / {} prompts",
-                            server.tool_count, server.resource_count, server.prompt_count
-                        )))
+                        .child(div().text_color(p.text.muted).child(subtitle))
                         .child(
                             div()
                                 .flex()
@@ -463,7 +475,7 @@ impl DesktopWindow {
                                     Button::new(("mcp-reconnect-server", index))
                                         .small()
                                         .ghost()
-                                        .label("Reconnect")
+                                        .label(if is_pending { "Connect" } else { "Reconnect" })
                                         .disabled(!change || !server.enabled)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.controller.update(cx, |controller, cx| {

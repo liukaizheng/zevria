@@ -109,7 +109,7 @@ Each active ACP session owns an independent provider connection and runtime. Per
 
 Interactive `initialize` advertises `mcpCapabilities.http = true`. Send `mcpServers` with `session/new`, `session/load`, or `session/resume` to start local stdio or Streamable HTTP servers for that session. Names must be distinct, including from servers configured in `[mcp.servers]`. Legacy SSE is rejected. ACP delegation is not persisted, so clients must supply it again after closing a session. Global `[mcp].enabled = false` opts out. Ensemble workers do not advertise HTTP support and reject nonempty `mcpServers`.
 
-**Trust the ACP client before allowing delegation.** A delegated stdio command starts immediately with Zevria's OS permissions, before a user prompt. HTTP endpoints receive their configured headers and arguments. Inspect and configure Plan permissions as described in [MCP servers](mcp.md).
+**Trust the ACP client before allowing delegation.** Delegated server specifications are validated at session open and connect lazily on the first prompt (or explicit `/mcp` connect/reload), with Zevria's OS permissions for stdio commands. HTTP endpoints receive their configured headers and arguments. Inspect and configure Plan permissions as described in [MCP servers](mcp.md).
 
 Every Zevria-owned new/load/resume captures [AGENTS.md guidance](guidance.md)
 from `~/.zevria/AGENTS.md` and the **workspace supplied for that session**, not

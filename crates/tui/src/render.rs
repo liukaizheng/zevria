@@ -200,7 +200,11 @@ impl App {
             .conversation_cache()
             .streaming()
             .map_or(0, |(_, height)| height);
-        let mut status_lines = operation_status_lines(&parts.tail, parts.pending_prompt.is_some());
+        let mut status_lines = operation_status_lines(
+            &parts.tail,
+            parts.pending_prompt.is_some(),
+            parts.mcp_loading,
+        );
         if let Some((message, warning)) = &parts.network_status {
             status_lines.push(Line::from(Span::styled(
                 message.clone(),
@@ -524,12 +528,18 @@ pub(crate) fn queue_status_lines(
 }
 
 /// Render transient status from already-observed time, never from a live clock.
-fn operation_status_lines(tail: &ConversationTail<'_>, preparing: bool) -> Vec<Line<'static>> {
+fn operation_status_lines(
+    tail: &ConversationTail<'_>,
+    preparing: bool,
+    mcp_loading: bool,
+) -> Vec<Line<'static>> {
     let (elapsed, headline, color) = match tail {
         ConversationTail::None => return Vec::new(),
         ConversationTail::Waiting { elapsed } => (
             elapsed,
-            if preparing {
+            if mcp_loading {
+                "Loading MCP servers…"
+            } else if preparing {
                 "Preparing prompt…"
             } else {
                 "running…"

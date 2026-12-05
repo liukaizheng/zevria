@@ -6,7 +6,7 @@ use crate::session::workflow::prompt::PromptTurnInput;
 use zevria_foundation::policy::{SessionMode, TurnId};
 use zevria_model::telemetry::TokenUsage;
 use zevria_session_api::TurnEvent;
-use zevria_session_api::command::TurnCommand;
+use zevria_session_api::command::{TranscriptEditReplacement, TurnCommand};
 use zevria_session_api::event::{SessionEvent, SessionEventSender};
 use zevria_session_api::provider::ModelProvider;
 use zevria_session_api::turn::TurnContext;
@@ -15,6 +15,7 @@ use zevria_transcript::transcript::TranscriptItem;
 use zevria_workflow::ensemble::{
     EnsembleRecord, EnsembleRecovery, EnsembleRunId, EnsembleWorkflow,
 };
+use zevria_workflow::plan::PlanDecision;
 
 pub(in crate::session) enum TurnWork {
     Command(TurnCommand),
@@ -189,6 +190,64 @@ pub(in crate::session) fn terminal_records(
 }
 
 impl<P: ModelProvider> SessionEngine<P> {
+    fn side_chat_has_mcp_tools(&self) -> bool {
+        let Some(side) = &self.side_chat else {
+            return false;
+        };
+        side.mcp.is_some()
+            && (side
+                .frozen_tools
+                .iter()
+                .any(|tool| zevria_foundation::is_mcp_tool_name(tool.name.as_str()))
+                || self.conversation.items().iter().any(|item| {
+                    matches!(
+                        item,
+                        TranscriptItem::ToolDeclarations(record)
+                            if record
+                                .tools
+                                .iter()
+                                .any(|tool| zevria_foundation::is_mcp_tool_name(tool.name.as_str()))
+                    )
+                }))
+    }
+
+    fn turn_needs_mcp(&self, command: &TurnCommand) -> bool {
+        if self.side_chat.is_some() {
+            return self.side_chat_has_mcp_tools();
+        }
+        if self.capabilities.mcp.is_none() {
+            return false;
+        }
+        let mode = match command {
+            TurnCommand::Submit { mode, .. }
+            | TurnCommand::InvokeSkill { mode, .. }
+            | TurnCommand::ContinueAfterJobs { mode } => *mode,
+            TurnCommand::InvokeMcpPrompt { mode, .. } => {
+                if self.conversation.is_read_only() {
+                    return false;
+                }
+                *mode
+            }
+            TurnCommand::RevisePlanWithMessage { .. } | TurnCommand::RevisePlanWithSkill { .. } => {
+                SessionMode::Plan
+            }
+            TurnCommand::EditTranscript(edit) => match &edit.replacement {
+                TranscriptEditReplacement::Message { mode, .. }
+                | TranscriptEditReplacement::Skill { mode, .. } => *mode,
+                TranscriptEditReplacement::Ensemble { .. } => return false,
+            },
+            TurnCommand::StartFromPlan { .. } => SessionMode::Build,
+            TurnCommand::ResolvePlan {
+                decision: PlanDecision::ImplementCurrent,
+                ..
+            } => SessionMode::Build,
+            TurnCommand::ResolvePlan { .. }
+            | TurnCommand::Compact { .. }
+            | TurnCommand::RunEnsemble { .. } => return false,
+        };
+        !self.policies.policy(mode).mcp_access.is_none()
+    }
+
     pub(in crate::session) async fn execute_turn(
         &mut self,
         work: TurnWork,
@@ -196,7 +255,6 @@ impl<P: ModelProvider> SessionEngine<P> {
         turn: &TurnContext,
     ) -> Result<(), SessionReplayError> {
         self.ensure_replay_valid()?;
-        self.sync_mcp(events).await;
         if !matches!(
             &work,
             TurnWork::Command(TurnCommand::ContinueAfterJobs { .. })
@@ -212,6 +270,7 @@ impl<P: ModelProvider> SessionEngine<P> {
         let command = match work {
             TurnWork::Command(command) => command,
             TurnWork::ResumeEnsemble(recovery) => {
+                self.sync_mcp(events).await;
                 return self.resume_ensemble(*recovery, events, turn).await;
             }
         };
@@ -228,6 +287,12 @@ impl<P: ModelProvider> SessionEngine<P> {
                 )
                 .await;
         }
+        if self.turn_needs_mcp(&command)
+            && let Err(rejection) = self.ensure_mcp_connected(events, turn).await
+        {
+            return self.finish_rejected(turn, events, rejection).await;
+        }
+        self.sync_mcp(events).await;
         match command {
             TurnCommand::ContinueAfterJobs { mode } => {
                 self.continue_after_jobs(mode, events, turn).await

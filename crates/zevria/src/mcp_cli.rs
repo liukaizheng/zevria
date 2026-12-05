@@ -70,7 +70,9 @@ impl McpCli {
                 Ok(i32::from(view.servers.iter().any(|server| {
                     matches!(
                         server.status,
-                        McpServerStatus::Failed { .. } | McpServerStatus::Disconnected
+                        McpServerStatus::Failed { .. }
+                            | McpServerStatus::Disconnected
+                            | McpServerStatus::Pending
                     )
                 })))
             }
@@ -119,6 +121,7 @@ fn print_view(view: &McpManagementView, json: bool) -> anyhow::Result<()> {
         let status = match &server.status {
             McpServerStatus::Connected => "connected",
             McpServerStatus::Connecting => "connecting",
+            McpServerStatus::Pending => "pending",
             McpServerStatus::Disabled => "disabled",
             McpServerStatus::Disconnected => "not connected",
             McpServerStatus::Failed { .. } => "failed",

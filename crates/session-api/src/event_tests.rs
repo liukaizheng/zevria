@@ -20,6 +20,17 @@ async fn non_turn_events_do_not_fence_an_unread_root_preview() {
             revision: "next".into(),
             counts: crate::skill::SkillCatalogCounts::default(),
         }),
+        SessionEvent::Manage(ManagementEvent::McpLoading {
+            loading: true,
+            pending: 2,
+        }),
+        SessionEvent::Manage(ManagementEvent::McpChanged {
+            revision: "rev:1".into(),
+            connected: 1,
+            total: 2,
+            tool_count: 3,
+            diagnostics: vec!["MCP 'broken': boom".into()],
+        }),
     ] {
         let (sender, mut receiver) = session_event_channel(1);
         let reporter = ProgressReporter::new(sender.clone());
