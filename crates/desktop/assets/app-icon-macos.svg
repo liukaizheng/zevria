@@ -1,5 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title">
-  <title id="title">Zevria — Prompt Z (macOS)</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">Zevria — 回锋 (macOS)</title>
+  <desc id="desc">A warm white Z ribbon with a mint reverse face at the far turn.</desc>
+  <!-- Export app-icon-macos.png at 512 by 512 with the canvas left transparent. -->
   <!-- Continuous corners fitted to the system icon silhouette on a centered 416 px tile. -->
   <path fill="#191714" d="M204.834 48H307.166
     C364.457 48 400.768 48 432.384 79.616
@@ -10,9 +12,9 @@
     C48 400.768 48 364.457 48 307.166V204.834
     C48 147.543 48 111.232 79.616 79.616
     C111.232 48 147.543 48 204.834 48Z"/>
-  <!-- Preserve the mark and its placement from app-icon.svg. -->
-  <g transform="translate(48 48) scale(3.466666667) translate(-4 -4)">
-    <path fill="#ECE9E2" d="M26 26H102V41L44 87H74V102H26V87L84 41H26Z"/>
-    <rect x="82" y="87" width="20" height="15" fill="#63DFB1"/>
-  </g>
+  <!-- Continuous ribbon and the exposed reverse face. -->
+  <path fill="#EFECE4" d="M151 151 339 129C365 126 381 136 383 150Q385 164 365 185L331 220 244 309
+    Q240 313 246 313L364 305Q373 304 372 313L367 343Q366 351 358 352L147 370
+    C125 372 115 359 119 346Q121 334 137 319L292 179 145 198Q137 199 138 191L143 159Q144 152 151 151Z"/>
+  <path fill="#9DC7B7" d="M339 129C365 126 381 136 383 150Q385 164 365 185L331 220C342 186 365 151 339 129Z"/>
 </svg>
