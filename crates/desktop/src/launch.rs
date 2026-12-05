@@ -75,7 +75,7 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
             let controller = cx.new(|cx| SessionController::new(config, workspace, cx));
             let weak = controller.downgrade();
             cx.on_action(move |_: &actions::Quit, cx| {
-                let _ = weak.update(cx, |this, cx| this.quit(cx));
+                let _ = weak.update(cx, |this, cx| this.request_quit(cx));
             });
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(

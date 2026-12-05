@@ -29,7 +29,7 @@ pub(super) struct SubtasksPanelView {
     pub(super) visible: bool,
     pub(super) focus: FocusHandle,
     pub(super) list_focus: FocusHandle,
-    row_focus: HashMap<Option<SubtaskId>, FocusHandle>,
+    pub(super) row_focus: HashMap<Option<SubtaskId>, FocusHandle>,
     pub(super) list_scroll: ScrollHandle,
 }
 
@@ -51,7 +51,7 @@ impl DesktopWindow {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let model = &self.controller.read(cx).model;
+        let model = self.controller.read(cx).model();
         if !model.subtasks_panel_visible() {
             return None;
         }
@@ -90,7 +90,7 @@ impl DesktopWindow {
                     return;
                 };
                 let view = &this.subtasks_ui;
-                let model = &this.controller.read(cx).model;
+                let model = this.controller.read(cx).model();
                 let focused = view
                     .row_focus
                     .iter()

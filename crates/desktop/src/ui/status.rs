@@ -516,8 +516,8 @@ impl DesktopWindow {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let controller = self.controller.read(cx);
-        let model = controller.model.visible();
-        let root = controller.model.controls.selected_child.is_none();
+        let model = controller.model().visible();
+        let root = controller.model().controls.selected_child.is_none();
         if !model.session.has_turn_work() || (root && controller.awaiting_user_question()) {
             return None;
         }
@@ -531,7 +531,10 @@ impl DesktopWindow {
                 .when(!has_bottom_dock, |d| d.pb(px(8.)))
                 .child(style::Measure::column().child(live_activity_row(
                     "turn-live-activity",
-                    working_activity(model, root && controller.cancelling),
+                    working_activity(
+                        model,
+                        root && controller.active().is_some_and(|slot| slot.cancelling),
+                    ),
                     accent(model, cx),
                     !controller.capturing_dialog(),
                     cx,
@@ -547,16 +550,16 @@ impl DesktopWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let controller = self.controller.read(cx);
-        let model = controller.model.visible();
-        let root = controller.model.controls.selected_child.is_none();
+        let model = controller.model().visible();
+        let root = controller.model().controls.selected_child.is_none();
         let mut status = StatusLine::for_pane(
             model,
-            root && controller.cancelling,
+            root && controller.active().is_some_and(|slot| slot.cancelling),
             root && controller.awaiting_user_question(),
         );
-        if controller.model.controls.models.is_open() && !status.persistence_failed {
+        if controller.model().controls.models.is_open() && !status.persistence_failed {
             use zevria_presentation::models::ModelPhase;
-            let (icon, activity) = match controller.model.controls.models.phase {
+            let (icon, activity) = match controller.model().controls.models.phase {
                 ModelPhase::Loading => (StatusIcon::Running, "Loading configured models…"),
                 ModelPhase::PendingChange { .. } => {
                     (StatusIcon::Running, "Applying model selection…")
@@ -571,7 +574,9 @@ impl DesktopWindow {
         } else if !status.persistence_failed
             && root
             && !controller.awaiting_user_question()
-            && controller.edit.is_recalling()
+            && controller
+                .active()
+                .is_some_and(|slot| slot.edit.is_recalling())
         {
             status.activity = "Editing message".into();
         }
@@ -654,7 +659,7 @@ impl DesktopWindow {
                     .child(style::observed_text(status.activity)),
             ),
         );
-        let plan_open = controller.model.root.workflow.dialog().is_some();
+        let plan_open = controller.model().root.workflow.dialog().is_some();
         measure(
             text(&status.profile)
                 + status
@@ -693,7 +698,7 @@ impl DesktopWindow {
                     .child(model_segments)
                     .on_click(cx.listener(|this, _, _, cx| this.open_models(cx))),
             );
-            let jobs = controller.model.root.jobs_inspector().jobs();
+            let jobs = controller.model().root.jobs_inspector().jobs();
             if !jobs.is_empty() {
                 let running = jobs
                     .iter()
@@ -713,7 +718,7 @@ impl DesktopWindow {
                         "jobs",
                         label,
                         (running != 0).then(|| accent(model, cx)),
-                        controller.model.jobs_panel_visible(),
+                        controller.model().jobs_panel_visible(),
                         Shortcut::TOGGLE_JOBS,
                         cx,
                     )
@@ -738,24 +743,24 @@ impl DesktopWindow {
                     .child(model_segments),
             );
         }
-        if controller.phase == crate::controller::Phase::Live
-            && !controller.model.side_chats.is_empty()
+        if *controller.phase() == crate::controller::Phase::Live
+            && !controller.model().side_chats.is_empty()
         {
             let running = controller
-                .model
+                .model()
                 .side_chats
                 .iter()
                 .filter(|pane| pane.is_running())
                 .count();
-            let label = format!("Side Chat {}", controller.model.side_chats.len());
+            let label = format!("Side Chat {}", controller.model().side_chats.len());
             measure(panel_chip_width(window, &label, running != 0));
             row = row.child(
                 panel_chip(
                     "status-side-chat",
                     "side chat",
                     label,
-                    (running != 0).then(|| accent(&controller.model.root, cx)),
-                    controller.model.controls.side_chat_open,
+                    (running != 0).then(|| accent(&controller.model().root, cx)),
+                    controller.model().controls.side_chat_open,
                     Shortcut::TOGGLE_SIDE_CHAT,
                     cx,
                 )
@@ -765,9 +770,10 @@ impl DesktopWindow {
                 })),
             );
         }
-        if !controller.model.children.is_empty() {
-            let running =
-                subtasks::active_count(controller.model.children.iter().map(|child| child.status));
+        if !controller.model().children.is_empty() {
+            let running = subtasks::active_count(
+                controller.model().children.iter().map(|child| child.status),
+            );
             let label = subtasks::chip_label(running);
             measure(panel_chip_width(window, &label, running != 0));
             row = row.child(
@@ -775,8 +781,8 @@ impl DesktopWindow {
                     "status-subtasks",
                     "subtasks",
                     label,
-                    (running != 0).then(|| accent(&controller.model.root, cx)),
-                    controller.model.subtasks_panel_visible(),
+                    (running != 0).then(|| accent(&controller.model().root, cx)),
+                    controller.model().subtasks_panel_visible(),
                     Shortcut::TOGGLE_SUBTASKS,
                     cx,
                 )

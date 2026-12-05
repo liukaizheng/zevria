@@ -25,20 +25,26 @@ impl DesktopWindow {
                 .into_any_element()
         };
         let spinner = || style::running_spinner(px(24.), t.text.secondary, cx).into_any_element();
-        let (title, body, indicator) = if controller.config_error.is_some() {
+        let (title, body, indicator) = if controller.is_quitting() {
+            (
+                "Stopping sessions",
+                "Waiting for sessions and their tools to shut down.",
+                spinner(),
+            )
+        } else if controller.config_error.is_some() {
             (
                 "Finish setting up Zevria",
                 "Zevria needs a model provider before it can start a session. Fill in the configuration files, then try again.",
                 icon(IconName::Settings),
             )
-        } else if controller.workspace.is_none() {
+        } else if controller.workspace().is_none() {
             (
                 "Open a workspace",
-                "Zevria works inside one project folder at a time.",
+                "Choose the project folder for your first session.",
                 icon(IconName::FolderOpen),
             )
         } else {
-            match &controller.phase {
+            match controller.phase() {
                 Phase::Starting => (
                     "Starting session",
                     "Restoring the transcript and connecting to the model.",
@@ -50,8 +56,8 @@ impl DesktopWindow {
                     spinner(),
                 ),
                 Phase::Failed(_) => (
-                    "The session stopped",
-                    "Details are in the Zevria desktop log.",
+                    "Session unavailable",
+                    "Choose another session from the sidebar or start a new one.",
                     icon(IconName::CircleAlert),
                 ),
                 Phase::Idle => ("Ready to start", "", icon(IconName::Folder)),
@@ -67,7 +73,9 @@ impl DesktopWindow {
         if !body.is_empty() {
             block = block.child(style::body().text_color(t.text.secondary).child(body));
         }
-        if let Some((_, text)) = &self.screen_error {
+        if !controller.is_quitting()
+            && let Some((_, text)) = &self.screen_error
+        {
             block = block.child(
                 div()
                     .w_full()
@@ -84,7 +92,9 @@ impl DesktopWindow {
             );
         }
         let mut actions = div().flex().items_center().gap(px(8.));
-        if controller.config_error.is_some() {
+        if controller.is_quitting() {
+            // The close request stays with the controller until leases are released.
+        } else if controller.config_error.is_some() {
             actions = actions
                 .child(
                     Button::new("reveal-config")
@@ -107,7 +117,7 @@ impl DesktopWindow {
                             this.controller.update(cx, |this, cx| this.retry_config(cx))
                         })),
                 );
-        } else if controller.workspace.is_none() {
+        } else if controller.workspace().is_none() {
             actions = actions.child(
                 Button::new("choose-workspace")
                     .primary()
@@ -116,7 +126,7 @@ impl DesktopWindow {
                     .on_click(cx.listener(|this, _, _, cx| this.open_workspace(cx))),
             );
         } else {
-            match controller.phase {
+            match controller.phase() {
                 Phase::Failed(_) => {
                     actions = actions.child(
                         Button::new("restart-session")
@@ -152,29 +162,66 @@ impl DesktopWindow {
                 .into_any_element(),
         )
     }
-    pub(super) fn confirm_replace(&self, cx: &mut Context<Self>) -> AnyElement {
-        let side_running = self.controller.read(cx).side_chat_running();
-        style::scrim(cx).id("confirm-replacement")
-            .child(style::sheet(cx).w(px(420.))
-                .child(style::HEADINGS[0].apply(div()).font_weight(FontWeight::SEMIBOLD).child(if side_running { "Stop active work?" } else { "Stop the current turn?" }))
-                .child(style::CHROME.apply(div()).text_color(palette(cx).text.secondary)
-                    .child(if side_running {
-                        "Switching sessions stops active Side Chats and any running main turn. Saved threads stay with this session."
-                    } else {
-                        "Zevria is still working. Switching sessions stops this turn first."
-                    }))
-                .child(div().flex().justify_end().gap(px(8.))
-                    .child(Button::new("cancel-replace").ghost().label("Keep working")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.pending_replace = None;
-                            this.controller.update(cx, |this, cx| this.set_capturing_dialog(false, cx));
-                            cx.notify();
-                        })))
-                    .child(Button::new("confirm-replace").danger().label("Stop and switch")
-                        .on_click(cx.listener(|this,_,_,cx| {
-                            if let Some(replacement) = this.pending_replace.take() { this.perform_replace(replacement,cx); }
-                            cx.notify();
-                        })))))
+    pub(super) fn confirm_quit(&self, cx: &mut Context<Self>) -> AnyElement {
+        let work = self.controller.read(cx).active_work_summary();
+        let summary = match work.active_sessions {
+            0 => "All sessions have finished. Zevria can now quit safely.".into(),
+            1 => "Quitting stops active work in 1 session.".into(),
+            n => format!("Quitting stops active work in {n} sessions."),
+        };
+        let details = match (work.side_chats_running, work.background_jobs_running) {
+            (true, true) => Some("Running Side Chats and background jobs will also stop."),
+            (true, false) => Some("Running Side Chats will also stop."),
+            (false, true) => Some("Running background jobs will also stop."),
+            (false, false) => None,
+        };
+        style::scrim(cx)
+            .id("confirm-quit")
+            .test_support()
+            .track_focus(&self.quit_focus)
+            .child(
+                style::sheet(cx)
+                    .w(px(420.))
+                    .child(
+                        style::HEADINGS[0]
+                            .apply(div())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Quit Zevria?"),
+                    )
+                    .child(
+                        style::CHROME
+                            .apply(div())
+                            .text_color(palette(cx).text.secondary)
+                            .child(style::observed_text(summary))
+                            .children(details.map(|text| div().mt(px(4.)).child(text))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.))
+                            .child(
+                                Button::new("cancel-quit")
+                                    .ghost()
+                                    .label("Keep working")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.controller.update(cx, |controller, cx| {
+                                            controller.cancel_quit(cx)
+                                        });
+                                    })),
+                            )
+                            .child(
+                                Button::new("confirm-quit-action")
+                                    .danger()
+                                    .label("Stop and quit")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.controller.update(cx, |controller, cx| {
+                                            controller.confirm_quit(cx)
+                                        });
+                                    })),
+                            ),
+                    ),
+            )
             .into_any_element()
     }
 }

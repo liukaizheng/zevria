@@ -34,10 +34,7 @@ impl DesktopWindow {
     }
 
     pub(super) fn open_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.shortcuts_open()
-            || self.pending_replace.is_some()
-            || self.controller.read(cx).capturing_dialog()
-        {
+        if self.shortcuts_open() || self.controller.read(cx).capturing_dialog() {
             return;
         }
         let return_focus = window.focused(cx).map(|focus| focus.downgrade());
@@ -76,8 +73,8 @@ impl DesktopWindow {
             return;
         };
         let controller = self.controller.read(cx);
-        let live_root =
-            controller.phase == Phase::Live && controller.model.controls.selected_child.is_none();
+        let live_root = *controller.phase() == Phase::Live
+            && controller.model().controls.selected_child.is_none();
         if let Some(focus) = view
             .return_focus
             .and_then(|focus| focus.upgrade())
@@ -95,7 +92,7 @@ impl DesktopWindow {
         } else if let Some(model) = &self.model_ui {
             window.focus(&model.preferred_focus(cx), cx);
         } else if live_root {
-            if controller.model.controls.question.is_some() {
+            if controller.model().controls.question.is_some() {
                 window.focus(&self.question_focus, cx);
             } else {
                 self.composer
@@ -108,6 +105,9 @@ impl DesktopWindow {
     }
 
     pub(super) fn toggle_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.controller.read(cx).capturing_dialog() {
+            return;
+        }
         if self.shortcuts_open() {
             self.close_shortcuts(window, cx);
         } else {

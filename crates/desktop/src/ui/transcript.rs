@@ -3,11 +3,11 @@ use super::{
     rows::{self, RowChange},
     style,
     theme::{palette, tones},
-    window::{DesktopWindow, Replacement},
+    window::DesktopWindow,
 };
 use crate::{
     actions::Shortcut,
-    controller::SessionController,
+    controller::{Phase, SessionController, SlotId},
     disclosure::DisclosureState,
     timeline::{BlockKind, Projector, ThreadLine, ThreadNode, ThreadPart, TimelineRow},
     turns::{self, TurnDirection},
@@ -22,6 +22,7 @@ use std::{
     collections::{HashMap, HashSet},
     time::SystemTime,
 };
+use zevria_foundation::{SideChatId, SubtaskId};
 use zevria_presentation::{
     blocks::{NativeHeader, ProjectionEpoch},
     status_icon::StatusIcon,
@@ -93,13 +94,19 @@ impl PaneView {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct PaneKey {
+    slot: SlotId,
+    child: Option<SubtaskId>,
+}
+
 pub struct TranscriptView {
     controller: Entity<SessionController>,
     owner: Option<WeakEntity<DesktopWindow>>,
-    side: Option<zevria_foundation::SideChatId>,
+    side: Option<(SlotId, SideChatId)>,
     pane: PaneView,
-    selected: Option<zevria_foundation::SubtaskId>,
-    parked: HashMap<Option<zevria_foundation::SubtaskId>, PaneView>,
+    selected: Option<PaneKey>,
+    parked: HashMap<PaneKey, PaneView>,
     window_focus: FocusHandle,
     _controller: Subscription,
 }
@@ -117,23 +124,27 @@ impl TranscriptView {
     pub fn new_side(
         controller: Entity<SessionController>,
         window_focus: FocusHandle,
-        id: zevria_foundation::SideChatId,
+        target: (SlotId, SideChatId),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::for_target(controller, None, window_focus, Some(id), window, cx)
+        Self::for_target(controller, None, window_focus, Some(target), window, cx)
     }
 
     fn for_target(
         controller: Entity<SessionController>,
         owner: Option<WeakEntity<DesktopWindow>>,
         window_focus: FocusHandle,
-        side: Option<zevria_foundation::SideChatId>,
+        side: Option<(SlotId, SideChatId)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let pane = PaneView::new(cx);
-        let selected = controller.read(cx).model.controls.selected_child.clone();
+        let selected = if side.is_none() {
+            Self::selected_key(controller.read(cx))
+        } else {
+            None
+        };
         let watch = cx.observe_in(&controller, window, |this, _, window, cx| {
             this.sync(window, cx)
         });
@@ -151,19 +162,48 @@ impl TranscriptView {
         this
     }
 
+    fn selected_key(controller: &SessionController) -> Option<PaneKey> {
+        let slot = controller
+            .active()
+            .filter(|slot| slot.phase == Phase::Live)?;
+        Some(PaneKey {
+            slot: slot.id,
+            child: slot.model.controls.selected_child.clone(),
+        })
+    }
+
     fn target_model(
         controller: &SessionController,
-        id: Option<zevria_foundation::SideChatId>,
+        side: Option<(SlotId, SideChatId)>,
     ) -> Option<&zevria_presentation::SessionModel> {
-        match id {
-            Some(id) => controller
-                .model
-                .side_chats
-                .iter()
-                .find(|pane| pane.descriptor.id == id)
-                .map(|pane| &pane.model),
-            None => Some(controller.model.visible()),
+        let slot = controller
+            .active()
+            .filter(|slot| slot.phase == Phase::Live)?;
+        match side {
+            Some((id, side)) => {
+                // A parked Side Chat only reconciles when it is visible again.
+                if id != slot.id
+                    || !slot.model.controls.side_chat_open
+                    || slot.model.controls.selected_side_chat != Some(side)
+                {
+                    return None;
+                }
+                slot.model
+                    .side_chats
+                    .iter()
+                    .find(|pane| pane.descriptor.id == side)
+                    .map(|pane| &pane.model)
+            }
+            None => Some(slot.model.visible()),
         }
+    }
+
+    fn is_root(&self) -> bool {
+        self.side.is_none()
+            && self
+                .selected
+                .as_ref()
+                .is_some_and(|key| key.child.is_none())
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -200,39 +240,38 @@ impl TranscriptView {
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let controller = self.controller.read(cx);
         let selected = if self.side.is_none() {
-            controller.model.controls.selected_child.clone()
+            Self::selected_key(controller)
         } else {
             None
         };
-        let Some(model) = Self::target_model(controller, self.side) else {
-            return;
-        };
-        let epoch = model.conversation.epoch();
         let pane_changed = selected != self.selected;
-        let mut reset_focus = (pane_changed || Some(epoch) != self.pane.epoch)
+        let model_epoch =
+            Self::target_model(controller, self.side).map(|model| model.conversation.epoch());
+        let mut reset_focus = (pane_changed || model_epoch != self.pane.epoch)
             && self
                 .pane
                 .blocks
                 .values()
                 .any(|block| block.view.read(cx).contains_focus(window, cx));
         if pane_changed {
-            let next = self
-                .parked
-                .remove(&selected)
+            let next = selected
+                .as_ref()
+                .and_then(|key| self.parked.remove(key))
                 .unwrap_or_else(|| PaneView::new(cx));
             let previous = std::mem::replace(&mut self.pane, next);
-            self.parked.insert(self.selected.clone(), previous);
+            if let Some(key) = self.selected.take() {
+                self.parked.insert(key, previous);
+            }
             self.selected = selected;
             self.pane.scroller.update(cx, |list, cx| list.remeasure(cx));
         }
         let controller = self.controller.read(cx);
-        self.parked.retain(|id, _| {
-            id.as_ref()
-                .is_none_or(|id| controller.model.children.iter().any(|c| &c.id == id))
-        });
+        self.parked
+            .retain(|key, _| controller.has_pane(key.slot, key.child.as_ref()));
         let Some(model) = Self::target_model(controller, self.side) else {
             return;
         };
+        let epoch = model.conversation.epoch();
         let revision = model.conversation.revision();
         let structure = model.conversation.structure_revision();
         let snapshot = model.session.stream_snapshot();
@@ -240,7 +279,7 @@ impl TranscriptView {
         let busy = model.session.has_turn_work();
         let call = model.session.call_header();
         let pending = model.pending_prompt().map(|p| p.id());
-        let root = self.side.is_none() && self.selected.is_none();
+        let root = self.is_root();
         let awaiting_question = root && controller.awaiting_user_question();
         let replaced = Some(epoch) != self.pane.epoch;
         if !replaced
@@ -322,8 +361,7 @@ impl TranscriptView {
                 self.pane.disclosures.remove(&row.data.key);
             }
         }
-        let jobs = (self.side.is_none() && self.selected.is_none())
-            .then(|| self.controller.read(cx).model.root.jobs_inspector());
+        let jobs = (self.is_root()).then(|| self.controller.read(cx).model().root.jobs_inspector());
         for (i, row) in projection.rows.iter_mut().enumerate() {
             row.apply_disclosure(&self.pane.disclosures);
             if row.data.tracks_live_jobs() {
@@ -456,11 +494,11 @@ impl TranscriptView {
     }
 
     fn sync_live_jobs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.side.is_some() || self.selected.is_some() {
+        if !self.is_root() {
             return;
         }
         let controller = self.controller.read(cx);
-        let jobs = controller.model.root.jobs_inspector();
+        let jobs = controller.model().root.jobs_inspector();
         let generation = jobs.generation();
         let can_inspect = controller.can_inspect_jobs();
         let jobs_changed = generation != self.pane.jobs_generation;
@@ -654,7 +692,7 @@ impl TranscriptView {
                 row,
                 self.controller.clone(),
                 self.owner.clone(),
-                self.side,
+                self.side.map(|(_, id)| id),
                 cx,
             )
         });
@@ -788,6 +826,7 @@ impl TranscriptView {
                 )),
         );
         if let Some(owner) = &self.owner
+            && let Some(workspace) = controller.workspace()
             && !controller.sessions.is_empty()
         {
             let now = SystemTime::now();
@@ -797,6 +836,8 @@ impl TranscriptView {
                 let title = super::sidebar::session_preview(session);
                 let time = super::time::relative(now, session.modified);
                 let path = session.path.clone();
+                let workspace = workspace.to_owned();
+                let resume_title = title.to_owned();
                 let owner = owner.clone();
                 let label = if first {
                     "Resume last session"
@@ -846,12 +887,17 @@ impl TranscriptView {
                         .px(px(10.))
                         .py(px(6.))
                         .when(first, |button| button.bg(t.surfaces.panel))
-                        .disabled(controller.model.controls.models.is_open())
+                        .disabled(controller.model().controls.models.is_open())
                         .accessibility_label(format!("{label}: {title}, {time}"))
                         .child(contents)
                         .on_click(move |_, _, cx| {
                             let _ = owner.update(cx, |this, cx| {
-                                this.request_replace(Replacement::Resume(path.clone()), cx);
+                                this.resume_session(
+                                    workspace.clone(),
+                                    path.clone(),
+                                    resume_title.clone(),
+                                    cx,
+                                );
                             });
                         }),
                 );
@@ -1009,11 +1055,7 @@ impl Render for TranscriptView {
                 )
                 .into_any_element();
         }
-        if controller.phase == crate::controller::Phase::Live
-            && self.selected.is_none()
-            && self.side.is_none()
-            && self.pane.rows.is_empty()
-        {
+        if *controller.phase() == Phase::Live && self.is_root() && self.pane.rows.is_empty() {
             return self.empty_root(cx);
         }
         div()

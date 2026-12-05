@@ -31,7 +31,7 @@ const RADIO_SIZE: f32 = 14.;
 const LIST_INSET: f32 = 3.; // Room for Kit's row focus outline inside the scroll clip.
 
 pub(super) struct ModelPickerView {
-    request_id: String,
+    key: (crate::controller::SlotId, String),
     search: Entity<TextareaState>,
     // A staged profile may be absent from the search results. Do not use a
     // separate visible highlight: the staged profile is the only selection.
@@ -78,12 +78,14 @@ impl DesktopWindow {
     }
 
     pub(super) fn sync_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let can_focus = !self.shortcuts_open();
-        let picker = &self.controller.read(cx).model.controls.models;
-        if !picker.is_open() {
+        let controller = self.controller.read(cx);
+        let can_focus = !self.shortcuts_open() && !controller.capturing_dialog();
+        let picker = &controller.model().controls.models;
+        let slot = controller.active_slot_id();
+        let Some(slot) = slot.filter(|_| picker.is_open()) else {
             if let Some(view) = self.model_ui.take()
                 && can_focus
-                && self.controller.read(cx).phase == Phase::Live
+                && *controller.phase() == Phase::Live
             {
                 if let Some(focus) = view
                     .return_focus
@@ -97,11 +99,12 @@ impl DesktopWindow {
                 }
             }
             return;
-        }
+        };
         let suspended = picker.pending() || picker.preview().is_some();
         let catalog_loaded = picker.current.is_some();
         if let Some(view) = &mut self.model_ui
-            && view.request_id == picker.request_id
+            && view.key.0 == slot
+            && view.key.1 == picker.request_id
         {
             let cursor = staged_position(picker, view.search.read(cx).value().as_ref());
             if cursor != view.selected || (!view.catalog_loaded && catalog_loaded) {
@@ -133,7 +136,7 @@ impl DesktopWindow {
         });
         let subscription = cx.subscribe_in(&search, window, |this, search, event, _, cx| {
             if matches!(event, InputEvent::Change) {
-                let picker = &this.controller.read(cx).model.controls.models;
+                let picker = &this.controller.read(cx).model().controls.models;
                 if let Some(view) = &mut this.model_ui {
                     view.select_position(staged_position(picker, search.read(cx).value().as_ref()));
                 }
@@ -149,7 +152,7 @@ impl DesktopWindow {
             }
         }
         let mut view = ModelPickerView {
-            request_id,
+            key: (slot, request_id),
             search,
             selected,
             catalog_loaded,
@@ -169,7 +172,7 @@ impl DesktopWindow {
         let Some(view) = &self.model_ui else {
             return;
         };
-        let picker = &self.controller.read(cx).model.controls.models;
+        let picker = &self.controller.read(cx).model().controls.models;
         let can_search = !picker.pending() && picker.preview().is_none();
         let can_cancel = !matches!(picker.phase, ModelPhase::Cancelling { .. });
         let can_apply =
@@ -213,7 +216,7 @@ impl DesktopWindow {
         };
         self.controller
             .read(cx)
-            .model
+            .model()
             .controls
             .models
             .filter_indices(view.search.read(cx).value().as_ref())
@@ -227,7 +230,7 @@ impl DesktopWindow {
             .update(cx, |this, cx| this.select_model(profile, cx));
     }
     fn navigate_models(&mut self, next: bool, cx: &mut Context<Self>) -> bool {
-        let picker = &self.controller.read(cx).model.controls.models;
+        let picker = &self.controller.read(cx).model().controls.models;
         if picker.pending() || picker.preview().is_some() {
             return false;
         }
@@ -249,7 +252,7 @@ impl DesktopWindow {
         true
     }
     fn accept_model_choice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let picker = &self.controller.read(cx).model.controls.models;
+        let picker = &self.controller.read(cx).model().controls.models;
         if picker.pending() {
             return;
         }
@@ -340,7 +343,7 @@ impl DesktopWindow {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let view = self.model_ui.as_ref()?;
-        let picker = &self.controller.read(cx).model.controls.models;
+        let picker = &self.controller.read(cx).model().controls.models;
         if !picker.is_open() {
             return None;
         }
@@ -681,7 +684,7 @@ impl DesktopWindow {
                         .tab_stop(can_apply)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.controller.update(cx, |this, cx| {
-                                if this.model.controls.models.preview().is_some() {
+                                if this.model().controls.models.preview().is_some() {
                                     this.confirm_model_conversion(cx);
                                 } else {
                                     this.apply_model_selection(cx);

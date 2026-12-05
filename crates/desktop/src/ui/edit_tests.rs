@@ -13,7 +13,7 @@ const SELECT_ALL: &str = if cfg!(windows) { "ctrl-a" } else { "cmd-a" };
 
 fn seed(controller: &Entity<SessionController>, prompts: &[UserPrompt], cx: &mut TestAppContext) {
     controller.update(cx, |controller, cx| {
-        let conversation = &mut controller.model.root.conversation;
+        let conversation = &mut controller.active_mut().unwrap().model.root.conversation;
         for (index, prompt) in prompts.iter().enumerate() {
             let turn = conversation.allocate_turn();
             conversation.push_user_turn(prompt.to_message(), turn);
@@ -90,14 +90,14 @@ fn empty_send_is_disabled_but_image_only_send_and_empty_resend_are_enabled(
         assert_eq!(orchestrate.checked(), Some(false));
     });
     controller.update(cx, |controller, cx| {
-        controller.draft_images.push(image(1));
+        controller.active_mut().unwrap().draft_images.push(image(1));
         cx.notify();
     });
     interact(window, cx, |window, _| {
         assert_ne!(window.find("send").disabled(), Some(true))
     });
     controller.update(cx, |controller, cx| {
-        controller.draft_images.clear();
+        controller.active_mut().unwrap().draft_images.clear();
         cx.notify();
     });
     seed(&controller, &["first prompt".into()], cx);
@@ -121,8 +121,12 @@ fn recall_refocuses_identical_text_and_cancel_restores_the_composer(cx: &mut Tes
     seed(&controller, &["same prompt".into()], cx);
     let saved_image = image(1);
     controller.update(cx, |controller, cx| {
-        controller.draft_images.push(saved_image.clone());
-        controller.orchestrate = true;
+        controller
+            .active_mut()
+            .unwrap()
+            .draft_images
+            .push(saved_image.clone());
+        controller.active_mut().unwrap().orchestrate = true;
         controller.edit_draft("same prompt".into(), cx);
     });
     interact(window, cx, |window, cx| {
@@ -158,10 +162,13 @@ fn recall_refocuses_identical_text_and_cancel_restores_the_composer(cx: &mut Tes
     assert!(receiver.try_recv().is_err());
     assert_composer(&view, "same prompt", cx);
     controller.read_with(cx, |controller, _| {
-        assert_eq!(controller.model.root.next_mode(), SessionMode::Build);
-        assert!(!controller.model.controls.models.is_open());
-        assert_eq!(controller.draft_images, [saved_image]);
-        assert!(controller.edit.is_none());
+        assert_eq!(
+            controller.active().unwrap().model.root.next_mode(),
+            SessionMode::Build
+        );
+        assert!(!controller.active().unwrap().model.controls.models.is_open());
+        assert_eq!(controller.active().unwrap().draft_images, [saved_image]);
+        assert!(controller.active().unwrap().edit.is_none());
     });
 }
 
@@ -174,7 +181,7 @@ fn switching_edit_targets_keeps_the_pre_recall_draft(cx: &mut TestAppContext) {
         cx,
     );
     controller.update(cx, |controller, cx| {
-        controller.orchestrate = true;
+        controller.active_mut().unwrap().orchestrate = true;
         controller.edit_draft(" unsent \n draft ".into(), cx);
     });
     interact(window, cx, click_first_edit);
@@ -190,7 +197,7 @@ fn switching_edit_targets_keeps_the_pre_recall_draft(cx: &mut TestAppContext) {
     assert_composer(&view, "second prompt", cx);
     controller.read_with(cx, |controller, _| {
         assert!(matches!(
-            controller.edit.recalled_target(),
+            controller.active().unwrap().edit.recalled_target(),
             Some((TranscriptEditTarget::PromptOrdinal(1), _))
         ));
     });
@@ -240,10 +247,17 @@ fn resend_locks_until_started_and_truncates_projected_rows_on_acceptance(cx: &mu
         }
     );
     controller.read_with(cx, |controller, _| {
-        assert!(controller.edit.is_awaiting_acceptance());
-        assert!(!controller.draft_slot.has_pending());
+        assert!(controller.active().unwrap().edit.is_awaiting_acceptance());
+        assert!(!controller.active().unwrap().draft_slot.has_pending());
         assert_eq!(
-            controller.model.root.conversation.turn_starts(true).len(),
+            controller
+                .active()
+                .unwrap()
+                .model
+                .root
+                .conversation
+                .turn_starts(true)
+                .len(),
             2
         );
     });
@@ -339,12 +353,19 @@ fn rejected_and_stopped_edits_keep_the_original_tail_and_edited_draft(cx: &mut T
             assert_eq!(view.read(cx).composer.read(cx).cursor(), caret);
         });
         controller.read_with(cx, |controller, _| {
-            assert!(controller.edit.is_recalling());
+            assert!(controller.active().unwrap().edit.is_recalling());
             assert_eq!(
-                controller.model.root.conversation.turn_starts(true).len(),
+                controller
+                    .active()
+                    .unwrap()
+                    .model
+                    .root
+                    .conversation
+                    .turn_starts(true)
+                    .len(),
                 2
             );
-            assert!(!controller.draft_slot.has_pending());
+            assert!(!controller.active().unwrap().draft_slot.has_pending());
         });
     }
     interact(window, cx, |window, cx| {
@@ -387,12 +408,27 @@ fn recalling_blocks_plan_review_and_decisions(cx: &mut TestAppContext) {
         window.click("review-plan", cx);
     });
     assert!(controller.read_with(cx, |controller, _| {
-        controller.model.root.workflow.dialog().is_none()
+        controller
+            .active()
+            .unwrap()
+            .model
+            .root
+            .workflow
+            .dialog()
+            .is_none()
     }));
 
     // Exercise the controller guard independently of the title-bar button.
     controller.update(cx, |controller, cx| {
-        assert!(controller.model.root.workflow.open_review());
+        assert!(
+            controller
+                .active_mut()
+                .unwrap()
+                .model
+                .root
+                .workflow
+                .open_review()
+        );
         cx.notify();
     });
     interact(window, cx, |window, cx| window.click("plan-implement", cx));
@@ -401,10 +437,10 @@ fn recalling_blocks_plan_review_and_decisions(cx: &mut TestAppContext) {
         window.press(Shortcut::CONFIRM.key(), cx)
     });
     assert!(receiver.try_recv().is_err());
-    assert!(
-        controller.read_with(cx, |controller, _| controller.edit.is_recalling()
-            && !controller.model.root.is_busy())
-    );
+    assert!(controller.read_with(cx, |controller, _| {
+        controller.active().unwrap().edit.is_recalling()
+            && !controller.active().unwrap().model.root.is_busy()
+    }));
 
     interact(window, cx, |window, cx| window.press("escape", cx));
     interact(window, cx, |window, cx| window.click("cancel-edit", cx));
@@ -413,7 +449,14 @@ fn recalling_blocks_plan_review_and_decisions(cx: &mut TestAppContext) {
         window.click("review-plan", cx);
     });
     assert!(controller.read_with(cx, |controller, _| {
-        controller.model.root.workflow.dialog().is_some()
+        controller
+            .active()
+            .unwrap()
+            .model
+            .root
+            .workflow
+            .dialog()
+            .is_some()
     }));
 }
 
@@ -452,12 +495,22 @@ fn builtin_completion_only_inserts_when_an_ordinary_draft_has_recovered_images(
     let (window, view, controller, mut receiver) = setup(cx);
     let attachment = image(1);
     let revision = controller.update(cx, |controller, cx| {
-        controller.draft_slot.retain(DraftContent {
-            text: String::new(),
-            images: vec![attachment.clone()],
-        });
+        controller
+            .active_mut()
+            .unwrap()
+            .draft_slot
+            .retain(DraftContent {
+                text: String::new(),
+                images: vec![attachment.clone()],
+            });
         controller.recover_draft(cx);
-        controller.model.root.conversation.revision()
+        controller
+            .active_mut()
+            .unwrap()
+            .model
+            .root
+            .conversation
+            .revision()
     });
     interact(window, cx, |window, cx| window.input("/ne", cx));
     assert!(view.read_with(cx, |view, cx| {
@@ -467,10 +520,16 @@ fn builtin_completion_only_inserts_when_an_ordinary_draft_has_recovered_images(
     assert_composer(&view, "/new ", cx);
     assert!(receiver.try_recv().is_err());
     controller.read_with(cx, |controller, _| {
-        assert!(controller.edit.is_none());
-        assert_eq!(controller.draft_images, [attachment]);
+        assert!(controller.active().unwrap().edit.is_none());
+        assert_eq!(controller.active().unwrap().draft_images, [attachment]);
         assert_eq!(
-            controller.model.root.conversation.revision(),
+            controller
+                .active()
+                .unwrap()
+                .model
+                .root
+                .conversation
+                .revision(),
             revision,
             "accepting a completion must not try to submit the command"
         );
@@ -492,10 +551,16 @@ fn restored_image_blocks_resend_in_order_and_stay_in_the_transcript_on_failure(
     ])
     .unwrap();
     controller.update(cx, |controller, cx| {
-        controller.model.root.conversation.restore(vec![
-            TranscriptItem::Message(original.to_message()),
-            TranscriptItem::Message(Message::assistant("old reply")),
-        ]);
+        controller
+            .active_mut()
+            .unwrap()
+            .model
+            .root
+            .conversation
+            .restore(vec![
+                TranscriptItem::Message(original.to_message()),
+                TranscriptItem::Message(Message::assistant("old reply")),
+            ]);
         cx.notify();
     });
     interact(window, cx, click_first_edit);
@@ -555,10 +620,17 @@ fn restored_image_blocks_resend_in_order_and_stay_in_the_transcript_on_failure(
     );
     assert_composer(&view, "newer draft", cx);
     controller.read_with(cx, |controller, _| {
-        assert!(controller.edit.is_none());
-        assert!(controller.draft_slot.recovery().is_empty());
-        assert!(controller.draft_images.is_empty());
-        let conversation = &controller.model.root.conversation;
+        assert!(controller.active().unwrap().edit.is_none());
+        assert!(
+            controller
+                .active()
+                .unwrap()
+                .draft_slot
+                .recovery()
+                .is_empty()
+        );
+        assert!(controller.active().unwrap().draft_images.is_empty());
+        let conversation = &controller.active().unwrap().model.root.conversation;
         let selection = conversation.message_recall_selection(0).unwrap();
         assert_eq!(
             conversation.recallable_selection(selection).unwrap().0,
@@ -603,9 +675,16 @@ fn cancellation_after_acceptance_leaves_composer_empty_and_keeps_edited_turn(
     );
     assert_composer(&view, "", cx);
     controller.read_with(cx, |controller, _| {
-        assert!(controller.edit.is_none());
-        assert!(controller.draft_slot.recovery().is_empty());
-        let conversation = &controller.model.root.conversation;
+        assert!(controller.active().unwrap().edit.is_none());
+        assert!(
+            controller
+                .active()
+                .unwrap()
+                .draft_slot
+                .recovery()
+                .is_empty()
+        );
+        let conversation = &controller.active().unwrap().model.root.conversation;
         assert_eq!(conversation.turn_starts(true).len(), 1);
         let selection = conversation.message_recall_selection(0).unwrap();
         assert_eq!(
@@ -620,14 +699,18 @@ fn completions_and_job_continuations_do_not_dispatch_during_recall(cx: &mut Test
     let (window, view, controller, mut receiver) = setup(cx);
     seed(&controller, &["$review".into()], cx);
     controller.update(cx, |controller, cx| {
-        controller.draft_images.push(image(1));
+        controller.active_mut().unwrap().draft_images.push(image(1));
         cx.notify();
-        controller.model.controls.registry.set_skills(vec![
-            zevria_instructions::skill::SkillMeta {
+        controller
+            .active_mut()
+            .unwrap()
+            .model
+            .controls
+            .registry
+            .set_skills(vec![zevria_instructions::skill::SkillMeta {
                 name: "review".parse().unwrap(),
                 description: "Review work".into(),
-            },
-        ]);
+            }]);
     });
     let available = || {
         E::Job(JobEvent::ContinuationChanged {
@@ -658,9 +741,12 @@ fn completions_and_job_continuations_do_not_dispatch_during_recall(cx: &mut Test
     event(&controller, available(), cx);
     assert!(receiver.try_recv().is_err());
     controller.read_with(cx, |controller, _| {
-        assert!(controller.edit.is_recalling());
-        assert_eq!(controller.model.root.next_mode(), SessionMode::Build);
-        assert!(!controller.model.root.is_busy());
+        assert!(controller.active().unwrap().edit.is_recalling());
+        assert_eq!(
+            controller.active().unwrap().model.root.next_mode(),
+            SessionMode::Build
+        );
+        assert!(!controller.active().unwrap().model.root.is_busy());
     });
     interact(window, cx, |window, cx| window.press("escape", cx));
     assert!(

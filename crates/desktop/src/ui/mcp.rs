@@ -17,12 +17,18 @@ use zevria_presentation::mcp::{McpTab, status_label, tool_policy, transport_labe
 pub(super) struct McpPanelView {
     focus: FocusHandle,
     scroll: ScrollHandle,
-    visible: bool,
+    pub(super) visible: bool,
     draft_key: Option<(String, String)>,
     inputs: Vec<(String, Entity<TextareaState>)>,
 }
 
 impl McpPanelView {
+    pub(super) fn reset_editors(&mut self) {
+        self.inputs.clear();
+        self.draft_key = None;
+        self.scroll = ScrollHandle::new();
+    }
+
     pub(super) fn new(cx: &App) -> Self {
         Self {
             focus: cx.focus_handle(),
@@ -35,16 +41,29 @@ impl McpPanelView {
 }
 
 impl DesktopWindow {
-    pub(super) fn sync_mcp_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let visible = self.controller.read(cx).model.controls.mcp.open;
-        if visible != self.mcp_ui.visible {
+    pub(super) fn sync_mcp_panel(
+        &mut self,
+        slot_changed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let controller = self.controller.read(cx);
+        let visible = *controller.phase() == crate::controller::Phase::Live
+            && controller.model().controls.mcp.open;
+        if visible != self.mcp_ui.visible || (slot_changed && visible) {
             self.mcp_ui.visible = visible;
             if self.shortcuts_open() {
                 return;
             }
             if visible {
                 window.focus(&self.mcp_ui.focus, cx);
-            } else if self.mcp_ui.focus.contains_focused(window, cx) {
+            } else if self.mcp_ui.focus.contains_focused(window, cx)
+                && *controller.phase() == crate::controller::Phase::Live
+                && controller.model().controls.selected_child.is_none()
+                && !controller.capturing_dialog()
+                && !self.jobs_ui.visible
+                && !self.subtasks_ui.visible
+            {
                 self.composer
                     .update(cx, |input, cx| input.focus(window, cx));
             }
@@ -57,13 +76,13 @@ impl DesktopWindow {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let controller = self.controller.read(cx);
-        let mcp = &controller.model.controls.mcp;
+        let mcp = &controller.model().controls.mcp;
         if !mcp.open {
             self.mcp_ui.inputs.clear();
             self.mcp_ui.draft_key = None;
             return None;
         }
-        let busy = controller.model.root.is_busy();
+        let busy = controller.model().root.is_busy();
         let change = mcp.can_change(busy);
         let loading = mcp.loading();
         let notice = mcp.notice.clone();
@@ -88,7 +107,9 @@ impl DesktopWindow {
                     .label("Back")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.controller.update(cx, |controller, cx| {
-                            controller.model.controls.mcp.back();
+                            if let Some(slot) = controller.active_mut() {
+                                slot.model.controls.mcp.back();
+                            }
                             controller.flush_mcp_commands(cx);
                         });
                     })),
@@ -103,11 +124,9 @@ impl DesktopWindow {
                     .disabled(!change)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.controller.update(cx, |controller, cx| {
-                            controller
-                                .model
-                                .controls
-                                .mcp
-                                .reload(controller.model.root.is_busy());
+                            if let Some(slot) = controller.active_mut() {
+                                slot.model.controls.mcp.reload(slot.model.root.is_busy());
+                            }
                             controller.flush_mcp_commands(cx);
                         });
                     })),
@@ -119,7 +138,9 @@ impl DesktopWindow {
                     .label("Close")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.controller.update(cx, |controller, cx| {
-                            controller.model.controls.mcp.close();
+                            if let Some(slot) = controller.active_mut() {
+                                slot.model.controls.mcp.close();
+                            }
                             cx.notify();
                         });
                     })),
@@ -135,7 +156,9 @@ impl DesktopWindow {
             .on_key_down(cx.listener(|this, key: &KeyDownEvent, _, cx| {
                 if Shortcut::ESCAPE.is_pressed(&key.keystroke) {
                     this.controller.update(cx, |controller, cx| {
-                        controller.model.controls.mcp.back();
+                        if let Some(slot) = controller.active_mut() {
+                            slot.model.controls.mcp.back();
+                        }
                         controller.flush_mcp_commands(cx);
                     });
                     cx.stop_propagation();
@@ -232,7 +255,13 @@ impl DesktopWindow {
             body = body.child(
                 Button::new("mcp-run-prompt")
                     .label("Run prompt")
-                    .disabled(busy || self.controller.read(cx).edit.is_active())
+                    .disabled(
+                        busy || self
+                            .controller
+                            .read(cx)
+                            .active()
+                            .is_some_and(|slot| slot.edit.is_active()),
+                    )
                     .on_click(cx.listener(|this, _, _, cx| {
                         let args = this
                             .mcp_ui
@@ -282,7 +311,9 @@ impl DesktopWindow {
                             .disabled(section == tab)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.controller.update(cx, |controller, cx| {
-                                    controller.model.controls.mcp.tab = tab;
+                                    if let Some(slot) = controller.active_mut() {
+                                        slot.model.controls.mcp.tab = tab;
+                                    }
                                     cx.notify();
                                 })
                             })),
@@ -341,7 +372,9 @@ impl DesktopWindow {
                                     .label(prompt.name)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.controller.update(cx, |controller, cx| {
-                                            controller.model.controls.mcp.draft_prompt(index);
+                                            if let Some(slot) = controller.active_mut() {
+                                                slot.model.controls.mcp.draft_prompt(index);
+                                            }
                                             cx.notify();
                                         })
                                     })),
@@ -383,6 +416,8 @@ impl DesktopWindow {
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.controller.update(cx, |controller, cx| {
                                                 controller
+                                                    .active_mut()
+                                                    .expect("live MCP panel")
                                                     .model
                                                     .controls
                                                     .mcp
@@ -414,10 +449,12 @@ impl DesktopWindow {
                                         .disabled(!change || server.origin == McpServerOrigin::Acp)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.controller.update(cx, |controller, cx| {
-                                                controller.model.controls.mcp.toggle(
-                                                    controller.model.root.is_busy(),
-                                                    toggle.clone(),
-                                                );
+                                                if let Some(slot) = controller.active_mut() {
+                                                    slot.model.controls.mcp.toggle(
+                                                        slot.model.root.is_busy(),
+                                                        toggle.clone(),
+                                                    );
+                                                }
                                                 controller.flush_mcp_commands(cx);
                                             })
                                         })),
@@ -430,10 +467,12 @@ impl DesktopWindow {
                                         .disabled(!change || !server.enabled)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.controller.update(cx, |controller, cx| {
-                                                controller.model.controls.mcp.reconnect(
-                                                    controller.model.root.is_busy(),
-                                                    name.clone(),
-                                                );
+                                                if let Some(slot) = controller.active_mut() {
+                                                    slot.model.controls.mcp.reconnect(
+                                                        slot.model.root.is_busy(),
+                                                        name.clone(),
+                                                    );
+                                                }
                                                 controller.flush_mcp_commands(cx);
                                             })
                                         })),

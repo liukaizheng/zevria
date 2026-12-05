@@ -21,8 +21,16 @@ fn context() -> ModelContextPolicy {
 fn seed(controller: &Entity<SessionController>, cx: &mut TestAppContext) {
     controller.update(cx, |this, cx| {
         for role in ModelRole::ALL {
-            this.model.root.install_model(role, &context(), None);
-            this.model.root.install_reasoning(role, Level::Medium);
+            this.active_mut()
+                .unwrap()
+                .model
+                .root
+                .install_model(role, &context(), None);
+            this.active_mut()
+                .unwrap()
+                .model
+                .root
+                .install_reasoning(role, Level::Medium);
         }
         this.edit_draft("é draft\nkept across selection".into(), cx);
     });
@@ -142,7 +150,7 @@ fn compact_status_shortcut_and_menu_open_one_session_only_lifecycle(cx: &mut Tes
         .unwrap();
         assert!(receiver.try_recv().is_err());
         assert_eq!(
-            controller.read_with(cx, |c, _| c.draft.clone()),
+            controller.read_with(cx, |c, _| c.active().unwrap().draft.clone()),
             "é draft\nkept across selection"
         );
         catalog(&controller, &id, scope, cx);
@@ -180,7 +188,9 @@ fn compact_status_shortcut_and_menu_open_one_session_only_lifecycle(cx: &mut Tes
                 ..
             })
         ));
-        assert!(controller.read_with(cx, |c, _| c.model.controls.models.is_open()));
+        assert!(controller.read_with(cx, |c, _| {
+            c.active().unwrap().model.controls.models.is_open()
+        }));
         event(
             &controller,
             E::Manage(ManagementEvent::ModelsResult {
@@ -189,7 +199,7 @@ fn compact_status_shortcut_and_menu_open_one_session_only_lifecycle(cx: &mut Tes
             }),
             cx,
         );
-        assert!(!controller.read_with(cx, |c, _| c.model.root.is_busy()));
+        assert!(!controller.read_with(cx, |c, _| c.active().unwrap().model.root.is_busy()));
     }
 }
 #[gpui_kit::test]
@@ -206,10 +216,17 @@ fn search_effort_apply_and_escape_preserve_nonempty_thinking_disclosures_and_foc
         ],
     );
     controller.update(cx, |c, cx| {
-        c.model.root.conversation.restore(vec![
-            zevria_transcript::transcript::TranscriptItem::Message(Message::user("saved prompt")),
-            zevria_transcript::transcript::TranscriptItem::provider_message(replay).unwrap(),
-        ]);
+        c.active_mut()
+            .unwrap()
+            .model
+            .root
+            .conversation
+            .restore(vec![
+                zevria_transcript::transcript::TranscriptItem::Message(Message::user(
+                    "saved prompt",
+                )),
+                zevria_transcript::transcript::TranscriptItem::provider_message(replay).unwrap(),
+            ]);
         cx.notify();
     });
     cx.run_until_parked();
@@ -226,7 +243,9 @@ fn search_effort_apply_and_escape_preserve_nonempty_thinking_disclosures_and_foc
             .map(|b| (b.data.key.clone(), b.expanded))
             .collect::<Vec<_>>()
     });
-    let epoch = controller.read_with(cx, |c, _| c.model.root.conversation.epoch());
+    let epoch = controller.read_with(cx, |c, _| {
+        c.active().unwrap().model.root.conversation.epoch()
+    });
     cx.update_window(window.into(), |_, window, cx| {
         window.press(Shortcut::OPEN_MODELS.key(), cx)
     })
@@ -312,11 +331,17 @@ fn search_effort_apply_and_escape_preserve_nonempty_thinking_disclosures_and_foc
         cx,
     );
     assert_eq!(
-        controller.read_with(cx, |c, _| c.model.root.conversation.epoch()),
+        controller.read_with(cx, |c, _| c
+            .active()
+            .unwrap()
+            .model
+            .root
+            .conversation
+            .epoch()),
         epoch
     );
     assert_eq!(
-        controller.read_with(cx, |c, _| c.draft.clone()),
+        controller.read_with(cx, |c, _| c.active().unwrap().draft.clone()),
         "é draft\nkept across selection"
     );
     assert_eq!(
@@ -365,6 +390,8 @@ fn native_model_effort_tier_and_apply_buttons_keep_enter_and_space_ownership(
         assert_eq!(
             controller
                 .read(cx)
+                .active()
+                .unwrap()
                 .model
                 .controls
                 .models
@@ -394,6 +421,8 @@ fn native_model_effort_tier_and_apply_buttons_keep_enter_and_space_ownership(
         assert_eq!(
             controller
                 .read(cx)
+                .active()
+                .unwrap()
                 .model
                 .controls
                 .models
@@ -412,6 +441,8 @@ fn native_model_effort_tier_and_apply_buttons_keep_enter_and_space_ownership(
     );
     assert_eq!(
         controller.read_with(cx, |c, _| c
+            .active()
+            .unwrap()
             .model
             .controls
             .models
@@ -454,6 +485,8 @@ fn native_model_effort_tier_and_apply_buttons_keep_enter_and_space_ownership(
         assert_eq!(
             controller
                 .read(cx)
+                .active()
+                .unwrap()
                 .model
                 .controls
                 .models
@@ -467,7 +500,13 @@ fn native_model_effort_tier_and_apply_buttons_keep_enter_and_space_ownership(
     .unwrap();
     cx.run_until_parked();
     assert_eq!(
-        controller.read_with(cx, |c, _| c.model.controls.models.staged_selection()),
+        controller.read_with(cx, |c, _| c
+            .active()
+            .unwrap()
+            .model
+            .controls
+            .models
+            .staged_selection()),
         Some(ModelSelection::new(context().profile, Level::High).with_service_tier(Some(Flex)))
     );
     assert!(receiver.try_recv().is_err());
@@ -506,9 +545,9 @@ fn native_model_effort_tier_and_apply_buttons_keep_enter_and_space_ownership(
         cx,
     );
     controller.read_with(cx, |c, _| {
-        let status = crate::ui::status::StatusLine::new(&c.model.root, false);
+        let status = crate::ui::status::StatusLine::new(&c.active().unwrap().model.root, false);
         assert!(status.model_label().ends_with(" · high · priority"));
-        assert_eq!(c.draft, "é draft\nkept across selection");
+        assert_eq!(c.active().unwrap().draft, "é draft\nkept across selection");
     });
 }
 
@@ -591,7 +630,14 @@ fn switching_models_in_the_sheet_hides_unsupported_tiers_and_allows_unsetting(
             Some("medium (selected)")
         );
         assert_eq!(
-            controller.read(cx).model.controls.models.staged_selection(),
+            controller
+                .read(cx)
+                .active()
+                .unwrap()
+                .model
+                .controls
+                .models
+                .staged_selection(),
             Some(ModelSelection::new(deepseek.clone(), Level::Medium))
         );
         window.click("model-apply", cx);
@@ -614,7 +660,13 @@ fn switching_models_in_the_sheet_hides_unsupported_tiers_and_allows_unsetting(
         window.click(("choose-model", 0usize), cx)
     });
     assert_eq!(
-        controller.read_with(cx, |c, _| c.model.controls.models.staged_selection()),
+        controller.read_with(cx, |c, _| c
+            .active()
+            .unwrap()
+            .model
+            .controls
+            .models
+            .staged_selection()),
         Some(ModelSelection::new(openai.clone(), Level::Medium).with_service_tier(Some(Priority)))
     );
     interact(window, cx, |window, cx| {
@@ -668,7 +720,9 @@ fn compact_sheet_keeps_model_metadata_and_settings_visible_above_the_actions(
         cx.update(|cx| theme::apply(tokens, cx));
         seed(&controller, cx);
         controller.update(cx, |c, cx| {
-            c.model
+            c.active_mut()
+                .unwrap()
+                .model
                 .root
                 .session
                 .install_service_tier(ModelRole::Build, Some(Priority));
@@ -828,7 +882,13 @@ fn compact_sheet_keeps_model_metadata_and_settings_visible_above_the_actions(
         });
         assert!(receiver.try_recv().is_err());
         assert_eq!(
-            controller.read_with(cx, |c, _| c.model.controls.models.staged_selection()),
+            controller.read_with(cx, |c, _| c
+                .active()
+                .unwrap()
+                .model
+                .controls
+                .models
+                .staged_selection()),
             Some(
                 ModelSelection::new(target_context.profile, Level::High)
                     .with_service_tier(Some(Flex))
@@ -1012,7 +1072,13 @@ fn search_arrows_edit_text_and_enter_stages_a_filtered_model_without_applying(
         interact(window, cx, |window, cx| window.press(key, cx));
     }
     assert_eq!(
-        controller.read_with(cx, |c, _| c.model.controls.models.staged_selection()),
+        controller.read_with(cx, |c, _| c
+            .active()
+            .unwrap()
+            .model
+            .controls
+            .models
+            .staged_selection()),
         Some(current)
     );
     interact(window, cx, |window, cx| {
@@ -1076,7 +1142,13 @@ fn clicking_inline_settings_leaves_search_so_arrows_work_immediately(cx: &mut Te
         interact(window, cx, |window, cx| window.click((button, 1usize), cx));
         interact(window, cx, |window, cx| window.press(arrow, cx));
         assert_eq!(
-            controller.read_with(cx, |c, _| c.model.controls.models.staged_selection()),
+            controller.read_with(cx, |c, _| c
+                .active()
+                .unwrap()
+                .model
+                .controls
+                .models
+                .staged_selection()),
             Some(ModelSelection::new(context().profile, Level::High).with_service_tier(Some(Flex)))
         );
         assert!(
@@ -1115,7 +1187,9 @@ fn compact_status_preserves_reasoning_and_explicit_tier_with_long_model_names(
         assert!(window.try_find("status-service-tier").is_none());
     });
     controller.update(cx, |c, cx| {
-        c.model
+        c.active_mut()
+            .unwrap()
+            .model
             .root
             .session
             .install_service_tier(ModelRole::Build, Some(Priority));
@@ -1149,7 +1223,7 @@ fn assert_quiet_management(
     cx: &mut TestAppContext,
 ) {
     controller.read_with(cx, |c, _| {
-        assert!(c.model.root.is_busy());
+        assert!(c.active().unwrap().model.root.is_busy());
         assert!(!c.clock_required());
     });
     paths.borrow_mut().clear();
@@ -1228,7 +1302,7 @@ fn escape_before_catalog_keeps_cancellation_owned_until_acknowledged(cx: &mut Te
     ));
     catalog(&controller, &id, scope, cx);
     assert!(controller.read_with(cx, |c, _| matches!(
-        c.model.controls.models.phase,
+        c.active().unwrap().model.controls.models.phase,
         zevria_presentation::models::ModelPhase::Cancelling { .. }
     )));
     cx.update_window(window.into(), |_, window, cx| {
@@ -1244,7 +1318,9 @@ fn escape_before_catalog_keeps_cancellation_owned_until_acknowledged(cx: &mut Te
         }),
         cx,
     );
-    assert!(!controller.read_with(cx, |c, _| c.model.controls.models.is_open()));
+    assert!(!controller.read_with(cx, |c, _| {
+        c.active().unwrap().model.controls.models.is_open()
+    }));
 }
 
 #[gpui_kit::test]
@@ -1262,7 +1338,9 @@ fn conversion_and_partial_save_errors_keep_native_controls_visible_at_minimum_si
         cx.update(|cx| theme::apply(tokens, cx));
         seed(&controller, cx);
         controller.update(cx, |c, cx| {
-            c.model
+            c.active_mut()
+                .unwrap()
+                .model
                 .root
                 .session
                 .install_service_tier(ModelRole::Build, Some(Priority));
@@ -1424,7 +1502,13 @@ fn conversion_and_partial_save_errors_keep_native_controls_visible_at_minimum_si
         }
         event(&controller, E::Manage(ManagementEvent::ModelsResult { request_id: id.clone(), result: Box::new(Result::Rejected { code: "session_save_failed".into(), message: "The global default was saved, but the session header could not be written. Fix transcript persistence and retry.".into(), checkpoint_installed: true, current_revision: Some("new-revision".into()) }) }), cx);
         assert_eq!(
-            controller.read_with(cx, |c, _| c.model.root.session.reasoning(ModelRole::Build)),
+            controller.read_with(cx, |c, _| c
+                .active()
+                .unwrap()
+                .model
+                .root
+                .session
+                .reasoning(ModelRole::Build)),
             Some(Level::Medium)
         );
         assert_quiet_management(window, &controller, &paths, "Choosing a model", false, cx);
@@ -1462,7 +1546,7 @@ fn slash_scopes_consume_only_accepted_commands_and_channel_failure_does_not_stra
         cx.run_until_parked();
         let (id, scope) = list(&mut receiver);
         assert_eq!(scope, expected);
-        assert!(controller.read_with(cx, |c, _| c.draft.is_empty()));
+        assert!(controller.read_with(cx, |c, _| c.active().unwrap().draft.is_empty()));
         event(
             &controller,
             E::Manage(ManagementEvent::ModelsResult {
@@ -1476,7 +1560,10 @@ fn slash_scopes_consume_only_accepted_commands_and_channel_failure_does_not_stra
             c.edit_draft(command.into(), cx);
             c.submit(cx);
         });
-        assert_eq!(controller.read_with(cx, |c, _| c.draft.clone()), command);
+        assert_eq!(
+            controller.read_with(cx, |c, _| c.active().unwrap().draft.clone()),
+            command
+        );
         assert!(receiver.try_recv().is_err());
         controller.update(cx, |c, cx| c.set_capturing_dialog(false, cx));
     }
@@ -1488,7 +1575,7 @@ fn slash_scopes_consume_only_accepted_commands_and_channel_failure_does_not_stra
     });
     let (id, _) = list(&mut receiver);
     assert_eq!(
-        controller.read_with(cx, |c, _| c.draft.clone()),
+        controller.read_with(cx, |c, _| c.active().unwrap().draft.clone()),
         "/model-session"
     );
     event(
@@ -1504,8 +1591,9 @@ fn slash_scopes_consume_only_accepted_commands_and_channel_failure_does_not_stra
         c.open_model_picker(Scope::SessionOnly, cx);
     });
     cx.run_until_parked();
-    assert!(
-        !controller.read_with(cx, |c, _| c.model.controls.models.is_open()
-            || c.model.root.is_busy())
-    );
+    assert!(!controller.read_with(
+        cx,
+        |c, _| c.active().unwrap().model.controls.models.is_open()
+            || c.active().unwrap().model.root.is_busy()
+    ));
 }

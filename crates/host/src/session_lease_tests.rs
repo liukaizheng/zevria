@@ -288,6 +288,27 @@ fn busy_coordinator_fails_closed_and_defers_release_without_waiting() {
 }
 
 #[test]
+fn blocking_release_waits_for_transient_coordinator_and_removes_sidecar() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("concurrent.jsonl");
+    let lease = RootSessionLease::acquire(&path).unwrap();
+    let coordinator =
+        DirectoryCoordinator::acquire(&directory.path().join(COORDINATOR_NAME), Duration::ZERO)
+            .unwrap();
+    let (blocked, retry, release_hook) = pause_once(Event::CoordinatorBlocked);
+    let worker = thread::spawn(move || {
+        HOOK.with_borrow_mut(|hook| *hook = Some(release_hook));
+        lease.release();
+    });
+    arrived(&blocked);
+    drop(coordinator);
+    retry.send(()).unwrap();
+    worker.join().unwrap();
+    assert!(!path.with_extension("jsonl.lock").exists());
+    drop(RootSessionLease::acquire(&path).unwrap());
+}
+
+#[test]
 fn nonregular_paths_fail_closed_and_release_defers_when_coordinator_is_invalid() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("invalid.jsonl");

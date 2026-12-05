@@ -9,6 +9,8 @@ mod jobs;
 mod models;
 #[path = "prompt_preview_tests.rs"]
 mod prompt_preview;
+#[path = "session_switch_tests.rs"]
+mod session_switch;
 #[path = "shortcuts_tests.rs"]
 mod shortcuts;
 #[path = "side_chat_tests.rs"]
@@ -152,7 +154,7 @@ fn empty_transcript_offers_the_latest_and_three_other_sessions(cx: &mut TestAppC
     });
     controller.update(cx, |c, cx| {
         c.config = Some(config.into());
-        c.workspace = Some(workspace.clone());
+        c.active_mut().unwrap().workspace = workspace.clone();
         c.show_sessions = false;
         let now = SystemTime::now();
         c.sessions = (0..5)
@@ -187,10 +189,11 @@ fn empty_transcript_offers_the_latest_and_three_other_sessions(cx: &mut TestAppC
     });
     until(cx, |cx| {
         controller.read_with(cx, |c, _| {
-            if let Phase::Failed(error) = &c.phase {
+            if let Phase::Failed(error) = &c.active().unwrap().phase {
                 panic!("resume failed: {error}");
             }
-            c.phase == Phase::Live && c.model.transcript_path == latest
+            c.active().unwrap().phase == Phase::Live
+                && c.active().unwrap().model.transcript_path == latest
         })
     });
     interact(window, cx, |window, _| {
@@ -226,7 +229,7 @@ fn interact(window: Window, cx: &mut TestAppContext, f: impl FnOnce(&mut NativeW
 fn assert_composer(view: &Entity<DesktopWindow>, text: &str, cx: &mut TestAppContext) {
     let (draft, composer) = view.read_with(cx, |view, cx| {
         (
-            view.controller.read(cx).draft.clone(),
+            view.controller.read(cx).active().unwrap().draft.clone(),
             view.composer.read(cx).value().to_string(),
         )
     });
@@ -444,7 +447,11 @@ mod status {
         cx: &mut TestAppContext,
     ) {
         let gauge = controller.read_with(cx, |c, _| {
-            StatusLine::new(c.model.visible(), c.cancelling).context
+            StatusLine::new(
+                c.active().unwrap().model.visible(),
+                c.active().unwrap().cancelling,
+            )
+            .context
         });
         assert_eq!(gauge.as_ref().and_then(|g| g.detail.lines().nth(1)), cache);
         assert_eq!(gauge.as_ref().and_then(|g| g.detail.lines().nth(2)), total);
@@ -487,7 +494,10 @@ mod status {
                 cx,
             );
             controller.read_with(cx, |c, _| {
-                let status = StatusLine::new(c.model.visible(), c.cancelling);
+                let status = StatusLine::new(
+                    c.active().unwrap().model.visible(),
+                    c.active().unwrap().cancelling,
+                );
                 let context = status.context.unwrap();
                 assert_eq!(context.percent_label, "Context 10%");
                 assert_eq!(
@@ -631,12 +641,17 @@ mod status {
 fn restored_transcript_renders_and_enter_emits_submit(cx: &mut TestAppContext) {
     let (window, view, controller, mut receiver) = setup(cx);
     controller.update(cx, |this, cx| {
-        this.model.root.conversation.restore(vec![
-            zevria_transcript::transcript::TranscriptItem::Message(Message::user("restored")),
-            zevria_transcript::transcript::TranscriptItem::Message(Message::assistant(
-                "**answer**",
-            )),
-        ]);
+        this.active_mut()
+            .unwrap()
+            .model
+            .root
+            .conversation
+            .restore(vec![
+                zevria_transcript::transcript::TranscriptItem::Message(Message::user("restored")),
+                zevria_transcript::transcript::TranscriptItem::Message(Message::assistant(
+                    "**answer**",
+                )),
+            ]);
         cx.notify();
     });
     cx.run_until_parked();
@@ -680,7 +695,7 @@ fn busy_stop_and_escape_use_the_promoted_turn_id(cx: &mut TestAppContext) {
             turn_id: Some(TurnId::new(8))
         })
     );
-    assert!(controller.read_with(cx, |this, _| this.cancelling));
+    assert!(controller.read_with(cx, |this, _| this.active().unwrap().cancelling));
 }
 #[gpui_kit::test]
 fn plan_panel_emits_versioned_resolution(cx: &mut TestAppContext) {
@@ -749,14 +764,22 @@ fn dismissed_ready_plan_feedback_recovers_only_before_acceptance(cx: &mut TestAp
         receiver.try_recv().is_err(),
         "visible review requires an explicit choice"
     );
-    assert!(!controller.read_with(cx, |this, _| this.model.root.is_busy()));
+    assert!(!controller.read_with(cx, |this, _| this.active().unwrap().model.root.is_busy()));
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         window.press("escape", cx);
     })
     .unwrap();
     cx.run_until_parked();
-    assert!(controller.read_with(cx, |this, _| this.model.root.workflow.dialog().is_none()));
+    assert!(controller.read_with(cx, |this, _| {
+        this.active()
+            .unwrap()
+            .model
+            .root
+            .workflow
+            .dialog()
+            .is_none()
+    }));
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         window.press(Shortcut::CONFIRM.key(), cx);
@@ -768,7 +791,7 @@ fn dismissed_ready_plan_feedback_recovers_only_before_acceptance(cx: &mut TestAp
         "the decision shortcut cannot implement a hidden review"
     );
     // Ready forces Plan mode even if the old Build orchestration toggle remains set.
-    controller.update(cx, |this, _| this.orchestrate = true);
+    controller.update(cx, |this, _| this.active_mut().unwrap().orchestrate = true);
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click("send", cx);
@@ -783,7 +806,8 @@ fn dismissed_ready_plan_feedback_recovers_only_before_acceptance(cx: &mut TestAp
     assert!(receiver.try_recv().is_err());
     assert_composer(&view, "", cx);
     assert!(controller.read_with(cx, |this, _| {
-        this.model.root.is_busy() && this.draft_slot.has_pending()
+        this.active().unwrap().model.root.is_busy()
+            && this.active().unwrap().draft_slot.has_pending()
     }));
     event(
         &controller,
@@ -795,10 +819,25 @@ fn dismissed_ready_plan_feedback_recovers_only_before_acceptance(cx: &mut TestAp
     );
     assert_composer(&view, "next draft", cx);
     expect_skill_completion_query(&mut receiver);
-    assert!(!controller.read_with(cx, |this, _| this.model.root.is_busy()));
-    assert!(controller.read_with(cx, |this, _| this.model.root.workflow.dialog().is_none()));
+    assert!(!controller.read_with(cx, |this, _| this.active().unwrap().model.root.is_busy()));
+    assert!(controller.read_with(cx, |this, _| {
+        this.active()
+            .unwrap()
+            .model
+            .root
+            .workflow
+            .dialog()
+            .is_none()
+    }));
     assert_eq!(
-        controller.read_with(cx, |this, _| this.model.root.workflow.snapshot().clone()),
+        controller.read_with(cx, |this, _| this
+            .active()
+            .unwrap()
+            .model
+            .root
+            .workflow
+            .snapshot()
+            .clone()),
         ready
     );
 
@@ -825,7 +864,8 @@ fn dismissed_ready_plan_feedback_recovers_only_before_acceptance(cx: &mut TestAp
     event(&controller, E::Turn(TurnEvent::Cancelled { turn_id }), cx);
     assert_composer(&view, "", cx);
     assert!(controller.read_with(cx, |this, _| {
-        !this.draft_slot.has_pending() && this.draft_slot.recovery().is_empty()
+        !this.active().unwrap().draft_slot.has_pending()
+            && this.active().unwrap().draft_slot.recovery().is_empty()
     }));
 }
 
@@ -938,7 +978,7 @@ fn plan_copy_feedback_clears_on_revision_change_and_reopen(cx: &mut TestAppConte
     copy_plan("Second revision", cx);
 
     controller.update(cx, |c, cx| {
-        c.model.root.workflow.hide();
+        c.active_mut().unwrap().model.root.workflow.hide();
         cx.notify();
     });
     cx.update_window(window.into(), |_, window, cx| {
@@ -947,7 +987,7 @@ fn plan_copy_feedback_clears_on_revision_change_and_reopen(cx: &mut TestAppConte
     })
     .unwrap();
     controller.update(cx, |c, cx| {
-        assert!(c.model.root.workflow.open_review());
+        assert!(c.active_mut().unwrap().model.root.workflow.open_review());
         cx.notify();
     });
     copy_plan("Second revision", cx);
@@ -959,12 +999,19 @@ fn restored_math_and_plan_document_and_panel_render_at_both_widths(cx: &mut Test
     for width in [1240., 720.] {
         let (window, _, controller, _receiver) = setup_at_size(cx, width, 1100.);
         controller.update(cx, |c, cx| {
-            c.model.root.conversation.restore(vec![
-                zevria_transcript::transcript::TranscriptItem::Message(Message::user(
-                    "Prove Hölder’s inequality.",
-                )),
-                zevria_transcript::transcript::TranscriptItem::Message(Message::assistant(PROOF)),
-            ]);
+            c.active_mut()
+                .unwrap()
+                .model
+                .root
+                .conversation
+                .restore(vec![
+                    zevria_transcript::transcript::TranscriptItem::Message(Message::user(
+                        "Prove Hölder’s inequality.",
+                    )),
+                    zevria_transcript::transcript::TranscriptItem::Message(Message::assistant(
+                        PROOF,
+                    )),
+                ]);
             cx.notify();
         });
         cx.run_until_parked();
@@ -988,7 +1035,7 @@ fn restored_math_and_plan_document_and_panel_render_at_both_widths(cx: &mut Test
             cx,
         );
         let key = controller.read_with(cx, |c, _| {
-            let conversation = &c.model.root.conversation;
+            let conversation = &c.active().unwrap().model.root.conversation;
             let index = conversation
                 .history()
                 .iter()
@@ -1084,13 +1131,19 @@ fn question_dialog_pauses_rail_and_clock_until_answer_is_sent(cx: &mut TestAppCo
     );
     let observed_at = controller.read_with(cx, |c, _| {
         assert!(!c.clock_required());
-        c.model.root.session.observed_at()
+        c.active().unwrap().model.root.session.observed_at()
     });
     cx.executor()
         .advance_clock(std::time::Duration::from_secs(1));
     cx.run_until_parked();
     assert_eq!(
-        controller.read_with(cx, |c, _| c.model.root.session.observed_at()),
+        controller.read_with(cx, |c, _| c
+            .active()
+            .unwrap()
+            .model
+            .root
+            .session
+            .observed_at()),
         observed_at
     );
     view.read_with(cx, |view, cx| {
@@ -1110,7 +1163,15 @@ fn question_dialog_pauses_rail_and_clock_until_answer_is_sent(cx: &mut TestAppCo
         assert_status_activity(window, "Waiting for answer", false);
     });
     controller.update(cx, |this, cx| {
-        this.model.controls.question.as_mut().unwrap().answers[0].text = "Answer".into();
+        this.active_mut()
+            .unwrap()
+            .model
+            .controls
+            .question
+            .as_mut()
+            .unwrap()
+            .answers[0]
+            .text = "Answer".into();
         cx.notify();
     });
     cx.run_until_parked();
@@ -1192,10 +1253,10 @@ fn native_choice_note_editor_keeps_drafts_and_sends_the_chosen_note(cx: &mut Tes
         assert!(window.try_find(note).is_none());
         window.click(focused, cx);
         window.render_frame(cx);
-        assert!(view.read(cx).question_note_editor.is_none());
+        assert!(view.read(cx).question_ui.note_editor.is_none());
         window.click(note, cx);
         window.render_frame(cx);
-        let editor = view.read(cx).question_note_editor.as_ref().unwrap();
+        let editor = view.read(cx).question_ui.note_editor.as_ref().unwrap();
         assert!(editor.input.focus_handle(cx).is_focused(window));
         window.input("Only for the first release", cx);
         window.press("enter", cx);
@@ -1203,7 +1264,7 @@ fn native_choice_note_editor_keeps_drafts_and_sends_the_chosen_note(cx: &mut Tes
     })
     .unwrap();
     let original = view.read_with(cx, |view, _| {
-        view.question_note_editor.as_ref().unwrap().input.clone()
+        view.question_ui.note_editor.as_ref().unwrap().input.clone()
     });
     assert!(
         receiver.try_recv().is_err(),
@@ -1216,7 +1277,7 @@ fn native_choice_note_editor_keeps_drafts_and_sends_the_chosen_note(cx: &mut Tes
     })
     .unwrap();
     cx.run_until_parked();
-    assert!(view.read_with(cx, |view, _| view.question_note_editor.is_none()));
+    assert!(view.read_with(cx, |view, _| view.question_ui.note_editor.is_none()));
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click(note, cx);
@@ -1228,6 +1289,8 @@ fn native_choice_note_editor_keeps_drafts_and_sends_the_chosen_note(cx: &mut Tes
         controller
             .read_with(cx, |controller, _| {
                 controller
+                    .active()
+                    .unwrap()
                     .model
                     .controls
                     .question
@@ -1245,7 +1308,7 @@ fn native_choice_note_editor_keeps_drafts_and_sends_the_chosen_note(cx: &mut Tes
     })
     .unwrap();
     cx.run_until_parked();
-    assert!(view.read_with(cx, |view, _| view.question_note_editor.is_none()));
+    assert!(view.read_with(cx, |view, _| view.question_ui.note_editor.is_none()));
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click(note, cx);
@@ -1253,7 +1316,7 @@ fn native_choice_note_editor_keeps_drafts_and_sends_the_chosen_note(cx: &mut Tes
     .unwrap();
     const NOTE: &str = "Only for the first release\nRevisit later";
     let reopened = view.read_with(cx, |view, cx| {
-        let editor = view.question_note_editor.as_ref().unwrap();
+        let editor = view.question_ui.note_editor.as_ref().unwrap();
         assert_eq!(editor.input.read(cx).value().as_ref(), NOTE);
         editor.input.clone()
     });
@@ -1300,7 +1363,14 @@ fn native_choice_note_editor_keeps_drafts_and_sends_the_chosen_note(cx: &mut Tes
     })
     .unwrap();
     controller.read_with(cx, |controller, _| {
-        let form = controller.model.controls.question.as_ref().unwrap();
+        let form = controller
+            .active()
+            .unwrap()
+            .model
+            .controls
+            .question
+            .as_ref()
+            .unwrap();
         assert!(form.pending);
         assert_eq!(form.choice_note_draft(0, 0), Some(NOTE));
     });
@@ -1312,7 +1382,7 @@ fn native_choice_note_editor_keeps_drafts_and_sends_the_chosen_note(cx: &mut Tes
         }),
         cx,
     );
-    assert!(view.read_with(cx, |v, _| v.question_note_editor.is_some()));
+    assert!(view.read_with(cx, |v, _| v.question_ui.note_editor.is_some()));
     event(
         &controller,
         E::Question(QuestionEvent::Closed {
@@ -1321,7 +1391,7 @@ fn native_choice_note_editor_keeps_drafts_and_sends_the_chosen_note(cx: &mut Tes
         }),
         cx,
     );
-    assert!(view.read_with(cx, |v, _| v.question_note_editor.is_none()));
+    assert!(view.read_with(cx, |v, _| v.question_ui.note_editor.is_none()));
     cx.update_window(window.into(), |_, window, cx| {
         assert!(view.read(cx).composer.focus_handle(cx).is_focused(window));
     })
@@ -1337,6 +1407,8 @@ fn native_choice_note_editor_keeps_drafts_and_sends_the_chosen_note(cx: &mut Tes
     assert_eq!(
         controller.read_with(cx, |controller, _| {
             controller
+                .active()
+                .unwrap()
                 .model
                 .controls
                 .question
@@ -1369,10 +1441,10 @@ fn rejected_submit_preserves_the_draft_and_unlocks(cx: &mut TestAppContext) {
         cx,
     );
     assert_eq!(
-        controller.read_with(cx, |this, _| this.draft.clone()),
+        controller.read_with(cx, |this, _| this.active().unwrap().draft.clone()),
         "retain this"
     );
-    assert!(!controller.read_with(cx, |this, _| this.model.root.is_busy()));
+    assert!(!controller.read_with(cx, |this, _| this.active().unwrap().model.root.is_busy()));
     assert_eq!(
         view.read_with(cx, |this, cx| this.composer.read(cx).value().to_string()),
         "retain this"
@@ -1391,10 +1463,10 @@ fn shift_enter_never_submits_and_acceptance_does_not_overwrite_a_new_draft(
     cx.run_until_parked();
     assert!(receiver.try_recv().is_err());
     controller.update(cx, |this, cx| {
-        this.draft = "submitted".into();
-        this.orchestrate = true;
+        this.active_mut().unwrap().draft = "submitted".into();
+        this.active_mut().unwrap().orchestrate = true;
         this.submit(cx);
-        this.draft = "new draft".into();
+        this.active_mut().unwrap().draft = "new draft".into();
     });
     receiver.try_recv().unwrap();
     event(
@@ -1408,10 +1480,10 @@ fn shift_enter_never_submits_and_acceptance_does_not_overwrite_a_new_draft(
         cx,
     );
     assert_eq!(
-        controller.read_with(cx, |this, _| this.draft.clone()),
+        controller.read_with(cx, |this, _| this.active().unwrap().draft.clone()),
         "new draft"
     );
-    assert!(!controller.read_with(cx, |this, _| this.orchestrate));
+    assert!(!controller.read_with(cx, |this, _| this.active().unwrap().orchestrate));
 }
 
 #[gpui_kit::test]
@@ -1528,6 +1600,8 @@ fn shared_palette_drives_syntax_and_native_diff_card_expansion(cx: &mut TestAppC
             // Completed edits do not prepare the diff until opened.
             let tool = controller
                 .read(cx)
+                .active()
+                .unwrap()
                 .model
                 .root
                 .conversation
@@ -1548,7 +1622,14 @@ fn shared_palette_drives_syntax_and_native_diff_card_expansion(cx: &mut TestAppC
                 .unwrap();
             let key = format!(
                 "{:?}-{}",
-                controller.read(cx).model.root.conversation.epoch(),
+                controller
+                    .read(cx)
+                    .active()
+                    .unwrap()
+                    .model
+                    .root
+                    .conversation
+                    .epoch(),
                 tool.0
             );
             assert_eq!(
@@ -1605,27 +1686,32 @@ fn restored_image_is_decoded_only_on_disclosure_and_stays_inside_its_step(cx: &m
         image.to_tool_result_content(),
     ]);
     controller.update(cx, |c, cx| {
-        c.model.root.conversation.restore(vec![
-            T::Message(Message::user("Inspect the capture")),
-            T::Message(Message::Assistant(AssistantMessage::new(vec![
-                AssistantContent::ToolCall(call),
-            ]))),
-            T::ToolResults {
-                message: Message::User {
-                    content: vec![UserContent::ToolResult(result)],
+        c.active_mut()
+            .unwrap()
+            .model
+            .root
+            .conversation
+            .restore(vec![
+                T::Message(Message::user("Inspect the capture")),
+                T::Message(Message::Assistant(AssistantMessage::new(vec![
+                    AssistantContent::ToolCall(call),
+                ]))),
+                T::ToolResults {
+                    message: Message::User {
+                        content: vec![UserContent::ToolResult(result)],
+                    },
+                    metadata: vec![ToolResultMetadata {
+                        id: "capture".into(),
+                        call_id: None,
+                        tool_name: "read_image".into(),
+                        outcome: ToolCallOutcome::Success,
+                        diagnostic: None,
+                        detail: None,
+                    }],
+                    skill_applications: vec![],
                 },
-                metadata: vec![ToolResultMetadata {
-                    id: "capture".into(),
-                    call_id: None,
-                    tool_name: "read_image".into(),
-                    outcome: ToolCallOutcome::Success,
-                    diagnostic: None,
-                    detail: None,
-                }],
-                skill_applications: vec![],
-            },
-            T::Message(Message::assistant("The capture is legible.")),
-        ]);
+                T::Message(Message::assistant("The capture is legible.")),
+            ]);
         cx.notify();
     });
     cx.run_until_parked();
@@ -1730,7 +1816,9 @@ fn editing_and_undoing_does_not_revive_a_submitted_draft_token(cx: &mut TestAppC
         SessionCommand::Turn(TurnCommand::Submit { .. })
     ));
     assert_composer(&view, "", cx);
-    assert!(controller.read_with(cx, |this, _| this.draft_slot.has_pending()));
+    assert!(controller.read_with(cx, |this, _| {
+        this.active().unwrap().draft_slot.has_pending()
+    }));
     cx.update_window(window.into(), |_, window, cx| window.input("later", cx))
         .unwrap();
     cx.run_until_parked();
@@ -1750,7 +1838,12 @@ fn editing_and_undoing_does_not_revive_a_submitted_draft_token(cx: &mut TestAppC
     );
     assert_composer(&view, "", cx);
     assert_eq!(
-        controller.read_with(cx, |this, _| this.draft_slot.recovery().to_vec()),
+        controller.read_with(cx, |this, _| this
+            .active()
+            .unwrap()
+            .draft_slot
+            .recovery()
+            .to_vec()),
         vec![crate::session::DraftContent {
             text: "original".into(),
             images: vec![],
@@ -1870,7 +1963,7 @@ fn compact_segmented_modes_emit_the_same_authoritative_mode_commands(cx: &mut Te
         cx,
     );
     assert_eq!(
-        controller.read_with(cx, |c, _| c.model.root.next_mode()),
+        controller.read_with(cx, |c, _| c.active().unwrap().model.root.next_mode()),
         SessionMode::Plan
     );
     expect_skill_completion_query(&mut receiver);
@@ -1894,14 +1987,21 @@ fn compact_segmented_modes_emit_the_same_authoritative_mode_commands(cx: &mut Te
 fn transcript_and_composer_share_one_axis_at_every_width(cx: &mut TestAppContext) {
     let (window, view, controller, _) = setup_at_size(cx, 1920., 1080.);
     controller.update(cx, |c, cx| {
-        c.model.root.conversation.restore(vec![
-            zevria_transcript::transcript::TranscriptItem::Message(Message::user("A short prompt")),
-        ]);
+        c.active_mut()
+            .unwrap()
+            .model
+            .root
+            .conversation
+            .restore(vec![
+                zevria_transcript::transcript::TranscriptItem::Message(Message::user(
+                    "A short prompt",
+                )),
+            ]);
         cx.notify();
     });
     cx.run_until_parked();
     let key = controller.read_with(cx, |c, _| {
-        let conversation = &c.model.root.conversation;
+        let conversation = &c.active().unwrap().model.root.conversation;
         let zevria_presentation::conversation::HistoryEntry::Conversation(entry) =
             &conversation.history()[0]
         else {
@@ -1983,7 +2083,7 @@ fn non_live_sessions_keep_resting_window_focus_and_shortcuts(cx: &mut TestAppCon
     })
     .unwrap();
     controller.update(cx, |controller, cx| {
-        controller.phase = crate::controller::Phase::Starting;
+        controller.active_mut().unwrap().phase = crate::controller::Phase::Starting;
         cx.notify();
     });
     cx.run_until_parked();
@@ -2021,7 +2121,7 @@ fn session_transitions_resolve_spinners_only_when_ready_to_transition(cx: &mut T
     let loader = IconName::LoaderCircle.path();
     for phase in [Phase::Starting, Phase::Stopping] {
         controller.update(cx, |controller, cx| {
-            controller.phase = phase;
+            controller.active_mut().unwrap().phase = phase;
             cx.notify();
         });
         cx.run_until_parked();
@@ -2043,7 +2143,7 @@ fn session_transitions_resolve_spinners_only_when_ready_to_transition(cx: &mut T
         (Some("No provider".into()), IconName::Settings),
     ] {
         controller.update(cx, |controller, cx| {
-            controller.workspace = None;
+            controller.fixture_clear_workspace();
             controller.config_error = config_error;
             cx.notify();
         });
@@ -2081,7 +2181,7 @@ fn sidebar_toggle_is_ui_local_and_obeys_the_automatic_breakpoint(cx: &mut TestAp
     assert!(view.read_with(cx, |v, _| v.sidebar_visible(720.)));
     assert!(receiver.try_recv().is_err());
     assert_eq!(
-        controller.read_with(cx, |c, _| c.phase.clone()),
+        controller.read_with(cx, |c, _| c.active().unwrap().phase.clone()),
         crate::controller::Phase::Live
     );
 }
@@ -2198,11 +2298,16 @@ fn code_block_header_clears_first_line_and_answer_copy_never_overlaps_code(
     for width in [1240., 720.] {
         let (window, _, controller, _) = setup_at_size(cx, width, 840.);
         controller.update(cx, |c, cx| {
-            c.model.root.conversation.restore(vec![
-                zevria_transcript::transcript::TranscriptItem::Message(Message::assistant(
-                    markdown.clone(),
-                )),
-            ]);
+            c.active_mut()
+                .unwrap()
+                .model
+                .root
+                .conversation
+                .restore(vec![
+                    zevria_transcript::transcript::TranscriptItem::Message(Message::assistant(
+                        markdown.clone(),
+                    )),
+                ]);
             cx.notify();
         });
         cx.run_until_parked();
@@ -2279,11 +2384,16 @@ fn code_block_header_clears_first_line_and_answer_copy_never_overlaps_code(
 fn code_copy_feedback_is_reclickable_and_scoped_to_each_block(cx: &mut TestAppContext) {
     let (window, _, controller, _) = setup(cx);
     controller.update(cx, |c, cx| {
-        c.model.root.conversation.restore(vec![
-            zevria_transcript::transcript::TranscriptItem::Message(Message::assistant(
-                "```text\nfirst line\n```\n\n```text\nsecond line\n```",
-            )),
-        ]);
+        c.active_mut()
+            .unwrap()
+            .model
+            .root
+            .conversation
+            .restore(vec![
+                zevria_transcript::transcript::TranscriptItem::Message(Message::assistant(
+                    "```text\nfirst line\n```\n\n```text\nsecond line\n```",
+                )),
+            ]);
         cx.notify();
     });
     cx.run_until_parked();
@@ -2397,13 +2507,18 @@ fn thought_question_and_plan_code_blocks_reserve_header_clearance_and_copy(
     let (window, _, controller, _) = setup(cx);
     const THOUGHT: &str = "let remaining = pending.len();";
     controller.update(cx, |c, cx| {
-        c.model.root.conversation.restore(vec![
-            TranscriptItem::Message(Message::user("How should we count pending work?")),
-            TranscriptItem::Message(Message::Assistant(AssistantMessage::new(vec![
-                AssistantContent::Reasoning(Reasoning::new(format!("```rust\n{THOUGHT}\n```"))),
-            ]))),
-            TranscriptItem::Message(Message::assistant("Use the pending list.")),
-        ]);
+        c.active_mut()
+            .unwrap()
+            .model
+            .root
+            .conversation
+            .restore(vec![
+                TranscriptItem::Message(Message::user("How should we count pending work?")),
+                TranscriptItem::Message(Message::Assistant(AssistantMessage::new(vec![
+                    AssistantContent::Reasoning(Reasoning::new(format!("```rust\n{THOUGHT}\n```"))),
+                ]))),
+                TranscriptItem::Message(Message::assistant("Use the pending list.")),
+            ]);
         cx.notify();
     });
     cx.run_until_parked();
@@ -2425,7 +2540,14 @@ fn thought_question_and_plan_code_blocks_reserve_header_clearance_and_copy(
         assert_code_copy(window, cx, preview, scope, code);
     });
     assert!(controller.read_with(cx, |c, _| {
-        let form = c.model.controls.question.as_ref().unwrap();
+        let form = c
+            .active()
+            .unwrap()
+            .model
+            .controls
+            .question
+            .as_ref()
+            .unwrap();
         form.answers[0].selected.is_empty()
     }));
 
@@ -2474,7 +2596,14 @@ fn preview_button_changes_markdown_without_toggling_multi_select_then_send_retur
     cx.run_until_parked();
     assert_eq!(
         controller.read_with(cx, |c, _| {
-            let form = c.model.controls.question.as_ref().unwrap();
+            let form = c
+                .active()
+                .unwrap()
+                .model
+                .controls
+                .question
+                .as_ref()
+                .unwrap();
             (form.preview(0), form.answers[0].selected.clone())
         }),
         (Some(1), vec![])
@@ -2593,6 +2722,8 @@ fn radio_question_options_other_and_optional_skip_keep_the_authoritative_form(
     .unwrap();
     assert_eq!(
         controller.read_with(cx, |c, _| c
+            .active()
+            .unwrap()
             .model
             .controls
             .question
@@ -2613,13 +2744,29 @@ fn radio_question_options_other_and_optional_skip_keep_the_authoritative_form(
     })
     .unwrap();
     assert!(controller.read_with(cx, |c, _| {
-        c.model.controls.question.as_ref().unwrap().answers[0].other
+        c.active()
+            .unwrap()
+            .model
+            .controls
+            .question
+            .as_ref()
+            .unwrap()
+            .answers[0]
+            .other
     }));
     cx.update_window(window.into(), |_, window, cx| {
         window.click(("question-skip", 0usize), cx)
     })
     .unwrap();
     assert!(controller.read_with(cx, |c, _| {
-        c.model.controls.question.as_ref().unwrap().answers[0].skip
+        c.active()
+            .unwrap()
+            .model
+            .controls
+            .question
+            .as_ref()
+            .unwrap()
+            .answers[0]
+            .skip
     }));
 }

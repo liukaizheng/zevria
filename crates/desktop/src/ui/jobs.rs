@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     actions::{self, Shortcut},
-    controller::SessionController,
+    controller::{SessionController, SlotId},
 };
 use gpui_kit::{
     component::{IconName, button::Button},
@@ -24,10 +24,10 @@ pub(super) struct JobsPanelView {
     pub(super) visible: bool,
     pub(super) focus: FocusHandle,
     pub(super) list_focus: FocusHandle,
-    row_focus: HashMap<CommandJobId, FocusHandle>,
+    row_focus: HashMap<(SlotId, CommandJobId), FocusHandle>,
     list_scroll: ScrollHandle,
     output_scroll: ScrollHandle,
-    selected: Option<CommandJobId>,
+    selected: Option<(SlotId, CommandJobId)>,
     copy_feedback: style::CopyFeedback,
 }
 
@@ -50,17 +50,23 @@ impl JobsPanelView {
         self.output_scroll.clone()
     }
 
-    pub(super) fn sync_selection(&mut self, inspector: Option<&JobsInspector>) {
-        let selected = inspector.and_then(JobsInspector::inspected);
-        if self.selected.as_ref() == selected {
+    pub(super) fn prune(&mut self, controller: &SessionController) {
+        self.row_focus
+            .retain(|(slot, _), _| controller.slot(*slot).is_some());
+    }
+
+    pub(super) fn sync_selection(&mut self, inspector: Option<(SlotId, &JobsInspector)>) {
+        let selected = inspector
+            .and_then(|(slot, inspector)| inspector.inspected().cloned().map(|id| (slot, id)));
+        if self.selected == selected {
             return;
         }
-        self.selected = selected.cloned();
+        self.selected = selected;
         self.copy_feedback.clear();
         self.output_scroll = ScrollHandle::new();
-        if let Some(inspector) = inspector
-            && let Some(index) =
-                inspector_order(inspector.jobs()).position(|job| Some(&job.id) == selected)
+        if let Some((_, inspector)) = inspector
+            && let Some(index) = inspector_order(inspector.jobs())
+                .position(|job| Some(&job.id) == inspector.inspected())
         {
             self.list_scroll.scroll_to_item(index);
         }
@@ -81,7 +87,7 @@ fn inspector_order(jobs: &[CommandJobSnapshot]) -> impl Iterator<Item = &Command
 
 impl DesktopWindow {
     fn copy_job_output(&mut self, id: &CommandJobId, cx: &mut Context<Self>) {
-        let model = &self.controller.read(cx).model;
+        let model = self.controller.read(cx).model();
         let inspector = model.root.jobs_inspector();
         if !model.jobs_panel_visible() || inspector.inspected() != Some(id) {
             return;
@@ -111,10 +117,11 @@ impl DesktopWindow {
     ) -> Option<AnyElement> {
         let owner = cx.entity();
         let controller = self.controller.read(cx);
-        if !controller.model.jobs_panel_visible() {
+        let active = controller.active_slot_id()?;
+        if !controller.model().jobs_panel_visible() {
             return None;
         }
-        let inspector = controller.model.root.jobs_inspector();
+        let inspector = controller.model().root.jobs_inspector();
         let jobs = inspector.jobs();
         let selected = inspector.inspected();
         let summary = summary_title(jobs);
@@ -123,12 +130,15 @@ impl DesktopWindow {
             .unwrap_or(&summary)
             .to_owned();
         let selected_job = selected.and_then(|id| jobs.iter().find(|job| &job.id == id));
-        let ink = status::accent(&controller.model.root, cx);
+        let ink = status::accent(&controller.model().root, cx);
         let t = palette(cx);
         let tone = tones(cx);
         let view = &mut self.jobs_ui;
-        view.row_focus
-            .retain(|id, _| jobs.iter().any(|job| &job.id == id));
+        view.row_focus.retain(|(slot, id), _| {
+            controller
+                .slot(*slot)
+                .is_some_and(|slot| slot.model.root.jobs_inspector().job(id).is_some())
+        });
         let mut list = div()
             .id("job-list")
             .test_support()
@@ -143,7 +153,7 @@ impl DesktopWindow {
             .gap(px(2.))
             .px(px(12.))
             .pb(px(10.))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 let delta = if Shortcut::UP.is_pressed(&event.keystroke) {
                     -1
                 } else if Shortcut::DOWN.is_pressed(&event.keystroke) {
@@ -151,14 +161,14 @@ impl DesktopWindow {
                 } else {
                     return;
                 };
-                let inspector = this.controller.read(cx).model.root.jobs_inspector();
+                let inspector = this.controller.read(cx).model().root.jobs_inspector();
                 let jobs = inspector_order(inspector.jobs()).collect::<Vec<_>>();
                 let current = jobs
                     .iter()
                     .position(|job| {
                         this.jobs_ui
                             .row_focus
-                            .get(&job.id)
+                            .get(&(active, job.id.clone()))
                             .is_some_and(|focus| focus.contains_focused(window, cx))
                     })
                     .or_else(|| {
@@ -171,7 +181,7 @@ impl DesktopWindow {
                     .min(jobs.len().saturating_sub(1));
                 if let Some(job) = jobs.get(index) {
                     let id = job.id.clone();
-                    if let Some(focus) = this.jobs_ui.row_focus.get(&id) {
+                    if let Some(focus) = this.jobs_ui.row_focus.get(&(active, id.clone())) {
                         window.focus(focus, cx);
                     }
                     this.controller
@@ -192,7 +202,7 @@ impl DesktopWindow {
             let id = job.id.clone();
             let row_focus = view
                 .row_focus
-                .entry(id.clone())
+                .entry((active, id.clone()))
                 .or_insert_with(|| cx.focus_handle())
                 .clone();
             let active = Some(&id) == selected;

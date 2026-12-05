@@ -142,7 +142,13 @@ fn chip_counts_live_subtasks_and_the_compact_panel_stays_open_when_switching(
     })
     .unwrap();
     assert_eq!(
-        controller.read_with(cx, |c, _| c.model.controls.selected_child.clone()),
+        controller.read_with(cx, |c, _| c
+            .active()
+            .unwrap()
+            .model
+            .controls
+            .selected_child
+            .clone()),
         Some(explore)
     );
     event(
@@ -171,7 +177,9 @@ fn chip_counts_live_subtasks_and_the_compact_panel_stays_open_when_switching(
         window.click("subtask-conversation", cx);
     })
     .unwrap();
-    assert!(controller.read_with(cx, |c, _| c.model.controls.selected_child.is_none()));
+    assert!(controller.read_with(cx, |c, _| {
+        c.active().unwrap().model.controls.selected_child.is_none()
+    }));
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(window.find("subtasks-panel").visible());
@@ -348,7 +356,7 @@ fn shortcut_and_slash_open_subtasks_while_busy_and_escape_closes(cx: &mut TestAp
     })
     .unwrap();
     assert_eq!(
-        controller.read_with(cx, |c, _| c.draft.clone()),
+        controller.read_with(cx, |c, _| c.active().unwrap().draft.clone()),
         "keep this draft"
     );
     cx.update_window(window.into(), |_, window, cx| {
@@ -371,9 +379,13 @@ fn shortcut_and_slash_open_subtasks_while_busy_and_escape_closes(cx: &mut TestAp
     cx.run_until_parked();
     assert!(receiver.try_recv().is_err());
     controller.read_with(cx, |c, _| {
-        assert!(c.model.subtasks_panel_visible(), "draft: {:?}", c.draft);
-        assert!(c.model.root.is_busy());
-        assert!(c.draft.is_empty());
+        assert!(
+            c.active().unwrap().model.subtasks_panel_visible(),
+            "draft: {:?}",
+            c.active().unwrap().draft
+        );
+        assert!(c.active().unwrap().model.root.is_busy());
+        assert!(c.active().unwrap().draft.is_empty());
     });
 }
 
@@ -402,5 +414,5 @@ fn subtasks_and_jobs_replace_each_other(cx: &mut TestAppContext) {
         assert!(window.try_find("subtasks-panel").is_none());
     })
     .unwrap();
-    assert!(!controller.read_with(cx, |c, _| c.model.controls.subtasks_open));
+    assert!(!controller.read_with(cx, |c, _| c.active().unwrap().model.controls.subtasks_open));
 }

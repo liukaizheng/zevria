@@ -131,7 +131,7 @@ impl BlockView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let t = palette(cx);
-        let ink = status::accent(&self.controller.read(cx).model.root, cx);
+        let ink = status::accent(&self.controller.read(cx).model().root, cx);
         let inspector = self.notice_inspector(cx);
         let live_count = running
             .iter()

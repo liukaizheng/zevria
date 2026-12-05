@@ -71,7 +71,7 @@ fn render(window: Window, cx: &mut TestAppContext) {
 fn work_thread_line_runs_only_between_nodes(cx: &mut TestAppContext) {
     let (window, _, controller, _) = setup(cx);
     controller.update(cx, |controller, cx| {
-        let conversation = &mut controller.model.root.conversation;
+        let conversation = &mut controller.active_mut().unwrap().model.root.conversation;
         conversation.restore(vec![
             TranscriptItem::Message(Message::user("One answer")),
             TranscriptItem::Message(Message::assistant("Done.")),
@@ -125,7 +125,7 @@ fn status_rows_align_the_first_line_and_keep_ensemble_activity_static(cx: &mut T
     let run_id = EnsembleRunId::from_string("review");
     let worker_id = AgentRunId::from_string("reviewer");
     controller.update(cx, |controller, cx| {
-        let conversation = &mut controller.model.root.conversation;
+        let conversation = &mut controller.active_mut().unwrap().model.root.conversation;
         conversation.push_error("A long warning about the current session. ".repeat(12));
         conversation.add_ensemble(
             EnsembleStart {
@@ -181,12 +181,13 @@ fn status_rows_align_the_first_line_and_keep_ensemble_activity_static(cx: &mut T
         assert!(window.try_find("ensemble-inline-status").is_none());
     });
     controller.update(cx, |controller, cx| {
-        controller.model.root.conversation.update_ensemble_worker(
-            &run_id,
-            &worker_id,
-            AgentRunStatus::Completed,
-            None,
-        );
+        controller
+            .active_mut()
+            .unwrap()
+            .model
+            .root
+            .conversation
+            .update_ensemble_worker(&run_id, &worker_id, AgentRunStatus::Completed, None);
         cx.notify();
     });
     interact(window, cx, |window, _| {
@@ -513,29 +514,34 @@ fn restored_task_list_with_an_in_progress_item_stays_static_when_open(cx: &mut T
     let paths = record_icon_paths(cx);
     let name = ToolName::new("task").unwrap();
     controller.update(cx, |controller, cx| {
-        controller.model.root.restore_transcript(vec![
-            TranscriptItem::Message(Message::user("Inspect the source")),
-            TranscriptItem::Message(Message::from(vec![AssistantContent::ToolCall(
-                ToolCall::from_wire(
-                    "tasks",
-                    ToolFunction::new(
-                        name.clone(),
-                        serde_json::json!({
-                            "tasks": [{"step": "Read the files", "status": "in_progress"}],
-                        }),
+        controller
+            .active_mut()
+            .unwrap()
+            .model
+            .root
+            .restore_transcript(vec![
+                TranscriptItem::Message(Message::user("Inspect the source")),
+                TranscriptItem::Message(Message::from(vec![AssistantContent::ToolCall(
+                    ToolCall::from_wire(
+                        "tasks",
+                        ToolFunction::new(
+                            name.clone(),
+                            serde_json::json!({
+                                "tasks": [{"step": "Read the files", "status": "in_progress"}],
+                            }),
+                        ),
                     ),
-                ),
-            )])),
-            TranscriptItem::ToolResults {
-                message: Message::tool_result(
-                    CallId::from_wire("tasks"),
-                    name,
-                    "Task list updated",
-                ),
-                metadata: vec![],
-                skill_applications: vec![],
-            },
-        ]);
+                )])),
+                TranscriptItem::ToolResults {
+                    message: Message::tool_result(
+                        CallId::from_wire("tasks"),
+                        name,
+                        "Task list updated",
+                    ),
+                    metadata: vec![],
+                    skill_applications: vec![],
+                },
+            ]);
         cx.notify();
     });
     cx.run_until_parked();
@@ -554,8 +560,8 @@ fn restored_task_list_with_an_in_progress_item_stays_static_when_open(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn replacement_confirmation_pauses_and_resumes_the_strip_spinner(cx: &mut TestAppContext) {
-    let (window, view, controller, _) = setup(cx);
+fn quit_confirmation_pauses_and_resumes_the_strip_spinner(cx: &mut TestAppContext) {
+    let (window, _, controller, _) = setup(cx);
     let paths = record_icon_paths(cx);
     let strip = "turn-live-activity";
     let spinner = (ElementId::from(strip), "spinner");
@@ -569,17 +575,15 @@ fn replacement_confirmation_pauses_and_resumes_the_strip_spinner(cx: &mut TestAp
         active_bounds = Some(assert_live_activity(window, strip, "Waiting for the model"));
     });
 
-    view.update(cx, |view, cx| {
-        view.request_replace(crate::ui::window::Replacement::New, cx)
-    });
+    controller.update(cx, SessionController::request_quit);
     paths.borrow_mut().clear();
     interact(window, cx, |window, cx| {
         assert_eq!(spinner_count(&paths), 0);
         assert!(window.find(paused.clone()).visible());
         assert!(window.try_find(spinner.clone()).is_none());
         assert_eq!(Some(window.find(strip).bounds()), active_bounds);
-        assert!(window.find("cancel-replace").visible());
-        window.click("cancel-replace", cx);
+        assert!(window.find("cancel-quit").visible());
+        window.click("cancel-quit", cx);
     });
     paths.borrow_mut().clear();
     interact(window, cx, |window, _| {
@@ -785,6 +789,8 @@ fn blank_click_clears_block_focus_and_keeps_window_shortcuts(cx: &mut TestAppCon
     let (window, view, controller, mut receiver) = setup_at_size(cx, 1920., 1080.);
     controller.update(cx, |controller, cx| {
         controller
+            .active_mut()
+            .unwrap()
             .model
             .root
             .conversation
@@ -893,7 +899,9 @@ fn message_only_stop_keeps_unsaved_partial_before_a_neutral_stopped_node_but_not
     ));
     assert_eq!(&*data[index + 1].data.body, "Stopped");
     controller.update(cx, |c, cx| {
-        c.model
+        c.active_mut()
+            .unwrap()
+            .model
             .root
             .conversation
             .restore(vec![TranscriptItem::Message(Message::user(
@@ -978,17 +986,24 @@ fn attempt_reasoning_streams_in_place_and_interruption_is_not_marked_unsaved(
     assert_eq!(interrupted.phase, Phase::Interrupted);
     assert!(!interrupted.expanded);
     assert!(interrupted.data.primary_copy().contains("Revised in place"));
-    assert!(controller.read_with(cx, |c, _| c.model.root.unsaved_blocks().is_empty()));
+    assert!(controller.read_with(cx, |c, _| {
+        c.active().unwrap().model.root.unsaved_blocks().is_empty()
+    }));
     assert!(
         data(&view, cx)
             .iter()
             .any(|b| &*b.data.body == "Stopped before the response finished")
     );
     controller.update(cx, |c, cx| {
-        c.model.root.conversation.restore(vec![
-            TranscriptItem::Message(Message::user("Trace the source")),
-            TranscriptItem::IncompleteResponse(Box::new(saved)),
-        ]);
+        c.active_mut()
+            .unwrap()
+            .model
+            .root
+            .conversation
+            .restore(vec![
+                TranscriptItem::Message(Message::user("Trace the source")),
+                TranscriptItem::IncompleteResponse(Box::new(saved)),
+            ]);
         cx.notify();
     });
     let restored = thoughts(&view, cx).remove(0);
@@ -1015,7 +1030,9 @@ fn failed_message_tail_is_retained_but_a_foreign_terminal_cannot_capture_it(
         }),
         cx,
     );
-    assert!(controller.read_with(cx, |c, _| c.model.root.unsaved_blocks().is_empty()));
+    assert!(controller.read_with(cx, |c, _| {
+        c.active().unwrap().model.root.unsaved_blocks().is_empty()
+    }));
     event(
         &controller,
         E::Turn(TurnEvent::Failed {
@@ -1082,13 +1099,20 @@ fn minimum_window_question_dock_and_plan_overlay_fit_and_keyboard_decisions_pres
     })
     .unwrap();
     assert!(!controller.read_with(cx, |c, _| {
-        c.model.controls.question.as_ref().unwrap().pending
+        c.active()
+            .unwrap()
+            .model
+            .controls
+            .question
+            .as_ref()
+            .unwrap()
+            .pending
     }));
     assert!(receiver.try_recv().is_err());
     #[cfg(windows)]
     cx.update_window(window.into(), |_, window, cx| {
         use gpui_kit::Focusable as _;
-        let input = view.read(cx).question_inputs[0].clone();
+        let input = view.read(cx).question_ui.inputs[0].clone();
         input.update(cx, |input, cx| input.focus(window, cx));
         window.input("Answer", cx);
         assert!(input.focus_handle(cx).is_focused(window));
@@ -1096,7 +1120,15 @@ fn minimum_window_question_dock_and_plan_overlay_fit_and_keyboard_decisions_pres
     .unwrap();
     #[cfg(not(windows))]
     controller.update(cx, |c, cx| {
-        c.model.controls.question.as_mut().unwrap().answers[0].text = "Answer".into();
+        c.active_mut()
+            .unwrap()
+            .model
+            .controls
+            .question
+            .as_mut()
+            .unwrap()
+            .answers[0]
+            .text = "Answer".into();
         cx.notify();
     });
     cx.update_window(window.into(), |_, window, cx| {
@@ -1126,7 +1158,7 @@ fn minimum_window_question_dock_and_plan_overlay_fit_and_keyboard_decisions_pres
     );
     expect_skill_completion_query(&mut receiver);
     assert_eq!(
-        controller.read_with(cx, |c, _| c.draft.clone()),
+        controller.read_with(cx, |c, _| c.active().unwrap().draft.clone()),
         "Retain my draft"
     );
     let version = PlanVersion {
@@ -1173,20 +1205,26 @@ fn subtasks_panel_navigation_inspects_children_without_resetting_disclosure(
     let (window, view, controller, _) = setup(cx);
     let id = zevria_foundation::SubtaskId::new("child");
     controller.update(cx, |c, cx| {
-        c.model
+        c.active_mut()
+            .unwrap()
+            .model
             .root
             .conversation
             .restore(vec![TranscriptItem::Message(thinking(
                 "Keep my disclosure while inspecting a child",
             ))]);
-        c.model.children.push(crate::session::ChildPane {
-            id: id.clone(),
-            title: "Inspect reader".into(),
-            workspace: None,
-            kind: zevria_foundation::SubtaskKind::Explore,
-            status: Some(zevria_foundation::SubtaskStatus::Completed),
-            model: zevria_presentation::SessionModel::default(),
-        });
+        c.active_mut()
+            .unwrap()
+            .model
+            .children
+            .push(crate::session::ChildPane {
+                id: id.clone(),
+                title: "Inspect reader".into(),
+                workspace: None,
+                kind: zevria_foundation::SubtaskKind::Explore,
+                status: Some(zevria_foundation::SubtaskStatus::Completed),
+                model: zevria_presentation::SessionModel::default(),
+            });
         cx.notify();
     });
     render(window, cx);
@@ -1212,7 +1250,13 @@ fn subtasks_panel_navigation_inspects_children_without_resetting_disclosure(
     })
     .unwrap();
     assert_eq!(
-        controller.read_with(cx, |c, _| c.model.controls.selected_child.clone()),
+        controller.read_with(cx, |c, _| c
+            .active()
+            .unwrap()
+            .model
+            .controls
+            .selected_child
+            .clone()),
         Some(id)
     );
     render(window, cx);
@@ -1221,7 +1265,9 @@ fn subtasks_panel_navigation_inspects_children_without_resetting_disclosure(
         window.press("up", cx);
     })
     .unwrap();
-    assert!(controller.read_with(cx, |c, _| c.model.controls.selected_child.is_none()));
+    assert!(controller.read_with(cx, |c, _| {
+        c.active().unwrap().model.controls.selected_child.is_none()
+    }));
     render(window, cx);
     assert!(thoughts(&view, cx)[0].expanded);
     assert_eq!(
@@ -1243,15 +1289,19 @@ fn root_question_dock_keeps_ownership_while_a_child_is_inspected(cx: &mut TestAp
         model.set_scope(zevria_presentation::PaneScope::Inspect {
             role: Some(zevria_foundation::ModelRole::Explore),
         });
-        c.model.children.push(crate::session::ChildPane {
-            id: child_id.clone(),
-            title: "Inspect".into(),
-            workspace: None,
-            kind: zevria_foundation::SubtaskKind::Explore,
-            status: Some(zevria_foundation::SubtaskStatus::Running),
-            model,
-        });
-        c.model.controls.selected_child = Some(child_id.clone());
+        c.active_mut()
+            .unwrap()
+            .model
+            .children
+            .push(crate::session::ChildPane {
+                id: child_id.clone(),
+                title: "Inspect".into(),
+                workspace: None,
+                kind: zevria_foundation::SubtaskKind::Explore,
+                status: Some(zevria_foundation::SubtaskStatus::Running),
+                model,
+            });
+        c.active_mut().unwrap().model.controls.selected_child = Some(child_id.clone());
         cx.notify();
     });
     let id = TurnId::new(112);
@@ -1283,7 +1333,15 @@ fn root_question_dock_keeps_ownership_while_a_child_is_inspected(cx: &mut TestAp
         cx,
     );
     controller.update(cx, |c, cx| {
-        c.model.controls.question.as_mut().unwrap().answers[0].text = "Yes".into();
+        c.active_mut()
+            .unwrap()
+            .model
+            .controls
+            .question
+            .as_mut()
+            .unwrap()
+            .answers[0]
+            .text = "Yes".into();
         cx.notify();
     });
     render(window, cx);
@@ -1296,7 +1354,13 @@ fn root_question_dock_keeps_ownership_while_a_child_is_inspected(cx: &mut TestAp
         matches!(receiver.try_recv().unwrap(), SessionCommand::Control(ControlCommand::AnswerQuestion { request_id: actual, .. }) if actual == request_id)
     );
     assert_eq!(
-        controller.read_with(cx, |c, _| c.model.controls.selected_child.clone()),
+        controller.read_with(cx, |c, _| c
+            .active()
+            .unwrap()
+            .model
+            .controls
+            .selected_child
+            .clone()),
         Some(child_id)
     );
 }
@@ -1353,12 +1417,19 @@ fn appearance_adapter_refreshes_palette_and_highlighter_and_named_themes_stay_pi
     use zevria_transcript::transcript::TranscriptItem;
     let (window, view, controller, _receiver) = setup(cx);
     controller.update(cx, |c, cx| {
-        c.model.root.conversation.restore(vec![
-            TranscriptItem::Message(Message::user("Review the layout")),
-            TranscriptItem::Message(Message::Assistant(AssistantMessage::new(vec![
-                AssistantContent::Reasoning(Reasoning::new("Check the native focus treatment.")),
-            ]))),
-        ]);
+        c.active_mut()
+            .unwrap()
+            .model
+            .root
+            .conversation
+            .restore(vec![
+                TranscriptItem::Message(Message::user("Review the layout")),
+                TranscriptItem::Message(Message::Assistant(AssistantMessage::new(vec![
+                    AssistantContent::Reasoning(Reasoning::new(
+                        "Check the native focus treatment.",
+                    )),
+                ]))),
+            ]);
         c.edit_draft("Keep this draft".into(), cx);
     });
     cx.run_until_parked();

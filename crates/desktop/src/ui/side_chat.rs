@@ -8,6 +8,7 @@ use super::{
     transcript::TranscriptView,
     window::DesktopWindow,
 };
+use crate::controller::{Phase, SlotId};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{ElementExt as _, GlobalState, InteractiveElementExt as _};
 use gpui_kit::component::{
@@ -113,10 +114,10 @@ impl Render for SideChatResize {
 
 #[derive(Default)]
 pub(super) struct SideChatPanelView {
-    selected: Option<SideChatId>,
+    selected: Option<(SlotId, SideChatId)>,
     input: Option<Entity<TextareaState>>,
     focus: Option<FocusHandle>,
-    transcripts: std::collections::HashMap<SideChatId, Entity<TranscriptView>>,
+    transcripts: std::collections::HashMap<(SlotId, SideChatId), Entity<TranscriptView>>,
     input_subscription: Option<Subscription>,
     pub(super) custom_width: Option<f32>,
     pub(super) expanded_custom_width: Option<f32>,
@@ -128,30 +129,29 @@ pub(super) struct SideChatPanelView {
 impl DesktopWindow {
     pub(super) fn sync_side_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let controller = self.controller.read(cx);
-        if !controller.model.controls.side_chat_open {
+        let selected = controller
+            .active()
+            .filter(|slot| slot.phase == Phase::Live && slot.model.controls.side_chat_open)
+            .and_then(|slot| {
+                slot.model
+                    .controls
+                    .selected_side_chat
+                    .map(|side| (slot.id, side))
+            });
+        if !controller.model().controls.side_chat_open {
             self.side_ui.expanded = false;
         }
-        let selected = controller
-            .model
-            .controls
-            .side_chat_open
-            .then_some(controller.model.controls.selected_side_chat)
-            .flatten();
-        self.side_ui.transcripts.retain(|id, _| {
-            controller
-                .model
-                .side_chats
-                .iter()
-                .any(|pane| pane.descriptor.id == *id)
-        });
+        self.side_ui
+            .transcripts
+            .retain(|&(slot, id), _| controller.has_side_chat(slot, id));
         if selected == self.side_ui.selected {
-            if let (Some(id), Some(input)) = (selected, self.side_ui.input.as_ref())
+            if let (Some((_, id)), Some(input)) = (selected, self.side_ui.input.as_ref())
                 && let Some(pane) = controller
-                    .model
+                    .model()
                     .side_chats
                     .iter()
                     .find(|pane| pane.descriptor.id == id)
-                && input.read(cx).value().to_string() != pane.draft
+                && input.read(cx).value().as_ref() != pane.draft
             {
                 let draft = pane.draft.clone();
                 input.update(cx, |input, cx| input.set_value(draft, window, cx));
@@ -159,22 +159,31 @@ impl DesktopWindow {
             return;
         }
         self.side_ui.selected = selected;
-        let Some(id) = selected else {
+        let Some((slot, id)) = selected else {
             let focused = self
                 .side_ui
                 .focus
                 .as_ref()
-                .is_some_and(|focus| focus.contains_focused(window, cx));
+                .is_some_and(|focus| focus.contains_focused(window, cx))
+                || self
+                    .side_ui
+                    .input
+                    .as_ref()
+                    .is_some_and(|input| input.focus_handle(cx).contains_focused(window, cx));
             self.side_ui.input = None;
             self.side_ui.input_subscription = None;
-            if focused {
+            if focused
+                && *controller.phase() == Phase::Live
+                && controller.model().controls.selected_child.is_none()
+                && !controller.capturing_dialog()
+            {
                 self.composer
                     .update(cx, |input, cx| input.focus(window, cx));
             }
             return;
         };
         let draft = controller
-            .model
+            .model()
             .side_chats
             .iter()
             .find(|pane| pane.descriptor.id == id)
@@ -196,27 +205,35 @@ impl DesktopWindow {
         let watch = cx.subscribe_in(
             &input,
             window,
-            move |this, input, event: &InputEvent, _, cx| match event {
-                InputEvent::Change => {
-                    let draft = input.read(cx).value().to_string();
-                    this.controller
-                        .update(cx, |this, cx| this.update_side_draft(id, draft, cx));
+            move |this, input, event: &InputEvent, _, cx| {
+                if this.controller.read(cx).active_slot_id() != Some(slot) {
+                    return;
                 }
-                InputEvent::PressEnter {
-                    shift: false,
-                    secondary: false,
-                } => {
-                    this.controller
-                        .update(cx, |this, cx| this.submit_side_chat(id, cx));
+                match event {
+                    InputEvent::Change => {
+                        let draft = input.read(cx).value().to_string();
+                        this.controller
+                            .update(cx, |this, cx| this.update_side_draft(id, draft, cx));
+                    }
+                    InputEvent::PressEnter {
+                        shift: false,
+                        secondary: false,
+                    } => {
+                        this.controller
+                            .update(cx, |this, cx| this.submit_side_chat(id, cx));
+                    }
+                    _ => {}
                 }
-                _ => {}
             },
         );
         let controller = self.controller.clone();
         let focus = self.window_focus.clone();
-        self.side_ui.transcripts.entry(id).or_insert_with(|| {
-            cx.new(|cx| TranscriptView::new_side(controller, focus, id, window, cx))
-        });
+        self.side_ui
+            .transcripts
+            .entry((slot, id))
+            .or_insert_with(|| {
+                cx.new(|cx| TranscriptView::new_side(controller, focus, (slot, id), window, cx))
+            });
         self.side_ui.input = Some(input);
         self.side_ui.input_subscription = Some(watch);
     }
@@ -316,19 +333,20 @@ impl DesktopWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(id) = self.side_ui.selected else {
+        let Some((slot, id)) = self.side_ui.selected else {
             return false;
         };
-        if self
-            .side_ui
-            .focus
-            .as_ref()
-            .is_some_and(|focus| focus.contains_focused(window, cx))
+        if self.controller.read(cx).active_slot_id() == Some(slot)
+            && self
+                .side_ui
+                .focus
+                .as_ref()
+                .is_some_and(|focus| focus.contains_focused(window, cx))
         {
             let running = self
                 .controller
                 .read(cx)
-                .model
+                .model()
                 .side_chats
                 .iter()
                 .any(|pane| pane.descriptor.id == id && pane.is_running());
@@ -355,7 +373,7 @@ impl DesktopWindow {
         let tone = tones(cx);
         let controller = self.controller.read(cx);
         let capturing = controller.capturing_dialog();
-        let m = &controller.model;
+        let m = controller.model();
         if !m.controls.side_chat_open {
             return None;
         }
@@ -581,8 +599,10 @@ impl DesktopWindow {
                     .child(excerpt),
             );
         }
-        let transcript = selected
-            .and_then(|id| self.side_ui.transcripts.get(&id))
+        let transcript = self
+            .side_ui
+            .selected
+            .and_then(|key| self.side_ui.transcripts.get(&key))
             .cloned();
         panel = panel.child(
             div()

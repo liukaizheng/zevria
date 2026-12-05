@@ -85,16 +85,17 @@ impl RootSessionLease {
             }
         }
     }
-}
+    /// Blocking release for dedicated shutdown worker threads where bounded
+    /// coordinator waits avoid leaving deferred sidecars during concurrent teardown.
+    pub(crate) fn release(mut self) {
+        self.release_with_wait(COORDINATOR_WAIT);
+    }
 
-impl Drop for RootSessionLease {
-    fn drop(&mut self) {
+    fn release_with_wait(&mut self, wait: Duration) {
         let Some(file) = self.file.take() else {
             return;
         };
-        // Drop can run on an async executor (including startup-error paths).
-        // Do not sleep here: one nonblocking attempt, then defer to startup.
-        match DirectoryCoordinator::acquire(&self.coordinator_path, Duration::ZERO) {
+        match DirectoryCoordinator::acquire(&self.coordinator_path, wait) {
             Ok(_coordinator) => {
                 if let Err(error) = remove_eligible(&self.path, file) {
                     tracing::warn!(target: "zevria::session_lease", path = %self.path.display(), %error, "session lease cleanup deferred until a later startup");
@@ -105,6 +106,14 @@ impl Drop for RootSessionLease {
                 tracing::warn!(target: "zevria::session_lease", path = %self.path.display(), %error, "session lease cleanup deferred until a later startup");
             }
         }
+    }
+}
+
+impl Drop for RootSessionLease {
+    fn drop(&mut self) {
+        // Drop can run on an async executor (including startup-error paths).
+        // Do not sleep here: one nonblocking attempt, then defer to startup.
+        self.release_with_wait(Duration::ZERO);
     }
 }
 

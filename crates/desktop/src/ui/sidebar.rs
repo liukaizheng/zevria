@@ -1,26 +1,25 @@
 use super::{
     style,
     theme::{palette, tones},
-    window::{DesktopWindow, Replacement},
+    window::DesktopWindow,
 };
-use crate::actions::Shortcut;
+use crate::{
+    actions::Shortcut,
+    controller::{SessionActivityBadge, SessionSlot},
+};
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
-    Disableable, IconName, Sizable,
+    Disableable, Icon, IconName, Sizable,
     button::{Button, ButtonVariants},
     tooltip::Tooltip,
 };
 use gpui_kit::{prelude::*, *};
 use std::time::SystemTime;
 use zevria_host::sessions::SessionSummary;
-use zevria_presentation::{
-    blocks::{PresentationBlockKind, PresentationRole},
-    conversation::HistoryEntry,
-    paths::display_path,
-};
+use zevria_presentation::paths::display_path;
 pub(super) fn workspace_name(controller: &crate::controller::SessionController) -> String {
     controller
-        .workspace
-        .as_deref()
+        .workspace()
         .and_then(|p| p.file_name())
         .map_or_else(|| "Zevria".into(), |n| n.to_string_lossy().into_owned())
 }
@@ -35,7 +34,7 @@ pub(super) fn session_preview(session: &SessionSummary) -> &str {
 
 impl DesktopWindow {
     pub(super) fn workspace_display(&self, cx: &App) -> Option<String> {
-        let path = self.controller.read(cx).workspace.as_deref()?;
+        let path = self.controller.read(cx).workspace()?;
         let home = zevria_foundation::runtime_paths::home_dir().ok();
         Some(display_path(path, home.as_deref()))
     }
@@ -43,43 +42,23 @@ impl DesktopWindow {
     pub(super) fn session_title(&self, cx: &App) -> String {
         self.controller
             .read(cx)
-            .model
-            .root
-            .conversation
-            .history()
-            .iter()
-            .find_map(|entry| {
-                let HistoryEntry::Conversation(entry) = entry else {
-                    return None;
-                };
-                entry.blocks.iter().find_map(|block| match &block.kind {
-                    PresentationBlockKind::Text { text, .. }
-                        if block.role == Some(PresentationRole::User) =>
-                    {
-                        text.lines()
-                            .find(|line| !line.trim().is_empty())
-                            .map(|line| line.trim().to_owned())
-                    }
-                    _ => None,
-                })
-            })
-            .unwrap_or_else(|| "New session".into())
+            .active()
+            .map_or_else(|| "New session".into(), SessionSlot::title)
     }
 
     pub(super) fn sidebar(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let count = 1 + self.controller.read(cx).sessions.len();
-        self.sidebar_focus.resize_with(count, || cx.focus_handle());
         let controller = self.controller.read(cx);
+        self.sidebar_focus
+            .resize_with(controller.slots().len() + controller.sessions.len(), || {
+                cx.focus_handle()
+            });
         let t = palette(cx);
         let tone = tones(cx);
-        let model_management = controller.model.controls.models.is_open();
-        let transitioning = model_management
-            || matches!(
-                controller.phase,
-                crate::controller::Phase::Starting | crate::controller::Phase::Stopping
-            );
-        let workspace = self
-            .workspace_display(cx)
+        let disabled = controller.model().controls.models.is_open() || controller.is_quitting();
+        let home = zevria_foundation::runtime_paths::home_dir().ok();
+        let workspace = controller
+            .workspace()
+            .map(|path| display_path(path, home.as_deref()))
             .unwrap_or_else(|| "No workspace".into());
         let full_path = workspace.clone();
         let side = div()
@@ -136,7 +115,7 @@ impl DesktopWindow {
                             IconName::FolderOpen,
                             format!("Open workspace… {}", Shortcut::OPEN_WORKSPACE.label()),
                         )
-                        .disabled(transitioning)
+                        .disabled(disabled)
                         .on_click(cx.listener(|this, _, _, cx| this.open_workspace(cx))),
                     ),
             )
@@ -148,18 +127,16 @@ impl DesktopWindow {
                     .h(px(40.))
                     .px(px(10.))
                     .justify_start()
-                    .disabled(transitioning)
+                    .disabled(disabled)
                     .icon(IconName::Plus)
                     .label("New session")
                     .child(div().flex_1())
                     .child(style::key_hint(Shortcut::NEW_SESSION, "", cx))
-                    .on_click(
-                        cx.listener(|this, _, _, cx| this.request_replace(Replacement::New, cx)),
-                    ),
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.controller
+                            .update(cx, |controller, cx| controller.new_session(cx));
+                    })),
             );
-        let title = self.session_title(cx);
-        let selected = controller.model.controls.selected_child.is_none();
-        let mode_ink = super::status::accent(&controller.model.root, cx);
         let mut listing = div()
             .id("session-list")
             .flex_1()
@@ -191,8 +168,20 @@ impl DesktopWindow {
                 cx.stop_propagation();
                 cx.notify();
             }))
-            .child(style::group_label("This session", cx))
-            .child(
+            .when(!controller.slots().is_empty(), |listing| {
+                listing.child(
+                    style::group_label("Active sessions", cx)
+                        .id("active-sessions-heading")
+                        .test_support(),
+                )
+            });
+        let current = controller.active();
+        let active_id = controller.active_slot_id();
+        if let Some(slot) = current {
+            let title = slot.title();
+            let selected = slot.model.controls.selected_child.is_none();
+            let mode_ink = super::status::accent(&slot.model.root, cx);
+            listing = listing.child(
                 div()
                     .relative()
                     .child(
@@ -204,9 +193,9 @@ impl DesktopWindow {
                             .px(px(10.))
                             .justify_start()
                             .track_focus(&self.sidebar_focus[0])
-                            .disabled(model_management)
+                            .disabled(disabled)
                             .accessibility_label(format!("This session: {title}"))
-                            .when(selected, |b| b.bg(t.surfaces.overlay))
+                            .when(selected, |button| button.bg(t.surfaces.overlay))
                             .child(
                                 style::CHROME
                                     .apply(div())
@@ -218,7 +207,7 @@ impl DesktopWindow {
                                     .truncate()
                                     .child(title),
                             )
-                            .when(controller.root_actively_working(), |b| {
+                            .when(slot.root_actively_working(), |b| {
                                 b.child(
                                     style::active_dot(px(10.), mode_ink)
                                         .id("root-pane-active")
@@ -227,13 +216,30 @@ impl DesktopWindow {
                             })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.controller
-                                    .update(cx, |controller, cx| controller.select_pane(None, cx))
+                                    .update(cx, |controller, cx| controller.select_pane(None, cx));
                             })),
                     )
                     .when(selected, |row| {
                         row.child(style::selection_marker("root-pane-marker", mode_ink))
                     }),
             );
+        }
+        let offset = usize::from(current.is_some());
+        for (index, slot) in controller
+            .slots()
+            .iter()
+            .filter(|slot| Some(slot.id) != active_id)
+            .enumerate()
+        {
+            listing = listing.child(background_row(
+                slot,
+                controller.workspace() != Some(slot.workspace.as_path()),
+                home.as_deref(),
+                disabled,
+                &self.sidebar_focus[offset + index],
+                cx,
+            ));
+        }
         if controller.show_sessions || !controller.sessions.is_empty() {
             listing = listing.child(
                 style::group_label(
@@ -261,6 +267,10 @@ impl DesktopWindow {
         for (index, session) in controller.sessions.iter().enumerate() {
             let path = session.path.clone();
             let title = session_preview(session).to_owned();
+            let resume_title = title.clone();
+            let Some(workspace) = controller.workspace().map(std::path::Path::to_owned) else {
+                break;
+            };
             listing = listing.child(
                 Button::new(("resume", index))
                     .ghost()
@@ -268,8 +278,8 @@ impl DesktopWindow {
                     .h(px(32.))
                     .justify_start()
                     .px(px(10.))
-                    .track_focus(&self.sidebar_focus[1 + index])
-                    .disabled(transitioning)
+                    .track_focus(&self.sidebar_focus[controller.slots().len() + index])
+                    .disabled(disabled)
                     .tooltip(session.id.clone())
                     .accessibility_label(format!("Resume {title}"))
                     .child(
@@ -298,13 +308,149 @@ impl DesktopWindow {
                             ),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.request_replace(Replacement::Resume(path.clone()), cx)
+                        this.resume_session(
+                            workspace.clone(),
+                            path.clone(),
+                            resume_title.clone(),
+                            cx,
+                        )
                     })),
             );
         }
         side.child(listing).into_any_element()
     }
 }
+fn background_row(
+    slot: &SessionSlot,
+    cross_workspace: bool,
+    home: Option<&std::path::Path>,
+    disabled: bool,
+    focus: &FocusHandle,
+    cx: &Context<DesktopWindow>,
+) -> impl IntoElement + use<> {
+    let id = slot.id;
+    let title = slot.title();
+    let t = palette(cx);
+    let mode_ink = super::status::accent(&slot.model.root, cx);
+    let badge = slot.badge();
+    let (status, icon) = match badge {
+        SessionActivityBadge::Starting => ("Starting", None),
+        SessionActivityBadge::Stopping => ("Stopping", Some((Lucide::CircleMinus, t.text.muted))),
+        SessionActivityBadge::NeedsInput => (
+            "Question waiting",
+            Some((Lucide::TriangleAlert, t.feedback.warning)),
+        ),
+        SessionActivityBadge::Running => ("Working", None),
+        SessionActivityBadge::PlanReady => {
+            ("Plan ready", Some((Lucide::ClipboardList, t.workflow.plan)))
+        }
+        SessionActivityBadge::Completed => {
+            ("Completed", Some((Lucide::CircleCheck, t.feedback.success)))
+        }
+        SessionActivityBadge::Failed => ("Failed", Some((Lucide::CircleX, t.feedback.error))),
+        SessionActivityBadge::Idle => ("Idle", None),
+    };
+    let can_dismiss = !slot.has_active_work();
+    let subtitle = cross_workspace.then(|| {
+        slot.workspace
+            .file_name()
+            .unwrap_or(slot.workspace.as_os_str())
+            .to_string_lossy()
+            .into_owned()
+    });
+    let path = display_path(&slot.workspace, home);
+    let identity = if slot.model.session_id.is_empty() {
+        String::new()
+    } else {
+        format!("\n{}", slot.model.session_id)
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(2.))
+        .child(
+            Button::new(("active-session", id.0))
+                .ghost()
+                .small()
+                .flex_1()
+                .min_w_0()
+                .h(px(if cross_workspace { 42. } else { 36. }))
+                .px(px(10.))
+                .justify_start()
+                .track_focus(focus)
+                .disabled(disabled)
+                .tooltip(format!("{title} — {status}\n{path}{identity}"))
+                .accessibility_label(format!(
+                    "{title}, {status}{}",
+                    subtitle
+                        .as_ref()
+                        .map_or_else(String::new, |folder| format!(", {folder}"))
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .child(
+                            style::CHROME
+                                .apply(div())
+                                .id(("active-session-title", id.0))
+                                .test_support()
+                                .w_full()
+                                .truncate()
+                                .child(style::observed_text(title)),
+                        )
+                        .children(subtitle.map(|folder| {
+                            style::meta()
+                                .id(("active-session-workspace", id.0))
+                                .test_support()
+                                .w_full()
+                                .truncate()
+                                .text_color(t.text.muted)
+                                .child(style::observed_text(folder))
+                        })),
+                )
+                .when(
+                    matches!(
+                        badge,
+                        SessionActivityBadge::Starting | SessionActivityBadge::Running
+                    ),
+                    |button| {
+                        button.child(
+                            style::active_dot(px(12.), mode_ink)
+                                .id(("active-session-active", id.0))
+                                .test_support(),
+                        )
+                    },
+                )
+                .children(icon.map(|(icon, ink)| {
+                    div()
+                        .id(("active-session-status", id.0))
+                        .test_support()
+                        .flex_shrink_0()
+                        .child(Icon::new(icon).size(px(13.)).text_color(ink))
+                }))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.controller
+                        .update(cx, |controller, cx| controller.activate_slot(id, cx));
+                })),
+        )
+        .when(can_dismiss, |row| {
+            row.child(
+                style::icon_button(("close-active-session", id.0), Lucide::X, "Dismiss session")
+                    .disabled(disabled)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.controller.update(cx, |controller, cx| {
+                            controller.close_background_slot(id, cx)
+                        });
+                    })),
+            )
+        })
+}
+
 pub(super) fn middle_path(path: &str, limit: usize) -> String {
     let chars = path.chars().collect::<Vec<_>>();
     if chars.len() <= limit {

@@ -383,6 +383,30 @@ fn shortcuts_routes_locally_even_while_busy_but_not_during_edit_recall() {
 }
 
 #[test]
+fn session_switch_commands_route_while_busy_but_not_during_edit_recall() {
+    use zevria_content::UserPrompt;
+    use zevria_session_api::TranscriptEditTarget;
+
+    let mut workspace = WorkspaceModel::default();
+    for command in ["/new", "/resume"] {
+        assert!(matches!(
+            workspace.route_edit_input(&UserPrompt::from_text(command), TranscriptEditTarget::PromptOrdinal(0), 0),
+            InputRoute::Notice(notice) if notice.contains("Built-in commands cannot replace transcript items")
+        ));
+    }
+    start(&mut workspace);
+    assert!(matches!(
+        workspace.route_input("/new", false),
+        InputRoute::New
+    ));
+    assert!(matches!(
+        workspace.route_input("/resume", false),
+        InputRoute::Resume
+    ));
+    assert_eq!(workspace.root.active_turn_id(), Some(TURN));
+}
+
+#[test]
 fn slash_controls_route_separately_from_authored_turns() {
     use zevria_session_api::ManagementCommand;
     use zevria_workflow::{PlanDecision, PlanWorkflowState};

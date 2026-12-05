@@ -379,7 +379,7 @@ impl BlockView {
         }
     }
     fn target_model<'a>(&self, cx: &'a App) -> Option<&'a zevria_presentation::SessionModel> {
-        let model = &self.controller.read(cx).model;
+        let model = self.controller.read(cx).model();
         if let Some(id) = self.side_chat {
             model
                 .side_chats
@@ -392,7 +392,7 @@ impl BlockView {
     }
 
     fn jobs_inspector<'a>(&self, cx: &'a App) -> Option<&'a JobsInspector> {
-        let model = &self.controller.read(cx).model;
+        let model = self.controller.read(cx).model();
         if self.side_chat.is_some() {
             return None;
         }
@@ -1271,7 +1271,7 @@ impl BlockView {
         if tool.background {
             if let Some(job) = self.running_job(cx) {
                 let elapsed = format_job_duration(job.started_at.elapsed().unwrap_or_default());
-                let ink = super::status::accent(&self.controller.read(cx).model.root, cx);
+                let ink = super::status::accent(&self.controller.read(cx).model().root, cx);
                 badges.push(style::step_badge(format!("Running · {elapsed}"), ink));
                 return badges;
             }
@@ -1315,7 +1315,7 @@ impl BlockView {
             {
                 badges.push(style::step_badge(
                     "Running",
-                    super::status::accent(self.controller.read(cx).model.visible(), cx),
+                    super::status::accent(self.controller.read(cx).model().visible(), cx),
                 ));
                 badges.push(style::step_badge(
                     format_job_duration(job.started_at.elapsed().unwrap_or_default()),
@@ -1880,7 +1880,7 @@ impl BlockView {
                 let can_open = self
                     .controller
                     .read(cx)
-                    .model
+                    .model()
                     .side_chats
                     .iter()
                     .any(|pane| pane.descriptor.id == id);

@@ -145,7 +145,10 @@ fn web_actions_grow_in_place_then_auto_collapse_and_copy_exactly(cx: &mut TestAp
     assert!(!first.needs_clock());
     assert!(first.expanded);
     controller.read_with(cx, |controller, _| {
-        let status = StatusLine::new(controller.model.visible(), controller.cancelling);
+        let status = StatusLine::new(
+            controller.active().unwrap().model.visible(),
+            controller.active().unwrap().cancelling,
+        );
         assert_eq!(status.activity, "Searching the web");
     });
     let entity = view.read_with(cx, |view, cx| {
@@ -587,7 +590,7 @@ fn answer_sources_update_independently_and_restore_with_working_chips(cx: &mut T
     let saved = serde_json::to_vec(&TranscriptItem::IncompleteResponse(Box::new(record))).unwrap();
     let restored: TranscriptItem = serde_json::from_slice(&saved).unwrap();
     controller.update(cx, |c, cx| {
-        c.model.root.restore_transcript(vec![
+        c.active_mut().unwrap().model.root.restore_transcript(vec![
             TranscriptItem::Message(Message::user("Trace the source.")),
             restored,
         ]);

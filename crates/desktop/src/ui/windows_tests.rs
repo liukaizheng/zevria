@@ -1,5 +1,4 @@
 use super::*;
-use crate::ui::window::Replacement;
 use gpui_kit::{ClipboardItem, Focusable as _, base::test_support};
 use zevria_session_api::PlanEvent;
 
@@ -14,7 +13,7 @@ fn assert_painted(window: &gpui_kit::Window, label: &str) {
 
 #[gpui_kit::test]
 fn ctrl_enter_confirms_only_a_visible_unblocked_decision(cx: &mut TestAppContext) {
-    let (window, view, controller, mut receiver) = setup(cx);
+    let (window, _, controller, mut receiver) = setup(cx);
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         window.input("keep the draft", cx);
@@ -27,7 +26,7 @@ fn ctrl_enter_confirms_only_a_visible_unblocked_decision(cx: &mut TestAppContext
         "Ctrl+Enter must not submit a draft"
     );
     assert_eq!(
-        controller.read_with(cx, |c, _| c.draft.clone()),
+        controller.read_with(cx, |c, _| c.active().unwrap().draft.clone()),
         "keep the draft"
     );
 
@@ -49,9 +48,20 @@ fn ctrl_enter_confirms_only_a_visible_unblocked_decision(cx: &mut TestAppContext
         }),
         cx,
     );
-    view.update(cx, |view, cx| {
-        view.pending_replace = Some(Replacement::New);
-        cx.notify();
+    let (sender, _rx) = tokio::sync::mpsc::unbounded_channel();
+    controller.update(cx, |c, cx| {
+        let background = c.fixture_add_slot("/tmp/second".into(), sender, cx);
+        c.fixture_event_for(
+            background,
+            E::Turn(TurnEvent::Started {
+                turn_id: TurnId::new(1),
+                mode: SessionMode::Build,
+                message: Message::user("Background work"),
+                references: Vec::new(),
+            }),
+            cx,
+        );
+        c.request_quit(cx);
     });
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -60,13 +70,10 @@ fn ctrl_enter_confirms_only_a_visible_unblocked_decision(cx: &mut TestAppContext
     .unwrap();
     assert!(
         receiver.try_recv().is_err(),
-        "a replacement modal blocks the background Plan"
+        "a quit modal blocks the background Plan"
     );
 
-    view.update(cx, |view, cx| {
-        view.pending_replace = None;
-        cx.notify();
-    });
+    controller.update(cx, SessionController::cancel_quit);
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         window.press("ctrl-enter", cx);

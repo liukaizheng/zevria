@@ -166,7 +166,12 @@ impl RunningSession {
             {
                 tracing::warn!(target: "zevria::runtime", path = %path.display(), %error, "failed to remove the empty session file");
             }
-            drop(lease);
+            if let Some(lease) = lease {
+                match Arc::try_unwrap(lease) {
+                    Ok(lease) => lease.release(),
+                    Err(shared) => drop(shared),
+                }
+            }
         }).await {
             tracing::warn!(target: "zevria::runtime", %error, "session cleanup task failed");
         }

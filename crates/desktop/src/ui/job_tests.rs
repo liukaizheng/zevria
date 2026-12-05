@@ -348,7 +348,9 @@ fn compact_jobs_chip_toggles_a_panel_that_starts_closed_and_hides_under_plan(
     })
     .unwrap();
     cx.run_until_parked();
-    assert!(!controller.read_with(cx, |c, _| c.model.root.jobs_inspector().is_open()));
+    assert!(!controller.read_with(cx, |c, _| {
+        c.active().unwrap().model.root.jobs_inspector().is_open()
+    }));
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("jobs-panel").is_none());
@@ -356,7 +358,9 @@ fn compact_jobs_chip_toggles_a_panel_that_starts_closed_and_hides_under_plan(
     })
     .unwrap();
     cx.run_until_parked();
-    assert!(controller.read_with(cx, |c, _| c.model.root.jobs_inspector().is_open()));
+    assert!(controller.read_with(cx, |c, _| {
+        c.active().unwrap().model.root.jobs_inspector().is_open()
+    }));
     event(
         &controller,
         E::Plan(PlanEvent::StateChanged {
@@ -422,7 +426,12 @@ fn jobs_output_follows_only_from_the_end_and_copies_the_selected_raw_tail(cx: &m
     };
     let refresh = |receiver: &mut Receiver, cx: &mut TestAppContext| {
         controller.update(cx, |c, cx| {
-            c.model.root.jobs_inspector_mut().refresh();
+            c.active_mut()
+                .unwrap()
+                .model
+                .root
+                .jobs_inspector_mut()
+                .refresh();
             c.flush_job_commands(cx);
         });
         let inspect = request(receiver);
@@ -489,8 +498,8 @@ fn jobs_shortcut_keeps_draft_and_slash_opens_during_a_turn(cx: &mut TestAppConte
     cx.run_until_parked();
     let list = request(&mut receiver);
     controller.read_with(cx, |c, _| {
-        assert!(c.model.root.jobs_inspector().is_open());
-        assert_eq!(c.draft, "a draft to keep");
+        assert!(c.active().unwrap().model.root.jobs_inspector().is_open());
+        assert_eq!(c.active().unwrap().draft, "a draft to keep");
     });
     reply(&controller, list, Reply::Inspected(Vec::new()), cx);
     cx.update_window(window.into(), |_, window, cx| {
@@ -499,7 +508,9 @@ fn jobs_shortcut_keeps_draft_and_slash_opens_during_a_turn(cx: &mut TestAppConte
     })
     .unwrap();
     cx.run_until_parked();
-    assert!(!controller.read_with(cx, |c, _| c.model.root.jobs_inspector().is_open()));
+    assert!(!controller.read_with(cx, |c, _| {
+        c.active().unwrap().model.root.jobs_inspector().is_open()
+    }));
     cx.update_window(window.into(), |_, window, cx| {
         view.read(cx).composer.clone().update(cx, |input, cx| {
             input.set_value("", window, cx);
@@ -517,9 +528,9 @@ fn jobs_shortcut_keeps_draft_and_slash_opens_during_a_turn(cx: &mut TestAppConte
     ));
     assert!(receiver.try_recv().is_err());
     controller.read_with(cx, |c, _| {
-        assert!(c.model.root.jobs_inspector().is_open());
-        assert!(c.model.root.is_busy());
-        assert!(c.draft.is_empty());
+        assert!(c.active().unwrap().model.root.jobs_inspector().is_open());
+        assert!(c.active().unwrap().model.root.is_busy());
+        assert!(c.active().unwrap().draft.is_empty());
     });
 }
 
@@ -535,7 +546,7 @@ fn foreground_commands_do_not_show_a_jobs_chip_or_panel_row(cx: &mut TestAppCont
         cx,
     );
     controller.read_with(cx, |c, _| {
-        assert!(!c.root_actively_working());
+        assert!(!c.active().unwrap().root_actively_working());
         assert!(
             c.clock_required(),
             "the foreground job still needs an inline clock"
@@ -897,9 +908,9 @@ fn command_row_controls_background_then_stop_without_cancelling_the_turn(cx: &mu
     assert!(receiver.try_recv().is_err());
     controller.read_with(cx, |c, _| {
         use zevria_presentation::conversation::HistoryEntry;
-        assert!(c.model.root.is_busy());
-        assert!(!c.model.root.jobs_inspector().is_open());
-        assert!(c.model.root.conversation.history().iter().any(
+        assert!(c.active().unwrap().model.root.is_busy());
+        assert!(!c.active().unwrap().model.root.jobs_inspector().is_open());
+        assert!(c.active().unwrap().model.root.conversation.history().iter().any(
             |entry| matches!(entry, HistoryEntry::Error(text) if text == "That job just finished.")
         ));
     });
@@ -966,11 +977,9 @@ fn restored_legacy_notice_has_frozen_output_and_no_live_controls(cx: &mut TestAp
     let notice = notice_fixture(done, running);
     controller.update(cx, |c, cx| {
         theme::apply(zevria_theme::ZEVRIA_GRAPHITE_LIGHT, cx);
-        c.model
-            .root
-            .restore_transcript(vec![TranscriptItem::CommandJobNotice(Box::new(
-                notice.clone(),
-            ))]);
+        c.active_mut().unwrap().model.root.restore_transcript(vec![
+            TranscriptItem::CommandJobNotice(Box::new(notice.clone())),
+        ]);
         cx.notify();
     });
     cx.run_until_parked();
@@ -1138,7 +1147,10 @@ fn live_notice_settles_without_history_changes_or_collapsing(cx: &mut TestAppCon
         cx,
     );
     controller.read_with(cx, |c, _| {
-        assert_eq!(c.model.root.jobs_inspector().inspected(), Some(&running.id))
+        assert_eq!(
+            c.active().unwrap().model.root.jobs_inspector().inspected(),
+            Some(&running.id)
+        )
     });
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -1174,7 +1186,9 @@ fn live_notice_settles_without_history_changes_or_collapsing(cx: &mut TestAppCon
             id: running.id.clone()
         }
     );
-    let revision = controller.read_with(cx, |c, _| c.model.root.conversation.revision());
+    let revision = controller.read_with(cx, |c, _| {
+        c.active().unwrap().model.root.conversation.revision()
+    });
     event(
         &controller,
         E::Job(JobEvent::Updated {
@@ -1183,8 +1197,11 @@ fn live_notice_settles_without_history_changes_or_collapsing(cx: &mut TestAppCon
         cx,
     );
     controller.read_with(cx, |c, _| {
-        assert!(c.model.root.is_busy());
-        assert_eq!(c.model.root.conversation.revision(), revision);
+        assert!(c.active().unwrap().model.root.is_busy());
+        assert_eq!(
+            c.active().unwrap().model.root.conversation.revision(),
+            revision
+        );
     });
     assert!(receiver.try_recv().is_err());
     cx.update_window(window.into(), |_, window, cx| {
@@ -1308,10 +1325,18 @@ fn plan_review_hides_notice_inspection_without_hiding_stop(cx: &mut TestAppConte
         }),
         cx,
     );
-    let generation = controller.read_with(cx, |c, _| c.model.root.jobs_inspector().generation());
+    let generation = controller.read_with(cx, |c, _| {
+        c.active().unwrap().model.root.jobs_inspector().generation()
+    });
     event(&controller, plan(PlanWorkflowState::Idle), cx);
     assert_eq!(
-        controller.read_with(cx, |c, _| c.model.root.jobs_inspector().generation()),
+        controller.read_with(cx, |c, _| c
+            .active()
+            .unwrap()
+            .model
+            .root
+            .jobs_inspector()
+            .generation()),
         generation
     );
     cx.update_window(window.into(), |_, window, cx| {
@@ -1365,7 +1390,9 @@ fn continuation_notice_summarizes_multiple_jobs_and_expands_captured_output(
         text,
     );
     controller.update(cx, |c, cx| {
-        c.model
+        c.active_mut()
+            .unwrap()
+            .model
             .root
             .restore_transcript(vec![TranscriptItem::CommandJobNotice(Box::new(notice))]);
         cx.notify();
@@ -1413,11 +1440,9 @@ fn resumed_session_keeps_old_notice_folded_when_new_notice_arrives(cx: &mut Test
         )
     };
     controller.update(cx, |c, cx| {
-        c.model
-            .root
-            .restore_transcript(vec![TranscriptItem::CommandJobNotice(Box::new(fixture(
-                "old",
-            )))]);
+        c.active_mut().unwrap().model.root.restore_transcript(vec![
+            TranscriptItem::CommandJobNotice(Box::new(fixture("old"))),
+        ]);
         cx.notify();
     });
     cx.run_until_parked();
@@ -1482,7 +1507,7 @@ fn failed_background_request_without_snapshot_keeps_command_badges(cx: &mut Test
         "exit_code: 19\nduration: 0.2s\n<stderr>\npermission denied\ncheck the workspace\n</stderr>",
     );
     controller.update(cx, |c, cx| {
-        c.model.root.restore_transcript(vec![
+        c.active_mut().unwrap().model.root.restore_transcript(vec![
             TranscriptItem::Message(Message::user("Run checks")),
             TranscriptItem::Message(Message::Assistant(AssistantMessage::new(vec![
                 AssistantContent::ToolCall(call),
@@ -1625,8 +1650,8 @@ fn returned_background_command_ticks_settles_and_restores_static(cx: &mut TestAp
     })
     .unwrap();
     controller.update(cx, |c, cx| {
-        c.model.root = Default::default();
-        c.model.root.restore_transcript(vec![
+        c.active_mut().unwrap().model.root = Default::default();
+        c.active_mut().unwrap().model.root.restore_transcript(vec![
             TranscriptItem::Message(prompt),
             TranscriptItem::Message(call),
             TranscriptItem::ToolResults {

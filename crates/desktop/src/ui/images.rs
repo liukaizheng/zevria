@@ -1,6 +1,6 @@
 //! Native image ingress shared by the main and Side Chat composers.
 use super::theme::palette;
-use crate::controller::SessionController;
+use crate::controller::{ImageAttachmentTarget, SessionController};
 use gpui_kit::{
     assets::IconName as Lucide,
     component::{
@@ -54,7 +54,7 @@ pub(super) fn attach_button(id: &'static str, editable: bool, cx: &App) -> Butto
 }
 
 pub(super) fn choose(controller: Entity<SessionController>, target: Target, cx: &mut App) {
-    let Some(generation) = controller.update(cx, |c, cx| c.begin_image_dialog(target, cx)) else {
+    let Some(attachment) = controller.update(cx, |c, cx| c.begin_image_dialog(target, cx)) else {
         return;
     };
     let paths = cx.prompt_for_paths(PathPromptOptions {
@@ -69,7 +69,7 @@ pub(super) fn choose(controller: Entity<SessionController>, target: Target, cx: 
         let Some(controller) = controller.upgrade() else {
             return;
         };
-        if !controller.update(cx, |c, cx| c.finish_image_dialog(generation, cx)) {
+        if !controller.update(cx, |c, cx| c.finish_image_dialog(attachment, cx)) {
             return;
         }
         match paths {
@@ -77,18 +77,16 @@ pub(super) fn choose(controller: Entity<SessionController>, target: Target, cx: 
                 cx.update(|cx| {
                     prepare(
                         controller,
-                        target,
-                        generation,
+                        attachment,
                         paths.into_iter().map(Source::File).collect(),
                         cx,
                     )
                 });
             }
             Ok(Err(error)) => {
-                let _ = controller.update(cx, |c, cx| {
+                controller.update(cx, |c, cx| {
                     c.finish_image_attachment(
-                        target,
-                        generation,
+                        attachment,
                         Err(format!("Could not open the image picker: {error}")),
                         cx,
                     )
@@ -106,7 +104,7 @@ pub(super) fn paste(
     clipboard: &ClipboardItem,
     cx: &mut App,
 ) -> bool {
-    let Some(generation) = controller.read(cx).image_attachment_generation(target) else {
+    let Some(attachment) = controller.read(cx).image_attachment_target(target) else {
         return false;
     };
     let mut sources = Vec::new();
@@ -116,8 +114,7 @@ pub(super) fn paste(
                 if image.bytes.len() > MAX_IMAGE_SOURCE_BYTES {
                     controller.update(cx, |c, cx| {
                         c.finish_image_attachment(
-                            target,
-                            generation,
+                            attachment,
                             Err("Clipboard image exceeds 32 MiB.".into()),
                             cx,
                         )
@@ -159,7 +156,7 @@ pub(super) fn paste(
     if sources.is_empty() {
         return false;
     }
-    prepare(controller.clone(), target, generation, sources, cx);
+    prepare(controller.clone(), attachment, sources, cx);
     true
 }
 
@@ -169,11 +166,10 @@ pub(super) fn drop_paths(
     paths: Vec<PathBuf>,
     cx: &mut App,
 ) {
-    if let Some(generation) = controller.read(cx).image_attachment_generation(target) {
+    if let Some(attachment) = controller.read(cx).image_attachment_target(target) {
         prepare(
             controller.clone(),
-            target,
-            generation,
+            attachment,
             paths.into_iter().map(Source::File).collect(),
             cx,
         );
@@ -182,8 +178,7 @@ pub(super) fn drop_paths(
 
 fn prepare(
     controller: Entity<SessionController>,
-    target: Target,
-    generation: u64,
+    attachment: ImageAttachmentTarget,
     sources: Vec<Source>,
     cx: &mut App,
 ) {
@@ -197,7 +192,7 @@ fn prepare(
     cx.spawn(async move |cx| {
         let result = job.await;
         let _ = controller.update(cx, |c, cx| {
-            c.finish_image_attachment(target, generation, result, cx)
+            c.finish_image_attachment(attachment, result, cx)
         });
     })
     .detach();

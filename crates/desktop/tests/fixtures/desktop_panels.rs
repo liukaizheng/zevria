@@ -55,11 +55,9 @@ impl PanelScene {
 }
 
 pub(super) fn history(c: &mut SessionController) {
-    c.workspace = Some(
-        zevria_foundation::runtime_paths::home_dir()
-            .unwrap()
-            .join("Projects/fieldnote"),
-    );
+    c.active_mut().unwrap().workspace = zevria_foundation::runtime_paths::home_dir()
+        .unwrap()
+        .join("Projects/fieldnote");
     c.sessions = [
         ("Export dialog", 7200),
         ("Footnote spacing", 86400),
@@ -377,7 +375,7 @@ fn side_chats(c: &mut SessionController, cx: &mut Context<SessionController>) {
         }),
         cx,
     );
-    assert_eq!(c.model.side_chats.len(), 2);
+    assert_eq!(c.active().unwrap().model.side_chats.len(), 2);
 }
 
 fn thinking(turn: TurnId, text: &str) -> SessionStreamState {

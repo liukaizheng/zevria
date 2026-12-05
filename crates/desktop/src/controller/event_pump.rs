@@ -1,11 +1,15 @@
-//! GPUI event pump and projection updates.
+//! Per-slot event pumps update projections without reconciling parked views.
 
 use super::{
-    Context, Duration, Instant, ModeSelectionResult, Phase, Reduction, SessionCommand,
-    SessionController, SessionRequest, SessionStart, SessionUpdate,
+    Context, Duration, Instant, Phase, SessionAttention, SessionController, SessionRequest,
+    SessionSlot, SessionStart, SlotId,
 };
-use zevria_presentation::session::OperationKind;
-use zevria_session_api::{SessionEvent, SideChatEvent};
+use zevria_foundation::{CommandJobStatus, SideChatStatus};
+use zevria_presentation::{Reduction, Settlement, session::OperationKind};
+use zevria_session_api::{
+    JobEvent, ModeSelectionResult, SessionCommand, SessionEvent, SessionUpdate, SideChatEvent,
+    TurnEvent,
+};
 
 fn is_prompt_submission(kind: OperationKind) -> bool {
     // Plan feedback uses the same Submit or Skill operation as a fresh turn.
@@ -16,12 +20,13 @@ fn is_prompt_submission(kind: OperationKind) -> bool {
 }
 
 impl SessionController {
-    pub(super) fn attach(&mut self, cx: &mut Context<Self>) {
-        let running = self.running.as_mut().expect("live running session");
-        self.command = Some(running.command_sender());
+    pub(super) fn attach(&mut self, id: SlotId, cx: &mut Context<Self>) {
+        let slot = self.slot_mut(id).expect("installing session slot");
+        let running = slot.running.as_mut().expect("live running session");
+        slot.command = Some(running.command_sender());
         let mut receiver = running.take_event_receiver().expect("sole receiver");
         let mut exits = running.take_exit_receiver().expect("sole exit receiver");
-        self.pump = Some(cx.spawn(async move |owner, cx| {
+        slot.pump = Some(cx.spawn(async move |owner, cx| {
             let mut ready = None;
             loop {
                 // Consume any ready acceptance before settling a disconnected runtime.
@@ -47,7 +52,8 @@ impl SessionController {
                                 )
                             },
                         );
-                        let _ = owner.update(cx, |this, cx| this.runtime_disconnected(detail, cx));
+                        let _ =
+                            owner.update(cx, |this, cx| this.runtime_disconnected(id, detail, cx));
                         break;
                     }
                 };
@@ -60,47 +66,7 @@ impl SessionController {
                     }
                 }
                 let saturated = batch.len() == 64;
-                let keep_going = owner.update(cx, |this, cx| {
-                    let mut fresh = None;
-                    for update in batch {
-                        if let Some(handoff) = this.apply(update, cx) {
-                            fresh = Some(handoff);
-                            break;
-                        }
-                    }
-                    cx.notify();
-                    if let Some(handoff) = fresh {
-                        let inherited_models = match this.model.root.session_models() {
-                            Ok(models) => Some(models),
-                            Err(error) => {
-                                this.model.root.conversation.push_error(format!(
-                                    "Cannot create fresh Plan session: {error:#}"
-                                ));
-                                cx.notify();
-                                return true;
-                            }
-                        };
-                        let workspace = this.workspace.clone().expect("live workspace");
-                        let weak = cx.weak_entity();
-                        cx.defer(move |cx| {
-                            let _ = weak.update(cx, |this, cx| {
-                                this.replace(
-                                    SessionRequest {
-                                        workspace,
-                                        start: SessionStart::FromPlan {
-                                            handoff,
-                                            inherited_models,
-                                        },
-                                    },
-                                    cx,
-                                )
-                            });
-                        });
-                        false
-                    } else {
-                        true
-                    }
-                });
+                let keep_going = owner.update(cx, |this, cx| this.apply_batch(id, batch, cx));
                 if !matches!(keep_going, Ok(true)) {
                     break;
                 }
@@ -119,47 +85,195 @@ impl SessionController {
             }
         }));
     }
-    fn runtime_disconnected(&mut self, detail: String, cx: &mut Context<Self>) {
-        let reduction = self.model.disconnected();
-        self.apply_reduction(reduction);
-        self.terminal_error = Some(detail);
-        self.phase = Phase::Stopping;
-        let weak = cx.weak_entity();
-        cx.defer(move |cx| {
-            let _ = weak.update(cx, |this, cx| {
-                this.stop(cx);
-                cx.notify();
-            });
-        });
-        cx.notify();
+
+    pub(super) fn apply_batch(
+        &mut self,
+        id: SlotId,
+        batch: impl IntoIterator<Item = SessionUpdate>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let background = self.active_slot != Some(id);
+        let Some(slot) = self.slot_mut(id).filter(|slot| slot.phase == Phase::Live) else {
+            return false;
+        };
+        let before = background.then(|| slot.sidebar_fingerprint());
+        let mut fresh = None;
+        for update in batch {
+            if let Some(handoff) = slot.apply(update, background) {
+                fresh = Some(handoff);
+            }
+        }
+        if let Some(handoff) = fresh {
+            match slot.model.root.session_models() {
+                Ok(models) => {
+                    let request = SessionRequest {
+                        workspace: slot.workspace.clone(),
+                        start: SessionStart::FromPlan {
+                            handoff,
+                            inherited_models: Some(models),
+                        },
+                    };
+                    let weak = cx.weak_entity();
+                    cx.defer(move |cx| {
+                        let _ = weak.update(cx, |this, cx| this.open_plan_handoff(id, request, cx));
+                    });
+                }
+                Err(error) => {
+                    slot.model
+                        .root
+                        .conversation
+                        .push_error(format!("Cannot create fresh Plan session: {error:#}"));
+                    if background {
+                        slot.attention = SessionAttention::Failed;
+                    }
+                }
+            }
+        }
+        let notify = before.is_none_or(|before| before != slot.sidebar_fingerprint());
+        if self.pending_quit || notify {
+            cx.notify();
+        }
+        self.ensure_tick(cx);
+        true
     }
-    pub(super) fn apply(
+}
+
+impl SessionSlot {
+    fn apply(
         &mut self,
         update: SessionUpdate,
-        cx: &mut Context<Self>,
+        background: bool,
     ) -> Option<zevria_workflow::PlanHandoff> {
+        let was_working = background && self.has_active_work();
+        let mut attention = SessionAttention::None;
+        enum OpeningTerminal {
+            Error(String),
+            Settled,
+        }
+        let opening_terminal = if self.starts_with_work {
+            match &update {
+                SessionUpdate::Lifecycle(SessionEvent::Turn(
+                    TurnEvent::Rejected { error, .. } | TurnEvent::Failed { error, .. },
+                )) => Some(OpeningTerminal::Error(error.clone())),
+                SessionUpdate::Lifecycle(
+                    SessionEvent::Turn(
+                        TurnEvent::Cancelled { .. }
+                        | TurnEvent::Completed { .. }
+                        | TurnEvent::Recovered { .. },
+                    )
+                    | SessionEvent::EngineIdle,
+                ) => Some(OpeningTerminal::Settled),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        // A terminal runtime update must correspond to work in this slot.
+        // Check before reduction, while the previously running item is known.
+        let side = match &update {
+            SessionUpdate::Lifecycle(SessionEvent::SideChat(
+                SideChatEvent::Session { id, .. }
+                | SideChatEvent::Status { id, .. }
+                | SideChatEvent::Failed { id, .. }
+                | SideChatEvent::SubmitRejected { id, .. }
+                | SideChatEvent::Unloaded { id },
+            )) if background => self
+                .model
+                .side_chats
+                .iter()
+                .find(|side| side.descriptor.id == *id && side.is_running())
+                .map(|_| *id),
+            SessionUpdate::Lifecycle(SessionEvent::SideChat(SideChatEvent::CreateFailed {
+                request_id,
+                ..
+            })) if background => {
+                if self.pending_side_creates.contains(request_id)
+                    || self
+                        .pending_side_chat_draft
+                        .as_ref()
+                        .is_some_and(|draft| &draft.request_id == request_id)
+                {
+                    attention = SessionAttention::Failed;
+                }
+                None
+            }
+            SessionUpdate::Lifecycle(SessionEvent::Job(JobEvent::Updated { job }))
+                if background && job.status.is_terminal() =>
+            {
+                if self
+                    .model
+                    .root
+                    .jobs_inspector()
+                    .runtime_job(&job.id)
+                    .is_some_and(|previous| !previous.status.is_terminal())
+                {
+                    attention = match job.status {
+                        CommandJobStatus::Failed { .. }
+                        | CommandJobStatus::TimedOut { .. }
+                        | CommandJobStatus::Exited { success: false, .. } => {
+                            SessionAttention::Failed
+                        }
+                        _ => SessionAttention::Completed,
+                    };
+                }
+                None
+            }
+            _ => None,
+        };
         self.settle_side_chat_draft(&update);
         if self.intercept_discarded_side_chat(&update) {
             return None;
         }
         self.model.observe_clock(Instant::now());
         let reduction = self.model.apply(update);
+        let mut root_settled = false;
         if let Some(root) = reduction.root {
+            if root.accepted == Some(OperationKind::AuthoritativePlanHandoff) {
+                self.starts_with_work = false;
+            }
+            root_settled = root.settled.is_some();
+            if background {
+                if root.settled.as_ref().is_some_and(|(_, settlement)| {
+                    matches!(settlement, Settlement::Rejected(_) | Settlement::Failed(_))
+                }) {
+                    attention = SessionAttention::Failed;
+                } else if (root.settled.is_some() || root.plan_ready)
+                    && attention == SessionAttention::None
+                {
+                    attention = SessionAttention::Completed;
+                }
+            }
             self.apply_reduction(root);
+        }
+        if let Some(outcome) = opening_terminal {
+            self.starts_with_work = false;
+            if !root_settled && let OpeningTerminal::Error(error) = outcome {
+                self.model.root.conversation.push_error(error);
+                if background {
+                    attention = SessionAttention::Failed;
+                }
+            }
+        }
+        if let Some(id) = side
+            && let Some(side) = self
+                .model
+                .side_chats
+                .iter()
+                .find(|side| side.descriptor.id == id && !side.is_running())
+        {
+            attention = if side.descriptor.status == SideChatStatus::Failed {
+                SessionAttention::Failed
+            } else {
+                SessionAttention::Completed
+            };
         }
         if self.model.root.workflow.dialog().is_some() {
             self.cancel_pending_empty_side_create();
         }
         self.flush_side_chat_discards();
-        self.flush_job_commands(cx);
-        self.flush_mcp_commands(cx);
-        while self.phase == Phase::Live {
-            let Some(command) = self.model.controls.skills.commands.pop_front() else {
-                break;
-            };
-            self.send(command, cx);
-        }
-        self.ensure_tick(cx);
+        self.flush_job_commands();
+        self.flush_mcp_commands();
+        self.flush_skill_commands();
         if !self.model.root.is_busy() {
             self.cancelling = false;
             // A transition without a settlement drops orphaned submissions
@@ -168,7 +282,18 @@ impl SessionController {
             self.draft_slot.accept();
         }
         if reduction.fresh.is_none() {
-            self.dispatch_job_continuation(cx);
+            self.dispatch_job_continuation();
+            if background && self.attention != SessionAttention::Failed {
+                if attention == SessionAttention::Failed
+                    || self.model.root.session.persistence_error().is_some()
+                {
+                    self.attention = SessionAttention::Failed;
+                } else if attention == SessionAttention::Completed
+                    || (was_working && !self.has_active_work())
+                {
+                    self.attention = SessionAttention::Completed;
+                }
+            }
         }
         reduction.fresh
     }
@@ -181,6 +306,7 @@ impl SessionController {
             SideChatEvent::CreateFailed { request_id, .. } => (request_id, false),
             _ => return,
         };
+        self.pending_side_creates.remove(request_id);
         if self
             .pending_side_chat_draft
             .as_ref()
@@ -222,7 +348,7 @@ impl SessionController {
         false
     }
 
-    pub(super) fn dispatch_job_continuation(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn dispatch_job_continuation(&mut self) -> bool {
         if self.phase == Phase::Live
             && self.edit.is_none()
             && self.draft_is_empty()
@@ -230,8 +356,9 @@ impl SessionController {
             && self.model.controls.question.is_none()
             && let Some(command) = self.model.root.continue_after_jobs()
         {
-            self.send(SessionCommand::Turn(command), cx);
+            return self.send_command(SessionCommand::Turn(command));
         }
+        false
     }
     fn reject_pending_edit(&mut self) {
         if self.edit.reject() {

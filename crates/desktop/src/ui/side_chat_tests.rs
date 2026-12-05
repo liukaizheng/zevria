@@ -654,7 +654,7 @@ fn minimum_window_side_chat_stays_inside_the_viewport_and_resets_on_close(cx: &m
     let (window, view, controller, _) = setup_at_size(cx, 720., 520.);
     // No selected chat: this uses window-level Cancel and the early return in sync_side_chat.
     controller.update(cx, |c, cx| {
-        assert!(c.model.open_side_chat(None));
+        assert!(c.active_mut().unwrap().model.open_side_chat(None));
         cx.notify();
     });
     interact(window, cx, |window, cx| {
@@ -676,7 +676,7 @@ fn minimum_window_side_chat_stays_inside_the_viewport_and_resets_on_close(cx: &m
     });
     assert!(view.read_with(cx, |view, _| !view.side_ui.expanded));
     controller.update(cx, |c, cx| {
-        assert!(c.model.open_side_chat(None));
+        assert!(c.active_mut().unwrap().model.open_side_chat(None));
         cx.notify();
     });
     interact(window, cx, |window, cx| {
@@ -715,7 +715,7 @@ fn image_chooser_captures_input_and_failed_side_creation_retains_the_attached_dr
     cx.run_until_parked();
     controller.update(cx, |c, cx| {
         assert!(!c.capturing_dialog());
-        assert_eq!(c.draft_images.len(), 1);
+        assert_eq!(c.active_mut().unwrap().draft_images.len(), 1);
         c.submit(cx);
         c.submit(cx); // A duplicate must not launch a second fork.
     });
@@ -735,7 +735,7 @@ fn image_chooser_captures_input_and_failed_side_creation_retains_the_attached_dr
     );
     assert_composer(&view, draft, cx);
     controller.update(cx, |c, cx| {
-        assert_eq!(c.draft_images.len(), 1);
+        assert_eq!(c.active_mut().unwrap().draft_images.len(), 1);
         c.submit(cx);
     });
     let (retry, retried) = request(&mut receiver);
@@ -748,7 +748,9 @@ fn image_chooser_captures_input_and_failed_side_creation_retains_the_attached_dr
     assert_composer(&view, draft, cx);
     event(&controller, created(SideChatId::random(), retry, true), cx);
     assert_composer(&view, "", cx);
-    controller.read_with(cx, |c, _| assert!(c.draft_images.is_empty()));
+    controller.read_with(cx, |c, _| {
+        assert!(c.active().unwrap().draft_images.is_empty())
+    });
 }
 
 #[gpui_kit::test]
@@ -947,7 +949,15 @@ fn side_answer_actions_and_reference_preview_are_available_only_in_the_correct_p
     let token = format!("@side:{}#1 ", id.short());
     assert_composer(&view, &token, cx);
     controller.update(cx, |c, cx| {
-        assert!(c.model.root.conversation.history().is_empty());
+        assert!(
+            c.active_mut()
+                .unwrap()
+                .model
+                .root
+                .conversation
+                .history()
+                .is_empty()
+        );
         c.close_side_chat_panel(cx);
         c.submit(cx);
     });
@@ -992,33 +1002,63 @@ fn side_answer_actions_and_reference_preview_are_available_only_in_the_correct_p
 fn only_current_editable_composers_receive_image_results(cx: &mut TestAppContext) {
     let (_, _, controller, _) = setup(cx);
     let id = SideChatId::random();
-    event(&controller, created(id, "new side".into(), false), cx);
     controller.update(cx, |c, cx| {
-        let generation = c.begin_image_dialog(Some(id), cx).unwrap();
-        let stale = generation.wrapping_sub(1);
+        let stale = c.image_attachment_target(None).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let next = c.fixture_add_slot("/tmp".into(), tx, cx);
+        assert!(c.activate_slot(next, cx));
+        c.set_capturing_dialog(true, cx);
         assert!(!c.finish_image_dialog(stale, cx));
-        assert!(c.capturing_dialog());
+        assert!(
+            !c.capturing_dialog(),
+            "even a stale picker dismissal releases capture"
+        );
+        c.fixture_event(created(id, "new side".into(), false), cx);
+        let target = c.begin_image_dialog(Some(id), cx).unwrap();
         c.update_side_draft(id, "blocked behind dialog".into(), cx);
-        assert!(c.model.side_chats[0].draft.is_empty());
-        c.finish_image_attachment(Some(id), generation, Ok(vec![pixel()]), cx);
-        assert!(c.model.side_chats[0].draft_images.is_empty());
-        assert!(c.finish_image_dialog(generation, cx));
-        c.finish_image_attachment(None, stale, Ok(vec![pixel()]), cx);
-        c.finish_image_attachment(None, stale, Err("stale picker error".into()), cx);
-        assert!(c.draft_images.is_empty());
-        assert!(c.model.root.conversation.history().is_empty());
+        assert!(c.model().side_chats[0].draft.is_empty());
+        c.finish_image_attachment(target, Ok(vec![pixel()]), cx);
+        assert!(c.model().side_chats[0].draft_images.is_empty());
+        assert!(c.finish_image_dialog(target, cx));
+        c.finish_image_attachment(stale, Ok(vec![pixel()]), cx);
+        c.finish_image_attachment(stale, Err("stale picker error".into()), cx);
+        assert!(c.active_mut().unwrap().draft_images.is_empty());
+        assert!(
+            c.active_mut()
+                .unwrap()
+                .model
+                .root
+                .conversation
+                .history()
+                .is_empty()
+        );
 
-        c.model.side_chats[0].error = Some("previous attachment failed".into());
-        c.finish_image_attachment(Some(id), generation, Ok(vec![pixel()]), cx);
-        assert_eq!(c.model.side_chats[0].draft_images.len(), 1);
-        assert!(c.model.side_chats[0].error.is_none());
-        assert!(c.draft_images.is_empty());
+        c.active_mut().unwrap().model.side_chats[0].error =
+            Some("previous attachment failed".into());
+        c.finish_image_attachment(target, Ok(vec![pixel()]), cx);
+        assert_eq!(
+            c.active_mut().unwrap().model.side_chats[0]
+                .draft_images
+                .len(),
+            1
+        );
+        assert!(c.active_mut().unwrap().model.side_chats[0].error.is_none());
+        assert!(c.active_mut().unwrap().draft_images.is_empty());
         let second = c.begin_image_dialog(Some(id), cx).unwrap();
         c.remove_side_image(id, 0, cx);
-        assert_eq!(c.model.side_chats[0].draft_images.len(), 1);
+        assert_eq!(
+            c.active_mut().unwrap().model.side_chats[0]
+                .draft_images
+                .len(),
+            1
+        );
         assert!(c.finish_image_dialog(second, cx));
         c.remove_side_image(id, 0, cx);
-        assert!(c.model.side_chats[0].draft_images.is_empty());
+        assert!(
+            c.active_mut().unwrap().model.side_chats[0]
+                .draft_images
+                .is_empty()
+        );
     });
 }
 
@@ -1062,8 +1102,15 @@ fn desktop_discards_empty_side_chat_on_close_switch_and_cancel_while_preserving_
         }))
     );
     controller.read_with(cx, |c, _| {
-        assert!(c.model.side_chats.is_empty());
-        assert!(c.model.controls.selected_side_chat.is_none());
+        assert!(c.active().unwrap().model.side_chats.is_empty());
+        assert!(
+            c.active()
+                .unwrap()
+                .model
+                .controls
+                .selected_side_chat
+                .is_none()
+        );
     });
     interact(window, cx, |window, _| {
         assert!(window.try_find("status-side-chat").is_none());
@@ -1081,7 +1128,9 @@ fn desktop_discards_empty_side_chat_on_close_switch_and_cancel_while_preserving_
         c.close_side_chat_panel(cx);
     });
     assert!(receiver.try_recv().is_err());
-    controller.read_with(cx, |c, _| assert_eq!(c.model.side_chats.len(), 1));
+    controller.read_with(cx, |c, _| {
+        assert_eq!(c.active().unwrap().model.side_chats.len(), 1)
+    });
 
     // Reopen, switch to + New, then switch back to drafted tab -> new empty tab is discarded.
     controller.update(cx, |c, cx| {
@@ -1098,7 +1147,9 @@ fn desktop_discards_empty_side_chat_on_close_switch_and_cancel_while_preserving_
     };
     let tab_id = SideChatId::random();
     event(&controller, created(tab_id, request_id, false), cx);
-    controller.read_with(cx, |c, _| assert_eq!(c.model.side_chats.len(), 2));
+    controller.read_with(cx, |c, _| {
+        assert_eq!(c.active().unwrap().model.side_chats.len(), 2)
+    });
     interact(window, cx, |window, cx| {
         window.click(format!("side-tab-{drafted_id}"), cx);
     });
@@ -1109,8 +1160,11 @@ fn desktop_discards_empty_side_chat_on_close_switch_and_cancel_while_preserving_
         }))
     );
     controller.read_with(cx, |c, _| {
-        assert_eq!(c.model.side_chats.len(), 1);
-        assert_eq!(c.model.controls.selected_side_chat, Some(drafted_id));
+        assert_eq!(c.active().unwrap().model.side_chats.len(), 1);
+        assert_eq!(
+            c.active().unwrap().model.controls.selected_side_chat,
+            Some(drafted_id)
+        );
     });
 
     // Clear the draft on drafted_id and close -> now discarded too.
@@ -1124,7 +1178,9 @@ fn desktop_discards_empty_side_chat_on_close_switch_and_cancel_while_preserving_
             id: drafted_id
         }))
     );
-    controller.read_with(cx, |c, _| assert!(c.model.side_chats.is_empty()));
+    controller.read_with(cx, |c, _| {
+        assert!(c.active().unwrap().model.side_chats.is_empty())
+    });
 
     // 3. Closing while an empty Create is in flight discards it immediately upon arrival.
     controller.update(cx, |c, cx| {
@@ -1148,8 +1204,8 @@ fn desktop_discards_empty_side_chat_on_close_switch_and_cancel_while_preserving_
         }))
     );
     controller.read_with(cx, |c, _| {
-        assert!(!c.model.controls.side_chat_open);
-        assert!(c.model.side_chats.is_empty());
+        assert!(!c.active().unwrap().model.controls.side_chat_open);
+        assert!(c.active().unwrap().model.side_chats.is_empty());
     });
 
     // 4. Opening another panel (e.g. Jobs / Review Plan / + New) also discards an open empty Side Chat.
@@ -1183,8 +1239,8 @@ fn desktop_discards_empty_side_chat_on_close_switch_and_cancel_while_preserving_
         }))
     );
     controller.read_with(cx, |c, _| {
-        assert!(!c.model.controls.side_chat_open);
-        assert!(c.model.side_chats.is_empty());
+        assert!(!c.active().unwrap().model.controls.side_chat_open);
+        assert!(c.active().unwrap().model.side_chats.is_empty());
     });
 }
 

@@ -78,36 +78,31 @@ pub(super) fn stop_turn_button(
 impl DesktopWindow {
     pub(super) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let controller = self.controller.read(cx);
-        if controller.model.controls.models.is_open() || controller.edit.is_awaiting_acceptance() {
+        let Some(slot) = controller.active() else {
+            return;
+        };
+        if slot.phase != Phase::Live
+            || controller.capturing_dialog()
+            || slot.model.controls.models.is_open()
+            || slot.edit.is_awaiting_acceptance()
+        {
             return;
         }
         let draft = self.composer.read(cx).value().to_string();
-        if controller.side_chat_running()
-            && controller.edit.is_none()
-            && controller.draft_images.is_empty()
-            && matches!(
-                controller
-                    .model
-                    .controls
-                    .registry
-                    .classify_prompt(&zevria_content::UserPrompt::from_text(draft.as_str())),
-                Ok(zevria_presentation::command::ClassifiedInput::Builtin(
-                    zevria_presentation::command::SlashCommand::New
-                ))
-            )
-        {
-            self.request_replace(super::window::Replacement::New, cx);
-            return;
-        }
         self.controller.update(cx, |this, cx| {
-            if this.draft != draft {
+            if this.active().is_some_and(|slot| slot.draft != draft) {
                 this.edit_draft(draft, cx);
             }
             this.submit(cx);
         });
         // Reflect admission before handling any subsequent native editor input.
         self.sync_composer_draft(false, window, cx);
-        if self.controller.read(cx).edit.is_awaiting_acceptance() {
+        if self
+            .controller
+            .read(cx)
+            .active()
+            .is_some_and(|slot| slot.edit.is_awaiting_acceptance())
+        {
             self.transcript
                 .update(cx, |view, cx| view.jump_to_latest(cx));
             // Resend disappears while the edit is pending. Keep the focus
@@ -118,7 +113,14 @@ impl DesktopWindow {
     }
     pub(super) fn completions(&self, cx: &App) -> Vec<(String, String)> {
         let controller = self.controller.read(cx);
-        if controller.model.controls.models.is_open() || controller.edit.is_awaiting_acceptance() {
+        let Some(slot) = controller.active() else {
+            return Vec::new();
+        };
+        if slot.phase != Phase::Live
+            || controller.capturing_dialog()
+            || slot.model.controls.models.is_open()
+            || slot.edit.is_awaiting_acceptance()
+        {
             return Vec::new();
         }
         let text = self.composer.read(cx).value();
@@ -128,7 +130,7 @@ impl DesktopWindow {
         }
         if let Some((query, _)) = zevria_presentation::side_chats::side_chat_query(&text, cursor) {
             return zevria_presentation::side_chats::side_chat_reference_completions(
-                &controller.model.side_chats,
+                &controller.model().side_chats,
                 query,
             )
             .into_iter()
@@ -137,7 +139,7 @@ impl DesktopWindow {
         }
         self.controller
             .read(cx)
-            .model
+            .model()
             .controls
             .registry
             .matches(&text, cursor)
@@ -245,23 +247,28 @@ impl DesktopWindow {
         let t = palette(cx);
         let tone = tones(cx);
         let controller = self.controller.read(cx);
-        let busy = controller.model.root.is_busy();
-        let mode = controller.model.root.next_mode();
-        let recalling = controller.edit.is_recalling();
-        let applying_edit = controller.edit.is_awaiting_acceptance();
-        let editable = controller.phase == Phase::Live
-            && controller.model.root.workflow.dialog().is_none()
-            && controller.model.controls.question.is_none()
-            && !controller.model.controls.models.is_open()
+        let Some(slot) = controller.active() else {
+            return div().into_any_element();
+        };
+        let busy = slot.model.root.is_busy();
+        let mode = controller.model().root.next_mode();
+        let recalling = slot.edit.is_recalling();
+        let applying_edit = slot.edit.is_awaiting_acceptance();
+        let editable = slot.phase == Phase::Live
+            && controller.model().root.workflow.dialog().is_none()
+            && controller.model().controls.question.is_none()
+            && !controller.model().controls.models.is_open()
             && !controller.capturing_dialog()
             && !applying_edit;
-        let orchestrate = controller.orchestrate;
+        let orchestrate = slot.orchestrate;
         let mode_disabled = !editable || busy || recalling;
-        let cancelling = controller.cancelling;
-        let recovery = controller.edit.is_none() && !controller.draft_slot.recovery().is_empty();
-        let has_images = !controller.draft_images.is_empty();
-        let empty = controller.draft.is_empty() && !has_images;
-        let empty_send = !recalling && controller.draft.trim().is_empty() && !has_images;
+        let cancelling = slot.cancelling;
+        let recovery = slot.edit.is_none() && !slot.draft_slot.recovery().is_empty();
+        let has_images = !slot.draft_images.is_empty();
+        let attachment_strip = has_images
+            .then(|| attachments(&self.controller, None, &slot.draft_images, editable, cx));
+        let empty = slot.draft.is_empty() && !has_images;
+        let empty_send = !recalling && slot.draft.trim().is_empty() && !has_images;
         let send_label = if recalling { "Resend" } else { "Send" };
         let mut completions = div()
             .id("completions")
@@ -369,15 +376,7 @@ impl DesktopWindow {
                         .child(self.edit_banner(applying_edit, cx)),
                 )
             })
-            .when(has_images, |d| {
-                d.child(div().mx(px(EDITOR_INSET)).child(attachments(
-                    &self.controller,
-                    None,
-                    &self.controller.read(cx).draft_images,
-                    editable,
-                    cx,
-                )))
-            })
+            .children(attachment_strip.map(|strip| div().mx(px(EDITOR_INSET)).child(strip)))
             .child(
                 div().id("composer").test_support().child(
                     style::READING.apply(
@@ -490,8 +489,9 @@ impl DesktopWindow {
                     })
                     .on_click(cx.listener(|this, value, _, cx| {
                         this.controller.update(cx, |this, cx| {
-                            if this.edit.is_none() {
-                                this.orchestrate = *value;
+                            if let Some(slot) = this.active_mut().filter(|slot| slot.edit.is_none())
+                            {
+                                slot.orchestrate = *value;
                                 cx.notify();
                             }
                         })

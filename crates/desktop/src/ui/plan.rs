@@ -17,7 +17,7 @@ use zevria_workflow::PlanDecision;
 
 impl DesktopWindow {
     fn copy_plan(&mut self, cx: &mut Context<Self>) {
-        let workflow = &self.controller.read(cx).model.root.workflow;
+        let workflow = &self.controller.read(cx).model().root.workflow;
         if let Some(artifact) = workflow.dialog_artifact() {
             cx.write_to_clipboard(ClipboardItem::new_string(artifact.markdown.clone()));
             self.plan_copy_feedback
@@ -26,7 +26,7 @@ impl DesktopWindow {
     }
 
     pub(super) fn plan_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let model = &self.controller.read(cx).model.root;
+        let model = &self.controller.read(cx).model().root;
         let dialog = model.workflow.dialog()?;
         let artifact = model.workflow.dialog_artifact()?;
         let title = artifact.title.clone();
@@ -36,7 +36,7 @@ impl DesktopWindow {
         let revision = artifact.version.revision;
         let busy = model.is_busy();
         let recovering = dialog.recovering();
-        let (_, text) = self.plan.as_ref()?;
+        let (_, _, text) = self.plan.as_ref()?;
         let t = palette(cx);
         let window_view = cx.weak_entity();
         let panel = div()
@@ -226,7 +226,9 @@ impl DesktopWindow {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.controller.update(cx, |this, cx| {
                                     if recovering {
-                                        this.model.root.workflow.hide();
+                                        if let Some(slot) = this.active_mut() {
+                                            slot.model.root.workflow.hide();
+                                        }
                                         cx.notify();
                                     } else {
                                         this.plan_decision(PlanDecision::Revise, cx);

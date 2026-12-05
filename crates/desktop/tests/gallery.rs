@@ -118,7 +118,7 @@ mod native {
                 Self::Question => "question",
                 Self::QuestionDetail => "question-detail",
                 Self::QuestionNote => "question-note",
-                Self::Confirm => "replace-confirmation",
+                Self::Confirm => "quit-confirmation",
                 Self::Completion => "completion",
                 Self::Models => "model-picker",
                 Self::ModelConversion => "model-conversion",
@@ -455,7 +455,7 @@ mod native {
             gpui_kit::init(cx); theme::apply(tokens,cx); actions::install(cx); cx.set_reduce_motion(true);
             let controller = cx.new(|cx| {
                 let mut c = SessionController::fixture(sender,cx);
-                c.workspace = Some("/Users/engineer/codes/rust/zevria".into());
+                c.active_mut().unwrap().workspace = "/Users/engineer/codes/rust/zevria".into();
                 c.sessions = [("Refactor provider caching",7200),("Add plan drafts",86400),("Restore transcript previews",345600)].into_iter().enumerate()
                     .map(|(i,(preview,seconds))| zevria_host::sessions::SessionSummary {
                         id: format!("gallery-session-{i}"), path: PathBuf::from(format!("/tmp/gallery-{i}.jsonl")),
@@ -463,11 +463,11 @@ mod native {
                     }).collect();
                 match scene {
                     Scene::Config => c.config_error = Some("No model provider is configured. Add a provider to config.toml and choose its model in models.jsonc.".into()),
-                    Scene::NoWorkspace => c.workspace = None,
-                    Scene::Starting => c.phase = Phase::Starting,
-                    Scene::Stopping => c.phase = Phase::Stopping,
-                    Scene::Failed => c.phase = Phase::Failed("The model connection closed before the turn could finish.".into()),
-                    Scene::Idle => c.phase = Phase::Idle,
+                    Scene::NoWorkspace => c.fixture_clear_workspace(),
+                    Scene::Starting => c.active_mut().unwrap().phase = Phase::Starting,
+                    Scene::Stopping => c.active_mut().unwrap().phase = Phase::Stopping,
+                    Scene::Failed => c.active_mut().unwrap().phase = Phase::Failed("The model connection closed before the turn could finish.".into()),
+                    Scene::Idle => c.active_mut().unwrap().phase = Phase::Idle,
                     Scene::Fieldnote(_) => desktop_panels::history(&mut c),
                     _ => {}
                 }
@@ -475,15 +475,15 @@ mod native {
             });
             if let Some((items, replay)) = restored {
                 controller.update(cx, |c, cx| {
-                    c.model.root.restore_transcript(items);
-                    c.model.root.apply_plan_snapshot((*replay.plan).clone());
-                    c.model.root.apply_selected_mode(replay.instructions.persisted_mode().unwrap_or_default());
+                    c.active_mut().unwrap().model.root.restore_transcript(items);
+                    c.active_mut().unwrap().model.root.apply_plan_snapshot((*replay.plan).clone());
+                    c.active_mut().unwrap().model.root.apply_selected_mode(replay.instructions.persisted_mode().unwrap_or_default());
                     cx.notify();
                 });
             }
             if scene == Scene::ThinkingRestored {
                 controller.update(cx, |c, cx| {
-                    c.model.root.conversation.restore(vec![
+                    c.active_mut().unwrap().model.root.conversation.restore(vec![
                         zevria_transcript::transcript::TranscriptItem::Message(Message::user("Fix the failing transcript preview test.")),
                         zevria_transcript::transcript::TranscriptItem::Message(thinking_message()),
                         zevria_transcript::transcript::TranscriptItem::Message(Message::assistant("The preview now scans until it finds the prompt. The restore round-trip test passes.")),
@@ -496,7 +496,7 @@ mod native {
             }
             if scene == Scene::CodeHeavy {
                 controller.update(cx, |c, cx| {
-                    c.model.root.conversation.restore(vec![
+                    c.active_mut().unwrap().model.root.conversation.restore(vec![
                         zevria_transcript::transcript::TranscriptItem::Message(Message::user("Show the preview fix and its regression test.")),
                         zevria_transcript::transcript::TranscriptItem::Message(Message::assistant("## Restore the first readable prompt\n\nScan until the first user message instead of stopping at a fixed line count.\n\n```rust\nfn prompt_preview(items: &[TranscriptItem]) -> Option<&str> {\n    items.iter().find_map(|item| match item {\n        TranscriptItem::Message(Message::User { content }) => {\n            content.iter().find_map(readable_text)\n        }\n        _ => None,\n    })\n}\n```\n\n### Verify the boundary\n\n```sh\ncargo test -p zevria-transcript restore_roundtrip\ncargo test -p zevria-desktop\n```\n\n| Case | Expected |\n| --- | --- |\n| Metadata before the prompt | First readable prompt |\n| No user message | No preview |\n| Unicode prompt | Original text |")),
                     ]);
@@ -505,25 +505,25 @@ mod native {
             }
             if scene == Scene::ImageRead {
                 controller.update(cx, |c, cx| {
-                    c.model.root.conversation.restore(image_read_items());
+                    c.active_mut().unwrap().model.root.conversation.restore(image_read_items());
                     cx.notify();
                 });
             }
             if matches!(scene, Scene::CodingSession | Scene::CodingSessionExpanded) {
                 controller.update(cx, |c, cx| {
-                    c.model.root.conversation.restore(coding_items());
+                    c.active_mut().unwrap().model.root.conversation.restore(coding_items());
                     cx.notify();
                 });
             }
             if scene == Scene::TranscriptFolds {
                 controller.update(cx, |c, cx| {
-                    c.model.root.conversation.restore(fold_items());
+                    c.active_mut().unwrap().model.root.conversation.restore(fold_items());
                     cx.notify();
                 });
             }
             if scene == Scene::Math {
                 controller.update(cx, |c, cx| {
-                    c.model.root.conversation.restore(vec![
+                    c.active_mut().unwrap().model.root.conversation.restore(vec![
                         zevria_transcript::transcript::TranscriptItem::Message(Message::user("Prove Hölder’s inequality using Young’s inequality and normalization.")),
                         zevria_transcript::transcript::TranscriptItem::Message(Message::assistant(include_str!("fixtures/holder-proof.md"))),
                     ]);
@@ -539,7 +539,7 @@ mod native {
                 controller.update(cx, |c, cx| {
                     let id: SideChatId = serde_json::from_str("\"52b8a180-5696-43cb-9db0-e3e2c401f4b7\"").unwrap();
                     let profile = zevria_foundation::ModelProfileRef::new("openai", "responses");
-                    c.model.root.conversation.restore(vec![
+                    c.active_mut().unwrap().model.root.conversation.restore(vec![
                         zevria_transcript::TranscriptItem::Message(Message::user("Document how an edited conversation is replayed.")),
                         zevria_transcript::TranscriptItem::Message(Message::assistant("The transcript is the source of truth. An edit replaces the selected tail before any new work starts.")),
                     ]);
@@ -568,7 +568,7 @@ mod native {
                     }), cx);
                     c.fixture_event(E::Turn(TurnEvent::Completed { turn_id: TurnId::new(2), attempt_id: None,
                         message: Message::assistant("I’ll document when the inherited prefix is fixed.") }), cx);
-                    let pane = c.model.side_chats.last_mut().expect("Side Chat gallery fixture");
+                    let pane = c.active_mut().unwrap().model.side_chats.last_mut().expect("Side Chat gallery fixture");
                     pane.draft_images.push(image_read_raster(480, 320, zevria_theme::ZEVRIA_GRAPHITE));
                     cx.notify();
                 });
@@ -578,7 +578,7 @@ mod native {
             }
             if scene == Scene::Plan {
                 controller.update(cx, |c,cx| {
-                    c.model.root.conversation.restore(vec![
+                    c.active_mut().unwrap().model.root.conversation.restore(vec![
                         zevria_transcript::transcript::TranscriptItem::Message(Message::user("Plan the desktop redesign before changing files.")),
                         zevria_transcript::transcript::TranscriptItem::Message(Message::assistant("The plan is ready. Review the document before implementation.")),
                     ]);
@@ -679,7 +679,13 @@ mod native {
         if matches!(scene, Scene::ImageRead | Scene::CodingSessionExpanded) {
             let keys = cx.update(|cx| {
                 use zevria_presentation::{blocks::tool_argument, conversation::HistoryEntry};
-                let conversation = &controller.read(cx).model.root.conversation;
+                let conversation = &controller
+                    .read(cx)
+                    .active()
+                    .unwrap()
+                    .model
+                    .root
+                    .conversation;
                 conversation
                     .history()
                     .iter()
@@ -752,7 +758,7 @@ mod native {
         if scene == Scene::Confirm {
             // A native action opens the authoritative inline confirmation layer.
             cx.update_window(window, |_, window, cx| {
-                window.dispatch_action(Box::new(actions::NewSession), cx)
+                window.dispatch_action(Box::new(actions::Quit), cx)
             })?;
             settle(&mut cx, window)?;
         }
@@ -790,7 +796,16 @@ mod native {
                 window.press("enter", cx);
             })?;
             settle(cx, window)?;
-            assert!(cx.update(|cx| controller.read(cx).model.controls.selected_child.is_some()));
+            assert!(cx.update(|cx| {
+                controller
+                    .read(cx)
+                    .active()
+                    .unwrap()
+                    .model
+                    .controls
+                    .selected_child
+                    .is_some()
+            }));
         }
         // The minimum viewport deliberately retains default folds. Wider shots
         // expand the failed command and native diff via the real disclosure.
@@ -802,7 +817,7 @@ mod native {
             let keys = cx.update(|cx| {
                 use zevria_presentation::conversation::HistoryEntry;
                 let c = controller.read(cx);
-                let conversation = &c.model.visible().conversation;
+                let conversation = &c.active().unwrap().model.visible().conversation;
                 conversation
                     .history()
                     .iter()
@@ -1145,19 +1160,19 @@ mod native {
             };
             let current = ModelSelection::new(context.profile.clone(), Level::Medium).with_service_tier(Some(Priority));
             for role in ModelRole::ALL {
-                c.model.root.install_model(role, &context, None);
-                c.model.root.install_reasoning(role, Level::Medium);
+                c.active_mut().unwrap().model.root.install_model(role, &context, None);
+                c.active_mut().unwrap().model.root.install_reasoning(role, Level::Medium);
             }
-            c.model.root.session.install_service_tier(ModelRole::Build, Some(Priority));
-            c.model.root.conversation.restore(vec![
+            c.active_mut().unwrap().model.root.session.install_service_tier(ModelRole::Build, Some(Priority));
+            c.active_mut().unwrap().model.root.conversation.restore(vec![
                 TranscriptItem::Message(Message::user("Check the restored context before switching models.")),
                 TranscriptItem::Message(thinking_message()),
             ]);
-            c.draft = "Keep this draft while choosing a model.".into();
+            c.active_mut().unwrap().draft = "Keep this draft while choosing a model.".into();
             let mode = SessionMode::Build;
             let scope = ModelSelectionScope::SessionOnly;
             c.open_model_picker(scope, cx);
-            let request_id = c.model.controls.models.request_id.clone();
+            let request_id = c.active_mut().unwrap().model.controls.models.request_id.clone();
             let profiles = [context, other].into_iter().map(|context| ModelCandidate {
                 context,
                 reasoning_levels: vec![Level::Low, Level::Medium, Level::High],
@@ -1173,7 +1188,7 @@ mod native {
             c.select_model_effort(2, cx);
             c.select_model_service_tier(Some(Flex), cx);
             if conversion {
-                let target = c.model.controls.models.staged_selection().expect("fixture stages a target");
+                let target = c.active_mut().unwrap().model.controls.models.staged_selection().expect("fixture stages a target");
                 c.apply_model_selection(cx);
                 c.fixture_event(E::Manage(ManagementEvent::ModelsResult {
                     request_id: request_id.clone(),
@@ -1286,7 +1301,7 @@ mod native {
             ]);
             let replay = zevria_model::ProviderReplay::openai_responses(profile, items);
             controller.update(cx, |c, cx| {
-                c.model.root.restore_transcript(vec![
+                c.active_mut().unwrap().model.root.restore_transcript(vec![
                     TranscriptItem::Message(prompt),
                     TranscriptItem::provider_message(replay)?,
                 ]);
@@ -1462,8 +1477,8 @@ mod native {
                         }] }),cx);
                 }
             }
-            let observed = c.model.root.session.observed_at();
-            c.model.observe_clock(observed + Duration::from_secs(4));
+            let observed = c.active_mut().unwrap().model.root.session.observed_at();
+            c.active_mut().unwrap().model.observe_clock(observed + Duration::from_secs(4));
             cx.notify();
         });
     }

@@ -1,9 +1,5 @@
 use super::*;
-use crate::{
-    actions::ShortcutPlatform,
-    controller::Phase,
-    ui::{shortcuts::filter_shortcut_groups, window::Replacement},
-};
+use crate::{actions::ShortcutPlatform, controller::Phase, ui::shortcuts::filter_shortcut_groups};
 use gpui_kit::{FocusHandle, Focusable as _, point};
 use rig_core::message::{AssistantContent, AssistantMessage, Reasoning};
 use zevria_transcript::transcript::TranscriptItem;
@@ -72,7 +68,9 @@ fn slash_completion_reveals_the_sheet_without_submitting_a_turn(cx: &mut TestApp
                 cx,
             );
         }
-        let epoch = controller.read_with(cx, |c, _| c.model.root.conversation.epoch());
+        let epoch = controller.read_with(cx, |c, _| {
+            c.active().unwrap().model.root.conversation.epoch()
+        });
         interact(window, cx, |window, cx| {
             window.input(if busy { "/shortcuts" } else { "/sh" }, cx);
             window.press(Shortcut::ENTER.key(), cx);
@@ -82,8 +80,8 @@ fn slash_completion_reveals_the_sheet_without_submitting_a_turn(cx: &mut TestApp
         });
         assert_composer(&view, "", cx);
         controller.read_with(cx, |c, _| {
-            assert_eq!(c.model.root.is_busy(), busy);
-            assert_eq!(c.model.root.conversation.epoch(), epoch);
+            assert_eq!(c.active().unwrap().model.root.is_busy(), busy);
+            assert_eq!(c.active().unwrap().model.root.conversation.epoch(), epoch);
         });
         assert!(receiver.is_empty());
     }
@@ -241,7 +239,12 @@ fn shortcut_sheet_keeps_background_session_panel_plan_and_transcript_state(
                 TranscriptItem::Message(Message::assistant("Long answer.\n\n".repeat(32))),
             ]);
         }
-        c.model.root.conversation.restore(items);
+        c.active_mut()
+            .unwrap()
+            .model
+            .root
+            .conversation
+            .restore(items);
         c.edit_draft("keep the composer text".into(), cx);
         cx.notify();
     });
@@ -263,7 +266,7 @@ fn shortcut_sheet_keeps_background_session_panel_plan_and_transcript_state(
         }),
         cx,
     );
-    let mode = controller.read_with(cx, |c, _| c.model.root.next_mode());
+    let mode = controller.read_with(cx, |c, _| c.active().unwrap().model.root.next_mode());
     let snapshot = |cx: &TestAppContext| {
         view.read_with(cx, |view, cx| {
             let transcript = view.transcript.read(cx);
@@ -314,10 +317,10 @@ fn shortcut_sheet_keeps_background_session_panel_plan_and_transcript_state(
     assert_eq!(snapshot(cx), before);
     assert_composer(&view, "keep the composer text", cx);
     controller.read_with(cx, |c, _| {
-        assert_eq!(c.model.root.next_mode(), mode);
-        assert!(!c.model.controls.models.is_open());
-        assert!(!c.model.jobs_panel_visible());
-        assert!(c.model.root.workflow.dialog().is_some());
+        assert_eq!(c.active().unwrap().model.root.next_mode(), mode);
+        assert!(!c.active().unwrap().model.controls.models.is_open());
+        assert!(!c.active().unwrap().model.jobs_panel_visible());
+        assert!(c.active().unwrap().model.root.workflow.dialog().is_some());
     });
     assert!(receiver.is_empty());
 }
@@ -335,9 +338,9 @@ fn title_entry_works_on_non_live_screens_and_startup_cannot_steal_focus(cx: &mut
         let starting = phase == Phase::Starting;
         let (window, view, controller, _) = setup_at_size(cx, 720., 520.);
         controller.update(cx, |c, cx| {
-            c.phase = phase;
+            c.active_mut().unwrap().phase = phase;
             if !has_workspace {
-                c.workspace = None;
+                c.fixture_clear_workspace();
             }
             if config_error {
                 c.config_error = Some("Configure a model".into());
@@ -352,7 +355,7 @@ fn title_entry_works_on_non_live_screens_and_startup_cannot_steal_focus(cx: &mut
         let search = focused(window, cx);
         if starting {
             controller.update(cx, |c, cx| {
-                c.phase = Phase::Live;
+                c.active_mut().unwrap().phase = Phase::Live;
                 cx.notify();
             });
         }
@@ -384,7 +387,7 @@ fn title_entry_works_on_non_live_screens_and_startup_cannot_steal_focus(cx: &mut
 }
 
 #[gpui_kit::test]
-fn a_native_capture_or_pending_replacement_takes_precedence(cx: &mut TestAppContext) {
+fn a_native_capture_or_pending_quit_takes_precedence(cx: &mut TestAppContext) {
     let (window, view, controller, _) = setup(cx);
     controller.update(cx, |controller, cx| {
         controller.set_capturing_dialog(true, cx)
@@ -396,10 +399,17 @@ fn a_native_capture_or_pending_replacement_takes_precedence(cx: &mut TestAppCont
     controller.update(cx, |controller, cx| {
         controller.set_capturing_dialog(false, cx)
     });
-    view.update(cx, |view, cx| {
-        view.pending_replace = Some(Replacement::New);
-        cx.notify();
-    });
+    event(
+        &controller,
+        E::Turn(TurnEvent::Started {
+            turn_id: TurnId::new(1),
+            mode: SessionMode::Build,
+            message: Message::user("Running work"),
+            references: Vec::new(),
+        }),
+        cx,
+    );
+    controller.update(cx, SessionController::request_quit);
     interact(window, cx, |window, cx| {
         window.press(Shortcut::TOGGLE_SHORTCUTS.key(), cx)
     });

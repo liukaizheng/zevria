@@ -771,6 +771,8 @@ impl WorkspaceModel {
             Ok(ClassifiedInput::Builtin(SlashCommand::Mcp)) => return InputRoute::Mcp,
             Ok(ClassifiedInput::Builtin(SlashCommand::Subtasks)) => return InputRoute::Subtasks,
             Ok(ClassifiedInput::Builtin(SlashCommand::Shortcuts)) => return InputRoute::Shortcuts,
+            Ok(ClassifiedInput::Builtin(SlashCommand::New)) => return InputRoute::New,
+            Ok(ClassifiedInput::Builtin(SlashCommand::Resume)) => return InputRoute::Resume,
             _ => {}
         }
         if self.root.is_busy() {
@@ -840,8 +842,6 @@ impl WorkspaceModel {
             ClassifiedInput::Builtin(SlashCommand::ModelSession) => {
                 return InputRoute::Models(zevria_model::models::ModelSelectionScope::SessionOnly);
             }
-            ClassifiedInput::Builtin(SlashCommand::New) => return InputRoute::New,
-            ClassifiedInput::Builtin(SlashCommand::Resume) => return InputRoute::Resume,
             ClassifiedInput::SideChat(_) => unreachable!("handled before admission"),
             ClassifiedInput::Builtin(_) | ClassifiedInput::Ensemble { .. } => {
                 return InputRoute::Notice(

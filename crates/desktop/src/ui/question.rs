@@ -4,7 +4,11 @@ use super::{
     theme::{palette, tones},
     window::DesktopWindow,
 };
-use crate::{actions::Shortcut, session::question::QuestionForm};
+use crate::{
+    actions::Shortcut,
+    controller::{Phase, SessionController, SlotId},
+    session::question::QuestionForm,
+};
 use gpui_kit::base::text::TextView;
 use gpui_kit::component::{
     Disableable, Sizable,
@@ -19,6 +23,7 @@ use zevria_foundation::{QuestionPromptKind, QuestionRequestId};
 
 #[derive(Clone, PartialEq, Eq)]
 struct ChoiceNoteTarget {
+    slot: SlotId,
     request_id: QuestionRequestId,
     prompt: usize,
     option: usize,
@@ -39,34 +44,82 @@ pub(super) struct ChoiceNoteEditor {
     _subscription: Subscription,
 }
 
+#[derive(Default)]
+pub(super) struct QuestionView {
+    id: Option<(SlotId, QuestionRequestId)>,
+    pub(super) inputs: Vec<Entity<TextareaState>>,
+    details: Vec<Vec<Option<Entity<TextViewState>>>>,
+    subscriptions: Vec<Subscription>,
+    pub(super) note_editor: Option<ChoiceNoteEditor>,
+}
+
+fn active_question_mut<'a>(
+    controller: &'a mut SessionController,
+    slot: SlotId,
+    request: &QuestionRequestId,
+) -> Option<&'a mut QuestionForm> {
+    if controller.capturing_dialog() {
+        return None;
+    }
+    let slot = controller
+        .active_mut()
+        .filter(|active| active.id == slot && active.phase == Phase::Live)?;
+    slot.model
+        .controls
+        .question
+        .as_mut()
+        .filter(|form| &form.request.id == request)
+}
+
 impl DesktopWindow {
     pub(super) fn sync_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(form) = self.controller.read(cx).model.controls.question.as_ref() else {
-            if !self.shortcuts_open() && !self.question_id.is_empty() {
+        let controller = self.controller.read(cx);
+        let target = controller
+            .active()
+            .filter(|slot| slot.phase == Phase::Live)
+            .and_then(|slot| {
+                slot.model
+                    .controls
+                    .question
+                    .as_ref()
+                    .map(|form| (slot.id, form))
+            });
+        let Some((slot_id, form)) = target else {
+            if !self.shortcuts_open()
+                && !controller.capturing_dialog()
+                && self.question_ui.id.is_some()
+                && *controller.phase() == Phase::Live
+                && controller.model().controls.selected_child.is_none()
+                && !self.jobs_ui.visible
+                && !self.subtasks_ui.visible
+                && !self.mcp_ui.visible
+            {
                 self.composer
                     .update(cx, |input, cx| input.focus(window, cx));
             }
-            self.question_id.clear();
-            self.question_inputs.clear();
-            self.question_details.clear();
-            self.question_subscriptions.clear();
-            self.question_note_editor = None;
+            self.question_ui = QuestionView::default();
             return;
         };
-        if form.request.id.as_str() == self.question_id {
-            if let Some(editor) = &self.question_note_editor
+        if self
+            .question_ui
+            .id
+            .as_ref()
+            .is_some_and(|(slot, id)| *slot == slot_id && *id == form.request.id)
+        {
+            if let Some(editor) = &self.question_ui.note_editor
                 && editor.target.draft(form).is_none()
             {
                 if editor.input.focus_handle(cx).is_focused(window) {
                     window.focus(&self.question_focus, cx);
                 }
-                self.question_note_editor = None;
+                self.question_ui.note_editor = None;
             }
             return;
         }
         // Draft text and Markdown are only copied on a new request. The
         // retained text views survive preview and selection changes.
-        self.question_id = form.request.id.to_string();
+        let request_id = form.request.id.clone();
+        self.question_ui.id = Some((slot_id, request_id.clone()));
         let values = form
             .answers
             .iter()
@@ -84,7 +137,7 @@ impl DesktopWindow {
                     .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>();
-        self.question_details = details
+        self.question_ui.details = details
             .into_iter()
             .map(|options| {
                 options
@@ -95,14 +148,14 @@ impl DesktopWindow {
                     .collect()
             })
             .collect();
-        self.question_note_editor = None;
+        self.question_ui.note_editor = None;
         if !self.shortcuts_open() {
             window.focus(&self.question_focus, cx);
         }
-        self.question_inputs.clear();
-        self.question_subscriptions.clear();
+        self.question_ui.inputs.clear();
+        self.question_ui.subscriptions.clear();
         for (index, value) in values.into_iter().enumerate() {
-            let request_id = self.question_id.clone();
+            let request_id = request_id.clone();
             let input = cx.new(|cx| {
                 let mut input = TextareaState::new(window, cx).auto_grow(1, 4);
                 let end = value.len();
@@ -117,21 +170,20 @@ impl DesktopWindow {
                     if matches!(event, InputEvent::Change) {
                         let value = input.read(cx).value().to_string();
                         this.controller.update(cx, |this, cx| {
-                            if let Some(question) = this.model.controls.question.as_mut()
-                                && question.request.id.as_str() == request_id.as_str()
+                            if let Some(question) = active_question_mut(this, slot_id, &request_id)
                                 && !question.pending
                                 && let Some(answer) = question.answers.get_mut(index)
                             {
                                 answer.text = value;
                                 question.error = None;
+                                cx.notify();
                             }
-                            cx.notify();
                         });
                     }
                 },
             );
-            self.question_inputs.push(input);
-            self.question_subscriptions.push(subscription);
+            self.question_ui.inputs.push(input);
+            self.question_ui.subscriptions.push(subscription);
         }
     }
     fn open_choice_note(
@@ -143,10 +195,9 @@ impl DesktopWindow {
         let Some(draft) = self
             .controller
             .read(cx)
-            .model
-            .controls
-            .question
-            .as_ref()
+            .active()
+            .filter(|slot| slot.id == target.slot)
+            .and_then(|slot| slot.model.controls.question.as_ref())
             .filter(|form| !form.pending)
             .and_then(|form| target.draft(form))
             .map(str::to_owned)
@@ -169,7 +220,8 @@ impl DesktopWindow {
             move |this, input, event: &InputEvent, _, cx| {
                 if !matches!(event, InputEvent::Change)
                     || this
-                        .question_note_editor
+                        .question_ui
+                        .note_editor
                         .as_ref()
                         .is_none_or(|editor| editor.input.entity_id() != input.entity_id())
                 {
@@ -177,8 +229,8 @@ impl DesktopWindow {
                 }
                 let value = input.read(cx).value().to_string();
                 this.controller.update(cx, |this, cx| {
-                    if let Some(form) = this.model.controls.question.as_mut()
-                        && form.request.id == request_target.request_id
+                    if let Some(form) =
+                        active_question_mut(this, request_target.slot, &request_target.request_id)
                         && form.set_choice_note_draft(
                             request_target.prompt,
                             request_target.option,
@@ -191,7 +243,7 @@ impl DesktopWindow {
             },
         );
         input.update(cx, |input, cx| input.focus(window, cx));
-        self.question_note_editor = Some(ChoiceNoteEditor {
+        self.question_ui.note_editor = Some(ChoiceNoteEditor {
             target,
             input,
             _subscription: subscription,
@@ -221,7 +273,7 @@ impl DesktopWindow {
             pane.flex_1().border_l_1().pl(px(16.))
         };
         let state =
-            option.and_then(|option| self.question_details.get(prompt)?.get(option)?.as_ref());
+            option.and_then(|option| self.question_ui.details.get(prompt)?.get(option)?.as_ref());
         let content = div()
             .id(("question-preview-scroll", option.unwrap_or(usize::MAX)))
             .max_h(px(if self.compact { 208. } else { 288. }))
@@ -251,7 +303,9 @@ impl DesktopWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let form = self.controller.read(cx).model.controls.question.as_ref()?;
+        let slot = self.controller.read(cx).active()?;
+        let slot_id = slot.id;
+        let form = slot.model.controls.question.as_ref()?;
         let t = palette(cx);
         let pending = form.pending;
         let mut fields = div()
@@ -315,8 +369,7 @@ impl DesktopWindow {
                 let request_id = form.request.id.clone();
                 let on_change = cx.listener(move |this, value: &bool, _: &mut Window, cx| {
                     this.controller.update(cx, |this, cx| {
-                        if let Some(form) = this.model.controls.question.as_mut()
-                            && form.request.id == request_id
+                        if let Some(form) = active_question_mut(this, slot_id, &request_id)
                             && form.choose(index, option_index, *value)
                         {
                             cx.notify();
@@ -367,8 +420,8 @@ impl DesktopWindow {
                                 .disabled(pending)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.controller.update(cx, |this, cx| {
-                                        if let Some(form) = this.model.controls.question.as_mut()
-                                            && form.request.id == request_id
+                                        if let Some(form) =
+                                            active_question_mut(this, slot_id, &request_id)
                                             && form.set_preview(index, option_index)
                                         {
                                             cx.notify();
@@ -383,13 +436,14 @@ impl DesktopWindow {
                 }
                 if let Some(draft) = form.choice_note_draft(index, option_index) {
                     let target = ChoiceNoteTarget {
+                        slot: slot_id,
                         request_id: form.request.id.clone(),
                         prompt: index,
                         option: option_index,
                     };
                     let inline = div().pl(px(24.));
                     choices = choices.child(
-                        if let Some(editor) = &self.question_note_editor
+                        if let Some(editor) = &self.question_ui.note_editor
                             && editor.target == target
                         {
                             inline.child(
@@ -436,8 +490,7 @@ impl DesktopWindow {
                         .disabled(pending)
                         .on_change(cx.listener(move |this, value, _, cx| {
                             this.controller.update(cx, |this, cx| {
-                                if let Some(form) = this.model.controls.question.as_mut()
-                                    && form.request.id == request_id
+                                if let Some(form) = active_question_mut(this, slot_id, &request_id)
                                     && !form.pending
                                 {
                                     form.answers[index].other = *value;
@@ -450,7 +503,7 @@ impl DesktopWindow {
             }
             if (matches!(question.kind, QuestionPromptKind::Text { .. })
                 || (allow_other && answer.other))
-                && let Some(input) = self.question_inputs.get(index)
+                && let Some(input) = self.question_ui.inputs.get(index)
             {
                 choices = choices.child(Textarea::new(input).disabled(pending));
             }
@@ -463,8 +516,7 @@ impl DesktopWindow {
                         .disabled(pending)
                         .on_change(cx.listener(move |this, value, _, cx| {
                             this.controller.update(cx, |this, cx| {
-                                if let Some(form) = this.model.controls.question.as_mut()
-                                    && form.request.id == request_id
+                                if let Some(form) = active_question_mut(this, slot_id, &request_id)
                                     && !form.pending
                                 {
                                     form.answers[index].skip = *value;
@@ -538,10 +590,7 @@ impl DesktopWindow {
             );
         }
         let answer_button = Button::new("answer-question")
-            .custom(style::mode_button(
-                self.controller.read(cx).model.root.next_mode(),
-                cx,
-            ))
+            .custom(style::mode_button(slot.model.root.next_mode(), cx))
             .label(if pending {
                 "Sending…"
             } else if count == 1 {
@@ -555,7 +604,7 @@ impl DesktopWindow {
                 this.controller
                     .update(cx, |this, cx| this.answer_question(false, cx))
             }));
-        let cancelling = self.controller.read(cx).cancelling;
+        let cancelling = slot.cancelling;
         let mut buttons = div()
             .flex()
             .flex_wrap()

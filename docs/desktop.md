@@ -172,15 +172,22 @@ caption tooltip hide Windows verbatim prefixes and abbreviate the home directory
 as `~`, retaining native backslashes on Windows. This only formats display text;
 it never changes a host workspace path or the provider prompt prefix.
 
-The sidebar pins **This session** with a mode-colored selection marker independent
-of the rounded row. A separate static mode-colored dot marks active root turn
-work, not mode changes, model selection, or unanswered questions. That row
-returns to the root conversation; subtasks stay in the Subtasks panel. Earlier
-sessions are single-line titles with relative times. The group is hidden when
-empty unless choosing a session to resume. Arrow keys navigate; Enter opens a
-session. Below 900 px the sidebar auto-hides; **⌃⌘S** on macOS or
-**Ctrl+Shift+S** on Windows overrides it. A Plan sheet overlays instead of
-squeezing the main column below 560 px. The minimum window is 720×520.
+**Active sessions** puts the current session first, followed by sessions still
+working or with an unread result. The current row returns to the root
+conversation; subtasks stay in the Subtasks panel. Its selection marker and
+working dot keep their mode colors. The dot denotes root turn work, not model
+selection, mode changes, or an unanswered question. Background rows use static
+indicators for work, questions, Plan review, completion, and failure. A row
+from another workspace shows its folder name and offers the full path on hover.
+Open a finished session to see its result, or dismiss it without switching.
+
+**Earlier sessions** lists saved sessions in the current workspace, excluding
+sessions already in **Active sessions**. Arrow keys navigate; Enter opens a
+session. The sidebar stays available during session startup and failures. Below
+900 px it auto-hides; **⌃⌘S** on macOS or **Ctrl+Shift+S** on Windows overrides
+it. When hidden, a static dot on the toggle signals background sessions, and its
+tooltip gives the count. A Plan sheet overlays instead of squeezing the main
+column below 560 px. The minimum window is 720×520.
 
 A new session shows the workspace name, one line of guidance and keyboard
 hints. With history, **Resume last session** shows the newest title and relative
@@ -216,9 +223,8 @@ action on code blocks. The preview sits beside the choices on wide layouts and
 below them in compact layouts. Choose a row to follow it in the preview, or use
 its **Preview** button to read without changing the answer. Drafts survive
 answering/dismissing. While waiting for an answer, the live strip is hidden and
-the question tool shows a static waiting node. The app-level **Stop the current
-turn?** replacement confirmation swaps the strip's spinner for a static dot
-behind its scrim.
+the question tool shows a static waiting node. The app-level **Quit Zevria?**
+confirmation swaps the live strip's spinner for a static dot behind its scrim.
 
 ### Thinking is supplied text, not an invented explanation
 
@@ -513,7 +519,7 @@ before/after captures of the same fixture.
 
 The gallery covers configuration errors, no workspace, starting, stopping,
 failed/idle/empty sessions, working prose and tool loops with an expanded native
-diff, Plan review, questions, replacement confirmation and completions. Working
+diff, Plan review, questions, quit confirmation and completions. Working
 scenes, thinking-live, thinking-restored, thinking-interrupted, thinking-unsaved,
 code-heavy answers, docked questions and Plan review also render under Graphite
 Light. The `jobs` scene shows foreground and background commands, a finished
@@ -662,9 +668,16 @@ parser boundary separately from the fully covered proof fixture.
 
 ## Included controls
 
-- Open workspace, new session, Sessions sidebar and `--continue`. If there is no latest session, continue starts a new one with a
-  notice. Replacing a busy session from the sidebar offers **Keep working** or
-  **Stop and switch**.
+- Open a workspace, start a new session, or choose an earlier session without
+  stopping work in other sessions. `/new` and `/resume` also work during a
+  turn. Switching back to a live session restores its draft and transcript
+  position. Working sessions stay live across workspaces; an idle session
+  releases its runtime when you leave or dismiss it. An unused new session
+  leaves no transcript. If `--continue` finds no earlier session, it starts
+  a new one with a notice.
+- Quit or close the window: when any session has active work, choose **Keep
+  working** or **Stop and quit**. The confirmation includes sessions outside
+  the current workspace.
 - Live/restored transcripts, selectable user text, retained Markdown, collapsible
   reasoning, grouped web activity with Open and Copy, Sources tags and menus,
   native tool rows, structured task/reconciliation lists, command fences,
@@ -738,9 +751,9 @@ menus. Quit is in the Zevria menu on both platforms.
 Enter sends a draft, Shift+Enter adds a line, and Shift+Tab remains reverse focus
 traversal. Confirm sends the open question answer or implements the open Plan;
 it does not send an ordinary composer draft. Standard text editing still works
-in inputs. Esc dismisses the shortcuts sheet first, then follows the usual
-priority for an open model picker, replacement confirmation, dismissible question,
-completion, Plan sheet or Subtasks panel. Otherwise Esc
+in inputs. Esc dismisses the quit confirmation if open, then follows the usual
+priority for the shortcuts sheet, model picker, dismissible question, completion,
+Plan sheet or Subtasks panel. Otherwise Esc
 cancels a recall or stops an edit that is waiting for acceptance. Stop still
 cancels the active root turn, including while a non-dismissible question is open.
 
@@ -811,7 +824,7 @@ selection.
 Model selection is idle-only, never queued behind an active turn. Only a live,
 writable root with no pending operation, Plan approval (including a hidden Ready
 Plan), question or capturing dialog can open it. Conflicting submission, mode and
-replacement controls are blocked while it is open. A shortcut/click leaves the
+session-switching controls are blocked while it is open. A shortcut/click leaves the
 draft untouched; an accepted slash open consumes only its command, while rejected
 opens retain it. Management does not start a turn: its activity appears in the
 model sheet and status bar, not the live strip or transcript.
@@ -846,7 +859,7 @@ GPUI window + native components
 | `zevria-tui-widgets::theme` | Thin, lazy Ratatui color adapter; preserves startup freeze and terminal call sites. |
 | TUI `App` / `SessionViews` | Terminal editor/recall drafts, selection, viewport, folds, overlays and existing worker-review routing. `App` applies `Reduction` hooks instead of interpreting lifecycle events again. |
 | Desktop `WorkspaceModel` | GPUI-free root/child/question routing, shared correlated model-picker lifecycle and command metadata; each pane is the shared `SessionModel`. |
-| Desktop `SessionController` | Starting/live/stopping/failed ownership, replacement, event/exit tasks, commands, desktop drafts, session catalog and graceful quit. |
+| Desktop `SessionController` | Window-level selection and session catalog, per-slot runtime ownership and drafts, event pumps, idle retirement, and graceful quit. |
 | Desktop `ui/math/` | Source-faithful math plugins, bounded in-process em layout, direct KaTeX rasterization and evictable images; no provider/persistence dependencies. |
 | Desktop `ui/` | Native retained Markdown/plain text, threaded tool/diff/image rows, virtualized list invalidation, composer, sidebar, Plan/question surfaces and status. |
 
@@ -918,12 +931,14 @@ cacheable prompt prefixes remain under the existing regression tests.
 ### Shutdown
 
 The caption close button, OS close request, Quit menu item and Quit shortcut
-(Cmd+Q or Ctrl+Q) do **not** quit immediately. The controller stops the pump
-(dropping its sole receiver), drops cloned senders/exit/tick tasks, awaits the
-host's ordered engine/supervisor shutdown and lease release, flushes the named
-log guard, then quits. Replacements use the same path, including replacements
-during startup. Cleanup failures are surfaced rather than starting another stack
-early; a runtime exit does not permit starting another engine before cleanup.
+(Cmd+Q or Ctrl+Q) use the same quit path. With any active work, the controller
+asks before stopping it. On confirmed quit, or immediately if all sessions are
+idle, it drops the event receivers and command senders and cancels pending
+startup installation. Live, starting, and already-retiring sessions shut down
+concurrently. The controller waits until each host has completed its ordered
+shutdown and lease release, flushes the named log guard, then quits. Ordinary
+switching only shuts down the session left idle; reopening that transcript waits
+for its lease to be released without blocking the window or other sessions.
 
 OS-forced termination only gets GPUI's short best-effort quit fallback. It cannot
 guarantee normal shutdown; durable append/recovery and stale-lease handling remain
@@ -1098,7 +1113,8 @@ No external provider credentials were exercised for this acceptance checklist.
 - **Config skeleton/error:** use Show config in File Explorer or Finder, then
   Try again; provider/model errors are not desktop-specific.
 - **Engine stopped:** inspect `zevria-desktop.log`, then Start new session. Startup
-  and cleanup errors remain visible; session replacements do not overlap engines.
+  and runtime errors remain visible. A failed session does not block access to
+  other live sessions.
 - **Build/test-support resolution:** keep the root `Cargo.lock` and use `--locked`.
   When intentionally changing Kit features, resolve from the workspace root rather
   than hand-patching transitive versions. The validated graph retains taffy 0.15.0

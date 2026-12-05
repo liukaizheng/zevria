@@ -1,5 +1,4 @@
 use super::{
-    question::ChoiceNoteEditor,
     selection::{PaneSelection, SelectionPane},
     side_chat::compute_side_chat_layout,
     style,
@@ -8,9 +7,9 @@ use super::{
 };
 use crate::{
     actions::{self, Shortcut},
-    controller::{Phase, SessionController, SessionRequest},
+    controller::{Phase, SessionController, SessionRequest, SlotId},
 };
-use gpui_kit::base::ElementExt;
+use gpui_kit::base::{ElementExt, TextSelection};
 use gpui_kit::component::{
     Disableable, IconName, Sizable, TitleBar,
     button::{Button, ButtonVariants},
@@ -20,33 +19,29 @@ use gpui_kit::component::{
 };
 use gpui_kit::{prelude::*, *};
 use std::path::PathBuf;
+use zevria_host::SessionStart;
 
-pub(super) enum Replacement {
-    New,
-    Resume(PathBuf),
-    Workspace(PathBuf),
-}
 pub struct DesktopWindow {
     pub controller: Entity<SessionController>,
     pub(super) composer: Entity<TextareaState>,
     pub(super) side_ui: super::side_chat::SideChatPanelView,
     pub(super) selection: PaneSelection,
     composer_mode: zevria_foundation::SessionMode,
+    last_active_slot: Option<SlotId>,
+    last_switch_generation: u64,
     last_recall_generation: u64,
     last_main_draft_focus: u64,
     last_rejected_edit_generation: u64,
     last_resume_reveal_generation: u64,
     last_shortcuts_reveal_generation: u64,
     pub(super) transcript: Entity<TranscriptView>,
-    pub(super) plan: Option<(zevria_workflow::PlanVersion, Entity<TextViewState>)>,
+    pub(super) plan: Option<(SlotId, zevria_workflow::PlanVersion, Entity<TextViewState>)>,
     pub(super) plan_copy_feedback: style::CopyFeedback,
     pub(super) screen_error: Option<(String, Entity<TextViewState>)>,
-    pub(super) question_id: String,
-    pub(super) question_inputs: Vec<Entity<TextareaState>>,
-    pub(super) question_details: Vec<Vec<Option<Entity<TextViewState>>>>,
-    pub(super) question_subscriptions: Vec<Subscription>,
-    pub(super) question_note_editor: Option<ChoiceNoteEditor>,
-    pub(super) pending_replace: Option<Replacement>,
+    pub(super) question_ui: super::question::QuestionView,
+    pub(super) quit_focus: FocusHandle,
+    quit_return_focus: Option<WeakFocusHandle>,
+    quit_was_open: bool,
     pub(super) completion_dismissed: Option<(String, usize)>,
     pub(super) completion_selected: usize,
     pub(super) sidebar_override: Option<bool>,
@@ -112,13 +107,16 @@ impl DesktopWindow {
                                 this.composer.read(cx).value().to_string(),
                             );
                             let controller = this.controller.read(cx);
-                            if controller.edit.is_none()
-                                && controller.draft_images.is_empty()
-                                && matches!(
-                                    controller.model.controls.registry.classify_prompt(&prompt),
-                                    Ok(zevria_presentation::command::ClassifiedInput::Builtin(_))
-                                )
-                            {
+                            if controller.active().is_some_and(|slot| {
+                                slot.edit.is_none() && slot.draft_images.is_empty()
+                            }) && matches!(
+                                controller
+                                    .model()
+                                    .controls
+                                    .registry
+                                    .classify_prompt(&prompt),
+                                Ok(zevria_presentation::command::ClassifiedInput::Builtin(_))
+                            ) {
                                 this.submit(window, cx);
                             }
                         }
@@ -142,7 +140,7 @@ impl DesktopWindow {
         // Kit's Windows caption button posts WM_CLOSE, so both it and OS close
         // requests enter the same ordered shutdown as the Quit action.
         window.on_window_should_close(cx, move |_, cx| {
-            let _ = weak.update(cx, |this, cx| this.quit(cx));
+            let _ = weak.update(cx, |this, cx| this.request_quit(cx));
             false
         });
         let mut this = Self {
@@ -151,6 +149,8 @@ impl DesktopWindow {
             side_ui: Default::default(),
             selection: PaneSelection::new(),
             composer_mode: zevria_foundation::SessionMode::Build,
+            last_active_slot: None,
+            last_switch_generation: 0,
             last_recall_generation: 0,
             last_main_draft_focus: 0,
             last_rejected_edit_generation: 0,
@@ -160,12 +160,10 @@ impl DesktopWindow {
             plan: None,
             plan_copy_feedback: style::CopyFeedback::default(),
             screen_error: None,
-            question_id: String::new(),
-            question_inputs: Vec::new(),
-            question_details: Vec::new(),
-            question_subscriptions: Vec::new(),
-            question_note_editor: None,
-            pending_replace: None,
+            question_ui: Default::default(),
+            quit_focus: cx.focus_handle(),
+            quit_return_focus: None,
+            quit_was_open: false,
             completion_dismissed: None,
             completion_selected: 0,
             sidebar_override: None,
@@ -195,11 +193,31 @@ impl DesktopWindow {
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         super::theme::follow_appearance(window, cx);
         let controller = self.controller.read(cx);
+        let active_slot = controller.active_slot_id();
+        let slot_changed = self.last_active_slot != active_slot
+            || self.last_switch_generation != controller.active_switch_generation;
+        self.last_active_slot = active_slot;
+        self.last_switch_generation = controller.active_switch_generation;
+        if slot_changed {
+            TextSelection::clear(window, cx);
+            self.selection.cancel_pending();
+            self.completion_dismissed = None;
+            self.completion_selected = 0;
+            self.plan = None;
+            self.plan_copy_feedback.clear();
+            self.mcp_ui.reset_editors();
+            self.subtasks_ui.row_focus.clear();
+            self.subtasks_ui.list_scroll = ScrollHandle::new();
+        }
+        let controller = self.controller.read(cx);
         let recall_changed = self.last_recall_generation != controller.recall_generation;
         self.last_recall_generation = controller.recall_generation;
+        let rejected_edit_generation = controller
+            .active()
+            .map_or(0, |slot| slot.rejected_edit_generation);
         let edit_rejected =
-            self.last_rejected_edit_generation != controller.rejected_edit_generation;
-        self.last_rejected_edit_generation = controller.rejected_edit_generation;
+            !slot_changed && self.last_rejected_edit_generation != rejected_edit_generation;
+        self.last_rejected_edit_generation = rejected_edit_generation;
         if self.last_resume_reveal_generation != controller.resume_reveal_generation {
             self.last_resume_reveal_generation = controller.resume_reveal_generation;
             if !self.sidebar_visible(f32::from(window.viewport_size().width)) {
@@ -209,24 +227,28 @@ impl DesktopWindow {
         let reveal_shortcuts =
             self.last_shortcuts_reveal_generation != controller.shortcuts_reveal_generation;
         self.last_shortcuts_reveal_generation = controller.shortcuts_reveal_generation;
-        let mode = controller.model.root.next_mode();
-        let live = controller.phase == Phase::Live;
-        let inspecting = controller.model.controls.selected_child.is_some();
-        let jobs_visible = live && controller.model.jobs_panel_visible();
-        self.jobs_ui
-            .sync_selection(jobs_visible.then(|| controller.model.root.jobs_inspector()));
-        let subtasks_visible = live && controller.model.subtasks_panel_visible();
-        let plan_artifact = controller.model.root.workflow.dialog_artifact();
+        let mode = controller.model().root.next_mode();
+        let live = *controller.phase() == Phase::Live;
+        let inspecting = controller.model().controls.selected_child.is_some();
+        let jobs_visible = live && controller.model().jobs_panel_visible();
+        self.jobs_ui.prune(controller);
+        self.jobs_ui.sync_selection(
+            active_slot
+                .filter(|_| jobs_visible)
+                .map(|id| (id, controller.model().root.jobs_inspector())),
+        );
+        let subtasks_visible = live && controller.model().subtasks_panel_visible();
+        let plan_artifact = controller.model().root.workflow.dialog_artifact();
         // Full-window screens replace the body. Side Chat takes priority over Plan Review.
         let body_visible =
-            live && controller.workspace.is_some() && controller.config_error.is_none();
-        let side_open = body_visible && controller.model.controls.side_chat_open;
+            live && controller.workspace().is_some() && controller.config_error.is_none();
+        let side_open = body_visible && controller.model().controls.side_chat_open;
         let plan_open = body_visible && !side_open && plan_artifact.is_some();
         let plan = plan_artifact
             .filter(|a| {
-                self.plan
-                    .as_ref()
-                    .is_none_or(|(current, _)| *current != a.version)
+                self.plan.as_ref().is_none_or(|(slot, current, _)| {
+                    Some(*slot) != active_slot || *current != a.version
+                })
             })
             .map(|a| (a.version, a.markdown.clone()));
         if !live || plan_artifact.is_none() || plan.is_some() {
@@ -235,7 +257,7 @@ impl DesktopWindow {
         let screen_error = controller
             .config_error
             .clone()
-            .or_else(|| match &controller.phase {
+            .or_else(|| match controller.phase() {
                 Phase::Failed(error) => Some(error.clone()),
                 _ => None,
             });
@@ -253,19 +275,22 @@ impl DesktopWindow {
                 )
             });
         }
-        self.sync_composer_draft(recall_changed, window, cx);
+        self.sync_composer_draft_for(slot_changed, recall_changed, window, cx);
         if !self.shortcuts_open() {
-            if live && !inspecting && (!self.was_live || recall_changed || edit_rejected) {
+            if live
+                && !inspecting
+                && (slot_changed || !self.was_live || recall_changed || edit_rejected)
+            {
                 self.composer
                     .update(cx, |input, cx| input.focus(window, cx));
-            } else if (!live && (self.was_live || window.focused(cx).is_none()))
+            } else if (!live && (slot_changed || self.was_live || window.focused(cx).is_none()))
                 || (inspecting && self.composer.focus_handle(cx).contains_focused(window, cx))
             {
                 window.focus(&self.window_focus, cx);
             }
         }
         self.was_live = live;
-        if jobs_visible != self.jobs_ui.visible {
+        if jobs_visible != self.jobs_ui.visible || (slot_changed && jobs_visible) {
             self.jobs_ui.visible = jobs_visible;
             if !self.shortcuts_open() {
                 if jobs_visible {
@@ -275,10 +300,10 @@ impl DesktopWindow {
                 }
             }
         }
-        if subtasks_visible != self.subtasks_ui.visible {
+        if subtasks_visible != self.subtasks_ui.visible || (slot_changed && subtasks_visible) {
             self.subtasks_ui.visible = subtasks_visible;
             if subtasks_visible {
-                let model = &self.controller.read(cx).model;
+                let model = self.controller.read(cx).model();
                 let index = model
                     .children
                     .iter()
@@ -293,8 +318,14 @@ impl DesktopWindow {
                 window.focus(&self.window_focus, cx);
             }
         }
-        if let Some((version, markdown)) = plan {
-            self.plan = Some((version, cx.new(|cx| TextViewState::markdown(&markdown, cx))));
+        if let Some(id) = active_slot
+            && let Some((version, markdown)) = plan
+        {
+            self.plan = Some((
+                id,
+                version,
+                cx.new(|cx| TextViewState::markdown(&markdown, cx)),
+            ));
         }
         if let Some(error) = screen_error {
             if self
@@ -315,7 +346,7 @@ impl DesktopWindow {
         } else {
             self.screen_error = None;
         }
-        self.sync_mcp_panel(window, cx);
+        self.sync_mcp_panel(slot_changed, window, cx);
         self.sync_question(window, cx);
         self.sync_model_picker(window, cx);
         self.sync_side_chat(window, cx);
@@ -332,7 +363,25 @@ impl DesktopWindow {
         }
         self.selection
             .reconcile(body_visible, side_open, plan_open, window, cx);
-        if self.pending_replace.is_some() || self.model_ui.is_some() || self.shortcuts_open() {
+        let pending_quit = self.controller.read(cx).pending_quit();
+        if pending_quit {
+            if !self.quit_was_open {
+                self.quit_return_focus = window.focused(cx).map(|focus| focus.downgrade());
+            }
+            if !self.quit_focus.contains_focused(window, cx) {
+                window.focus(&self.quit_focus, cx);
+            }
+        } else if self.quit_was_open
+            && !self.controller.read(cx).is_quitting()
+            && let Some(focus) = self
+                .quit_return_focus
+                .take()
+                .and_then(|focus| focus.upgrade())
+        {
+            window.focus(&focus, cx);
+        }
+        self.quit_was_open = pending_quit;
+        if pending_quit || self.model_ui.is_some() || self.shortcuts_open() {
             self.selection.cancel_pending();
         }
     }
@@ -342,11 +391,25 @@ impl DesktopWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let draft = &self.controller.read(cx).draft;
-        if !recall_changed && self.composer.read(cx).value().as_ref() == draft.as_str() {
+        self.sync_composer_draft_for(false, recall_changed, window, cx);
+    }
+
+    fn sync_composer_draft_for(
+        &mut self,
+        slot_changed: bool,
+        recall_changed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let draft = self
+            .controller
+            .read(cx)
+            .active()
+            .map_or("", |slot| slot.draft.as_str());
+        if !slot_changed && !recall_changed && self.composer.read(cx).value().as_ref() == draft {
             return;
         }
-        let draft = draft.clone();
+        let draft = draft.to_owned();
         let end = draft.len();
         if draft.is_empty() {
             self.completion_selected = 0;
@@ -361,59 +424,27 @@ impl DesktopWindow {
         });
     }
 
-    pub(super) fn request_replace(&mut self, replacement: Replacement, cx: &mut Context<Self>) {
-        let controller = self.controller.read(cx);
-        if controller.capturing_dialog() || controller.model.controls.models.is_open() {
-            return;
-        }
-        if self.controller.read(cx).model.root.is_busy()
-            || self.controller.read(cx).side_chat_running()
-        {
-            self.controller
-                .update(cx, |this, cx| this.set_capturing_dialog(true, cx));
-            self.pending_replace = Some(replacement);
-            self.selection.cancel_pending();
-            cx.notify();
-        } else {
-            self.perform_replace(replacement, cx);
-        }
-    }
-    pub(super) fn perform_replace(&mut self, replacement: Replacement, cx: &mut Context<Self>) {
-        if self.controller.read(cx).model.controls.models.is_open() {
-            return;
-        }
-        self.controller
-            .update(cx, |this, cx| this.set_capturing_dialog(false, cx));
-        match replacement {
-            Replacement::New => self.controller.update(cx, |this, cx| {
-                this.new_session(cx);
-            }),
-            Replacement::Resume(path) => self.controller.update(cx, |this, cx| {
-                if let Some(workspace) = this.workspace.clone() {
-                    this.replace(
-                        SessionRequest {
-                            workspace,
-                            start: zevria_host::SessionStart::Resume(path),
-                        },
-                        cx,
-                    );
-                }
-            }),
-            Replacement::Workspace(workspace) => self.controller.update(cx, |this, cx| {
-                this.replace(
-                    SessionRequest {
-                        workspace,
-                        start: zevria_host::SessionStart::New {
-                            inherited_models: None,
-                        },
-                    },
-                    cx,
-                )
-            }),
-        }
+    pub(super) fn resume_session(
+        &mut self,
+        workspace: PathBuf,
+        path: PathBuf,
+        title: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.controller.update(cx, |controller, cx| {
+            controller.open_session(
+                SessionRequest {
+                    workspace,
+                    start: SessionStart::Resume(path),
+                },
+                Some(title),
+                true,
+                cx,
+            );
+        });
     }
     pub(super) fn open_workspace(&mut self, cx: &mut Context<Self>) {
-        if self.controller.read(cx).model.controls.models.is_open()
+        if self.controller.read(cx).model().controls.models.is_open()
             || self.controller.read(cx).capturing_dialog()
         {
             return;
@@ -436,7 +467,8 @@ impl DesktopWindow {
                 Ok(Ok(Some(paths))) => {
                     if let Some(path) = paths.into_iter().next() {
                         let _ = owner.update(cx, |this, cx| {
-                            this.request_replace(Replacement::Workspace(path), cx)
+                            this.controller
+                                .update(cx, |controller, cx| controller.open_workspace(path, cx));
                         });
                     }
                 }
@@ -447,37 +479,40 @@ impl DesktopWindow {
                         Err(error) => error.to_string(),
                         Ok(Ok(_)) => return,
                     };
-                    let _ =
-                        owner.update(cx, |this, cx| {
-                            this.controller.update(cx, |controller, cx| {
-                                controller.model.root.conversation.push_error(format!(
+                    let _ = owner.update(cx, |this, cx| {
+                        this.controller.update(cx, |controller, cx| {
+                            if let Some(slot) = controller.active_mut() {
+                                slot.model.root.conversation.push_error(format!(
                                     "Couldn't open the folder picker: {error}"
                                 ));
-                                cx.notify();
-                            });
+                            }
+                            cx.notify();
                         });
+                    });
                 }
             }
         }));
     }
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.controller.read(cx).pending_quit() {
+            self.controller
+                .update(cx, |controller, cx| controller.cancel_quit(cx));
+            return;
+        }
+        if self.controller.read(cx).capturing_dialog() {
+            return;
+        }
         if self.shortcuts_open() {
             self.close_shortcuts(window, cx);
             return;
         }
-        if self.controller.read(cx).model.controls.models.is_open() {
+        if self.controller.read(cx).model().controls.models.is_open() {
             self.controller
                 .update(cx, |this, cx| this.cancel_model_selection(cx));
             return;
         }
-        if self.pending_replace.take().is_some() {
-            self.controller
-                .update(cx, |this, cx| this.set_capturing_dialog(false, cx));
-            cx.notify();
-            return;
-        }
         let controller = self.controller.read(cx);
-        if let Some(question) = &controller.model.controls.question {
+        if let Some(question) = &controller.model().controls.question {
             if !question.request.dismissible {
                 return;
             }
@@ -493,25 +528,35 @@ impl DesktopWindow {
             cx.notify();
             return;
         }
-        if controller.model.root.workflow.dialog().is_some() {
+        if controller.model().root.workflow.dialog().is_some() {
             self.controller.update(cx, |this, cx| {
-                this.model.root.workflow.hide();
+                if let Some(slot) = this.active_mut() {
+                    slot.model.root.workflow.hide();
+                }
                 cx.notify();
             });
             return;
         }
-        if controller.model.subtasks_panel_visible() {
+        if controller.model().subtasks_panel_visible() {
             self.controller
                 .update(cx, |this, cx| this.toggle_subtasks(cx));
             return;
         }
-        if controller.model.controls.selected_child.is_none() && controller.edit.is_recalling() {
+        if controller.model().controls.selected_child.is_none()
+            && controller
+                .active()
+                .is_some_and(|slot| slot.edit.is_recalling())
+        {
             self.controller.update(cx, |this, cx| {
                 this.cancel_recall(cx);
             });
             return;
         }
-        if controller.model.controls.side_chat_open && !controller.edit.is_awaiting_acceptance() {
+        if controller.model().controls.side_chat_open
+            && controller
+                .active()
+                .is_some_and(|slot| !slot.edit.is_awaiting_acceptance())
+        {
             if !self.restore_expanded_side_chat(cx) {
                 self.controller
                     .update(cx, |this, cx| this.close_side_chat_panel(cx));
@@ -527,11 +572,12 @@ impl DesktopWindow {
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut TranscriptView, &mut Context<TranscriptView>),
     ) {
-        let model = &self.controller.read(cx).model;
-        if self.pending_replace.is_some()
+        let controller = self.controller.read(cx);
+        let model = controller.model();
+        if controller.pending_quit()
             || model.controls.models.is_open()
             || model.controls.question.is_some()
-            || self.screen(cx).is_some()
+            || *controller.phase() != Phase::Live
         {
             return;
         }
@@ -539,16 +585,16 @@ impl DesktopWindow {
     }
     fn confirm_decision(&mut self, cx: &mut Context<Self>) {
         let controller = self.controller.read(cx);
-        if self.pending_replace.is_some()
+        if controller.pending_quit()
             || controller.capturing_dialog()
-            || controller.model.controls.models.is_open()
+            || controller.model().controls.models.is_open()
         {
             return;
         }
-        if controller.model.controls.question.is_some() {
+        if controller.model().controls.question.is_some() {
             self.controller
                 .update(cx, |controller, cx| controller.answer_question(false, cx));
-        } else if controller.model.root.workflow.dialog().is_some() {
+        } else if controller.model().root.workflow.dialog().is_some() {
             self.controller.update(cx, |controller, cx| {
                 controller.plan_decision(zevria_workflow::PlanDecision::ImplementCurrent, cx)
             });
@@ -573,14 +619,15 @@ impl DesktopWindow {
             .items_center()
             .gap(px(8.))
             .px(px(style::COLUMN_INSET));
-        let transcript_shown = self.screen(cx).is_none();
+        let transcript_shown = *self.controller.read(cx).phase() == Phase::Live;
         let controller = self.controller.read(cx);
-        let model = &controller.model;
-        if let Some(child) = model
-            .controls
-            .selected_child
-            .as_ref()
-            .and_then(|id| model.children.iter().find(|c| &c.id == id))
+        let model = controller.model();
+        if transcript_shown
+            && let Some(child) = model
+                .controls
+                .selected_child
+                .as_ref()
+                .and_then(|id| model.children.iter().find(|c| &c.id == id))
         {
             main = main
                 .child(
@@ -658,7 +705,8 @@ impl DesktopWindow {
                     })),
             );
         }
-        if model.root.workflow.submitted_artifact().is_some()
+        if transcript_shown
+            && model.root.workflow.submitted_artifact().is_some()
             && model.root.workflow.dialog().is_none()
         {
             main = main.child(
@@ -672,7 +720,11 @@ impl DesktopWindow {
                             .bg(t.workflow.plan),
                     )
                     .label("Review plan")
-                    .disabled(controller.edit.is_active())
+                    .disabled(
+                        controller
+                            .active()
+                            .is_some_and(|slot| slot.edit.is_active()),
+                    )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.controller
                             .update(cx, |this, cx| this.open_plan_review(cx))
@@ -689,6 +741,26 @@ impl DesktopWindow {
             .aria_expanded(self.shortcuts_open())
             .on_click(cx.listener(|this, _, window, cx| this.toggle_shortcuts(window, cx))),
         );
+        let background = if visible {
+            0
+        } else {
+            controller.background_activity_count()
+        };
+        let sidebar_tooltip = if visible {
+            format!("Hide sidebar {}", Shortcut::TOGGLE_SIDEBAR.label())
+        } else if background != 0 {
+            format!(
+                "Show sidebar {} · {background} background {}",
+                Shortcut::TOGGLE_SIDEBAR.label(),
+                if background == 1 {
+                    "session"
+                } else {
+                    "sessions"
+                }
+            )
+        } else {
+            format!("Show sidebar {}", Shortcut::TOGGLE_SIDEBAR.label())
+        };
         let left = div()
             .h_full()
             .flex_shrink_0()
@@ -706,20 +778,27 @@ impl DesktopWindow {
             })
             .when(cfg!(windows), |d| d.pl(px(8.)).gap(px(4.)))
             .child(
-                style::icon_button(
-                    "toggle-sidebar",
-                    IconName::PanelLeft,
-                    format!(
-                        "{} sidebar {}",
-                        if visible { "Hide" } else { "Show" },
-                        Shortcut::TOGGLE_SIDEBAR.label(),
-                    ),
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.sidebar_override =
-                        Some(!this.sidebar_visible(f32::from(window.viewport_size().width)));
-                    cx.notify();
-                })),
+                div()
+                    .relative()
+                    .child(
+                        style::icon_button("toggle-sidebar", IconName::PanelLeft, sidebar_tooltip)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.sidebar_override = Some(
+                                    !this.sidebar_visible(f32::from(window.viewport_size().width)),
+                                );
+                                cx.notify();
+                            })),
+                    )
+                    .when(background != 0, |d| {
+                        d.child(
+                            style::active_dot(px(7.), t.feedback.info)
+                                .id("background-sessions-indicator")
+                                .test_support()
+                                .absolute()
+                                .top(px(2.))
+                                .right(px(2.)),
+                        )
+                    }),
             );
         #[cfg(windows)]
         let left = left.child(
@@ -747,7 +826,7 @@ fn background_action<A: Action>(
     listener: impl Fn(&mut DesktopWindow, &A, &mut Window, &mut Context<DesktopWindow>) + 'static,
 ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
     cx.listener(move |this, action, window, cx| {
-        if !this.shortcuts_open() {
+        if !this.shortcuts_open() && !this.controller.read(cx).capturing_dialog() {
             listener(this, action, window, cx);
         }
     })
@@ -757,9 +836,13 @@ impl Render for DesktopWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = palette(cx);
         let width = f32::from(window.viewport_size().width);
-        let visible = self.sidebar_visible(width);
+        let controller = self.controller.read(cx);
+        let full_screen = controller.config_error.is_some()
+            || controller.workspace().is_none()
+            || controller.is_quitting();
+        let visible = !full_screen && self.sidebar_visible(width);
         let main_width = width - if visible { style::SIDEBAR } else { 0. };
-        let model = &self.controller.read(cx).model;
+        let model = self.controller.read(cx).model();
         let side_open = model.controls.side_chat_open;
         let other_panel_open = model.root.workflow.dialog().is_some()
             || model.jobs_panel_visible()
@@ -806,7 +889,7 @@ impl Render for DesktopWindow {
             .font(style::ui_font())
             .text_color(t.text.primary)
             .on_action(cx.listener(|this, _: &actions::Quit, _, cx| {
-                this.controller.update(cx, |this, cx| this.quit(cx))
+                this.controller.update(cx, |this, cx| this.request_quit(cx))
             }))
             .on_action(
                 cx.listener(|this, _: &actions::ToggleShortcuts, window, cx| {
@@ -821,7 +904,10 @@ impl Render for DesktopWindow {
             ))
             .on_action(background_action(
                 cx,
-                |this, _: &actions::NewSession, _, cx| this.request_replace(Replacement::New, cx),
+                |this, _: &actions::NewSession, _, cx| {
+                    this.controller
+                        .update(cx, |controller, cx| controller.new_session(cx));
+                },
             ))
             .on_action(background_action(
                 cx,
@@ -860,16 +946,18 @@ impl Render for DesktopWindow {
             .on_action(cx.listener(|this, _: &actions::Cancel, window, cx| {
                 let controller = this.controller.read(cx);
                 let modal = this.shortcuts_open()
-                    || controller.model.controls.models.is_open()
-                    || this.pending_replace.is_some()
-                    || controller.model.controls.question.is_some()
-                    || controller.model.root.workflow.dialog().is_some();
+                    || controller.model().controls.models.is_open()
+                    || controller.pending_quit()
+                    || controller.model().controls.question.is_some()
+                    || controller.model().root.workflow.dialog().is_some();
                 if modal || !this.stop_side_if_focused(true, window, cx) {
                     this.cancel(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &actions::Stop, window, cx| {
-                if this.stop_side_if_focused(false, window, cx) {
+                if this.controller.read(cx).capturing_dialog()
+                    || this.stop_side_if_focused(false, window, cx)
+                {
                     return;
                 }
                 this.controller
@@ -926,7 +1014,7 @@ impl Render for DesktopWindow {
             .on_action(background_action(
                 cx,
                 |this, _: &actions::PreviousTurn, _, cx| {
-                    if this.controller.read(cx).model.controls.models.is_open() {
+                    if this.controller.read(cx).model().controls.models.is_open() {
                         return;
                     }
                     this.transcript.update(cx, |view, cx| {
@@ -937,7 +1025,7 @@ impl Render for DesktopWindow {
             .on_action(background_action(
                 cx,
                 |this, _: &actions::NextTurn, _, cx| {
-                    if this.controller.read(cx).model.controls.models.is_open() {
+                    if this.controller.read(cx).model().controls.models.is_open() {
                         return;
                     }
                     this.transcript.update(cx, |view, cx| {
@@ -948,7 +1036,7 @@ impl Render for DesktopWindow {
             .on_action(background_action(
                 cx,
                 |this, _: &actions::JumpToBeginning, _, cx| {
-                    if this.controller.read(cx).model.controls.models.is_open() {
+                    if this.controller.read(cx).model().controls.models.is_open() {
                         return;
                     }
                     this.transcript
@@ -958,7 +1046,7 @@ impl Render for DesktopWindow {
             .on_action(background_action(
                 cx,
                 |this, _: &actions::JumpToLatest, _, cx| {
-                    if this.controller.read(cx).model.controls.models.is_open() {
+                    if this.controller.read(cx).model().controls.models.is_open() {
                         return;
                     }
                     this.transcript
@@ -976,7 +1064,7 @@ impl Render for DesktopWindow {
             .on_action(background_action(
                 cx,
                 |this, _: &actions::ToggleMode, _, cx| {
-                    let mode = if this.controller.read(cx).model.root.next_mode()
+                    let mode = if this.controller.read(cx).model().root.next_mode()
                         == zevria_foundation::SessionMode::Build
                     {
                         zevria_foundation::SessionMode::Plan
@@ -1012,14 +1100,18 @@ impl Render for DesktopWindow {
             ));
         root = root.child(self.title_strip(width, visible, cx));
         if let Some(screen) = self.screen(cx) {
-            root = root.child(div().flex_1().min_h_0().child(screen));
+            let mut body = div().flex_1().min_h_0().flex();
+            if visible {
+                body = body.child(self.sidebar(window, cx));
+            }
+            root = root.child(body.child(div().flex_1().min_w_0().child(screen)));
         } else {
             let question = self.question_dialog(window, cx);
             let show_composer = question.is_none()
                 && self
                     .controller
                     .read(cx)
-                    .model
+                    .model()
                     .controls
                     .selected_child
                     .is_none();
@@ -1070,14 +1162,14 @@ impl Render for DesktopWindow {
             }
             root = root.child(body.child(self.selection.tracker(cx.weak_entity())));
         }
-        if self.pending_replace.is_some() {
-            root = root.child(self.confirm_replace(cx));
-        }
         if let Some(models) = self.model_picker(window, cx) {
             root = root.child(models);
         }
         if let Some(shortcuts) = self.shortcuts_sheet(window, cx) {
             root = root.child(shortcuts);
+        }
+        if self.controller.read(cx).pending_quit() {
+            root = root.child(self.confirm_quit(cx));
         }
         root
     }
