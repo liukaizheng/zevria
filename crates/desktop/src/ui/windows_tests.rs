@@ -83,7 +83,7 @@ fn ctrl_enter_confirms_only_a_visible_unblocked_decision(cx: &mut TestAppContext
         receiver.try_recv().unwrap(),
         SessionCommand::Turn(TurnCommand::ResolvePlan {
             expected: version,
-            decision: PlanDecision::ImplementCurrent,
+            decision: PlanDecision::Implement,
         })
     );
 }

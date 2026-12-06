@@ -95,7 +95,14 @@ impl LiveSession {
             | SessionEvent::Job(JobEvent::Reported { turn_id, .. })
             | SessionEvent::Turn(TurnEvent::CompactionStarted { turn_id, .. })
             | SessionEvent::Turn(TurnEvent::CompactionCompleted { turn_id, .. })
-            | SessionEvent::Plan(PlanEvent::HandoffStarted { turn_id, .. })
+            | SessionEvent::Plan(
+                PlanEvent::HandoffStarted { turn_id, .. }
+                | PlanEvent::ImplementationReviewStarted { turn_id, .. }
+                | PlanEvent::ImplementationReviewCompleted { turn_id, .. }
+                | PlanEvent::ImplementationFixStarted { turn_id, .. }
+                | PlanEvent::ImplementationFixProgress { turn_id, .. }
+                | PlanEvent::ImplementationFixCompleted { turn_id, .. },
+            )
             | SessionEvent::Question(QuestionEvent::Asked { turn_id, .. })
             | SessionEvent::Subtask(SubtaskEvent::Launched { turn_id, .. })
             | SessionEvent::Ensemble(EnsembleEvent::Started { turn_id, .. })
@@ -467,18 +474,56 @@ impl LiveSession {
                     Some(turn_id),
                     "plan-handoff",
                     format!(
-                        "Implementing approved Plan {} in this session.",
+                        "Implementing approved Plan {} in a new Build session.",
                         handoff.artifact.version
                     ),
                 ))?;
             }
             SessionEvent::Plan(PlanEvent::FreshHandoffRequested { handoff }) => {
-                let error = format!(
-                    "Plan {} requested Implement Fresh, which ACP v1 does not support; the durable Ready artifact was left unchanged.",
-                    handoff.artifact.version
-                );
-                self.send_update(diagnostic_update(None, "fresh-plan-unsupported", &error))?;
-                self.finish_prompt(Err(invalid_params(error)));
+                self.start_fresh_implementation(handoff)
+            }
+            SessionEvent::Plan(PlanEvent::ImplementationReviewStarted {
+                turn_id,
+                review_id,
+                plan_version,
+                build_session_id,
+                ..
+            }) => {
+                self.accept_implementation_turn(turn_id);
+                self.send_update(crate::project::implementation_review_started(
+                    Some(turn_id),
+                    review_id,
+                    plan_version,
+                    &build_session_id,
+                ))?;
+            }
+            SessionEvent::Plan(PlanEvent::ImplementationReviewCompleted { review, .. }) => {
+                self.send_update(crate::project::implementation_review_result(&review))?;
+            }
+            SessionEvent::Plan(PlanEvent::ImplementationFixStarted {
+                turn_id,
+                fix_id,
+                plan_version,
+                ..
+            }) => {
+                self.accept_implementation_turn(turn_id);
+                self.send_update(crate::project::implementation_fix_started(
+                    Some(turn_id),
+                    fix_id,
+                    plan_version,
+                ))?;
+            }
+            SessionEvent::Plan(PlanEvent::ImplementationFixProgress {
+                turn_id, detail, ..
+            }) => {
+                self.send_update(diagnostic_update(
+                    Some(turn_id),
+                    "implementation-fix-progress",
+                    detail,
+                ))?;
+            }
+            SessionEvent::Plan(PlanEvent::ImplementationFixCompleted { fix, .. }) => {
+                self.send_update(crate::project::implementation_fix_result(&fix))?;
             }
             SessionEvent::Plan(PlanEvent::ProjectionWarning {
                 version,

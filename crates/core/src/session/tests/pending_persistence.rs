@@ -254,7 +254,11 @@ async fn pending_plan_handoff_and_ensemble_start_publish_before_acceptance_effec
         engine = engine.with_ensemble_launcher(launcher);
         let path = engine.conversation.path().to_path_buf();
         let (events, mut receiver) = session_event_channel(64);
-        let handoff = PlanHandoff::new(ready_plan_fixture().0, "source-session");
+        let handoff = PlanHandoff::new(
+            zevria_workflow::PlanImplementationId::new(),
+            ready_plan_fixture().0,
+            "source-session",
+        );
         for collision in [true, false] {
             if collision {
                 std::fs::write(&path, b"other history").unwrap();

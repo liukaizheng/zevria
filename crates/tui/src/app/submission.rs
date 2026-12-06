@@ -145,7 +145,9 @@ impl App {
                 }
                 ClassifiedInput::Builtin(_)
                 | ClassifiedInput::SideChat(_)
-                | ClassifiedInput::McpPrompt { .. } => {
+                | ClassifiedInput::McpPrompt { .. }
+                | ClassifiedInput::ReviewImplementation(_)
+                | ClassifiedInput::FixImplementation(_) => {
                     self.push_error(RECALL_COMMAND_NOTICE.into());
                     return None;
                 }
@@ -170,6 +172,8 @@ impl App {
             | ClassifiedInput::McpPrompt { .. }
             | ClassifiedInput::Skill { .. }
             | ClassifiedInput::Ensemble { .. }
+            | ClassifiedInput::ReviewImplementation(_)
+            | ClassifiedInput::FixImplementation(_)
             | ClassifiedInput::Builtin(SlashCommand::Compact)) => {
                 let mode = self.mcp_mode();
                 let (command, authored) = match admit_work(
@@ -210,10 +214,7 @@ impl App {
                 self.begin_mode_selection(SessionMode::Plan, true)
             }
             ClassifiedInput::Builtin(SlashCommand::Implement) => {
-                self.implement_submitted_plan(PlanDecision::ImplementCurrent)
-            }
-            ClassifiedInput::Builtin(SlashCommand::ImplementFresh) => {
-                self.implement_submitted_plan(PlanDecision::ImplementFresh)
+                self.implement_submitted_plan(PlanDecision::Implement)
             }
             ClassifiedInput::Builtin(command) => {
                 if self.queue.len() > 0
@@ -460,6 +461,7 @@ impl App {
             .workflow
             .submitted_artifact()
             .map(|artifact| artifact.version)
+            .or_else(|| self.model.workflow.fresh_retry_version())
         else {
             self.push_error("No submitted plan is available to implement.".to_string());
             return None;
@@ -477,7 +479,7 @@ impl App {
         if !self.pane.is_root() {
             return None;
         }
-        if decision == PlanDecision::ImplementFresh && self.queue.len() > 0 {
+        if decision == PlanDecision::Implement && self.queue.len() > 0 {
             self.push_error(
                 "Clear or send queued follow-ups before implementing in a fresh session.".into(),
             );
@@ -489,10 +491,7 @@ impl App {
             unreachable!("plan admission")
         };
         self.after_admission();
-        if matches!(
-            decision,
-            PlanDecision::ImplementCurrent | PlanDecision::ImplementFresh
-        ) {
+        if decision == PlanDecision::Implement {
             self.composer.clear();
         }
         self.interaction.clear_selection();

@@ -194,25 +194,16 @@ impl DesktopWindow {
                     .child(
                         Button::new("plan-implement")
                             .custom(style::mode_button(zevria_foundation::SessionMode::Plan, cx))
-                            .label("Implement")
-                            .tooltip(format!("Implement {}", Shortcut::CONFIRM.label()))
+                            .label("Implement (new session)")
+                            .tooltip(format!(
+                                "Implement (new session) {}",
+                                Shortcut::CONFIRM.label()
+                            ))
                             .disabled(busy)
                             .when(busy, |b| b.tooltip("Wait for the current turn to finish"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.controller.update(cx, |this, cx| {
-                                    this.plan_decision(PlanDecision::ImplementCurrent, cx)
-                                })
-                            })),
-                    )
-                    .child(
-                        Button::new("plan-fresh")
-                            .outline()
-                            .label("Implement in fresh session")
-                            .disabled(busy)
-                            .when(busy, |b| b.tooltip("Wait for the current turn to finish"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.controller.update(cx, |this, cx| {
-                                    this.plan_decision(PlanDecision::ImplementFresh, cx)
+                                    this.plan_decision(PlanDecision::Implement, cx)
                                 })
                             })),
                     )

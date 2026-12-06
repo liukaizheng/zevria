@@ -596,7 +596,7 @@ impl DesktopWindow {
                 .update(cx, |controller, cx| controller.answer_question(false, cx));
         } else if controller.model().root.workflow.dialog().is_some() {
             self.controller.update(cx, |controller, cx| {
-                controller.plan_decision(zevria_workflow::PlanDecision::ImplementCurrent, cx)
+                controller.plan_decision(zevria_workflow::PlanDecision::Implement, cx)
             });
         }
     }

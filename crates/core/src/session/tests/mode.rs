@@ -238,14 +238,16 @@ fn workflow_histories() -> Vec<(Vec<TranscriptItem>, SessionMode)> {
     resolved.push(TranscriptItem::Plan(Box::new(PlanRecord::Resolved {
         id: artifact.version.id,
         artifact: Some(artifact),
-        resolution: PlanResolution::ImplementedCurrent,
+        resolution: PlanResolution::Implemented {
+            implementation_id: zevria_workflow::PlanImplementationId::new(),
+        },
     })));
     vec![
         (Vec::new(), SessionMode::Build),
         (started, SessionMode::Plan),
         (ready, SessionMode::Plan),
         (published, SessionMode::Plan),
-        (resolved, SessionMode::Build),
+        (resolved, SessionMode::Plan),
     ]
 }
 
@@ -317,12 +319,8 @@ async fn fallback_and_direct_build_submissions_respect_all_plan_states() {
 }
 
 #[tokio::test]
-async fn plan_implementation_and_fresh_handoff_commit_ordinary_build_atomically() {
-    for decision in [
-        PlanDecision::ImplementCurrent,
-        PlanDecision::ImplementFresh,
-        PlanDecision::Revise,
-    ] {
+async fn approval_stays_in_plan_and_only_fresh_handoff_selects_build() {
+    for decision in [PlanDecision::Implement, PlanDecision::Revise] {
         let (artifact, history) = revising_plan_fixture();
         // Revision itself requires Ready; implementation also accepts retained artifacts.
         let history = if decision == PlanDecision::Revise {
@@ -343,28 +341,16 @@ async fn plan_implementation_and_fresh_handoff_commit_ordinary_build_atomically(
             )
             .await
             .unwrap();
-        let mode = if decision == PlanDecision::Revise {
-            SessionMode::Plan
-        } else {
-            SessionMode::Build
-        };
-        assert_eq!(engine.selected_mode(), mode);
+        assert_eq!(engine.selected_mode(), SessionMode::Plan);
         assert_eq!(
             zevria_transcript::transcript::session_mode(
                 &zevria_transcript::transcript::load(engine.conversation.path()).unwrap()
             )
             .unwrap(),
-            Some(mode)
+            Some(SessionMode::Plan)
         );
-        if decision == PlanDecision::ImplementCurrent {
-            assert_eq!(
-                engine.provider.requests.lock().unwrap()[0].instructions,
-                engine
-                    .rendered_instructions(engine.policies.policy(SessionMode::Build))
-                    .as_ref()
-            );
-        }
-        if decision == PlanDecision::ImplementFresh {
+        assert!(engine.provider.requests.lock().unwrap().is_empty());
+        if decision == PlanDecision::Implement {
             select(&mut engine, SessionMode::Plan).await;
             engine
                 .handle_command(
@@ -378,8 +364,8 @@ async fn plan_implementation_and_fresh_handoff_commit_ordinary_build_atomically(
                 .unwrap();
             assert_eq!(
                 engine.selected_mode(),
-                SessionMode::Build,
-                "retry is still an ordinary Build action"
+                SessionMode::Plan,
+                "retry must not change the approving session mode"
             );
         }
     }
@@ -398,7 +384,11 @@ async fn plan_implementation_and_fresh_handoff_commit_ordinary_build_atomically(
         engine
             .handle_command(
                 SessionCommand::Turn(TurnCommand::StartFromPlan {
-                    handoff: Box::new(PlanHandoff::new(artifact, "source")),
+                    handoff: Box::new(PlanHandoff::new(
+                        zevria_workflow::PlanImplementationId::new(),
+                        artifact,
+                        "source",
+                    )),
                 }),
                 &events,
             )
@@ -431,11 +421,7 @@ async fn plan_implementation_and_fresh_handoff_commit_ordinary_build_atomically(
 
 #[tokio::test]
 async fn rejected_plan_decisions_never_commit_selection_or_handoff() {
-    for decision in [
-        PlanDecision::ImplementCurrent,
-        PlanDecision::ImplementFresh,
-        PlanDecision::Revise,
-    ] {
+    for decision in [PlanDecision::Implement, PlanDecision::Revise] {
         for stale in [false, true] {
             let (artifact, _) = ready_plan_fixture();
             let (_directory, mut engine) = root(published_history(&artifact));

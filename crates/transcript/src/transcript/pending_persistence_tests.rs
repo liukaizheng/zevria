@@ -172,6 +172,7 @@ fn direct_skill_plan_handoff_ensemble_start_and_response_evidence_materialize() 
         SkillApplication::Activate(pin.clone()),
     )));
     let handoff = crate::PlanHandoff::new(
+        zevria_workflow::PlanImplementationId::new(),
         crate::PlanArtifact {
             version: crate::PlanVersion {
                 id: crate::PlanId::new(),

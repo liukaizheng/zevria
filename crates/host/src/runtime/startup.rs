@@ -624,6 +624,15 @@ async fn build_engine(
                 .with_compaction_policy(storage.models.compaction.clone())
                 .with_question_responder(responder)
                 .with_ensemble_launcher(ensemble)
+                .with_implementation_service(Arc::new(
+                    crate::implementations::LocalPlanImplementationService {
+                        workspace: resolved.workspace.clone(),
+                        profiles: storage.models.routing.catalog().cloned().collect(),
+                        preamble: resolved.model_config().session.preamble.clone(),
+                        command: config.command,
+                        web_search: web_search.clone(),
+                    },
+                ))
                 .with_plans_dir(transcript::plans_dir(&resolved.workspace));
             if let Some(jobs) = &command_jobs {
                 engine = engine
@@ -776,6 +785,7 @@ fn spawn(storage: OpenedStorage<'_>, built: BuiltEngine) -> anyhow::Result<Start
     let transcript_items = engine.conversation().items().to_vec();
     let plan_state = engine.plan_state()?.clone();
     let selected_mode = engine.selected_mode();
+    let fresh_handoff_pending = engine.has_pending_fresh_handoff();
     let (command_tx, command_rx) = unbounded_channel();
     let cleanup_abandoned_history = matches!(resolved.start, SessionStart::Resume(_));
     if let SessionStart::FromPlan { handoff, .. } = resolved.start {
@@ -859,6 +869,7 @@ fn spawn(storage: OpenedStorage<'_>, built: BuiltEngine) -> anyhow::Result<Start
     };
     Ok(StartedSession {
         restored: RestoredSession {
+            fresh_handoff_pending,
             model_contexts: models.routing.context_policies(),
             reasoning_levels: std::array::from_fn(|index| {
                 models

@@ -72,11 +72,11 @@ with the CLI. The old `zevria-app.log` is left alone.
 
 Desktop shares the CLI's `<workspace>/.zevria/` layout on Windows and macOS,
 with `sessions/`, `subsessions/`, `plans/`, `agent-runs/`, `ensemble-sessions/`,
-and `side-chats/` directly beneath it. Continue and resume do not look under the legacy
+`implementations/`, and `side-chats/` directly beneath it. Continue and resume do not look under the legacy
 `.zevria/windows/` location. To reuse state there, follow the
 [optional offline transfer](windows.md#optional-offline-transfer-of-legacy-windows-state).
 The CLI's [`zevria clean`](architecture.md#offline-workspace-cleanup) purges the
-six unified directories without removing the legacy subtree or project skills.
+seven unified directories without removing the legacy subtree or project skills.
 Stop all sessions and workers and back up any state you want to keep before
 running it.
 
@@ -706,7 +706,7 @@ parser boundary separately from the fully covered proof fixture.
 - Build/Plan selection, an Orchestrate subtasks icon toggle for the next Build prompt, and Stop.
   Esc first belongs to an open model picker, question, review panel or completion. Cancellation
   targets the pending operation or the learned active turn, never a guessed ID.
-- Plan review: Implement, Implement in fresh session, Revise / recovery Close,
+- Plan review: Implement (new session), Revise / recovery Close,
   Copy plan as Markdown and reopen Review plan. Every decision includes the authoritative version.
   After Escape dismisses the sheet, Send submits ordinary feedback or `$skill` as
   a Plan revision of that reviewed version, never as approval or implementation.
@@ -767,7 +767,7 @@ cancels a recall or stops an edit that is waiting for acceptance. Stop still
 cancels the active root turn, including while a non-dismissible question is open.
 
 Supported shared grammar: ordinary text, `/orchestrate <prompt>`, `$skill [args]`,
-`/prompt <server>:<name>`, `/compact`, `/implement`, `/implement-fresh`, `/plan`,
+`/prompt <server>:<name>`, `/compact`, `/implement`, `/review-implementation [target]`, `/fix-implementation [scope]`, `/plan`,
 `/build`, `/new`, `/resume`, `/model`, `/model-session`, `/jobs`, `/mcp`,
 `/subtasks`, and `/shortcuts`. Skill-management, worker-review, and `/ensemble-*` commands retain
 the draft and show an explicit not-yet-available notice. Input while busy is not
@@ -1098,7 +1098,7 @@ Check these on a scratch workspace:
 - [ ] Inspect a child, use Expand details, and return to a collapsed root.
   Replace or resume the root: default disclosure states return, and folding
   does not alter the draft.
-- [ ] Plan → Ready → Implement; repeat with Implement in fresh session.
+- [ ] Plan → Ready → Implement (new session); reopen the source Plan, review, fix, and review again.
 - [ ] Text/select/Other/multi-select/optional questions in the dock: transcript
   scroll stays available, ⌘↩ sends, Esc only dismisses when allowed, and the
   composer's draft returns unchanged. At 720×520 inspect the Plan overlay and

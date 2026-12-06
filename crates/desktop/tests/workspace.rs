@@ -123,6 +123,7 @@ fn fresh_handoff_is_typed_and_disconnect_clears_modal() {
         request: question(QuestionPromptKind::SingleSelect { allow_other: true }),
     })));
     let handoff = PlanHandoff::new(
+        zevria_workflow::PlanImplementationId::new(),
         PlanArtifact {
             version: PlanVersion {
                 id: PlanId::new(),
@@ -432,34 +433,29 @@ fn slash_controls_route_separately_from_authored_turns() {
         ));
     }
 
-    for (slash, decision) in [
-        ("/implement", PlanDecision::ImplementCurrent),
-        ("/implement-fresh", PlanDecision::ImplementFresh),
-    ] {
-        let mut workspace = WorkspaceModel::default();
-        let version = PlanVersion {
-            id: PlanId::new(),
-            revision: 1,
-        };
-        workspace
-            .root
-            .apply_plan_snapshot(PlanWorkflowState::Ready {
-                artifact: PlanArtifact {
-                    version,
-                    title: "Plan".into(),
-                    markdown: "# Implement".into(),
-                    source_turn_id: TURN,
-                },
-            });
-        let InputRoute::Control(command) = workspace.route_input(slash, false) else {
-            panic!("{slash} must be a control");
-        };
-        assert!(matches!(
-            *command,
-            SessionCommand::Turn(TurnCommand::ResolvePlan { expected, decision: requested })
-                if expected == version && requested == decision
-        ));
-    }
+    let mut workspace = WorkspaceModel::default();
+    let version = PlanVersion {
+        id: PlanId::new(),
+        revision: 1,
+    };
+    workspace
+        .root
+        .apply_plan_snapshot(PlanWorkflowState::Ready {
+            artifact: PlanArtifact {
+                version,
+                title: "Plan".into(),
+                markdown: "# Implement".into(),
+                source_turn_id: TURN,
+            },
+        });
+    let InputRoute::Control(command) = workspace.route_input("/implement", false) else {
+        panic!("/implement must be a control");
+    };
+    assert!(matches!(
+        *command,
+        SessionCommand::Turn(TurnCommand::ResolvePlan { expected, decision: PlanDecision::Implement })
+            if expected == version
+    ));
 }
 
 #[test]

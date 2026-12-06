@@ -2257,15 +2257,17 @@ impl Render for BlockView {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(title.clone()),
                         )
-                        .child(style::tag(
-                            version.clone(),
-                            if *handoff {
-                                t.text.secondary
-                            } else {
-                                t.workflow.plan
-                            },
-                            cx,
-                        ))
+                        .children(version.iter().map(|version| {
+                            style::tag(
+                                version.clone(),
+                                if *handoff {
+                                    t.text.secondary
+                                } else {
+                                    t.workflow.plan
+                                },
+                                cx,
+                            )
+                        }))
                         .child(self.actions(window, cx)),
                 )
                 .child(self.rich_text(true, cx))

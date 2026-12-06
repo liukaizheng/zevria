@@ -228,6 +228,153 @@ impl LiveSession {
         Ok(())
     }
 
+    pub(super) fn accept_implementation_turn(&self, turn_id: TurnId) {
+        if let Some(pending) = &mut self
+            .state
+            .lock()
+            .expect("ACP session state poisoned")
+            .admission
+            .pending
+        {
+            pending.turn_id = Some(turn_id);
+        }
+    }
+
+    pub(super) fn start_fresh_implementation(
+        self: &Arc<Self>,
+        handoff: Box<zevria_workflow::PlanHandoff>,
+    ) {
+        let cancellation = self.handoff_shutdown.child_token();
+        {
+            let mut state = self.state.lock().expect("ACP session state poisoned");
+            let Some(pending) = &mut state.admission.pending else {
+                return;
+            };
+            if self.is_closed()
+                || self.profile.is_worker()
+                || !matches!(pending.phase, PromptPhase::AwaitingImplementation)
+                || pending.handoff_cancel.is_some()
+            {
+                return;
+            }
+            if pending.cancel_requested {
+                cancellation.cancel();
+            }
+            pending.handoff_cancel = Some(cancellation.clone());
+        }
+        let session = Arc::clone(self);
+        self.handoff_tasks.spawn(async move {
+            let result = session
+                .run_fresh_implementation(handoff, &cancellation)
+                .await;
+            let outcome = if cancellation.is_cancelled() {
+                Ok(StopReason::Cancelled)
+            } else {
+                result.map_err(|error| {
+                    let error = format!("{error:#}");
+                    let _ =
+                        session.send_update(diagnostic_update(None, "plan-handoff-failed", &error));
+                    AcpError::internal_error().data(error)
+                })
+            };
+            session.finish_prompt(outcome);
+        });
+    }
+
+    async fn run_fresh_implementation(
+        &self,
+        handoff: Box<zevria_workflow::PlanHandoff>,
+        cancellation: &tokio_util::sync::CancellationToken,
+    ) -> anyhow::Result<StopReason> {
+        use zevria_session_api::{
+            ControlCommand, PlanEvent, QuestionEvent, SessionEvent, SessionUpdate, TurnEvent,
+        };
+        let version = handoff.artifact.version;
+        let request = crate::StartSessionRequest {
+            workspace: self.workspace.clone(),
+            start: crate::SessionStart::FromPlan {
+                handoff,
+                inherited_models: self.models.clone(),
+            },
+            mcp_servers: self.mcp_servers.clone(),
+        };
+        let crate::StartedSession {
+            session_id,
+            commands,
+            mut events,
+            mut background_exit,
+            lifecycle,
+            ..
+        } = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Ok(StopReason::Cancelled),
+            started = self.factory.start(request) => started?,
+        };
+        let _ = self.send_update(diagnostic_update(
+            None,
+            "plan-handoff",
+            format!("Opening Build session {session_id} for Plan {version}."),
+        ));
+        let outcome = loop {
+            tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => {
+                    let _ = commands.send(SessionCommand::Control(ControlCommand::CancelTurn { turn_id: None }));
+                    // Do not depend on the child publishing another event to
+                    // begin shutdown (or closing the parent to stop waiting).
+                    break Ok(StopReason::Cancelled);
+                }
+                next = events.recv() => match next {
+                    Some(SessionUpdate::Lifecycle(event)) => match event {
+                        SessionEvent::Plan(PlanEvent::HandoffStarted { .. }) => {
+                            let _ = self.send_update(diagnostic_update(None, "implementation-started", format!("Implementing in Build session {session_id}.")));
+                        }
+                        SessionEvent::Turn(TurnEvent::ModelCallStarted { call, .. }) => {
+                            let _ = self.send_update(diagnostic_update(None, "implementation-progress", format!("Build {session_id}: round {call}")));
+                        }
+                        SessionEvent::Turn(TurnEvent::ToolResults { metadata, .. }) => {
+                            let detail = metadata.iter().map(|result| format!("{}: {:?}", result.tool_name, result.outcome)).collect::<Vec<_>>().join(", ");
+                            let _ = self.send_update(diagnostic_update(None, "implementation-progress", detail));
+                        }
+                        SessionEvent::Question(QuestionEvent::Asked { request, .. }) => {
+                            let _ = commands.send(SessionCommand::Control(ControlCommand::AnswerQuestion {
+                                request_id: request.id,
+                                response: zevria_foundation::QuestionResponse::Dismissed,
+                            }));
+                        }
+                        SessionEvent::Turn(TurnEvent::Completed { message, .. }) => {
+                            if let rig_core::message::Message::Assistant(assistant) = message {
+                                let text = assistant.content.iter().filter_map(|part| match part {
+                                    rig_core::message::AssistantContent::Text(text) => Some(text.text.as_str()),
+                                    _ => None,
+                                }).collect::<Vec<_>>().join("\n");
+                                let _ = self.send_update(agent_client_protocol::schema::v1::SessionUpdate::AgentMessageChunk(crate::project::content_chunk(text, format!("implementation-{session_id}"))));
+                            }
+                            break Ok(StopReason::EndTurn);
+                        }
+                        SessionEvent::Turn(TurnEvent::Recovered { .. }) => break Ok(StopReason::EndTurn),
+                        SessionEvent::Turn(TurnEvent::Failed { error, .. } | TurnEvent::Rejected { error, .. }) => break Err(anyhow::anyhow!("Build {session_id}: {error}")),
+                        SessionEvent::Turn(TurnEvent::Cancelled { .. }) => break Ok(StopReason::Cancelled),
+                        _ => {}
+                    },
+                    Some(SessionUpdate::Streams(_)) => {},
+                    None => break Err(anyhow::anyhow!("Build session {session_id} exited without a terminal outcome")),
+                },
+                exit = &mut background_exit => break Err(anyhow::anyhow!("Build session {session_id}: {} exited ({})", exit.component, exit.error.as_deref().unwrap_or("no outcome"))),
+            }
+        };
+        drop(commands);
+        drop(events);
+        drop(background_exit);
+        let shutdown = lifecycle.shutdown().await;
+        let outcome = outcome?;
+        shutdown?;
+        if outcome == StopReason::EndTurn && !cancellation.is_cancelled() {
+            let _ = self.send_update(diagnostic_update(None, "implementation-session", format!("Build session: {session_id}. Review from the original Plan session with /review-implementation.")));
+        }
+        Ok(outcome)
+    }
+
     pub(super) fn apply_plan_choice(
         &self,
         version: PlanVersion,
@@ -261,7 +408,7 @@ impl LiveSession {
                     },
                 ))
             }
-            PlanChoice::ImplementCurrent => {
+            PlanChoice::Implement => {
                 if let Some(pending) = self
                     .state
                     .lock()
@@ -272,12 +419,14 @@ impl LiveSession {
                 {
                     pending.phase = PromptPhase::AwaitingImplementation;
                     pending.turn_id = None;
-                    pending.mode = SessionMode::Build;
+                    pending.mode = SessionMode::Plan;
+                    pending.successful_plan_submit = false;
+                    pending.completed_plan_turn = false;
                 }
                 self.send_command(SessionCommand::Turn(
                     zevria_session_api::TurnCommand::ResolvePlan {
                         expected: version,
-                        decision: PlanDecision::ImplementCurrent,
+                        decision: PlanDecision::Implement,
                     },
                 ))
             }

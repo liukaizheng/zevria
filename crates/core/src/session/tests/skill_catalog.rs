@@ -659,6 +659,8 @@ async fn mixed_skill_batches_dispatch_nothing_even_concurrent_subtasks_or_plan_t
             "edit",
             "launch_subtasks",
             "submit_plan",
+            zevria_foundation::SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME,
+            zevria_foundation::SUBMIT_FIX_RESULT_TOOL_NAME,
             "skill_read",
         ] {
             for reverse in [false, true] {

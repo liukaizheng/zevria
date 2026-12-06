@@ -19,7 +19,8 @@ use zevria_foundation::tool_result::{
     ToolCallId, ToolCallOutcome, ToolCancelled, ToolResultDetail, ToolResultMetadata,
 };
 use zevria_foundation::{
-    CREATE_PLAN_TOOL_NAME, READ_PLAN_TOOL_NAME, RECONCILE_REPORTS_TOOL_NAME, SKILL_TOOL_NAME,
+    CREATE_PLAN_TOOL_NAME, McpToolAccess, READ_PLAN_TOOL_NAME, RECONCILE_REPORTS_TOOL_NAME,
+    SKILL_TOOL_NAME, SUBMIT_FIX_RESULT_TOOL_NAME, SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME,
     SUBMIT_PLAN_TOOL_NAME, UPDATE_PLAN_TOOL_NAME, WEB_SEARCH_TOOL_NAME,
 };
 use zevria_instructions::skill::{ActiveSkills, SkillRequest};
@@ -29,6 +30,7 @@ use zevria_workflow::ensemble::{ReportReconciliationCatalog, ValidatedReportReco
 use zevria_workflow::plan::{
     PlanCandidate, PlanDraft, PlanDraftScope, PlanRecord, PlanWorkflowState, apply_plan_record,
 };
+use zevria_workflow::{ValidatedImplementationFix, ValidatedImplementationReview};
 
 use zevria_foundation::ToolContextRuntimeExt;
 
@@ -47,6 +49,8 @@ pub(in crate::session) enum EngineTool {
     ReadPlan,
     SubmitPlan,
     ReconcileReports,
+    SubmitImplementationReview,
+    SubmitFixResult,
     Question,
     LaunchSubtasks,
     WebSearch,
@@ -62,6 +66,8 @@ impl EngineTool {
             UPDATE_PLAN_TOOL_NAME => Self::UpdatePlan,
             READ_PLAN_TOOL_NAME => Self::ReadPlan,
             SUBMIT_PLAN_TOOL_NAME => Self::SubmitPlan,
+            SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME => Self::SubmitImplementationReview,
+            SUBMIT_FIX_RESULT_TOOL_NAME => Self::SubmitFixResult,
             RECONCILE_REPORTS_TOOL_NAME => Self::ReconcileReports,
             QUESTION_TOOL_NAME => Self::Question,
             LAUNCH_SUBTASKS_TOOL_NAME => Self::LaunchSubtasks,
@@ -113,6 +119,8 @@ pub(in crate::session) enum ToolEffect {
         Box<ValidatedReportReconciliation>,
         Option<QuestionTerminalDisposition>,
     ),
+    ReviewSubmission(Box<ValidatedImplementationReview>),
+    FixSubmission(Box<ValidatedImplementationFix>),
     Question(QuestionTerminalDisposition),
     Skill(Box<zevria_instructions::skill::SkillToolApplication>),
 }
@@ -137,7 +145,9 @@ impl ToolEffect {
             Self::Candidate(_, value) | Self::Draft(_, value) | Self::Reconciliation(_, value) => {
                 *value
             }
-            Self::None | Self::Skill(_) => None,
+            Self::None | Self::Skill(_) | Self::ReviewSubmission(_) | Self::FixSubmission(_) => {
+                None
+            }
         }
     }
 }
@@ -173,6 +183,8 @@ pub(in crate::session) struct ToolResultBatch {
     pub(in crate::session) reconciliation: Option<ValidatedReportReconciliation>,
     pub(in crate::session) question_disposition: Option<QuestionTerminalDisposition>,
     pub(in crate::session) inspection_attempted: bool,
+    pub(in crate::session) review: Option<ValidatedImplementationReview>,
+    pub(in crate::session) fix: Option<ValidatedImplementationFix>,
     pub(in crate::session) skill_applications:
         Vec<zevria_instructions::skill::SkillToolApplication>,
 }
@@ -232,16 +244,30 @@ pub(in crate::session) fn skill_lifecycle_error_slot(
     )
 }
 
+#[derive(Default)]
+pub(in crate::session) struct DispatchContext<'a> {
+    reconciliation_catalog: Option<&'a ReportReconciliationCatalog>,
+    skill_context: Option<&'a zevria_instructions::skill::SkillContext>,
+    plan_scope: Option<&'a PlanDraftScope>,
+    implementation_gate: Option<&'a PlanSubmissionGate>,
+    mcp_access: McpToolAccess,
+    events: Option<&'a SessionEventSender>,
+}
+
 pub(in crate::session) async fn dispatch_tool_call(
     tools: &ToolServerHandle,
     call: &EngineCall<'_>,
     turn: &TurnContext,
-    reconciliation_catalog: Option<&ReportReconciliationCatalog>,
-    skill_context: Option<&zevria_instructions::skill::SkillContext>,
-    plan_scope: Option<&PlanDraftScope>,
-    mcp_access: zevria_foundation::McpToolAccess,
-    events: Option<&SessionEventSender>,
+    dispatch: DispatchContext<'_>,
 ) -> ToolCallSlot {
+    let DispatchContext {
+        reconciliation_catalog,
+        skill_context,
+        plan_scope,
+        implementation_gate,
+        mcp_access,
+        events,
+    } = dispatch;
     let arguments = tool_arguments_for_dispatch(&call.function);
     // Per-call context carries the assistant call id into the tool, so tools
     // that announce work to the frontend (the subtask tool) can correlate
@@ -271,6 +297,18 @@ pub(in crate::session) async fn dispatch_tool_call(
     }
     if let Some(scope) = plan_scope {
         context.insert_scope(scope.clone());
+    }
+    if let Some(gate) = implementation_gate {
+        if call.tool == EngineTool::SubmitImplementationReview
+            && let Some(review) = &gate.review
+        {
+            context.insert_scope(review.scope.clone());
+        }
+        if call.tool == EngineTool::SubmitFixResult
+            && let Some(fix) = &gate.fix
+        {
+            context.insert_scope(fix.scope.clone());
+        }
     }
     let catalog = tools.snapshot();
     let execution = match catalog.get(call.function.name.as_str()) {
@@ -408,6 +446,18 @@ pub(in crate::session) async fn dispatch_tool_call(
             ToolEffect::Draft(Box::new(value), question_disposition)
         } else if let Some(value) = reconciliation {
             ToolEffect::Reconciliation(Box::new(value), question_disposition)
+        } else if successful
+            && call.tool == EngineTool::SubmitImplementationReview
+            && let Ok(Some(value)) = context.result::<ValidatedImplementationReview>()
+        {
+            ToolEffect::ReviewSubmission(Box::new(value))
+        } else if successful
+            && call.tool == EngineTool::SubmitFixResult
+            && let Ok(Some(value)) = context.result::<ValidatedImplementationFix>()
+            && let Some(fix) = implementation_gate.and_then(|gate| gate.fix.as_ref())
+            && value.check_scope(&fix.scope).is_ok()
+        {
+            ToolEffect::FixSubmission(Box::new(value))
         } else if let Some(value) = question_disposition {
             ToolEffect::Question(value)
         } else {
@@ -432,6 +482,7 @@ pub(in crate::session) struct ToolExecutionScope<'a> {
     pub(in crate::session) events: Option<&'a SessionEventSender>,
     pub(in crate::session) reconciliation_catalog: Option<&'a ReportReconciliationCatalog>,
     pub(in crate::session) planning: Option<PlanWorkflowState>,
+    pub(in crate::session) implementation_gate: Option<&'a PlanSubmissionGate>,
 }
 
 async fn execute_side_chat_call(
@@ -440,7 +491,6 @@ async fn execute_side_chat_call(
     call: &EngineCall<'_>,
     active: &ActiveSkills,
 ) -> ToolCallSlot {
-    use zevria_foundation::McpToolAccess;
     if scope.turn.is_cancelled() {
         return cancelled_slot(call);
     }
@@ -484,11 +534,12 @@ async fn execute_side_chat_call(
         tools,
         call,
         scope.turn,
-        None,
-        skills.as_ref(),
-        None,
-        access,
-        scope.events,
+        DispatchContext {
+            skill_context: skills.as_ref(),
+            mcp_access: access,
+            events: scope.events,
+            ..DispatchContext::default()
+        },
     )
     .await
 }
@@ -505,11 +556,19 @@ pub(in crate::session) async fn execute_ordinary_tool_call(
     if scope.turn.is_cancelled() {
         return cancelled_slot(call);
     }
-    if (call.tool == EngineTool::Skill && !scope.skill_activation_available)
-        || !crate::session::manage::mcp::allows_tool(scope.policy, scope.mcp, &call.function.name)
-        || (call.tool.is_skill() && !scope.policy.skills_enabled)
-    {
-        if zevria_foundation::is_mcp_tool_name(&call.function.name) {
+    let name = call.function.name.as_str();
+    let review = scope
+        .implementation_gate
+        .is_some_and(|gate| gate.review.is_some());
+    // Keep the Plan declarations stable for provider caching; review narrows
+    // only dispatch and passes the stricter access to the tool itself.
+    let access = if review && !scope.policy.mcp_access.is_none() {
+        McpToolAccess::ReadOnlyPlanScoped
+    } else {
+        scope.policy.mcp_access
+    };
+    if zevria_foundation::is_mcp_tool_name(name) {
+        if access.is_none() || !scope.mcp.is_some_and(|mcp| mcp.tool_allowed(access, name)) {
             return ToolCallSlot::local_diagnostic(
                 call,
                 ToolCallOutcome::Denied,
@@ -517,6 +576,10 @@ pub(in crate::session) async fn execute_ordinary_tool_call(
                 "MCP tool is disabled, disconnected, or not allowed in this mode".into(),
             );
         }
+    } else if (call.tool == EngineTool::Skill && !scope.skill_activation_available)
+        || !scope.policy.allows_tool(name)
+        || (call.tool.is_skill() && !scope.policy.skills_enabled)
+    {
         return denied_slot(call, scope.mode);
     }
     let skill_context = call
@@ -532,11 +595,14 @@ pub(in crate::session) async fn execute_ordinary_tool_call(
             scope.tools,
             call,
             scope.turn,
-            scope.reconciliation_catalog,
-            skill_context.as_ref(),
-            plan_scope,
-            scope.policy.mcp_access,
-            scope.events,
+            DispatchContext {
+                reconciliation_catalog: scope.reconciliation_catalog,
+                skill_context: skill_context.as_ref(),
+                plan_scope,
+                implementation_gate: scope.implementation_gate,
+                mcp_access: access,
+                events: scope.events,
+            },
         )
         .await;
     }
@@ -632,9 +698,16 @@ impl<'a> BatchPlan<'a> {
     pub(in crate::session) fn new(calls: &'a [ToolCall], gate: &PlanSubmissionGate) -> Self {
         let calls = calls.iter().map(EngineCall::new).collect::<Vec<_>>();
         let skill = calls.iter().any(|call| call.tool == EngineTool::Skill);
-        let policy = if skill && calls.iter().any(|call| call.tool != EngineTool::Skill) {
+        let policy = if gate.review.is_some() || gate.fix.is_some() {
+            BatchPolicy::Serialized
+        } else if skill && calls.iter().any(|call| call.tool != EngineTool::Skill) {
             BatchPolicy::MixedRejected
-        } else if (gate.ensemble.is_some()
+        } else if calls.iter().any(|call| {
+            matches!(
+                call.tool,
+                EngineTool::SubmitImplementationReview | EngineTool::SubmitFixResult
+            )
+        }) || (gate.ensemble.is_some()
             && calls.iter().any(|call| !call.tool.can_run_concurrently()))
             || gate.candidate_accepted()
             || calls.iter().any(|call| call.tool.is_plan())
@@ -653,6 +726,59 @@ impl<'a> BatchPlan<'a> {
         }
     }
 }
+fn implementation_gate_decision(
+    call: &EngineCall<'_>,
+    gate: &PlanSubmissionGate,
+) -> Option<&'static str> {
+    if gate
+        .review
+        .as_ref()
+        .is_some_and(|state| state.submission.is_some())
+        || gate
+            .fix
+            .as_ref()
+            .is_some_and(|state| state.submission.is_some())
+    {
+        return Some(
+            "the structured result was accepted; provide your final response without further tool calls",
+        );
+    }
+    match call.tool {
+        EngineTool::SubmitImplementationReview if gate.review.is_none() => {
+            Some("submit_implementation_review requires an explicit /review-implementation turn")
+        }
+        EngineTool::SubmitFixResult if gate.fix.is_none() => {
+            Some("submit_fix_result is private to an authorized implementation fix")
+        }
+        EngineTool::Command
+            if gate.review.is_some()
+                && call
+                    .function
+                    .arguments
+                    .get("background")
+                    .is_some_and(|value| !value.is_null() && value.as_bool() != Some(false)) =>
+        {
+            Some("implementation review permits foreground source inspection only")
+        }
+        _ if gate.review.is_some()
+            && !matches!(
+                call.function.name.as_str(),
+                "command"
+                    | "web_search"
+                    | "read_image"
+                    | "skill_read"
+                    | SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME
+            )
+            && !zevria_foundation::is_mcp_tool_name(&call.function.name) =>
+        {
+            Some(
+                "implementation review only permits source inspection and the structured review submission",
+            )
+        }
+        _ => None,
+    }
+}
+
 fn ensemble_gate_decision(
     call: &EngineCall<'_>,
     shape: &BatchShape,
@@ -750,6 +876,7 @@ pub(in crate::session) async fn execute_planned_tool_calls(
         let gate = submission_gate;
         let shape = &plan.shape;
         let mut accepted = gate.candidate_accepted();
+        let mut implementation_submitted = false;
         let mut candidate = None;
         let mut active = active_skills;
         let mut slots = Vec::with_capacity(calls.len());
@@ -763,7 +890,14 @@ pub(in crate::session) async fn execute_planned_tool_calls(
                 cancelled_slot(call)
             } else if accepted {
                 candidate_locked_slot(call)
-            } else if let Some(reason) = ensemble_gate_decision(call, shape, gate) {
+            } else if implementation_submitted {
+                ensemble_gate_denied_slot(
+                    call,
+                    "the structured result was accepted; provide your final response without further tool calls",
+                )
+            } else if let Some(reason) = implementation_gate_decision(call, gate)
+                .or_else(|| ensemble_gate_decision(call, shape, gate))
+            {
                 ensemble_gate_denied_slot(call, reason)
             } else if call.tool == EngineTool::SubmitPlan && edit_failed {
                 ToolCallSlot::local_diagnostic(call, ToolCallOutcome::Denied, "status: denied\nreason: ", "submit_plan cannot follow a failed create_plan or update_plan in the same response; call read_plan and fix the draft first".into())
@@ -822,10 +956,31 @@ pub(in crate::session) async fn execute_planned_tool_calls(
             if call.tool.authors_draft() && !slot.metadata.outcome.is_success() {
                 edit_failed = true;
             }
+            if slot.metadata.outcome.is_success()
+                && matches!(
+                    call.tool,
+                    EngineTool::SubmitImplementationReview | EngineTool::SubmitFixResult
+                )
+                && !matches!(
+                    slot.effect,
+                    ToolEffect::ReviewSubmission(_) | ToolEffect::FixSubmission(_)
+                )
+            {
+                slot = ToolCallSlot::local_diagnostic(
+                    call,
+                    ToolCallOutcome::Error,
+                    "status: error\nerror: ",
+                    "submission tool did not return a valid result for this turn's scope".into(),
+                );
+            }
             if let Some(submitted) = slot.effect.candidate() {
                 accepted = true;
                 candidate = Some(submitted.clone());
             }
+            implementation_submitted |= matches!(
+                slot.effect,
+                ToolEffect::ReviewSubmission(_) | ToolEffect::FixSubmission(_)
+            );
             slots.push(slot);
         }
         return assemble_tool_result_batch(slots, candidate);
@@ -845,8 +1000,8 @@ pub(in crate::session) async fn execute_planned_tool_calls(
                     }
                 } else { None };
                 let slot = dispatch_tool_call(scope.tools, call, scope.turn,
-                    scope.reconciliation_catalog, None, None, zevria_foundation::McpToolAccess::None,
-                    scope.events).await;
+                    DispatchContext { reconciliation_catalog: scope.reconciliation_catalog, events: scope.events, ..DispatchContext::default() }
+                ).await;
                 (index, slot)
             }),
     );
@@ -885,6 +1040,8 @@ pub(in crate::session) fn assemble_tool_result_batch(
     let mut results = Vec::with_capacity(slots.len());
     let mut metadata = Vec::with_capacity(slots.len());
     let mut reconciliation = None;
+    let mut review = None;
+    let mut fix = None;
     let mut question_disposition = None;
     let mut inspection_attempted = false;
     let mut skill_applications = Vec::new();
@@ -907,6 +1064,8 @@ pub(in crate::session) fn assemble_tool_result_batch(
             ToolEffect::Draft(value, _) => drafts.push(*value),
             ToolEffect::Reconciliation(value, _) => reconciliation = Some(*value),
             ToolEffect::Skill(value) => skill_applications.push(*value),
+            ToolEffect::ReviewSubmission(value) => review = Some(*value),
+            ToolEffect::FixSubmission(value) => fix = Some(*value),
             ToolEffect::Question(_) | ToolEffect::None => {}
         }
         results.push(slot.result);
@@ -919,6 +1078,8 @@ pub(in crate::session) fn assemble_tool_result_batch(
         candidate,
         drafts,
         reconciliation,
+        review,
+        fix,
         question_disposition,
         inspection_attempted,
         skill_applications,
@@ -1034,6 +1195,7 @@ impl<'a> ToolExecutionScope<'a> {
             turn,
             events: None,
             reconciliation_catalog: gate.reconciliation_catalog(),
+            implementation_gate: Some(gate),
             planning: match (mode, engine.plan_state()) {
                 (SessionMode::Plan, Ok(state @ PlanWorkflowState::Planning { .. })) => {
                     Some(state.clone())

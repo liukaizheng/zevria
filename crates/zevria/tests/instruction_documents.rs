@@ -43,6 +43,7 @@ fn instruction_documents_match_production_constants() {
         prompts::SKILL_SELECTION_INSTRUCTIONS,
         prompts::BUILD_MODE_INSTRUCTIONS,
         prompts::PLAN_MODE_INSTRUCTIONS,
+        prompts::IMPLEMENTATION_FIX_INSTRUCTIONS,
         prompts::EXPLORE_AGENT_INSTRUCTIONS,
         prompts::BUILD_SUBTASK_INSTRUCTIONS,
         prompts::ENSEMBLE_WORKER_PLAN_INSTRUCTIONS,

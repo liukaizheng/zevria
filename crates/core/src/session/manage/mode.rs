@@ -30,9 +30,11 @@ impl<P: ModelProvider> SessionEngine<P> {
             return mode;
         }
         match self.plan_state() {
-            Ok(PlanWorkflowState::Planning { .. } | PlanWorkflowState::Published { .. }) => {
-                SessionMode::Plan
-            }
+            Ok(
+                PlanWorkflowState::Planning { .. }
+                | PlanWorkflowState::Published { .. }
+                | PlanWorkflowState::Resolved { .. },
+            ) => SessionMode::Plan,
             _ => SessionMode::Build,
         }
     }

@@ -118,6 +118,9 @@ where
                     plan_operations: true,
                 },
                 profile,
+                Arc::new(crate::tests::FakeFactory::new()),
+                None,
+                Vec::new(),
             );
             run(live.clone(), receiver).await?;
             live.send_update(diagnostic_update(
@@ -286,6 +289,34 @@ async fn selection_waits_for_correlated_ack_and_locks_prompt_and_management() {
     )
     .await;
     assert_eq!(selected_updates(&updates), ["plan", "plan"]);
+}
+
+#[tokio::test]
+async fn implementation_controls_use_exact_unescaped_verbs_and_respect_worker_policy() {
+    use zevria_session_api::TurnCommand;
+    for profile in [
+        ExecutionProfile::Interactive,
+        ExecutionProfile::EnsembleWorker,
+    ] {
+        exercise(profile, SessionMode::Plan, PlanWorkflowState::Idle, async move |live, mut commands| {
+            for literal in [" /implement", " /implement-fresh", "/implement-a-parser"] {
+                let wait = live.begin_prompt(literal.into())?;
+                assert!(matches!(commands.recv().await, Some(SessionCommand::Turn(TurnCommand::Submit { text, .. })) if text.text_projection() == literal));
+                live.finish_prompt(Ok(StopReason::EndTurn));
+                wait.response.await.unwrap()?;
+            }
+            let obsolete = live.begin_prompt("/implement-fresh".into()).err().expect("not a valid command");
+            assert!(obsolete.data.unwrap().to_string().contains(if profile.is_worker() { "report-only" } else { "was removed" }));
+            assert!(commands.try_recv().is_err());
+            if !profile.is_worker() {
+                let review = live.begin_prompt("/review-implementation   build-1 ".into())?;
+                assert!(matches!(commands.recv().await, Some(SessionCommand::Turn(TurnCommand::ReviewImplementation { target: Some(target) })) if target == "build-1"));
+                live.finish_prompt(Ok(StopReason::EndTurn));
+                review.response.await.unwrap()?;
+            }
+            Ok(())
+        }).await;
+    }
 }
 
 #[tokio::test]
@@ -682,7 +713,9 @@ async fn retained_plan_snapshots_and_turn_modes_do_not_erase_explicit_selection(
                 },
                 PlanWorkflowState::Resolved {
                     artifact: plan.clone(),
-                    resolution: PlanResolution::ImplementedCurrent,
+                    resolution: PlanResolution::Implemented {
+                        implementation_id: zevria_workflow::PlanImplementationId::new(),
+                    },
                 },
                 PlanWorkflowState::Idle,
             ] {
@@ -713,7 +746,9 @@ async fn retained_plan_snapshots_and_turn_modes_do_not_erase_explicit_selection(
             live.handle_event(SessionEvent::Plan(PlanEvent::StateChanged {
                 state: Box::new(PlanWorkflowState::Resolved {
                     artifact: plan,
-                    resolution: PlanResolution::ImplementedCurrent,
+                    resolution: PlanResolution::Implemented {
+                        implementation_id: zevria_workflow::PlanImplementationId::new(),
+                    },
                 }),
             }))?;
             live.handle_event(SessionEvent::Turn(TurnEvent::ModeChanged {
@@ -725,51 +760,6 @@ async fn retained_plan_snapshots_and_turn_modes_do_not_erase_explicit_selection(
     )
     .await;
     assert_eq!(selected_updates(&updates), ["plan", "build"]);
-}
-
-#[tokio::test]
-async fn implementing_a_published_plan_from_plan_still_selects_build() {
-    let plan = artifact();
-    let updates = exercise(
-        ExecutionProfile::Interactive,
-        SessionMode::Plan,
-        PlanWorkflowState::Published {
-            artifact: plan.clone(),
-        },
-        async move |live, mut commands| {
-            let pending = live.begin_prompt(zevria_content::UserPrompt::from_text("/implement"))?;
-            assert_eq!(
-                commands.recv().await,
-                Some(SessionCommand::Turn(
-                    zevria_session_api::TurnCommand::ResolvePlan {
-                        expected: plan.version,
-                        decision: PlanDecision::ImplementCurrent,
-                    }
-                ))
-            );
-            assert_eq!(
-                live.state
-                    .lock()
-                    .unwrap()
-                    .admission
-                    .pending
-                    .as_ref()
-                    .unwrap()
-                    .mode,
-                SessionMode::Build
-            );
-            live.handle_event(SessionEvent::Plan(PlanEvent::HandoffStarted {
-                turn_id: TurnId::new(2),
-                handoff: Box::new(zevria_workflow::PlanHandoff::new(plan, "mode-test")),
-            }))?;
-            assert_eq!(live.mode(), SessionMode::Build);
-            live.finish_prompt(Ok(StopReason::EndTurn));
-            pending.response.await.unwrap()?;
-            Ok(())
-        },
-    )
-    .await;
-    assert_eq!(selected_updates(&updates), ["build"]);
 }
 
 #[tokio::test]

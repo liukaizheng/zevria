@@ -1201,7 +1201,7 @@ fn render_checklist(checklist: &PresentedChecklist, lines: &mut Vec<Line<'static
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_plan_block(
+pub(super) fn render_plan_block(
     label: &str,
     identity: Option<NativeHeader>,
     metadata: &str,
@@ -1216,10 +1216,12 @@ fn render_plan_block(
     append_native_header(&mut header, identity);
     lines.push(header);
     let content_start = lines.len();
-    lines.push(Line::styled(
-        metadata.to_string(),
-        Style::default().fg(theme().text.muted),
-    ));
+    if !metadata.is_empty() {
+        lines.push(Line::styled(
+            metadata.to_string(),
+            Style::default().fg(theme().text.muted),
+        ));
+    }
     lines.extend(crate::markdown::markdown_lines(
         markdown,
         Style::default(),

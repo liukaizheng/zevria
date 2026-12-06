@@ -410,7 +410,11 @@ fn transcript_entry_and_tail_accents_follow_semantic_colors() {
 
     let mut handoff = App::new();
     handoff.seed_history_entry(HistoryEntry::PlanHandoff(
-        PlanHandoff::new(artifact, "accent-source"),
+        PlanHandoff::new(
+            zevria_workflow::PlanImplementationId::new(),
+            artifact,
+            "accent-source",
+        ),
         None,
     ));
     assert_eq!(
@@ -753,11 +757,11 @@ fn plan_footer_renders_at_threshold_but_height_four_keeps_all_choice_rows_availa
     }));
     let tiny = rendered_rows(&mut app, 100, 4);
     assert!(!tiny.concat().contains("Plan ready"));
-    assert!(tiny.concat().contains("3. Revise the plan"));
+    assert!(tiny.concat().contains("2. Revise the plan"));
 
     let threshold = rendered_rows(&mut app, 100, 5);
     assert!(threshold.last().expect("footer").contains("Plan ready"));
-    assert!(threshold[..4].concat().contains("3. Revise the plan"));
+    assert!(threshold[..4].concat().contains("2. Revise the plan"));
 }
 
 #[test]
@@ -1266,7 +1270,11 @@ fn non_chat_artifacts_keep_their_surrounding_gap_rows_blank() {
     let mut artifact = test_plan_artifact();
     artifact.title = "compact plan".to_string();
     artifact.markdown = "plan body".to_string();
-    let handoff = PlanHandoff::new(artifact.clone(), "artifact-boundary");
+    let handoff = PlanHandoff::new(
+        zevria_workflow::PlanImplementationId::new(),
+        artifact.clone(),
+        "artifact-boundary",
+    );
     let mut app = App::subtask_inspect("artifact separator test");
     app.seed_history_entry(history_message(Message::user("before plan")));
     app.seed_history_entry(HistoryEntry::PlanArtifact(artifact));

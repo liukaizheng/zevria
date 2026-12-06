@@ -2,6 +2,7 @@ mod adaptive_summary;
 #[cfg(feature = "test-support")]
 mod builder;
 mod directives;
+mod implementation;
 mod incremental_tools;
 #[cfg(unix)]
 mod instruction_persistence;

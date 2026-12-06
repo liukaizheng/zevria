@@ -19,7 +19,7 @@ Image retrieval has priority over accompanying clipboard text. If no bitmap is r
 
 Images are user arguments in Build/Plan turns, `/orchestrate <prompt>` requests, enabled `$skill` invocations, transcript replacements, `/ensemble-plan` and `/ensemble-review` initial requests, and Plan-worker feedback. Images do not enable skills, tools, mutations, implementation, or additional worker permissions.
 
-Host controls such as `/build`, `/plan`, `/implement`, `/implement-fresh`, `/confirm`, `/baseline`, `/retry`, and `/new` do not accept attachments. Rejection retains the draft without executing the control. Leading-space literal escapes and worker `//` escapes remain available. A leading image cannot hide a host command that becomes exposed by removing its token.
+Host controls such as `/build`, `/plan`, `/implement`, `/review-implementation`, `/fix-implementation`, `/confirm`, `/baseline`, `/retry`, and `/new` do not accept attachments. Rejection retains the draft without executing the control. Leading-space literal escapes and worker `//` escapes remain available. A leading image cannot hide a host command that becomes exposed by removing its token.
 
 Selecting a submitted text or image block and recalling it restores the **whole** ordered user prompt. Skill, ensemble, and typed orchestration prefixes are preserved. `/orchestrate` strips only its own leading prefix and keeps the ordered text/image remainder, including image-only arguments. A bare command without text or images is rejected. Removing the prefix on recall clears orchestration intent; keeping it creates a new request and obligation. Cancelling recall restores the previous complete draft. Pre-acceptance failures restore the attempted draft without truncating prior history. A provider failure after acceptance instead leaves the submitted prompt in history.
 
@@ -179,10 +179,11 @@ file again adds a new image occurrence and consumes context again.
 
 **Read image bytes persist as plaintext base64 in session history**, like pasted
 images, and are included in later model requests and restored on resume. There
-is no automatic temporary-file cleanup or encrypted image store. Tool
-declarations are registered last in the stable root registry; older resumed
-sessions append the newly available declaration as `Additional` rather than
-rewriting their pinned declaration prefix. Revised guidance likewise appends an
+is no automatic temporary-file cleanup or encrypted image store. `read_image`
+follows the Plan authoring tools in the stable root registry, before optional
+`web_search` and `submit_implementation_review`. Older resumed sessions append
+the newly available declaration as `Additional` rather than rewriting their
+pinned declaration prefix. Revised guidance likewise appends an
 `Additional` declaration without rewriting the initial prefix. Availability does not vary by model
 or turn.
 

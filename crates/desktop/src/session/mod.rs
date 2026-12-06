@@ -77,6 +77,7 @@ pub fn restore(restored: RestoredSession) -> WorkspaceModel {
         session: RestorationInput {
             items: restored.transcript_items,
             workflow: restored.plan_state,
+            fresh_handoff_pending: restored.fresh_handoff_pending,
             selected_mode: restored.selected_mode,
             model_profiles: ModelRole::ALL
                 .into_iter()

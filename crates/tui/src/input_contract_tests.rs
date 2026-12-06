@@ -81,7 +81,7 @@ fn pending_plan_can_hide_reopen_and_never_dispatch_twice() {
         app.handle_event(key(KeyCode::Enter)),
         Some(UiAction::Session(zevria_session_api::SessionCommand::Turn(
             zevria_session_api::TurnCommand::ResolvePlan {
-                decision: PlanDecision::ImplementCurrent,
+                decision: PlanDecision::Implement,
                 ..
             }
         )))
@@ -200,7 +200,9 @@ fn rejected_draft_recovery_wins_over_fresh_plan_retry() {
     let expected = artifact.version;
     app.restore_plan_state(PlanWorkflowState::Resolved {
         artifact,
-        resolution: PlanResolution::ImplementedFresh,
+        resolution: PlanResolution::Implemented {
+            implementation_id: zevria_workflow::PlanImplementationId::new(),
+        },
     });
     assert_eq!(app.handle_event(key(KeyCode::Char('r'))), None);
     assert_eq!(app.input(), "recover this draft");
@@ -212,7 +214,7 @@ fn rejected_draft_recovery_wins_over_fresh_plan_retry() {
         Some(UiAction::Session(zevria_session_api::SessionCommand::Turn(
             zevria_session_api::TurnCommand::ResolvePlan {
                 expected,
-                decision: PlanDecision::ImplementFresh,
+                decision: PlanDecision::Implement,
             }
         )))
     );

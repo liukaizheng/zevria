@@ -377,7 +377,7 @@ fn to_u32(value: usize) -> Result<u32, String> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PlanChoice {
-    ImplementCurrent,
+    Implement,
     Revise,
     Declined,
 }
@@ -390,8 +390,8 @@ pub(crate) fn plan_decision_request(
         .title("Plan decision")
         .description("Choose what Zevria should do with the submitted Plan artifact.")
         .one_of(vec![
-            EnumOption::new("implement_current", "Implement in this session")
-                .description("Approve the artifact and continue in Build mode."),
+            EnumOption::new("implement", "Implement in new session")
+                .description("Approve this version and start a separate Build session."),
             EnumOption::new("revise", "Revise")
                 .description("Return to Plan mode for another revision."),
         ]);
@@ -410,8 +410,8 @@ pub(crate) fn plan_choice(response: CreateElicitationResponse) -> Result<PlanCho
     };
     let mut content = accepted.content.unwrap_or_default();
     match content.remove("decision") {
-        Some(ElicitationContentValue::String(value)) if value == "implement_current" => {
-            Ok(PlanChoice::ImplementCurrent)
+        Some(ElicitationContentValue::String(value)) if value == "implement" => {
+            Ok(PlanChoice::Implement)
         }
         Some(ElicitationContentValue::String(value)) if value == "revise" => Ok(PlanChoice::Revise),
         _ => Err("the client returned an invalid Plan decision".to_string()),

@@ -215,7 +215,11 @@ fn user_jumps_group_native_text_and_images_and_skip_non_user_entries() {
     let artifact = test_plan_artifact();
     app.seed_history_entry(HistoryEntry::PlanArtifact(artifact.clone()));
     app.seed_history_entry(HistoryEntry::PlanHandoff(
-        PlanHandoff::new(artifact, "source"),
+        PlanHandoff::new(
+            zevria_workflow::PlanImplementationId::new(),
+            artifact,
+            "source",
+        ),
         None,
     ));
     app.seed_history_entry(HistoryEntry::Error("failure".into()));
@@ -923,7 +927,11 @@ fn fresh_plan_handoff_app() -> App {
     let mut app = App::new();
     app.reduce_without_effects(SessionEvent::Plan(PlanEvent::HandoffStarted {
         turn_id: TEST_TURN_ID,
-        handoff: Box::new(PlanHandoff::new(artifact, "source-session")),
+        handoff: Box::new(PlanHandoff::new(
+            zevria_workflow::PlanImplementationId::new(),
+            artifact,
+            "source-session",
+        )),
     }));
     assert!(matches!(app.history(), [HistoryEntry::PlanHandoff(..)]));
     app
@@ -1405,7 +1413,14 @@ fn native_and_presentation_families_keep_their_copy_actions_on_visible_entry() {
             true,
         ),
         (
-            HistoryEntry::PlanHandoff(PlanHandoff::new(artifact.clone(), "source"), None),
+            HistoryEntry::PlanHandoff(
+                PlanHandoff::new(
+                    zevria_workflow::PlanImplementationId::new(),
+                    artifact.clone(),
+                    "source",
+                ),
+                None,
+            ),
             artifact.markdown,
             true,
         ),

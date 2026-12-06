@@ -259,6 +259,15 @@ impl<P: ModelProvider> SessionEngine<P> {
         } = &input
         {
             zevria_foundation::SideChatReferenceAttachment::validate_all(references)?;
+            if matches!(
+                behavior,
+                zevria_foundation::RequestBehavior::ReviewImplementation
+                    | zevria_foundation::RequestBehavior::FixImplementation
+            ) {
+                return Err(Rejection::Rejected(
+                    "implementation workflow intent requires its dedicated command".into(),
+                ));
+            }
             if (*behavior == zevria_foundation::RequestBehavior::SideChat)
                 != self.side_chat.is_some()
             {

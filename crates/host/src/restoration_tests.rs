@@ -39,6 +39,7 @@ async fn restoration_moves_heavy_data_once_and_retains_cleanup_identity() {
     let started = StartedSession {
         running,
         restored: RestoredSession {
+            fresh_handoff_pending: false,
             side_chats: Vec::new(),
             mcp_prompts: vec![],
             model_contexts: crate::config::test_config().routing().context_policies(),

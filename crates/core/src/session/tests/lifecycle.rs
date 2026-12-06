@@ -64,6 +64,13 @@ async fn admission_rejections_are_event_only_and_preserve_transcript_bytes() {
                 mode: SessionMode::Plan,
             },
             "ready-plan" | "stale-plan" | "decision-commit" => {
+                if case == "decision-commit" {
+                    engine
+                        .conversation
+                        .replace_session_mode(SessionMode::Build)
+                        .unwrap();
+                    engine.replay_changed().unwrap();
+                }
                 engine.commit(ready).unwrap();
                 if case == "ready-plan" {
                     submit()
@@ -73,7 +80,7 @@ async fn admission_rejections_are_event_only_and_preserve_transcript_bytes() {
                             revision: artifact.version.revision + u32::from(case == "stale-plan"),
                             ..artifact.version
                         },
-                        decision: PlanDecision::ImplementCurrent,
+                        decision: PlanDecision::Implement,
                     }
                 }
             }
@@ -100,7 +107,11 @@ async fn admission_rejections_are_event_only_and_preserve_transcript_bytes() {
                 ensemble()
             }
             "noncanonical-handoff" => {
-                let mut handoff = PlanHandoff::new(artifact.clone(), "source");
+                let mut handoff = PlanHandoff::new(
+                    zevria_workflow::PlanImplementationId::new(),
+                    artifact.clone(),
+                    "source",
+                );
                 handoff.prompt = Message::user("not the artifact");
                 TurnCommand::StartFromPlan {
                     handoff: Box::new(handoff),
@@ -111,7 +122,11 @@ async fn admission_rejections_are_event_only_and_preserve_transcript_bytes() {
                     .commit(TranscriptItem::Message(Message::user("existing")))
                     .unwrap();
                 TurnCommand::StartFromPlan {
-                    handoff: Box::new(PlanHandoff::new(artifact.clone(), "source")),
+                    handoff: Box::new(PlanHandoff::new(
+                        zevria_workflow::PlanImplementationId::new(),
+                        artifact.clone(),
+                        "source",
+                    )),
                 }
             }
             "missing-edit" => into_turn(prompt_message_edit(99, "replacement", SessionMode::Build)),

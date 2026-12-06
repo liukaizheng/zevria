@@ -213,7 +213,7 @@ impl Fixture {
 }
 
 fn plan_handoff(source_session_id: &str) -> zevria_workflow::PlanHandoff {
-    zevria_workflow::PlanHandoff::new(
+    zevria_workflow::PlanHandoff::new(zevria_workflow::PlanImplementationId::new(),
         zevria_workflow::PlanArtifact {
             version: zevria_workflow::PlanVersion {
                 id: zevria_workflow::PlanId::new(),
@@ -583,6 +583,18 @@ async fn resumed_roots_pin_build_plan_but_refresh_other_roles_and_current_limits
     let source_session_id = path.file_stem().unwrap().to_str().unwrap();
     let source_before = std::fs::read(&path).unwrap();
     let opening_handoff = plan_handoff(source_session_id);
+    let approval_directory =
+        transcript::implementation_session_dir(fixture.directory.path(), source_session_id);
+    std::fs::create_dir_all(&approval_directory).unwrap();
+    std::fs::write(
+        approval_directory.join(format!("{}.json", opening_handoff.implementation_id)),
+        serde_json::to_vec(&zevria_workflow::PlanImplementationRecord::approved(
+            &opening_handoff,
+            1,
+        ))
+        .unwrap(),
+    )
+    .unwrap();
     let mut handoff = fixture
         .start(runtime::SessionStart::FromPlan {
             handoff: opening_handoff.clone(),
@@ -1011,11 +1023,23 @@ async fn session_only_switches_inherit_fresh_handoffs_without_affecting_config_o
                 .await;
             assert_eq!(fresh.restored.model_contexts, defaults);
             fresh.running.shutdown().await.unwrap();
-            // Production /implement-fresh transfers both committed selections,
+            // Production /implement transfers both committed selections,
             // without changing either the approved Plan or global defaults.
             let source_session_id = path.file_stem().unwrap().to_str().unwrap();
             let source_before = std::fs::read(&path).unwrap();
             let opening_handoff = plan_handoff(source_session_id);
+            let approval_directory =
+                transcript::implementation_session_dir(fixture.directory.path(), source_session_id);
+            std::fs::create_dir_all(&approval_directory).unwrap();
+            std::fs::write(
+                approval_directory.join(format!("{}.json", opening_handoff.implementation_id)),
+                serde_json::to_vec(&zevria_workflow::PlanImplementationRecord::approved(
+                    &opening_handoff,
+                    1,
+                ))
+                .unwrap(),
+            )
+            .unwrap();
             let mut handoff = fixture
                 .start(
                     crate::replacement_start(zevria_tui::UiOutcome::Fresh {

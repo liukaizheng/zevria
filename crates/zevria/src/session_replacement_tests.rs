@@ -11,6 +11,7 @@ use zevria_workflow::{PlanDecision, PlanRecord, PlanWorkflowState};
 fn tui_models(restoration: &runtime::RestoredSession) -> SessionModels {
     let mut root = App::new();
     root.restore_session(RestorationInput {
+        fresh_handoff_pending: false,
         items: restoration.transcript_items.clone(),
         workflow: restoration.plan_state.clone(),
         selected_mode: restoration.selected_mode,
@@ -468,147 +469,141 @@ async fn repeated_new_replacements_inherit_configured_and_overridden_pairs_after
 }
 
 #[tokio::test]
-async fn same_session_and_fresh_plan_implementation_use_the_saved_build_route() {
-    for decision in [PlanDecision::ImplementCurrent, PlanDecision::ImplementFresh] {
-        let mut server = Server::new().await;
-        let fixture = Fixture::new(&server.url);
-        let expected = SessionModels::new(
-            ModelSelection::new(ModelProfileRef::new("q", "old"), Level::High),
-            ModelSelection::new(ModelProfileRef::new("p", "new/with:separators"), Level::Low),
-        )
+async fn fresh_implementation_uses_saved_build_route_and_keeps_source_in_plan() {
+    let mut server = Server::new().await;
+    let fixture = Fixture::new(&server.url);
+    let expected = SessionModels::new(
+        ModelSelection::new(ModelProfileRef::new("q", "old"), Level::High),
+        ModelSelection::new(ModelProfileRef::new("p", "new/with:separators"), Level::Low),
+    )
+    .unwrap();
+    let mut writer = TranscriptWriter::create_with_id(
+        &transcript::sessions_dir(fixture.directory.path()),
+        "source-plan",
+    )
+    .unwrap();
+    let approved = plan_handoff("source-plan");
+    writer
+        .rewrite(&[
+            TranscriptItem::SessionModels(Box::new(expected.clone())),
+            TranscriptItem::SessionMode(SessionMode::Plan),
+            TranscriptItem::Message(rig_core::message::Message::user("prepare the Plan")),
+            TranscriptItem::Plan(Box::new(PlanRecord::Started {
+                id: approved.artifact.version.id,
+            })),
+            TranscriptItem::Plan(Box::new(PlanRecord::Ready {
+                artifact: approved.artifact.clone(),
+            })),
+        ])
         .unwrap();
-        let mut writer = TranscriptWriter::create_with_id(
-            &transcript::sessions_dir(fixture.directory.path()),
-            "source-plan",
-        )
+    let source_path = writer.path().to_path_buf();
+    drop(writer);
+    let config_before = std::fs::read(&fixture.path).unwrap();
+    let catalog_before = std::fs::read(&fixture.models_path).unwrap();
+    let mut source = fixture
+        .start(runtime::SessionStart::Resume(source_path.clone()))
+        .await;
+    let models = tui_models(&source.restored);
+    assert_eq!(models, expected);
+    let mut events = source.running.take_event_receiver().unwrap();
+    source
+        .running
+        .command_sender()
+        .send(SessionCommand::Turn(TurnCommand::ResolvePlan {
+            expected: approved.artifact.version,
+            decision: PlanDecision::Implement,
+        }))
         .unwrap();
-        let approved = plan_handoff("source-plan");
-        writer
-            .rewrite(&[
-                TranscriptItem::SessionModels(Box::new(expected.clone())),
-                TranscriptItem::SessionMode(SessionMode::Plan),
-                TranscriptItem::Message(rig_core::message::Message::user("prepare the Plan")),
-                TranscriptItem::Plan(Box::new(PlanRecord::Started {
-                    id: approved.artifact.version.id,
-                })),
-                TranscriptItem::Plan(Box::new(PlanRecord::Ready {
-                    artifact: approved.artifact.clone(),
-                })),
-            ])
-            .unwrap();
-        let source_path = writer.path().to_path_buf();
-        drop(writer);
-        let config_before = std::fs::read(&fixture.path).unwrap();
-        let catalog_before = std::fs::read(&fixture.models_path).unwrap();
-        let mut source = fixture
-            .start(runtime::SessionStart::Resume(source_path.clone()))
-            .await;
-        let models = tui_models(&source.restored);
-        assert_eq!(models, expected);
-        let mut events = source.running.take_event_receiver().unwrap();
-        source
-            .running
-            .command_sender()
-            .send(SessionCommand::Turn(TurnCommand::ResolvePlan {
-                expected: approved.artifact.version,
-                decision,
-            }))
-            .unwrap();
-        let mut running;
-        let source_before;
-        if decision == PlanDecision::ImplementFresh {
-            let handoff = loop {
-                match event(&mut events).await {
-                    SessionEvent::Plan(PlanEvent::FreshHandoffRequested { handoff }) => {
-                        break handoff;
-                    }
-                    SessionEvent::Turn(TurnEvent::Failed { error, .. })
-                    | SessionEvent::Turn(TurnEvent::Rejected { error, .. }) => {
-                        panic!("Plan approval failed: {error}")
-                    }
-                    _ => {}
-                }
-            };
-            assert_eq!(*handoff, approved);
-            assert!(
-                server.requests.try_recv().is_err(),
-                "source never performs fresh implementation"
-            );
-            source.running.shutdown().await.unwrap();
-            source_before = Some(std::fs::read(&source_path).unwrap());
-            running = fixture
-                .start(
-                    crate::replacement_start(UiOutcome::Fresh {
-                        handoff: *handoff,
-                        models,
-                    })
-                    .unwrap(),
-                )
-                .await;
-            assert_ne!(running.restored.session_id, "source-plan");
-            assert_ne!(running.restored.transcript_path, source_path);
-            assert_eq!(
-                running.restored.transcript_items,
-                vec![
-                    TranscriptItem::SessionModels(Box::new(expected.clone())),
-                    TranscriptItem::SessionMode(SessionMode::Build)
-                ]
-            );
-            events = running.running.take_event_receiver().unwrap();
-        } else {
-            source_before = None;
-            running = source;
+    let handoff = loop {
+        match event(&mut events).await {
+            SessionEvent::Plan(PlanEvent::FreshHandoffRequested { handoff }) => {
+                break handoff;
+            }
+            SessionEvent::Turn(TurnEvent::Failed { error, .. })
+            | SessionEvent::Turn(TurnEvent::Rejected { error, .. }) => {
+                panic!("Plan approval failed: {error}")
+            }
+            _ => {}
         }
-        assert_models(&running.restored, &expected, &fixture.config);
-        completed(
-            &mut events,
-            &expected.for_mode(SessionMode::Build).profile,
-            SessionMode::Build,
-            100000,
+    };
+    assert_eq!(handoff.artifact, approved.artifact);
+    let approved = *handoff;
+    assert!(approved.is_canonical());
+    assert!(
+        server.requests.try_recv().is_err(),
+        "source never performs fresh implementation"
+    );
+    source.running.shutdown().await.unwrap();
+    let source_before = std::fs::read(&source_path).unwrap();
+    let mut running = fixture
+        .start(
+            crate::replacement_start(UiOutcome::Fresh {
+                handoff: approved.clone(),
+                models,
+            })
+            .unwrap(),
         )
         .await;
-        let request = server.expect("q", "old").await;
-        assert_eq!(request["reasoning"]["effort"], "high");
-        assert!(
-            request["input"]
-                .to_string()
-                .contains("Implement approved test plan")
-        );
-        assert!(
-            !request["input"]
-                .to_string()
-                .contains("zevria_session_models")
-        );
-        let destination = running.restored.transcript_path.clone();
-        if decision == PlanDecision::ImplementFresh {
-            assert_persisted_handoff(&destination, &approved, &expected);
-        }
-        // Returning to Plan after implementation still uses its independent choice.
-        set_mode(&running, &mut events, SessionMode::Plan).await;
-        let plan_request = submit(
-            &running,
-            &mut events,
-            SessionMode::Plan,
-            &expected,
-            &mut server,
-        )
+    assert_ne!(running.restored.session_id, "source-plan");
+    assert_ne!(running.restored.transcript_path, source_path);
+    assert_eq!(
+        running.restored.transcript_items,
+        vec![
+            TranscriptItem::SessionModels(Box::new(expected.clone())),
+            TranscriptItem::SessionMode(SessionMode::Build)
+        ]
+    );
+    events = running.running.take_event_receiver().unwrap();
+    assert_models(&running.restored, &expected, &fixture.config);
+    completed(
+        &mut events,
+        &expected.for_mode(SessionMode::Build).profile,
+        SessionMode::Build,
+        100000,
+    )
+    .await;
+    let request = server.expect("q", "old").await;
+    assert_eq!(request["reasoning"]["effort"], "high");
+    assert!(
+        request["input"]
+            .to_string()
+            .contains("Implement approved test plan")
+    );
+    assert!(
+        !request["input"]
+            .to_string()
+            .contains("zevria_session_models")
+    );
+    let destination = running.restored.transcript_path.clone();
+    assert_persisted_handoff(&destination, &approved, &expected);
+    // Returning to Plan after implementation still uses its independent choice.
+    set_mode(&running, &mut events, SessionMode::Plan).await;
+    let plan_request = submit(
+        &running,
+        &mut events,
+        SessionMode::Plan,
+        &expected,
+        &mut server,
+    )
+    .await;
+    assert_eq!(plan_request["reasoning"]["effort"], "low");
+    running.running.shutdown().await.unwrap();
+    assert_eq!(std::fs::read(&source_path).unwrap(), source_before);
+    let source = fixture
+        .start(runtime::SessionStart::Resume(source_path))
         .await;
-        assert_eq!(plan_request["reasoning"]["effort"], "low");
-        running.running.shutdown().await.unwrap();
-        if let Some(source_before) = source_before {
-            assert_eq!(std::fs::read(&source_path).unwrap(), source_before);
-        } else {
-            assert_eq!(destination, source_path);
-        }
-        let restored = fixture
-            .start(runtime::SessionStart::Resume(destination))
-            .await;
-        assert_models(&restored.restored, &expected, &fixture.config);
-        restored.running.shutdown().await.unwrap();
-        assert_eq!(std::fs::read(&fixture.path).unwrap(), config_before);
-        assert_eq!(std::fs::read(&fixture.models_path).unwrap(), catalog_before);
-        assert!(server.requests.try_recv().is_err());
-    }
+    assert_eq!(source.restored.selected_mode, SessionMode::Plan);
+    assert!(!source.restored.fresh_handoff_pending);
+    assert_models(&source.restored, &expected, &fixture.config);
+    source.running.shutdown().await.unwrap();
+    let restored = fixture
+        .start(runtime::SessionStart::Resume(destination))
+        .await;
+    assert_models(&restored.restored, &expected, &fixture.config);
+    restored.running.shutdown().await.unwrap();
+    assert_eq!(std::fs::read(&fixture.path).unwrap(), config_before);
+    assert_eq!(std::fs::read(&fixture.models_path).unwrap(), catalog_before);
+    assert!(server.requests.try_recv().is_err());
 }
 
 #[tokio::test]

@@ -464,15 +464,35 @@ fn activity(
 pub fn working_activity(model: &SessionModel, cancelling: bool) -> String {
     use zevria_presentation::{
         blocks::{PresentationBlockKind, PresentedToolStatus, subtask_icon},
-        conversation::HistoryEntry,
+        conversation::{HistoryEntry, ImplementationActivity},
     };
-    match model.session.operation_kind() {
+    let operation = model.session.operation_kind();
+    match operation {
         Some(OperationKind::ModelManagement) => return "Choosing a model".into(),
         Some(OperationKind::ModeManagement) => return "Switching mode".into(),
         _ => {}
     }
     if cancelling {
         return "Stopping".into();
+    }
+    if operation == Some(OperationKind::ImplementationFix) {
+        let fix = model
+            .conversation
+            .history()
+            .iter()
+            .rev()
+            .find_map(|entry| match entry {
+                HistoryEntry::ImplementationFix(fix) => Some(fix),
+                _ => None,
+            });
+        let detail = fix
+            .filter(|fix| fix.status == ImplementationActivity::Running)
+            .and_then(|fix| fix.detail.as_deref())
+            .map(str::trim);
+        return match detail {
+            Some(detail) if !detail.is_empty() => format!("Fixing implementation: {detail}"),
+            _ => "Fixing implementation".into(),
+        };
     }
     let streamed = match model.tail(Instant::now()) {
         ConversationTail::Compacting { .. } => return "Compacting context".into(),
@@ -581,7 +601,12 @@ pub fn working_activity(model: &SessionModel, cancelling: bool) -> String {
             }
         }
     }
-    streamed.unwrap_or("Waiting for the model").into()
+    let waiting = if operation == Some(OperationKind::ImplementationReview) {
+        "Reviewing implementation"
+    } else {
+        "Waiting for the model"
+    };
+    streamed.unwrap_or(waiting).into()
 }
 
 pub fn compact_number(n: u64) -> String {
@@ -1234,6 +1259,57 @@ mod tests {
                 context_window_tokens: 128_000,
             }),
         })
+    }
+
+    #[::core::prelude::v1::test]
+    fn working_activity_tracks_review_waiting_and_latest_fix_progress() {
+        use zevria_session_api::PlanEvent;
+        use zevria_workflow::{PlanFixId, PlanId, PlanImplementationId, PlanReviewId, PlanVersion};
+
+        let review_id = PlanReviewId::new();
+        let implementation_id = PlanImplementationId::new();
+        let plan_version = PlanVersion {
+            id: PlanId::new(),
+            revision: 1,
+        };
+        let mut review = SessionModel::default();
+        review.reduce(E::Plan(PlanEvent::ImplementationReviewStarted {
+            turn_id: TURN,
+            review_id,
+            implementation_id,
+            plan_version,
+            build_session_id: "build-session".into(),
+        }));
+        assert_eq!(working_activity(&review, false), "Reviewing implementation");
+        review.reduce(E::Turn(TurnEvent::ModelCallStarted {
+            turn_id: TURN,
+            call: 1,
+        }));
+        assert_eq!(working_activity(&review, false), "Reviewing implementation");
+
+        let mut fix = SessionModel::default();
+        let fix_id = PlanFixId::new();
+        fix.reduce(E::Plan(PlanEvent::ImplementationFixStarted {
+            turn_id: TURN,
+            fix_id,
+            review_id,
+            implementation_id,
+            plan_version,
+            authorized_scope: String::new(),
+        }));
+        assert_eq!(working_activity(&fix, false), "Fixing implementation");
+        for detail in ["Build round 1", "command: Success"] {
+            fix.reduce(E::Plan(PlanEvent::ImplementationFixProgress {
+                turn_id: TURN,
+                fix_id,
+                detail: detail.into(),
+            }));
+            assert_eq!(
+                working_activity(&fix, false),
+                format!("Fixing implementation: {detail}")
+            );
+        }
+        assert_eq!(working_activity(&fix, true), "Stopping");
     }
 
     #[::core::prelude::v1::test]

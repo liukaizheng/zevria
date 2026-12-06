@@ -72,11 +72,13 @@ pub fn is_compaction_prompt_item(item: &TranscriptItem) -> bool {
 }
 
 fn is_workflow_prompt(item: &TranscriptItem) -> bool {
-    matches!(item.plan_record(), Some(PlanRecord::Handoff { .. }))
-        || matches!(
-            item.ensemble_record(),
-            Some(EnsembleRecord::ReportsReady { .. })
-        )
+    matches!(
+        item.plan_record(),
+        Some(PlanRecord::Handoff { .. } | PlanRecord::ImplementationReviewStarted { .. })
+    ) || matches!(
+        item.ensemble_record(),
+        Some(EnsembleRecord::ReportsReady { .. })
+    )
 }
 
 /// Extract only ordinary Rig messages for resumed model history.

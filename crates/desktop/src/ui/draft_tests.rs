@@ -5,7 +5,6 @@ use zevria_content::PromptImage;
 use zevria_model::{CompactionBackend, CompactionTrigger};
 use zevria_presentation::conversation::HistoryEntry;
 use zevria_session_api::{ManagementCommand, ModeSelectionResult, SubtaskEvent};
-use zevria_workflow::PlanHandoff;
 
 const TURN: TurnId = TurnId::new(13);
 const FOLLOW_UP: &str = "newer draft";
@@ -465,10 +464,7 @@ fn resume_clears_the_composer_and_reveals_the_compact_sidebar_on_each_invocation
 fn implementation_controls_clear_on_dispatch_even_when_cancelled_or_failed(
     cx: &mut TestAppContext,
 ) {
-    for (slash, decision) in [
-        ("/implement", PlanDecision::ImplementCurrent),
-        ("/implement-fresh", PlanDecision::ImplementFresh),
-    ] {
+    for (slash, decision) in [("/implement", PlanDecision::Implement)] {
         for cancel in [true, false] {
             let (window, view, controller, mut receiver) = setup(cx);
             let artifact = hide_ready_plan(window, &controller, cx);
@@ -481,23 +477,11 @@ fn implementation_controls_clear_on_dispatch_even_when_cancelled_or_failed(
                 })
             );
             assert_draft(&view, "", false, cx);
-            let current = decision == PlanDecision::ImplementCurrent;
-            if current {
-                event(
-                    &controller,
-                    E::Plan(PlanEvent::HandoffStarted {
-                        turn_id: TURN,
-                        handoff: Box::new(PlanHandoff::new(artifact, "source")),
-                    }),
-                    cx,
-                );
-                assert_draft(&view, "", false, cx);
-            }
             let terminal = if cancel {
                 interact(window, cx, |window, cx| {
                     window.press(Shortcut::STOP.key(), cx)
                 });
-                expect_cancel(&mut receiver, current.then_some(TURN));
+                expect_cancel(&mut receiver, None);
                 TurnEvent::Cancelled { turn_id: TURN }
             } else {
                 TurnEvent::Failed {

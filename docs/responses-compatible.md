@@ -1164,7 +1164,7 @@ automatic catalog reload.
 Independent fresh sessions (including separate CLI/ACP launches and native workers)
 read global defaults from the `[modes]` assignments in the startup-captured
 `config.toml`, validated against its sibling catalog, including a custom
-`ZEVRIA_CONFIG`. TUI `/new` and `/implement-fresh` replacements, including the
+`ZEVRIA_CONFIG`. TUI `/new` and `/implement` replacements, including the
 fresh-approval dialog action, inherit **both current Build and Plan selections**
 (provider, model, and reasoning level), even when originally derived from configuration.
 The modes remain independent: fresh implementation uses the saved Build selection,

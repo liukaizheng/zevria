@@ -8,9 +8,9 @@ use std::{
 use rig_agent::tool::server::{ToolServer, ToolServerHandle};
 use zevria_foundation::{
     CREATE_PLAN_TOOL_NAME, FileMutationScope, LAUNCH_SUBTASKS_TOOL_NAME, ModelRole,
-    QUESTION_TOOL_NAME, READ_IMAGE_TOOL_NAME, READ_PLAN_TOOL_NAME, SUBMIT_PLAN_TOOL_NAME,
-    SessionMode, SessionPolicies, TASK_TOOL_NAME, TurnPolicy, UPDATE_PLAN_TOOL_NAME,
-    WEB_SEARCH_TOOL_NAME, WorkspaceContract,
+    QUESTION_TOOL_NAME, READ_IMAGE_TOOL_NAME, READ_PLAN_TOOL_NAME,
+    SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME, SUBMIT_PLAN_TOOL_NAME, SessionMode, SessionPolicies,
+    TASK_TOOL_NAME, TurnPolicy, UPDATE_PLAN_TOOL_NAME, WEB_SEARCH_TOOL_NAME, WorkspaceContract,
 };
 use zevria_instructions::prompts::{
     BUILD_MODE_INSTRUCTIONS, ENSEMBLE_WORKER_PLAN_INSTRUCTIONS,
@@ -22,8 +22,9 @@ use zevria_session_api::{
 use zevria_tools::{
     CommandLimits, CommandStatusTool, CommandTerminateTool, CommandTool, CreatePlanTool,
     DeleteTool, EditTool, LaunchSubtasksTool, QuestionTool, ReadImageTool, ReadPlanTool,
-    ReconcileReportsTool, SkillReadTool, SkillTool, SubmitPlanTool, TaskTool, UpdatePlanTool,
-    WebSearchTool, WriteTool,
+    ReconcileReportsTool, SkillReadTool, SkillTool, SubmitFixResultTool,
+    SubmitImplementationReviewTool, SubmitPlanTool, TaskTool, UpdatePlanTool, WebSearchTool,
+    WriteTool,
 };
 
 use crate::config::{CommandConfig, Config};
@@ -81,7 +82,9 @@ pub(crate) fn build_tools(
         .tool(SubmitPlanTool::new(max_plan_artifact_bytes))
         // Append new root declarations so existing cacheable bytes keep their order.
         .tool(ReadImageTool::new(workspace));
-    Ok(append_web_search(server, web_search).run())
+    Ok(append_web_search(server, web_search)
+        .tool(SubmitImplementationReviewTool)
+        .run())
 }
 
 pub(crate) fn build_side_chat_tools(
@@ -149,6 +152,32 @@ pub(crate) fn build_isolated_build_tools(
         .tool(EditTool::new(workspace.clone()))
         .tool(WriteTool::new(workspace.clone()))
         .tool(DeleteTool::new(workspace));
+    Ok(append_web_search(server, web_search).run())
+}
+
+pub(crate) fn build_implementation_fix_tools(
+    workspace: &Path,
+    command_config: CommandConfig,
+    web_search: Option<Arc<dyn WebSearchExecutor>>,
+) -> anyhow::Result<ToolServerHandle> {
+    let workspace = workspace.to_path_buf();
+    let server = ToolServer::new()
+        .tool(command_tool(workspace.clone(), command_config)?)
+        .tool(TaskTool)
+        .tool(
+            EditTool::new(workspace.clone())
+                .with_file_mutation_scope(FileMutationScope::ProcessFilesystem),
+        )
+        .tool(
+            WriteTool::new(workspace.clone())
+                .with_file_mutation_scope(FileMutationScope::ProcessFilesystem),
+        )
+        .tool(
+            DeleteTool::new(workspace.clone())
+                .with_file_mutation_scope(FileMutationScope::ProcessFilesystem),
+        )
+        .tool(ReadImageTool::new(workspace))
+        .tool(SubmitFixResultTool);
     Ok(append_web_search(server, web_search).run())
 }
 
@@ -223,6 +252,7 @@ pub(crate) fn build_session_policies(
             UPDATE_PLAN_TOOL_NAME,
             READ_PLAN_TOOL_NAME,
             SUBMIT_PLAN_TOOL_NAME,
+            SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME,
         ]
         .map(str::to_string),
     );

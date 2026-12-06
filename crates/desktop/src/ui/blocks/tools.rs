@@ -34,6 +34,7 @@ pub fn tool_label(name: &str) -> std::borrow::Cow<'_, str> {
         "web_search" => "Search",
         "question" => "Question",
         "create_plan" | "update_plan" | "read_plan" | "submit_plan" => "Plan draft",
+        zevria_foundation::SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME => "Submit implementation review",
         "task" => "Tasks",
         "reconcile_reports" => "Reconcile",
         "launch_subtasks" => "Subtasks",

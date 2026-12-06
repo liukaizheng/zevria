@@ -23,9 +23,11 @@ macro_rules! impl_wire_types {
 pub mod config;
 pub mod ensemble;
 pub mod ensemble_review;
+pub mod implementation;
 pub mod plan;
 pub use ensemble::*;
 pub use ensemble_review::*;
+pub use implementation::*;
 pub use plan::*;
 
 mod worker_observer;

@@ -922,7 +922,11 @@ fn streaming_handoff_app(with_compaction: bool) -> App {
     let mut app = App::new();
     app.reduce_without_effects(SessionEvent::Plan(PlanEvent::HandoffStarted {
         turn_id: TEST_TURN_ID,
-        handoff: Box::new(PlanHandoff::new(test_plan_artifact(), "source-session")),
+        handoff: Box::new(PlanHandoff::new(
+            zevria_workflow::PlanImplementationId::new(),
+            test_plan_artifact(),
+            "source-session",
+        )),
     }));
     if with_compaction {
         app.reduce_without_effects(SessionEvent::Turn(TurnEvent::CompactionStarted {

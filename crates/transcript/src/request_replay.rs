@@ -4,6 +4,7 @@ use rig_core::message::{AssistantContent, Message};
 use std::{collections::BTreeSet, sync::Arc};
 use zevria_foundation::{RequestBehavior, RequestMetadata};
 use zevria_instructions::{RequestDirective, RequestDirectiveKind};
+use zevria_workflow::PlanRecord;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct RequestReplayState {
@@ -20,11 +21,19 @@ pub(crate) fn is_request_owner(item: &TranscriptItem) -> bool {
         || matches!(item, TranscriptItem::CommandJobNotice(notice) if notice.kind() == zevria_foundation::CommandJobNoticeKind::Continuation)
         || matches!(
             item.plan_record(),
-            Some(zevria_workflow::PlanRecord::Handoff { .. })
+            Some(PlanRecord::Handoff { .. } | PlanRecord::ImplementationReviewStarted { .. })
         )
         || matches!(
             item.ensemble_record(),
             Some(zevria_workflow::EnsembleRecord::ReportsReady { .. })
+        )
+}
+
+fn ends_request(item: &TranscriptItem) -> bool {
+    matches!(item, TranscriptItem::Error { .. })
+        || matches!(
+            item.plan_record(),
+            Some(PlanRecord::ImplementationReviewCompleted { .. })
         )
 }
 
@@ -51,7 +60,16 @@ impl RequestReplayState {
         pending_empty: bool,
         decoded: bool,
     ) -> anyhow::Result<()> {
-        if matches!(item, TranscriptItem::ToolDeclarations(_)) {
+        if let TranscriptItem::ToolDeclarations(declarations) = item {
+            let in_review = self
+                .expected
+                .as_ref()
+                .or(self.current.as_ref())
+                .is_some_and(|request| request.behavior == RequestBehavior::ReviewImplementation);
+            anyhow::ensure!(
+                !in_review || declarations.placement != crate::ToolDeclarationPlacement::Additional,
+                "implementation review cannot introduce additional tools"
+            );
             return Ok(());
         }
         if self.expected.is_some() {
@@ -129,10 +147,27 @@ impl RequestReplayState {
                                 references.validate_projection(message)?;
                             }
                         }
+                        anyhow::ensure!(
+                            request.behavior != RequestBehavior::ReviewImplementation,
+                            "implementation review intent belongs to a typed review start"
+                        );
+                        self.expected = Some(request.clone());
+                    } else if let Some(PlanRecord::ImplementationReviewStarted {
+                        request,
+                        prompt,
+                        ..
+                    }) = item.plan_record()
+                    {
+                        request.validate()?;
+                        zevria_content::UserPrompt::from_message(prompt)?;
+                        anyhow::ensure!(
+                            request.behavior == RequestBehavior::ReviewImplementation,
+                            "review start requires implementation review intent"
+                        );
                         self.expected = Some(request.clone());
                     }
                 }
-                if matches!(item, TranscriptItem::Error { .. }) {
+                if ends_request(item) {
                     self.current = None;
                 }
                 self.final_response = matches!(item.message(), Some(Message::Assistant(assistant)) if !assistant.content.iter().any(|block| matches!(block, AssistantContent::ToolCall(_))));
@@ -149,7 +184,7 @@ pub(crate) fn effective_request_directives<'a>(
 ) -> Vec<&'a RequestDirective> {
     let mut directives = Vec::new();
     for item in items {
-        if is_request_owner(item) || matches!(item, TranscriptItem::Error { .. }) {
+        if is_request_owner(item) || ends_request(item) {
             directives.clear();
         }
         if let TranscriptItem::RequestDirective(directive) = item {

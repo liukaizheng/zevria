@@ -8,6 +8,8 @@ pub enum RequestBehavior {
     Standard,
     Orchestrate,
     SideChat,
+    ReviewImplementation,
+    FixImplementation,
 }
 
 /// Versioned intent on the owning user prompt. A fresh submission/edit always

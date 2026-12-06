@@ -25,6 +25,8 @@ async fn tool_descriptions_and_instruction_modules_have_distinct_owners() {
         .tool(QuestionTool::new(questions.requester))
         .tool(SubmitPlanTool::new(1024 * 1024))
         .tool(ReconcileReportsTool)
+        .tool(SubmitImplementationReviewTool)
+        .tool(SubmitFixResultTool)
         .run();
     let definitions = tools.snapshot().take_definitions();
     let modules = support::module_docs();

@@ -566,10 +566,35 @@ type ModeAcknowledgment = (
     oneshot::Sender<zevria_session_api::ModeSelectionResult>,
 );
 
+#[derive(Clone, Default)]
+enum FakeHandoff {
+    #[default]
+    Completed,
+    Recovered,
+    PauseStartup(Arc<HandoffProbe>),
+    PauseShutdown(Arc<HandoffProbe>),
+}
+
+#[derive(Default)]
+struct HandoffProbe {
+    started: tokio::sync::Notify,
+    shutdown_started: tokio::sync::Notify,
+    release_shutdown: tokio::sync::Notify,
+    startup_dropped: std::sync::atomic::AtomicBool,
+}
+
+struct HandoffStartup(Arc<HandoffProbe>);
+impl Drop for HandoffStartup {
+    fn drop(&mut self) {
+        self.0.startup_dropped.store(true, Ordering::Release);
+    }
+}
+
 #[derive(Clone)]
-struct FakeFactory {
+pub(crate) struct FakeFactory {
     next_id: Arc<AtomicUsize>,
     delegated_mcp: Arc<Mutex<Vec<Vec<zevria_foundation::AcpMcpServerSpec>>>>,
+    handoff: FakeHandoff,
     event_sender: Arc<Mutex<Option<zevria_session_api::SessionEventSender>>>,
     shutdowns: Arc<AtomicUsize>,
     answers: Arc<Mutex<Vec<QuestionResponse>>>,
@@ -580,10 +605,11 @@ struct FakeFactory {
 }
 
 impl FakeFactory {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             next_id: Arc::new(AtomicUsize::new(1)),
             delegated_mcp: Arc::default(),
+            handoff: FakeHandoff::default(),
             event_sender: Arc::default(),
             shutdowns: Arc::new(AtomicUsize::new(0)),
             answers: Arc::new(Mutex::new(Vec::new())),
@@ -624,7 +650,7 @@ impl SessionRuntimeFactory for FakeFactory {
                 .unwrap()
                 .push(request.mcp_servers.clone());
             let session_id = match &request.start {
-                SessionStart::New => {
+                SessionStart::New | SessionStart::FromPlan { .. } => {
                     format!("fake-{}", self.next_id.fetch_add(1, Ordering::AcqRel))
                 }
                 SessionStart::Existing { session_id } if session_id == "persisted" => {
@@ -634,17 +660,38 @@ impl SessionRuntimeFactory for FakeFactory {
                     anyhow::bail!("no persisted session matches ID {session_id:?}")
                 }
             };
+            let startup_handoff = match &request.start {
+                SessionStart::FromPlan { handoff, .. } => Some(handoff.clone()),
+                _ => None,
+            };
+            let handoff_fixture = self.handoff.clone();
+            let mut pause_shutdown = None;
+            if startup_handoff.is_some() {
+                match &handoff_fixture {
+                    FakeHandoff::PauseStartup(probe) => {
+                        let _startup = HandoffStartup(Arc::clone(probe));
+                        probe.started.notify_one();
+                        return std::future::pending().await;
+                    }
+                    FakeHandoff::PauseShutdown(probe) => pause_shutdown = Some(Arc::clone(probe)),
+                    _ => {}
+                }
+            }
             let transcript_items = match request.start {
                 SessionStart::New => Vec::new(),
                 SessionStart::Existing { .. } => self.persisted.as_ref().clone(),
+                SessionStart::FromPlan {
+                    inherited_models, ..
+                } => inherited_models
+                    .into_iter()
+                    .map(|models| TranscriptItem::SessionModels(Box::new(models)))
+                    .collect(),
             };
-            let plan_state =
-                zevria_workflow::replay_plan_state(transcript_items.iter().filter_map(|item| {
-                    match item.plan_record() {
-                        Some(record) => Some(record),
-                        _ => None,
-                    }
-                }))?;
+            let plan_state = zevria_workflow::replay_plan_state(
+                transcript_items
+                    .iter()
+                    .filter_map(TranscriptItem::plan_record),
+            )?;
             let initial_artifact = plan_state.artifact().cloned();
             let recorded = self.commands.clone();
             let (events_tx, events) = session_event_channel(64);
@@ -674,6 +721,32 @@ impl SessionRuntimeFactory for FakeFactory {
                     pins: ActiveSkills::default(),
                     mode_enabled: true,
                 };
+                if let Some(handoff) = startup_handoff {
+                    let turn_id = TurnId::new(next_turn);
+                    next_turn += 1;
+                    let _ = events_tx
+                        .send(SessionEvent::Plan(PlanEvent::HandoffStarted {
+                            turn_id,
+                            handoff,
+                        }))
+                        .await;
+                    let terminal = match handoff_fixture {
+                        FakeHandoff::Completed => Some(TurnEvent::Completed {
+                            turn_id,
+                            attempt_id: None,
+                            message: Message::assistant("implemented plan"),
+                        }),
+                        FakeHandoff::Recovered => Some(TurnEvent::Recovered { turn_id }),
+                        FakeHandoff::PauseShutdown(probe) => {
+                            probe.started.notify_one();
+                            None
+                        }
+                        FakeHandoff::PauseStartup(_) => unreachable!(),
+                    };
+                    if let Some(terminal) = terminal {
+                        let _ = events_tx.send(SessionEvent::Turn(terminal)).await;
+                    }
+                }
                 while let Some(command) = command_rx.recv().await {
                     recorded.lock().unwrap().push(command.clone());
                     let mut skill_display = None;
@@ -1089,49 +1162,47 @@ impl SessionRuntimeFactory for FakeFactory {
                                         }))
                                         .await;
                                 }
-                                PlanDecision::ImplementCurrent => {
-                                    selected_mode = SessionMode::Build;
-                                    let _ = events_tx
-                                        .send(SessionEvent::Turn(TurnEvent::ModeChanged {
-                                            mode: selected_mode,
-                                        }))
-                                        .await;
+                                PlanDecision::Implement => {
+                                    selected_mode = SessionMode::Plan;
+                                    let implementation_id =
+                                        zevria_workflow::PlanImplementationId::new();
                                     let _ = events_tx
                                         .send(SessionEvent::Plan(PlanEvent::StateChanged {
                                             state: Box::new(PlanWorkflowState::Resolved {
                                                 artifact: artifact.clone(),
-                                                resolution: PlanResolution::ImplementedCurrent,
+                                                resolution: PlanResolution::Implemented {
+                                                    implementation_id,
+                                                },
                                             }),
                                         }))
                                         .await;
-                                    let turn_id = TurnId::new(next_turn);
-                                    next_turn += 1;
-                                    let handoff =
-                                        PlanHandoff::new(artifact, runtime_session_id.clone());
+                                    let handoff = PlanHandoff::new(
+                                        implementation_id,
+                                        artifact,
+                                        runtime_session_id.clone(),
+                                    );
                                     let _ = events_tx
-                                        .send(SessionEvent::Plan(PlanEvent::HandoffStarted {
-                                            turn_id,
-                                            handoff: Box::new(handoff.clone()),
-                                        }))
-                                        .await;
-                                    let _ = events_tx
-                                        .send(SessionEvent::Turn(TurnEvent::Started {
-                                            turn_id,
-                                            message: handoff.prompt,
-                                            mode: SessionMode::Build,
-                                            references: Vec::new(),
-                                        }))
-                                        .await;
-                                    let _ = events_tx
-                                        .send(SessionEvent::Turn(TurnEvent::Completed {
-                                            attempt_id: None,
-                                            turn_id,
-                                            message: Message::assistant("implemented plan"),
-                                        }))
+                                        .send(SessionEvent::Plan(
+                                            PlanEvent::FreshHandoffRequested {
+                                                handoff: Box::new(handoff),
+                                            },
+                                        ))
                                         .await;
                                 }
-                                PlanDecision::ImplementFresh => {}
                             }
+                        }
+                        SessionCommand::Turn(
+                            zevria_session_api::TurnCommand::ReviewImplementation { .. }
+                            | zevria_session_api::TurnCommand::FixImplementation { .. },
+                        ) => {
+                            let turn_id = TurnId::new(next_turn);
+                            next_turn += 1;
+                            let _ = events_tx
+                                .send(SessionEvent::Turn(TurnEvent::Rejected {
+                                    turn_id,
+                                    error: "no completed implementation in fixture".into(),
+                                }))
+                                .await;
                         }
                         SessionCommand::Control(zevria_session_api::ControlCommand::Command(_)) => {
                         }
@@ -1210,6 +1281,7 @@ impl SessionRuntimeFactory for FakeFactory {
                     commands,
                     task: Some(task),
                     shutdowns: Arc::clone(&self.shutdowns),
+                    pause_shutdown,
                 }),
             })
         })
@@ -1237,6 +1309,7 @@ struct FakeLifecycle {
     commands: mpsc::UnboundedSender<SessionCommand>,
     task: Option<tokio::task::JoinHandle<()>>,
     shutdowns: Arc<AtomicUsize>,
+    pause_shutdown: Option<Arc<HandoffProbe>>,
 }
 
 impl SessionRuntimeLifecycle for FakeLifecycle {
@@ -1248,9 +1321,14 @@ impl SessionRuntimeLifecycle for FakeLifecycle {
         ));
         let task = self.task.take();
         let shutdowns = Arc::clone(&self.shutdowns);
+        let pause_shutdown = self.pause_shutdown.take();
         Box::pin(async move {
             if let Some(task) = task {
                 task.await?;
+            }
+            if let Some(probe) = pause_shutdown {
+                probe.shutdown_started.notify_one();
+                probe.release_shutdown.notified().await;
             }
             shutdowns.fetch_add(1, Ordering::AcqRel);
             Ok(())
@@ -1562,7 +1640,9 @@ async fn root_load_and_resume_seed_plan_mode_and_ready_content_without_startup_e
                 PlanRecord::Resolved {
                     id: artifact.version.id,
                     artifact: Some(artifact.clone()),
-                    resolution: PlanResolution::ImplementedCurrent,
+                    resolution: PlanResolution::Implemented {
+                        implementation_id: zevria_workflow::PlanImplementationId::new(),
+                    },
                 },
             ],
             "build",
@@ -1614,7 +1694,7 @@ async fn root_load_and_resume_seed_plan_mode_and_ready_content_without_startup_e
                         // waiting for an engine startup snapshot.
                         let response = connection.send_request(PromptRequest::new("persisted", vec![ContentBlock::from("/implement")])).block_task().await?;
                         assert_eq!(response.stop_reason, StopReason::EndTurn);
-                        assert!(command_log.lock().unwrap().iter().any(|command| matches!(command, SessionCommand::Turn(zevria_session_api::TurnCommand::ResolvePlan { expected: version, decision: PlanDecision::ImplementCurrent }) if *version == expected.version)));
+                        assert!(command_log.lock().unwrap().iter().any(|command| matches!(command, SessionCommand::Turn(zevria_session_api::TurnCommand::ResolvePlan { expected: version, decision: PlanDecision::Implement }) if *version == expected.version)));
                     }
                     connection.send_request(CloseSessionRequest::new("persisted")).block_task().await?;
                     Ok(())
@@ -1790,7 +1870,7 @@ async fn plan_form_implementation_keeps_the_original_prompt_pending_through_buil
                 responder.respond(CreateElicitationResponse::new(ElicitationAction::Accept(
                     ElicitationAcceptAction::new().content(BTreeMap::from([(
                         "decision".to_string(),
-                        ElicitationContentValue::String("implement_current".to_string()),
+                        ElicitationContentValue::String("implement".to_string()),
                     )])),
                 )))
             },
@@ -1861,9 +1941,14 @@ async fn plan_form_implementation_keeps_the_original_prompt_pending_through_buil
 }
 
 #[tokio::test]
-async fn plan_without_elicitation_waits_for_exact_implement_command() {
+async fn plan_without_elicitation_waits_for_exact_implement_command_and_handles_recovered_build() {
+    use agent_client_protocol::schema::v1::{McpServer, McpServerStdio};
+
     let workspace = tempfile::tempdir().expect("workspace");
-    let factory = Arc::new(FakeFactory::new());
+    let mut factory = FakeFactory::new();
+    factory.handoff = FakeHandoff::Recovered;
+    let mcp_requests = factory.delegated_mcp.clone();
+    let factory = Arc::new(factory);
     let notifications = Arc::new(Mutex::new(Vec::<SessionNotification>::new()));
     let (client_transport, server_transport) = Channel::duplex();
     let server_factory: Arc<dyn SessionRuntimeFactory> = factory;
@@ -1900,7 +1985,7 @@ async fn plan_without_elicitation_waits_for_exact_implement_command() {
                     .block_task()
                     .await?;
                 let created = connection
-                    .send_request(NewSessionRequest::new(workspace))
+                    .send_request(NewSessionRequest::new(workspace).mcp_servers(vec![McpServer::Stdio(McpServerStdio::new("local", "fixture"))]))
                     .block_task()
                     .await?;
                 connection
@@ -1924,8 +2009,8 @@ async fn plan_without_elicitation_waits_for_exact_implement_command() {
                     .iter()
                     .any(|notification| matches!(
                         &notification.update,
-                        AcpSessionUpdate::AgentMessageChunk(chunk)
-                            if matches!(&chunk.content, ContentBlock::Text(text) if text.text.contains("implemented plan"))
+                        AcpSessionUpdate::AgentThoughtChunk(chunk)
+                            if matches!(&chunk.content, ContentBlock::Text(text) if text.text.contains("Review from the original Plan session"))
                     )));
 
                 let implemented = connection
@@ -1959,9 +2044,83 @@ async fn plan_without_elicitation_waits_for_exact_implement_command() {
         .iter()
         .any(|notification| matches!(
             &notification.update,
-            AcpSessionUpdate::AgentMessageChunk(chunk)
-                if matches!(&chunk.content, ContentBlock::Text(text) if text.text.contains("implemented plan"))
+            AcpSessionUpdate::AgentThoughtChunk(chunk)
+                if matches!(&chunk.content, ContentBlock::Text(text) if text.text.contains("Review from the original Plan session"))
         )));
+    let mcp_requests = mcp_requests.lock().unwrap();
+    assert_eq!(mcp_requests.len(), 2);
+    assert_eq!(mcp_requests[0].len(), 1);
+    assert!(mcp_requests[0] == mcp_requests[1]);
+}
+
+#[tokio::test]
+async fn closing_plan_cancels_fresh_startup_and_waits_for_an_active_build_to_shutdown() {
+    for pause_startup in [true, false] {
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = workspace.path().to_owned();
+        let probe = Arc::new(HandoffProbe::default());
+        let mut factory = FakeFactory::new();
+        factory.handoff = if pause_startup {
+            FakeHandoff::PauseStartup(probe.clone())
+        } else {
+            FakeHandoff::PauseShutdown(probe.clone())
+        };
+        let shutdowns = factory.shutdowns.clone();
+        let (client_transport, server_transport) = Channel::duplex();
+        let server_cwd = cwd.clone();
+        let server = tokio::spawn(async move {
+            serve_on(
+                AcpConfig::default(),
+                server_cwd,
+                Arc::new(factory),
+                server_transport,
+            )
+            .await
+        });
+        let client = Client.builder().connect_with(client_transport, async move |connection| {
+            connection.send_request(InitializeRequest::new(ProtocolVersion::V1)).block_task().await?;
+            let id = connection.send_request(NewSessionRequest::new(cwd)).block_task().await?.session_id;
+            connection.send_request(SetSessionModeRequest::new(id.clone(), "plan")).block_task().await?;
+            connection.send_request(PromptRequest::new(id.clone(), vec![ContentBlock::from("make plan")])).block_task().await?;
+            let approval = connection.send_request(PromptRequest::new(id.clone(), vec![ContentBlock::from("/implement")])).block_task();
+            let cleanup = async {
+                probe.started.notified().await;
+                let close = connection.send_request(CloseSessionRequest::new(id)).block_task();
+                tokio::pin!(close);
+                if !pause_startup {
+                    tokio::select! {
+                        _ = probe.shutdown_started.notified() => {},
+                        _ = &mut close => panic!("session closed without waiting for Build cleanup"),
+                    }
+                    std::future::poll_fn(|cx| {
+                        assert!(close.as_mut().poll(cx).is_pending());
+                        std::task::Poll::Ready(())
+                    }).await;
+                    probe.release_shutdown.notify_one();
+                }
+                close.await
+            };
+            let (approval, _) = tokio::try_join!(approval, cleanup)?;
+            assert_eq!(approval.stop_reason, StopReason::Cancelled);
+            if pause_startup {
+                assert!(probe.startup_dropped.load(Ordering::Acquire));
+            }
+            Ok(())
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), client)
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            shutdowns.load(Ordering::Acquire),
+            if pause_startup { 1 } else { 2 }
+        );
+    }
 }
 
 #[tokio::test]

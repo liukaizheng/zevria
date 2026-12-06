@@ -29,9 +29,9 @@ pub use projection::{
     model_input_with_checkpoint, retained_user_candidates,
 };
 pub use sessions::{
-    SessionSummary, find_session_file, is_abandoned_root, latest_session_file, list_sessions,
-    pick_session_id, plans_dir, sessions_dir, side_chat_files, side_chats_dir, subsession_files,
-    subsessions_dir,
+    SessionSummary, find_session_file, implementation_session_dir, implementations_dir,
+    is_abandoned_root, latest_session_file, list_sessions, pick_session_id, plans_dir,
+    sessions_dir, side_chat_files, side_chats_dir, subsession_files, subsessions_dir,
 };
 pub use writer::TranscriptWriter;
 

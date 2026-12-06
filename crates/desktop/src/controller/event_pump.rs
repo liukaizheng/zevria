@@ -98,10 +98,34 @@ impl SessionController {
         };
         let before = background.then(|| slot.sidebar_fingerprint());
         let mut fresh = None;
+        let mut launch_failed = None;
         for update in batch {
+            match &update {
+                SessionUpdate::Lifecycle(SessionEvent::Plan(
+                    zevria_session_api::PlanEvent::HandoffStarted { .. },
+                )) => {
+                    slot.handoff_source = None;
+                }
+                SessionUpdate::Lifecycle(SessionEvent::Turn(
+                    TurnEvent::Failed { .. }
+                    | TurnEvent::Rejected { .. }
+                    | TurnEvent::Cancelled { .. },
+                )) => {
+                    launch_failed = launch_failed.or_else(|| slot.handoff_source.take());
+                }
+                _ => {}
+            }
             if let Some(handoff) = slot.apply(update, background) {
                 fresh = Some(handoff);
             }
+        }
+        if let Some(source) = launch_failed {
+            let weak = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.handoff_launch_failed(source, cx);
+                });
+            });
         }
         if let Some(handoff) = fresh {
             match slot.model.root.session_models() {
@@ -119,6 +143,7 @@ impl SessionController {
                     });
                 }
                 Err(error) => {
+                    slot.model.root.workflow.set_fresh_handoff_pending(true);
                     slot.model
                         .root
                         .conversation

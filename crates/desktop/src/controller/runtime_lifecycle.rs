@@ -74,7 +74,7 @@ impl SessionController {
         if !self.can_switch() {
             return None;
         }
-        self.open_slot(request, initial_title, activate, cx)
+        self.open_slot(request, initial_title, activate, None, cx)
     }
 
     /// Unlike a user switch, a Plan handoff already accepted by the engine
@@ -89,13 +89,28 @@ impl SessionController {
             return;
         }
         let activate = self.active_slot == Some(source) && self.can_switch();
-        self.open_slot(request, None, activate, cx);
-        if self.active_slot != Some(source)
-            && self
-                .slot(source)
-                .is_some_and(|slot| !slot.should_retain_in_background())
+        if self
+            .open_slot(request, None, activate, Some(source), cx)
+            .is_none()
         {
-            self.retire_slot(source, cx);
+            self.handoff_launch_failed(source, cx);
+        } else if self.active_slot != Some(source)
+            && let Some(slot) = self.slot_mut(source)
+            && slot.attention == SessionAttention::None
+        {
+            slot.attention = SessionAttention::Completed;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn handoff_launch_failed(&mut self, source: SlotId, cx: &mut Context<Self>) {
+        let background = self.active_slot != Some(source);
+        if let Some(source) = self.slot_mut(source) {
+            source.model.root.workflow.set_fresh_handoff_pending(true);
+            if background {
+                source.attention = SessionAttention::Failed;
+            }
+            cx.notify();
         }
     }
 
@@ -104,6 +119,7 @@ impl SessionController {
         request: SessionRequest,
         initial_title: Option<String>,
         activate: bool,
+        handoff_source: Option<SlotId>,
         cx: &mut Context<Self>,
     ) -> Option<SlotId> {
         let config = self.config.clone()?;
@@ -120,6 +136,7 @@ impl SessionController {
             self.retire_slot(id, cx);
         }
         let mut slot = self.allocate_slot(request.workspace);
+        slot.handoff_source = handoff_source;
         slot.starts_with_work = matches!(request.start, SessionStart::FromPlan { .. });
         slot.resume_target = match &request.start {
             SessionStart::Resume(path) => Some(path.clone()),
@@ -216,6 +233,9 @@ impl SessionController {
                         slot.phase = Phase::Failed(error);
                         if background {
                             slot.attention = SessionAttention::Failed;
+                        }
+                        if let Some(source) = slot.handoff_source.take() {
+                            this.handoff_launch_failed(source, cx);
                         }
                     }
                 }
@@ -357,6 +377,9 @@ impl SessionController {
             self.active_slot = None;
         }
         let mut slot = self.slots.remove(index);
+        if let Some(source) = slot.handoff_source.take() {
+            self.handoff_launch_failed(source, cx);
+        }
         let path = slot.transcript_path().map(Path::to_owned);
         let jobs = Self::shutdown_slot(&mut slot, cx);
         if jobs.is_empty() {
@@ -392,6 +415,7 @@ impl SessionController {
             slot.attention = SessionAttention::Failed;
         }
         slot.phase = Phase::Stopping;
+        let handoff_source = slot.handoff_source.take();
         let path = slot.transcript_path().map(Path::to_owned);
         let workspace = slot.workspace.clone();
         let jobs = Self::shutdown_slot(slot, cx);
@@ -399,6 +423,9 @@ impl SessionController {
             slot.phase = Phase::Failed(detail);
         } else {
             self.track_retirement(id, workspace, path, false, jobs, Some(detail), cx);
+        }
+        if let Some(source) = handoff_source {
+            self.handoff_launch_failed(source, cx);
         }
         self.ensure_tick(cx);
         cx.notify();

@@ -154,6 +154,7 @@ async fn production_registry_pins_names_order_and_schemas() {
             "read_plan",
             "submit_plan",
             "read_image",
+            "submit_implementation_review",
         ]
     );
     let snapshot = definitions
@@ -196,6 +197,7 @@ async fn production_registry_pins_names_order_and_schemas() {
         ReadPlanTool.parameters(),
         SubmitPlanTool::new(131_072).parameters(),
         ReadImageTool::new(workspace.path().to_path_buf()).parameters(),
+        zevria_tools::SubmitImplementationReviewTool.parameters(),
     ];
     assert_eq!(
         definitions
@@ -296,6 +298,17 @@ async fn production_registry_pins_names_order_and_schemas() {
             (
                 "read_image",
                 serde_json::json!(["file_path"]),
+                serde_json::json!(false)
+            ),
+            (
+                "submit_implementation_review",
+                serde_json::json!([
+                    "verdict",
+                    "summary",
+                    "inspected_files",
+                    "validation_evidence",
+                    "findings"
+                ]),
                 serde_json::json!(false)
             ),
         ]
@@ -454,6 +467,7 @@ fn production_policies_pin_mode_directives_and_plan_tool_access() {
                 "update_plan".to_string(),
                 "read_plan".to_string(),
                 "submit_plan".to_string(),
+                "submit_implementation_review".to_string(),
             ][..]
         )
     );
@@ -494,6 +508,7 @@ fn plan_configuration_can_only_remove_optional_capabilities() {
                 "update_plan".to_string(),
                 "read_plan".to_string(),
                 "submit_plan".to_string(),
+                "submit_implementation_review".to_string(),
             ][..]
         )
     );
@@ -537,8 +552,13 @@ async fn zero_background_cap_keeps_the_foreground_only_registry_and_policies() {
     .unwrap()
     .snapshot()
     .take_definitions();
-    let fixture: Vec<serde_json::Value> =
-        serde_json::from_str(include_str!("../tests/fixtures/root-tools.json")).unwrap();
+    let fixture: Vec<serde_json::Value> = serde_json::from_str(
+        &std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/root-tools.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
     assert_eq!(definitions.len(), fixture.len() - 2);
     assert_eq!(
         definitions[0].description,

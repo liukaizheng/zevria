@@ -1634,7 +1634,11 @@ async fn plan_handoff_pre_turn_compaction_remeasures_and_enforces_the_hard_limit
     for (exact, fits) in [(false, true), (false, false), (true, true), (true, false)] {
         let (mut artifact, _) = ready_plan_fixture();
         artifact.markdown.push_str(&" approved detail".repeat(300));
-        let handoff = PlanHandoff::new(artifact, "source-session");
+        let handoff = PlanHandoff::new(
+            zevria_workflow::PlanImplementationId::new(),
+            artifact,
+            "source-session",
+        );
         // Exact counts deliberately disagree with the rebuilt estimate:
         // a large summary may fit, and a short one may still be too large.
         let summary = if exact == fits {
@@ -1804,7 +1808,11 @@ async fn plan_handoff_pre_turn_compaction_remeasures_and_enforces_the_hard_limit
 async fn resumed_plan_handoff_history_compacts_manually_or_before_a_new_prompt() {
     for (manual, tool_history) in [(true, false), (true, true), (false, true)] {
         let (artifact, _) = ready_plan_fixture();
-        let handoff = PlanHandoff::new(artifact, "source-session");
+        let handoff = PlanHandoff::new(
+            zevria_workflow::PlanImplementationId::new(),
+            artifact,
+            "source-session",
+        );
         let mut items = vec![TranscriptItem::Plan(Box::new(PlanRecord::Handoff {
             handoff: handoff.clone(),
         }))];
@@ -1953,7 +1961,11 @@ async fn plan_handoff_mid_turn_compaction_obeys_usage_threshold_and_complete_too
     for projected_tokens in [999, 1_000] {
         let due = projected_tokens == 1_000;
         let (artifact, _) = ready_plan_fixture();
-        let handoff = PlanHandoff::new(artifact, "source-session");
+        let handoff = PlanHandoff::new(
+            zevria_workflow::PlanImplementationId::new(),
+            artifact,
+            "source-session",
+        );
         let tool_response = Message::Assistant(rig_core::message::AssistantMessage::new(vec![
             tool_call("first", "one"),
             tool_call("second", "two"),

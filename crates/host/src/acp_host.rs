@@ -46,6 +46,19 @@ impl SessionRuntimeFactory for AcpHostFactory {
                     SessionStart::New => runtime::SessionStart::New {
                         inherited_models: None,
                     },
+                    SessionStart::FromPlan {
+                        handoff,
+                        inherited_models,
+                    } => {
+                        anyhow::ensure!(
+                            !profile.is_worker(),
+                            "ensemble workers cannot implement a plan"
+                        );
+                        runtime::SessionStart::FromPlan {
+                            handoff: *handoff,
+                            inherited_models,
+                        }
+                    }
                     SessionStart::Existing { session_id } => {
                         let directory = runtime::sessions_dir(&workspace, profile);
                         // Match picker visibility without reading any other root.

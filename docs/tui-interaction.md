@@ -308,8 +308,8 @@ recall or outside the root. Remaining items keep FIFO order. Root transcript
 the next Ctrl-C quits. A focused nonempty composer still clears its draft first.
 While busy, Ctrl-C still cancels eligible work and pauses a nonempty queue.
 
-To prevent silent loss, `/new`, `/resume`, `/implement-fresh`, the fresh-handoff
-Plan choice and its Enter/`r` retry are refused while any items remain queued.
+To prevent silent loss, `/new`, `/resume`, `/implement`, the fresh-handoff
+Plan choice and its retry are refused while any items remain queued.
 A queued item rejected, failed or cancelled before acceptance uses ordinary staged
 recovery: restore only into an untouched empty composer, otherwise retain it for
 Normal `r`. Acceptance never discards a newer draft. Restore/session replacement

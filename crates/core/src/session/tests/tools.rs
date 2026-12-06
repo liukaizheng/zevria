@@ -202,11 +202,7 @@ async fn dispatch_rich_output(output: rig_core::tool::ToolOutput, id: &str) -> T
         &tools,
         &EngineCall::new(&call),
         &turn,
-        None,
-        None,
-        None,
-        zevria_foundation::McpToolAccess::None,
-        None,
+        crate::session::turn::tools::DispatchContext::default(),
     )
     .await
 }

@@ -889,20 +889,25 @@ async fn plan_projection_failures_preserve_ready_approval() {
         .handle_command(
             SessionCommand::Turn(crate::session::TurnCommand::ResolvePlan {
                 expected: artifact.version,
-                decision: PlanDecision::ImplementFresh,
+                decision: PlanDecision::Implement,
             }),
             &events,
         )
         .await
         .unwrap();
-    assert_eq!(
-        engine.plan_state().unwrap(),
-        &PlanWorkflowState::Resolved {
-            artifact: artifact.clone(),
-            resolution: PlanResolution::ImplementedFresh,
-        }
+    let PlanWorkflowState::Resolved {
+        artifact: saved,
+        resolution: PlanResolution::Implemented { implementation_id },
+    } = engine.plan_state().unwrap()
+    else {
+        panic!("expected approval")
+    };
+    assert_eq!(saved, &artifact);
+    let expected_handoff = PlanHandoff::new(
+        *implementation_id,
+        artifact,
+        engine.conversation().session_id(),
     );
-    let expected_handoff = PlanHandoff::new(artifact, engine.conversation().session_id());
     assert!(
         collect_events(&mut receiver)
             .await
@@ -1180,7 +1185,7 @@ async fn stale_resolution_is_rejected_and_fresh_handoff_contains_exact_artifact(
                     id: artifact.version.id,
                     revision: 2,
                 },
-                decision: PlanDecision::ImplementFresh,
+                decision: PlanDecision::Implement,
             }),
             &events,
         )
@@ -1195,7 +1200,7 @@ async fn stale_resolution_is_rejected_and_fresh_handoff_contains_exact_artifact(
         .handle_command(
             SessionCommand::Turn(crate::session::TurnCommand::ResolvePlan {
                 expected: artifact.version,
-                decision: PlanDecision::ImplementFresh,
+                decision: PlanDecision::Implement,
             }),
             &events,
         )
@@ -1205,7 +1210,7 @@ async fn stale_resolution_is_rejected_and_fresh_handoff_contains_exact_artifact(
         engine.plan_state().unwrap(),
         PlanWorkflowState::Resolved {
             artifact: resolved,
-            resolution: PlanResolution::ImplementedFresh,
+            resolution: PlanResolution::Implemented { .. },
         } if resolved == &artifact
     ));
     let handoff = collect_events(&mut receiver)
@@ -1218,142 +1223,6 @@ async fn stale_resolution_is_rejected_and_fresh_handoff_contains_exact_artifact(
         .expect("fresh handoff");
     assert_eq!(handoff.artifact, artifact);
     assert!(handoff.is_canonical());
-}
-
-#[tokio::test]
-async fn current_resolution_persists_semantic_handoff_then_runs_build() {
-    let (artifact, items) = ready_plan_fixture();
-    let provider = ScriptedProvider::new([Ok(Message::assistant("Implemented."))]);
-    let requests = provider.requests.clone();
-    let tools = ToolServer::new().run();
-    let (_directory, mut transcript) = test_transcript();
-    for item in &items {
-        transcript.append(item).expect("seed transcript");
-    }
-    let mut engine = SessionEngine::new(
-        provider,
-        tools,
-        test_policies_with_external_mutation(),
-        transcript,
-        Arc::new(SkillCatalog::default()),
-    )
-    .expect("engine")
-    .with_fixture(items)
-    .unwrap();
-    let (events, mut receiver) = session_event_channel(1024);
-
-    engine
-        .handle_command(
-            SessionCommand::Turn(crate::session::TurnCommand::ResolvePlan {
-                expected: artifact.version,
-                decision: PlanDecision::ImplementCurrent,
-            }),
-            &events,
-        )
-        .await
-        .unwrap();
-
-    assert!(matches!(
-        engine.plan_state().unwrap(),
-        PlanWorkflowState::Resolved {
-            artifact: resolved,
-            resolution: PlanResolution::ImplementedCurrent,
-        } if resolved == &artifact
-    ));
-    let events = collect_events(&mut receiver).await;
-    let handoff_index = events
-        .iter()
-        .position(|event| matches!(event, SessionEvent::Plan(PlanEvent::HandoffStarted { .. })))
-        .expect("handoff event");
-    let completed_index = events
-        .iter()
-        .position(|event| matches!(event, SessionEvent::Turn(TurnEvent::Completed { .. })))
-        .expect("Build completion");
-    assert!(handoff_index < completed_index);
-    let handoff = events.iter().find_map(|event| match event {
-        SessionEvent::Plan(PlanEvent::HandoffStarted { handoff, .. }) => Some(handoff),
-        _ => None,
-    });
-    assert_eq!(handoff.map(|handoff| &handoff.artifact), Some(&artifact));
-    let request = requests.lock().expect("requests")[0].clone();
-    assert!(has_external_mutation_notice(&request.input));
-    assert_eq!(
-        &request.prompt,
-        &handoff.expect("semantic handoff event").prompt
-    );
-    assert!(engine.conversation.items().iter().any(|item| matches!(
-        item.plan_record(),
-        Some(PlanRecord::Handoff { handoff })
-            if handoff.artifact == artifact
-    )));
-}
-
-#[tokio::test]
-async fn retained_resolution_keeps_revision_context_and_uses_the_submitted_artifact() {
-    let (artifact, items) = revising_plan_fixture();
-    let provider = ScriptedProvider::new([Ok(Message::assistant("Implemented."))]);
-    let requests = provider.requests.clone();
-    let tools = ToolServer::new().run();
-    let (_directory, mut transcript) = test_transcript();
-    for item in &items {
-        transcript.append(item).expect("seed transcript");
-    }
-    let mut engine = SessionEngine::new(
-        provider,
-        tools,
-        test_policies(),
-        transcript,
-        Arc::new(SkillCatalog::default()),
-    )
-    .expect("engine")
-    .with_fixture(items)
-    .unwrap();
-    let (events, mut receiver) = session_event_channel(1024);
-
-    assert!(matches!(
-        engine.plan_state().unwrap(),
-        PlanWorkflowState::Planning {
-            previous: Some(previous),
-            ..
-        } if previous == &artifact
-    ));
-    engine
-        .handle_command(
-            SessionCommand::Turn(crate::session::TurnCommand::ResolvePlan {
-                expected: artifact.version,
-                decision: PlanDecision::ImplementCurrent,
-            }),
-            &events,
-        )
-        .await
-        .unwrap();
-
-    assert!(matches!(
-        engine.plan_state().unwrap(),
-        PlanWorkflowState::Resolved {
-            artifact: resolved,
-            resolution: PlanResolution::ImplementedCurrent,
-        } if resolved == &artifact
-    ));
-    let emitted = collect_events(&mut receiver).await;
-    let handoff = emitted
-        .iter()
-        .find_map(|event| match event {
-            SessionEvent::Plan(PlanEvent::HandoffStarted { handoff, .. }) => Some(handoff),
-            _ => None,
-        })
-        .expect("semantic handoff event");
-    assert_eq!(handoff.artifact, artifact);
-    let requests = requests.lock().expect("requests");
-    assert_eq!(requests[0].prompt, handoff.prompt);
-    assert!(
-        requests[0]
-            .history
-            .contains(&Message::user("Consider another edge case."))
-    );
-    assert!(requests[0].history.contains(&Message::assistant(
-        "I am still working through that revision."
-    )));
 }
 
 #[tokio::test]
@@ -1383,7 +1252,7 @@ async fn retained_fresh_resolution_is_versioned_and_revision_cannot_repeat() {
                 id: artifact.version.id,
                 revision: artifact.version.revision + 1,
             },
-            PlanDecision::ImplementFresh,
+            PlanDecision::Implement,
         ),
         (artifact.version, PlanDecision::Revise),
     ] {
@@ -1410,7 +1279,7 @@ async fn retained_fresh_resolution_is_versioned_and_revision_cannot_repeat() {
         .handle_command(
             SessionCommand::Turn(crate::session::TurnCommand::ResolvePlan {
                 expected: artifact.version,
-                decision: PlanDecision::ImplementFresh,
+                decision: PlanDecision::Implement,
             }),
             &events,
         )
@@ -1421,7 +1290,7 @@ async fn retained_fresh_resolution_is_versioned_and_revision_cannot_repeat() {
         engine.plan_state().unwrap(),
         PlanWorkflowState::Resolved {
             artifact: resolved,
-            resolution: PlanResolution::ImplementedFresh,
+            resolution: PlanResolution::Implemented { .. },
         } if resolved == &artifact
     ));
     let handoff = collect_events(&mut receiver)
@@ -1439,7 +1308,11 @@ async fn retained_fresh_resolution_is_versioned_and_revision_cannot_repeat() {
 #[tokio::test]
 async fn fresh_session_starts_only_from_a_canonical_typed_handoff() {
     let (artifact, _) = ready_plan_fixture();
-    let handoff = PlanHandoff::new(artifact.clone(), "source-session");
+    let handoff = PlanHandoff::new(
+        zevria_workflow::PlanImplementationId::new(),
+        artifact.clone(),
+        "source-session",
+    );
     let provider = ScriptedProvider::new([Ok(Message::assistant("Implemented fresh."))]);
     let requests = provider.requests.clone();
     let tools = ToolServer::new().run();
@@ -1476,7 +1349,11 @@ async fn fresh_session_starts_only_from_a_canonical_typed_handoff() {
             if live.artifact == artifact)
     }));
 
-    let mut tampered = PlanHandoff::new(artifact, "source-session");
+    let mut tampered = PlanHandoff::new(
+        zevria_workflow::PlanImplementationId::new(),
+        artifact,
+        "source-session",
+    );
     tampered.prompt = Message::user("frontend-authored prompt");
     let provider = ScriptedProvider::new(Vec::<anyhow::Result<Message>>::new());
     let requests = provider.requests.clone();

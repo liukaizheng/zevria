@@ -271,7 +271,7 @@ async fn main() -> anyhow::Result<()> {
     let mut keyboard_enhancement = KeyboardEnhancementGuard::push();
     // Session switches tear the whole stack down and rebuild it here:
     // `/resume` loads the chosen transcript like `--continue`, `/new` starts
-    // an empty root with no opening prompt, and `/implement-fresh` seeds a
+    // an empty root with no opening prompt, and `/implement` seeds a
     // fresh root with the approved Plan handoff. Both replacements retain the
     // source root's committed Build/Plan selections, not its conversation.
     let session_outcome = loop {
@@ -366,6 +366,7 @@ async fn run_session(
         zevria_tui::RestorationInput {
             items: restoration.transcript_items,
             workflow: restoration.plan_state,
+            fresh_handoff_pending: restoration.fresh_handoff_pending,
             selected_mode: restoration.selected_mode,
             model_profiles: model_profiles.collect(),
             contexts: restoration.model_snapshots,

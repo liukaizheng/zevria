@@ -256,6 +256,14 @@ impl<P: ModelProvider> SessionEngine<P> {
     /// Project Plan artifacts as Markdown at Ready transitions beneath this
     /// directory (conventionally `{workspace}/.zevria/plans`). Restoration leaves
     /// existing or missing projections untouched; the transcript is authoritative.
+    pub fn with_implementation_service(
+        mut self,
+        service: Arc<dyn zevria_session_api::PlanImplementationService>,
+    ) -> Self {
+        self.capabilities.implementation_service = Some(service);
+        self
+    }
+
     pub fn with_plans_dir(mut self, plans_dir: PathBuf) -> Self {
         self.capabilities.plans_dir = Some(plans_dir);
         self

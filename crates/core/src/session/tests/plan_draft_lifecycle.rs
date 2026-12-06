@@ -342,7 +342,9 @@ async fn checkpoints_preserve_ready_and_published_but_not_idle_or_resolved_plans
                 items.push(TranscriptItem::Plan(Box::new(PlanRecord::Resolved {
                     id,
                     artifact: Some(artifact),
-                    resolution: PlanResolution::ImplementedCurrent,
+                    resolution: PlanResolution::Implemented {
+                        implementation_id: zevria_workflow::PlanImplementationId::new(),
+                    },
                 })));
             }
         }

@@ -49,7 +49,9 @@ fn plan_records_round_trip_and_only_handoffs_are_model_visible_and_compactable()
         TranscriptItem::Plan(Box::new(PlanRecord::Resolved {
             id: artifact.version.id,
             artifact: Some(artifact.clone()),
-            resolution: crate::PlanResolution::ImplementedFresh,
+            resolution: crate::PlanResolution::Implemented {
+                implementation_id: zevria_workflow::PlanImplementationId::new(),
+            },
         })),
         TranscriptItem::Plan(Box::new(PlanRecord::Handoff {
             handoff: handoff.clone(),
@@ -150,7 +152,11 @@ fn plan_handoff_retention_is_bounded_and_carried_forward_once_after_reload() {
             .markdown
             .push_str(&"\nDetailed approved instruction.".repeat(300));
         artifact.markdown.push_str("\napproved ending");
-        let handoff = PlanHandoff::new(artifact, "source-session");
+        let handoff = PlanHandoff::new(
+            zevria_workflow::PlanImplementationId::new(),
+            artifact,
+            "source-session",
+        );
         let directory = tempfile::tempdir().expect("directory");
         let writer = TranscriptWriter::create(directory.path()).expect("writer");
         let path = writer.path().to_path_buf();

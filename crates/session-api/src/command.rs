@@ -66,7 +66,9 @@ pub enum SessionCommand {
 #[derive(Debug, Clone, PartialEq)]
 pub enum TurnCommand {
     /// Frontend-dispatched, engine-validated Standard request for finished jobs.
-    ContinueAfterJobs { mode: SessionMode },
+    ContinueAfterJobs {
+        mode: SessionMode,
+    },
     Submit {
         text: UserPrompt,
         mode: SessionMode,
@@ -110,7 +112,9 @@ pub enum TurnCommand {
     },
     /// Create a context checkpoint without adding a synthetic user command
     /// to the transcript.
-    Compact { mode: SessionMode },
+    Compact {
+        mode: SessionMode,
+    },
     /// Run independent ACP workers and synthesize their reports through the
     /// visible root model. This command is frontend-only and is never exposed
     /// as a model-callable tool.
@@ -125,8 +129,16 @@ pub enum TurnCommand {
         expected: PlanVersion,
         decision: PlanDecision,
     },
+    ReviewImplementation {
+        target: Option<String>,
+    },
+    FixImplementation {
+        scope: Option<String>,
+    },
     /// Begin a fresh session from an engine-generated typed handoff.
-    StartFromPlan { handoff: Box<PlanHandoff> },
+    StartFromPlan {
+        handoff: Box<PlanHandoff>,
+    },
 }
 
 impl TurnCommand {
@@ -145,7 +157,10 @@ impl TurnCommand {
                 EnsembleWorkflow::Plan => SessionMode::Plan,
                 EnsembleWorkflow::Review => SessionMode::Build,
             },
-            Self::ResolvePlan { .. } | Self::StartFromPlan { .. } => SessionMode::Build,
+            Self::ResolvePlan { .. }
+            | Self::ReviewImplementation { .. }
+            | Self::FixImplementation { .. } => SessionMode::Plan,
+            Self::StartFromPlan { .. } => SessionMode::Build,
         }
     }
 }

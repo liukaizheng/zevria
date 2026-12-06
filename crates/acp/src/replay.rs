@@ -5,8 +5,9 @@ use zevria_transcript::transcript::TranscriptItem;
 use zevria_workflow::PlanRecord;
 
 use crate::project::{
-    KnownTools, complete_tool_results, diagnostic_update, project_completed_message,
-    project_tool_calls,
+    KnownTools, complete_tool_results, diagnostic_update, implementation_fix_result,
+    implementation_fix_started, implementation_review_result, implementation_review_started,
+    project_completed_message, project_tool_calls,
 };
 
 /// Project durable semantic conversation history into ordered ACP updates.
@@ -87,11 +88,38 @@ pub(crate) fn replay_transcript(
                     &format!("{prefix}-skill"),
                 ));
             }
-            TranscriptItem::Plan(record) => {
-                if let PlanRecord::Handoff { handoff } = record.as_ref() {
+            TranscriptItem::Plan(record) => match record.as_ref() {
+                PlanRecord::Handoff { handoff } => {
                     updates.extend(project_completed_message(&handoff.prompt, &prefix));
                 }
-            }
+                PlanRecord::ImplementationReviewStarted {
+                    review_id,
+                    plan_version,
+                    build_session_id,
+                    ..
+                } => {
+                    updates.push(implementation_review_started(
+                        None,
+                        *review_id,
+                        *plan_version,
+                        build_session_id,
+                    ));
+                }
+                PlanRecord::ImplementationReviewCompleted { review } => {
+                    updates.push(implementation_review_result(review));
+                }
+                PlanRecord::ImplementationFixStarted {
+                    fix_id,
+                    plan_version,
+                    ..
+                } => {
+                    updates.push(implementation_fix_started(None, *fix_id, *plan_version));
+                }
+                PlanRecord::ImplementationFixCompleted { fix } => {
+                    updates.push(implementation_fix_result(fix));
+                }
+                _ => {}
+            },
             TranscriptItem::Error { error } => {
                 updates.push(diagnostic_update(
                     None,
@@ -175,6 +203,121 @@ mod tests {
         assert_eq!(result["kind"], "execute");
         assert_eq!(result["status"], "completed");
         assert!(result.get("title").is_none());
+    }
+
+    #[test]
+    fn implementation_lifecycle_replays_results_as_agent_messages_with_evidence() {
+        use zevria_workflow::*;
+        let review_id = PlanReviewId::new();
+        let fix_id = PlanFixId::new();
+        let implementation_id = PlanImplementationId::new();
+        let plan_version = PlanVersion {
+            id: PlanId::new(),
+            revision: 1,
+        };
+        let review = ImplementationReviewRecord {
+            review_id,
+            implementation_id,
+            plan_version,
+            plan_session_id: "plan".into(),
+            build_session_id: "build".into(),
+            verdict: ImplementationReviewVerdict::NeedsFixes,
+            summary: "One test missing".into(),
+            findings: vec![ImplementationFinding {
+                id: "F1".into(),
+                category: ImplementationFindingCategory::ValidationGap,
+                title: "Test the error".into(),
+                details: "Test the negative case".into(),
+                plan_reference: "Tests".into(),
+                files: vec![],
+                evidence: "Only success cases are tested".into(),
+            }],
+            inspected_files: vec![],
+            validation_evidence: vec![],
+            reviewed_code_state: Default::default(),
+            explicit_target: false,
+            completed_at_unix_ms: 1,
+        };
+        let fix = ImplementationFixRecord {
+            fix_id,
+            review_id,
+            implementation_id,
+            plan_version,
+            plan_session_id: "plan".into(),
+            status: ImplementationFixStatus::Applied,
+            summary: "Added test".into(),
+            addressed_finding_ids: vec!["F1".into()],
+            stale_finding_ids: vec!["F2".into()],
+            authorized_finding_ids: vec!["F1".into(), "F2".into()],
+            authorized_scope: String::new(),
+            changed_files: vec!["src/lib.rs".into()],
+            commands_run: vec![ExecutedCommandEvidence::new(
+                "cargo test",
+                "success",
+                "passed",
+            )],
+            post_fix_workspace: Default::default(),
+            fix_transcript_path: None,
+            completed_at_unix_ms: 2,
+        };
+        let records = [
+            PlanRecord::ImplementationReviewStarted {
+                review_id,
+                implementation_id,
+                plan_version,
+                build_session_id: "build".into(),
+                request: zevria_foundation::RequestMetadata::new(
+                    zevria_foundation::RequestBehavior::ReviewImplementation,
+                ),
+                prompt: rig_core::message::Message::user("Review"),
+            },
+            PlanRecord::ImplementationReviewCompleted { review },
+            PlanRecord::ImplementationFixStarted {
+                fix_id,
+                review_id,
+                implementation_id,
+                plan_version,
+                authorized_finding_ids: fix.authorized_finding_ids.clone(),
+                authorized_scope: String::new(),
+            },
+            PlanRecord::ImplementationFixCompleted { fix },
+        ]
+        .map(|record| TranscriptItem::Plan(Box::new(record)));
+        let updates = replay_transcript(&records, Path::new("."));
+        assert_eq!(updates.len(), 4);
+        assert!(matches!(updates[0], AcpSessionUpdate::AgentThoughtChunk(_)));
+        assert!(matches!(updates[2], AcpSessionUpdate::AgentThoughtChunk(_)));
+        for (update, expected) in [
+            (
+                &updates[1],
+                &["Needs fixes", "One test missing", "F1: Test the error"][..],
+            ),
+            (
+                &updates[3],
+                &[
+                    "Applied",
+                    "Addressed findings: F1",
+                    "Stale findings: F2",
+                    "Changed files: src/lib.rs",
+                    "success: cargo test",
+                ],
+            ),
+        ] {
+            use agent_client_protocol::schema::v1::ContentBlock;
+            let AcpSessionUpdate::AgentMessageChunk(chunk) = update else {
+                panic!("result must be visible as an agent message")
+            };
+            let ContentBlock::Text(text) = &chunk.content else {
+                panic!("result must contain text")
+            };
+            for text_fragment in expected {
+                assert!(
+                    text.text.contains(text_fragment),
+                    "missing {text_fragment} in {}",
+                    text.text
+                );
+            }
+        }
     }
 
     #[test]

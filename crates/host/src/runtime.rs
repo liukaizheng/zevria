@@ -198,6 +198,7 @@ pub struct RestoredSession {
     )>,
     /// Snapshot from the fully configured engine, captured before spawning it.
     pub plan_state: PlanWorkflowState,
+    pub fresh_handoff_pending: bool,
     /// Authoritative selection from the engine, independent of Plan presentation.
     pub selected_mode: SessionMode,
     pub subtasks: Vec<RestoredSubtask>,

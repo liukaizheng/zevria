@@ -91,7 +91,7 @@ struct ToolBatchRound<'a> {
 
 /// Legacy/gateway output can contain hosted search evidence. Its reported
 /// total may count transient retrieval input, not the next request's history.
-pub(super) fn has_hosted_search(item: &TranscriptItem) -> bool {
+pub(in crate::session) fn has_hosted_search(item: &TranscriptItem) -> bool {
     item.provider_replay().is_some_and(|replay| {
         replay
             .items
@@ -414,9 +414,16 @@ impl<P: ModelProvider> SessionEngine<P> {
             usage,
             attempt_id,
             completed,
-            attempts,
+            mut attempts,
             persistence_failure,
         } = response;
+        if disposition == ResponseDisposition::DeferredFinal
+            && progress.response_previews_deferred()
+        {
+            // The workflow republishes the committed attempt after its result
+            // card. Earlier failed attempts still precede that result.
+            attempts.retain(|attempt| Some(attempt.id.as_str()) != attempt_id.as_deref());
+        }
         let hosted_search = usage.is_some() && has_hosted_search(&completed);
         let (final_item, persistence) = if disposition == ResponseDisposition::DeferredFinal {
             (Some(completed), Ok(()))
@@ -579,20 +586,37 @@ impl<P: ModelProvider> SessionEngine<P> {
             );
             if !matches!(
                 accepted.kind,
-                AcceptedKind::Ensemble { .. } | AcceptedKind::ManualCompaction { .. }
+                AcceptedKind::Ensemble { .. }
+                    | AcceptedKind::ManualCompaction { .. }
+                    | AcceptedKind::ImplementationReview
+                    | AcceptedKind::IsolatedImplementationFix
             ) {
                 self.deliver_job_notices(policy, &submission_gate, &progress)
                     .await?;
             }
+            // Once the review report is submitted, hold previews of the
+            // concluding response until the report has been committed.
+            let review_progress = submission_gate
+                .review
+                .as_ref()
+                .filter(|review| review.submission.is_some())
+                .map(|_| progress.clone().with_deferred_response_previews());
+            let response_progress = review_progress.as_ref().unwrap_or(&progress);
             let response = loop {
+                if submission_gate.review.is_some() {
+                    self.ensure_review_declarations_unchanged()?;
+                }
                 self.prepare_dispatch(policy, &progress, &mut state).await?;
                 call += 1;
                 let dispatched = self
-                    .dispatch_model(policy, &progress, call, &mut timings)
+                    .dispatch_model(policy, response_progress, call, &mut timings)
                     .await?;
                 // Always settle/durably retain attempt evidence before considering
                 // a retry. No failed response ever reaches executable tool calls.
-                match self.settle_attempts(policy, &progress, dispatched).await {
+                match self
+                    .settle_attempts(policy, response_progress, dispatched)
+                    .await
+                {
                     Ok(response) => break response,
                     Err(Failure::Failed {
                         error,
@@ -678,7 +702,16 @@ impl<P: ModelProvider> SessionEngine<P> {
                 .clone();
             let calls = assistant_tool_calls(&assistant);
             timings.tool_calls(calls.len());
-            let premature = calls.is_empty() && !gate.satisfied();
+            let missing_review = submission_gate
+                .review
+                .as_ref()
+                .is_some_and(|state| state.submission.is_none());
+            let missing_fix = submission_gate
+                .fix
+                .as_ref()
+                .is_some_and(|state| state.submission.is_none());
+            let premature =
+                calls.is_empty() && (!gate.satisfied() || missing_review || missing_fix);
             let disposition = if premature || !calls.is_empty() {
                 ResponseDisposition::Intermediate
             } else {
@@ -691,14 +724,43 @@ impl<P: ModelProvider> SessionEngine<P> {
                 }
             };
             let committed = self
-                .commit_response(policy, &progress, response, assistant, disposition)
+                .commit_response(policy, response_progress, response, assistant, disposition)
                 .await?;
             if premature {
                 if progress.turn().is_cancelled() {
                     return Err(Failure::Cancelled);
                 }
-                let Some(correction) = gate.correction() else {
-                    return Err(anyhow::anyhow!("concurrent delegation was not fulfilled: orchestration requires at least two distinct accepted children in one launch_subtasks batch; the single corrective directive has already been issued").into());
+                let correction = if missing_review || missing_fix {
+                    let (corrected, tool) = if let Some(state) = &mut submission_gate.review {
+                        (
+                            &mut state.corrected,
+                            zevria_foundation::SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME,
+                        )
+                    } else {
+                        (
+                            &mut submission_gate.fix.as_mut().expect("missing fix").corrected,
+                            zevria_foundation::SUBMIT_FIX_RESULT_TOOL_NAME,
+                        )
+                    };
+                    if std::mem::replace(corrected, true) {
+                        return Err(anyhow::anyhow!(
+                            "{tool} was not accepted after the single corrective directive"
+                        )
+                        .into());
+                    }
+                    TranscriptItem::RequestDirective(Box::new(
+                        zevria_instructions::RequestDirective::correction(
+                            accepted
+                                .request
+                                .clone()
+                                .expect("typed implementation request"),
+                        ),
+                    ))
+                } else {
+                    let Some(correction) = gate.correction() else {
+                        return Err(anyhow::anyhow!("concurrent delegation was not fulfilled: orchestration requires at least two distinct accepted children in one launch_subtasks batch; the single corrective directive has already been issued").into());
+                    };
+                    correction
                 };
                 self.commit(correction)?;
                 state.dispatched_once = true;
@@ -749,6 +811,9 @@ impl<P: ModelProvider> SessionEngine<P> {
         events: &SessionEventSender,
         turn: &TurnContext,
     ) -> Result<TurnCompletion, Failure> {
+        if accepted.mode() == SessionMode::Build {
+            self.record_build_started()?;
+        }
         let policy = self.policies.policy(accepted.mode()).clone();
         let progress = ProgressReporter::for_turn(
             events.clone(),
@@ -938,6 +1003,16 @@ impl<P: ModelProvider> SessionEngine<P> {
                 error,
             })),
         });
+        if accepted.mode() == SessionMode::Build
+            && let SessionEvent::Turn(TurnEvent::Completed { message, .. }) = &terminal
+        {
+            self.record_build_terminal(
+                zevria_workflow::ImplementationStatus::Completed {
+                    completed_at_unix_ms: crate::session::workflow::implementation::unix_ms(),
+                },
+                Some(message),
+            )?;
+        }
         let _ = events.send(terminal).await;
         self.emit_plan_state_if_changed(previous, events).await?;
         if let Some(warning) = warning {

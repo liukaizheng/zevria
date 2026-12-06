@@ -1193,7 +1193,7 @@ fn minimum_window_question_dock_and_plan_overlay_fit_and_keyboard_decisions_pres
         receiver.try_recv().unwrap(),
         SessionCommand::Turn(TurnCommand::ResolvePlan {
             expected: version,
-            decision: PlanDecision::ImplementCurrent
+            decision: PlanDecision::Implement
         })
     );
 }

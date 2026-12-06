@@ -124,11 +124,7 @@ async fn dispatch_retains_details_with_partial_and_cancellation_precedence() {
             &tools,
             &EngineCall::new(&call),
             &turn,
-            None,
-            None,
-            None,
-            zevria_foundation::McpToolAccess::None,
-            None,
+            crate::session::turn::tools::DispatchContext::default(),
         )
         .await;
         assert_eq!(slot.metadata.outcome, expected);

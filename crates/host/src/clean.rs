@@ -9,9 +9,10 @@ use std::{
 
 use anyhow::Context as _;
 
-const DIRECTORIES: [&str; 6] = [
+const DIRECTORIES: [&str; 7] = [
     "agent-runs",
     "plans",
+    "implementations",
     "sessions",
     "subsessions",
     "ensemble-sessions",

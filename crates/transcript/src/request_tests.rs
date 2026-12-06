@@ -184,6 +184,105 @@ fn compaction_reprojects_typed_contract_not_summary_claims_or_skills() {
 }
 
 #[test]
+fn review_guards_tool_additions_until_completion_and_does_not_leak_through_compaction() {
+    use crate::request_replay::RequestReplayState;
+    use zevria_workflow::{
+        ImplementationReviewRecord, ImplementationReviewVerdict, PlanId, PlanImplementationId,
+        PlanRecord, PlanReviewId, PlanVersion,
+    };
+
+    let request = RequestMetadata::new(RequestBehavior::ReviewImplementation);
+    let review_id = PlanReviewId::new();
+    let implementation_id = PlanImplementationId::new();
+    let plan_version = PlanVersion {
+        id: PlanId::new(),
+        revision: 1,
+    };
+    let start = TranscriptItem::Plan(Box::new(PlanRecord::ImplementationReviewStarted {
+        review_id,
+        implementation_id,
+        plan_version,
+        build_session_id: "build".into(),
+        request: request.clone(),
+        prompt: Message::user("Review the implementation"),
+    }));
+    let boundary =
+        TranscriptItem::RequestDirective(Box::new(RequestDirective::boundary(request.clone())));
+    let addition = TranscriptItem::ToolDeclarations(Box::new(
+        ToolDeclarationRecord::new(
+            ToolDeclarationPlacement::Additional,
+            zevria_model::ToolDeclarations::new(vec![zevria_model::ToolDeclaration {
+                name: "extra".into(),
+                description: "extra tool".into(),
+                parameters: serde_json::json!({}),
+                strict: None,
+            }])
+            .unwrap(),
+        )
+        .unwrap(),
+    ));
+    let mut replay = RequestReplayState::default();
+    replay.apply(&start, true, false).unwrap();
+    assert!(replay.apply(&addition, true, false).is_err());
+    replay.apply(&boundary, true, false).unwrap();
+    assert!(replay.apply(&addition, true, false).is_err());
+    let premature = TranscriptItem::Message(Message::assistant("premature"));
+    let correction =
+        TranscriptItem::RequestDirective(Box::new(RequestDirective::correction(request)));
+    replay.apply(&premature, true, false).unwrap();
+    replay.apply(&correction, true, false).unwrap();
+    assert!(replay.apply(&addition, true, false).is_err());
+    let completed = TranscriptItem::Plan(Box::new(PlanRecord::ImplementationReviewCompleted {
+        review: ImplementationReviewRecord {
+            review_id,
+            implementation_id,
+            plan_version,
+            plan_session_id: "plan".into(),
+            build_session_id: "build".into(),
+            verdict: ImplementationReviewVerdict::Aligned,
+            summary: "Aligned".into(),
+            inspected_files: vec![],
+            validation_evidence: vec![],
+            findings: vec![],
+            reviewed_code_state: Default::default(),
+            explicit_target: false,
+            completed_at_unix_ms: 1,
+        },
+    }));
+    replay.apply(&completed, true, false).unwrap();
+    replay.apply(&addition, true, false).unwrap();
+    let checkpoint = TranscriptItem::Compaction(Box::new(
+        CompactionCheckpoint::new(
+            CompactionTrigger::Manual,
+            CompactionBackend::LocalSummary,
+            vec![OwnedModelRequestItem::message(Message::user("summary"))],
+            vec![],
+        )
+        .unwrap(),
+    ));
+    let mut items = vec![start, boundary, premature, correction];
+    items.extend([checkpoint.clone()]);
+    assert_eq!(
+        model_input(&items)
+            .iter()
+            .filter(|item| matches!(item, ModelRequestItem::RequestInstruction(_)))
+            .count(),
+        2
+    );
+    items.pop();
+    items.extend([
+        completed,
+        TranscriptItem::Message(Message::assistant("Review complete")),
+        checkpoint,
+    ]);
+    assert!(
+        !model_input(&items)
+            .iter()
+            .any(|item| matches!(item, ModelRequestItem::RequestInstruction(_)))
+    );
+}
+
+#[test]
 fn malformed_request_fields_and_unknown_mode_are_rejected_without_rewriting() {
     let items = request(RequestBehavior::Orchestrate);
     let encoded = serde_json::to_value(&items[0]).unwrap();

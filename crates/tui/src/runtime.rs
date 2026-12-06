@@ -112,6 +112,8 @@ fn send_turn_action(
         TurnCommand::Compact { .. } => "compaction",
         TurnCommand::RunEnsemble { .. } => "the ensemble command",
         TurnCommand::ResolvePlan { .. } => "the Plan decision",
+        TurnCommand::ReviewImplementation { .. } => "the implementation review",
+        TurnCommand::FixImplementation { .. } => "the implementation fix",
         _ => "the turn command",
     };
     commands
@@ -414,7 +416,8 @@ fn run_ui_command(
         | SlashCommand::Plan
         | SlashCommand::Compact
         | SlashCommand::Implement
-        | SlashCommand::ImplementFresh
+        | SlashCommand::ReviewImplementation
+        | SlashCommand::FixImplementation
         | SlashCommand::EnsemblePlan
         | SlashCommand::EnsembleReview => {
             unreachable!("engine-backed commands are converted to typed UiActions")

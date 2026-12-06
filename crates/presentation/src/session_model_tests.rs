@@ -359,7 +359,7 @@ fn early_rejection_unlocks_and_restores_plan_dialog() {
         artifact: artifact.clone(),
     });
     model
-        .resolve_plan(artifact.version, PlanDecision::ImplementCurrent)
+        .resolve_plan(artifact.version, PlanDecision::Implement)
         .unwrap();
     model.workflow.hide();
     // A hidden dialog is intentionally not reopened; a visible pending review is.
@@ -683,26 +683,36 @@ fn stray_manual_compaction_does_not_accept_or_bind_a_pending_mcp_prompt() {
 }
 
 #[test]
-fn plan_handoff_start_reports_acceptance() {
-    let mut model = SessionModel::default();
+fn handoff_acceptance_belongs_only_to_the_new_build_session() {
+    let mut plan = SessionModel::default();
     let artifact = artifact();
-    let expected = artifact.version;
-    model.apply_plan_snapshot(PlanWorkflowState::Ready {
+    let version = artifact.version;
+    plan.apply_plan_snapshot(PlanWorkflowState::Ready {
         artifact: artifact.clone(),
     });
     assert!(
-        model
-            .resolve_plan(expected, PlanDecision::ImplementCurrent)
+        plan.resolve_plan(version, PlanDecision::Implement)
             .is_some()
     );
-    let reduced = model.reduce(E::Plan(PlanEvent::HandoffStarted {
+    let handoff = Box::new(PlanHandoff::new(
+        zevria_workflow::PlanImplementationId::new(),
+        artifact,
+        "source",
+    ));
+    let event = E::Plan(PlanEvent::HandoffStarted {
         turn_id: TURN,
-        handoff: Box::new(PlanHandoff::new(artifact, "source")),
-    }));
+        handoff: handoff.clone(),
+    });
+    assert_eq!(plan.reduce(event.clone()).accepted, None);
+    plan.reduce(E::Plan(PlanEvent::FreshHandoffRequested { handoff }));
+    assert_eq!(plan.next_mode(), SessionMode::Plan);
+    assert!(!plan.is_busy());
+    let mut build = SessionModel::default();
     assert_eq!(
-        reduced.accepted,
-        Some(OperationKind::PlanImplementCurrent { expected })
+        build.reduce(event).accepted,
+        Some(OperationKind::AuthoritativePlanHandoff)
     );
+    assert_eq!(build.next_mode(), SessionMode::Build);
 }
 
 #[test]

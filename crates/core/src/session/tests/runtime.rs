@@ -422,89 +422,53 @@ async fn fresh_build_startup_has_no_plan_lifecycle_or_filesystem_work() {
 }
 
 #[tokio::test]
-async fn build_commands_publish_real_restored_workflow_transitions_without_reading_markdown() {
-    for approve in [false, true] {
-        let (artifact, items) = if approve {
-            ready_plan_fixture()
-        } else {
-            revising_plan_fixture()
-        };
-        let (_directory, mut transcript) = test_transcript();
-        persist_fixture(&mut transcript, &items);
-        let handoff = PlanHandoff::new(artifact.clone(), transcript.session_id());
-        let workspace = tempfile::tempdir().unwrap();
-        let plans = workspace.path().join("plans");
-        let projection = plans.join(transcript.session_id()).join(format!(
-            "{}-durable-approval-workflow.md",
-            artifact.version.id
-        ));
-        std::fs::create_dir_all(projection.parent().unwrap()).unwrap();
-        std::fs::write(&projection, "manual edit must not enter Build input").unwrap();
-        let (provider, mut calls) = GatedProvider::new();
-        let engine = engine(provider, transcript)
-            .with_fixture(items)
-            .unwrap()
-            .with_plans_dir(plans);
-        assert_eq!(engine.plan_state().unwrap().artifact(), Some(&artifact));
-        let (events, receiver) = session_event_channel(1);
-        let command = if approve {
-            SessionCommand::Turn(crate::session::TurnCommand::ResolvePlan {
-                expected: artifact.version,
-                decision: PlanDecision::ImplementCurrent,
-            })
-        } else {
-            submit("build instead")
-        };
-        let mut run = RunningSession::start(engine, [command], events, receiver);
-        let call = run.call(&mut calls).await;
-        assert_eq!(call.turn.mode, SessionMode::Build);
-        assert_eq!(call.turn.id, TurnId::new(1));
-        assert_eq!(
-            call.request.prompt,
-            if approve {
-                handoff.prompt.clone()
-            } else {
-                Message::user("build instead")
+async fn approval_uses_transcript_artifact_without_opening_its_markdown_projection() {
+    let (artifact, items) = ready_plan_fixture();
+    let (_directory, mut transcript) = test_transcript();
+    persist_fixture(&mut transcript, &items);
+    let workspace = tempfile::tempdir().unwrap();
+    let plans = workspace.path().join("plans");
+    let projection = plans.join(transcript.session_id()).join(format!(
+        "{}-durable-approval-workflow.md",
+        artifact.version.id
+    ));
+    std::fs::create_dir_all(projection.parent().unwrap()).unwrap();
+    std::fs::write(&projection, "manual edit must not enter Build input").unwrap();
+    let (provider, mut calls) = GatedProvider::new();
+    let mut plan = engine(provider, transcript)
+        .with_fixture(items)
+        .unwrap()
+        .with_plans_dir(plans);
+    let (events, mut receiver) = session_event_channel(32);
+    plan.handle_command(
+        SessionCommand::Turn(TurnCommand::ResolvePlan {
+            expected: artifact.version,
+            decision: PlanDecision::Implement,
+        }),
+        &events,
+    )
+    .await
+    .unwrap();
+    let emitted = collect_events(&mut receiver).await;
+    let handoff = emitted
+        .iter()
+        .find_map(|event| match event {
+            SessionEvent::Plan(PlanEvent::FreshHandoffRequested { handoff }) => {
+                Some(handoff.clone())
             }
-        );
-        if approve {
-            assert!(run.lifecycle.iter().any(|event| matches!(event,
-                SessionEvent::Plan(PlanEvent::HandoffStarted { handoff: actual, .. }) if **actual == handoff
-            )));
-        }
-        answer(call, "built");
-        run.completed(TurnId::new(1)).await;
-        let lifecycle = run.shutdown().await;
-        let transitions = lifecycle
-            .iter()
-            .filter_map(|event| match event {
-                SessionEvent::Plan(PlanEvent::StateChanged { state }) => {
-                    Some(state.as_ref().clone())
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            transitions,
-            vec![if approve {
-                PlanWorkflowState::Resolved {
-                    artifact,
-                    resolution: PlanResolution::ImplementedCurrent,
-                }
-            } else {
-                PlanWorkflowState::Idle
-            }],
-            "only the actual Build-driven transition should publish"
-        );
-        assert!(!lifecycle.iter().any(|event| matches!(
-            event,
-            SessionEvent::Plan(PlanEvent::ProjectionWarning { .. })
-        )));
-        assert_eq!(
-            std::fs::read_to_string(&projection).unwrap(),
-            "manual edit must not enter Build input"
-        );
-    }
+            _ => None,
+        })
+        .expect("approval requests a typed fresh handoff");
+    assert_eq!(handoff.artifact, artifact);
+    assert!(
+        matches!(plan.plan_state().unwrap(), PlanWorkflowState::Resolved { resolution: PlanResolution::Implemented { implementation_id }, .. } if *implementation_id == handoff.implementation_id)
+    );
+    assert!(calls.try_recv().is_err());
+    assert_eq!(plan.selected_mode(), SessionMode::Plan);
+    assert_eq!(
+        std::fs::read_to_string(&projection).unwrap(),
+        "manual edit must not enter Build input"
+    );
 }
 
 #[tokio::test]

@@ -88,6 +88,7 @@ fn restore_workspace(items: Vec<TranscriptItem>, subtasks: Vec<RestoredChild>) -
         session_id: "root".into(),
         transcript_path: PathBuf::new(),
         session: RestorationInput {
+            fresh_handoff_pending: false,
             items,
             workflow: PlanWorkflowState::Idle,
             selected_mode: SessionMode::Build,

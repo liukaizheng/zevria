@@ -318,7 +318,7 @@ fn busy_nonqueueable_inputs_are_inert_but_classification_errors_keep_draft_and_n
         "/resume",
         "/model",
         "/implement",
-        "/implement-fresh",
+        "/implement",
         "/ensemble-plan x",
         "/ensemble-review x",
     ] {
@@ -800,7 +800,7 @@ fn recall_replacements_are_not_queued_and_edit_queued_is_unavailable_during_reca
 
 #[test]
 fn session_replacement_and_fresh_plan_choices_and_retries_refuse_to_drop_queued_work() {
-    for command in ["/new", "/resume", "/implement-fresh"] {
+    for command in ["/new", "/resume", "/implement"] {
         let mut app = busy();
         enqueue(&mut app, "keep me");
         complete(&mut app, TEST_TURN_ID);
@@ -830,13 +830,15 @@ fn session_replacement_and_fresh_plan_choices_and_retries_refuse_to_drop_queued_
             artifact: artifact.clone(),
         }),
     }));
-    app.handle_event(key(KeyCode::Char('2')));
+    app.handle_event(key(KeyCode::Char('1')));
     assert_eq!(app.handle_event(key(KeyCode::Enter)), None);
     assert!(!app.is_busy());
     app.handle_event(key(KeyCode::Esc));
     app.restore_plan_state(PlanWorkflowState::Resolved {
         artifact,
-        resolution: PlanResolution::ImplementedFresh,
+        resolution: PlanResolution::Implemented {
+            implementation_id: zevria_workflow::PlanImplementationId::new(),
+        },
     });
     for event in [key(KeyCode::Enter), key(KeyCode::Char('r'))] {
         assert_eq!(app.handle_event(event), None);
@@ -1081,6 +1083,7 @@ fn hidden_root_queue_drains_while_a_child_is_visible_and_restore_clears_it() {
     start_empty_turn(&mut app, TEST_TURN_ID, SessionMode::Build);
     enqueue(&mut app, "restore session");
     app.restore_session(crate::app::RestorationInput {
+        fresh_handoff_pending: false,
         items: Vec::new(),
         workflow: PlanWorkflowState::default(),
         selected_mode: SessionMode::Build,

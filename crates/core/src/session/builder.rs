@@ -121,6 +121,13 @@ impl<P: ModelProvider> SessionEngineBuilder<P> {
     pub fn with_subtask_concurrency(self, limit: usize) -> Self {
         self.capability(|engine| engine.with_subtask_concurrency(limit))
     }
+    pub fn with_implementation_service(
+        self,
+        service: Arc<dyn zevria_session_api::PlanImplementationService>,
+    ) -> Self {
+        self.capability(|engine| engine.with_implementation_service(service))
+    }
+
     pub fn with_plans_dir(self, path: PathBuf) -> Self {
         self.capability(|engine| engine.with_plans_dir(path))
     }

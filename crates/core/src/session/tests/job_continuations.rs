@@ -321,7 +321,7 @@ async fn user_termination_does_not_offer_and_delivers_only_status() {
 }
 
 #[tokio::test]
-async fn ready_plan_holds_results_until_implementation_handoff() {
+async fn plan_job_results_are_not_sent_through_fresh_implementation_approval() {
     let (_directory, transcript) = test_transcript();
     let jobs = jobs();
     let completed = job(&jobs, 0, b"plan-held-output").await;
@@ -343,12 +343,18 @@ async fn ready_plan_holds_results_until_implementation_handoff() {
     )));
     run.send(SessionCommand::Turn(TurnCommand::ResolvePlan {
         expected: artifact.version,
-        decision: PlanDecision::ImplementCurrent,
+        decision: PlanDecision::Implement,
     }));
-    let handoff = run.call(&mut calls).await;
-    assert!(notice_in(&handoff.request).contains("plan-held-output"));
-    answer(handoff, "implemented");
-    run.completed(TurnId::new(1)).await;
+    run.idle_fence("approved").await;
+    assert!(
+        calls.try_recv().is_err(),
+        "approval must not dispatch a model request in the Plan session"
+    );
+    assert_eq!(jobs.pending_completions().len(), 1);
+    assert!(run.lifecycle.iter().any(|event| matches!(
+        event,
+        SessionEvent::Plan(zevria_session_api::PlanEvent::FreshHandoffRequested { .. })
+    )));
     run.shutdown().await;
 }
 

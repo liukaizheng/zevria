@@ -453,9 +453,8 @@ used exactly one worker, Zevria publishes that worker's confirmed Markdown as-is
 instead of asking a second model to rewrite it.
 
 The published Plan is the result of planning, **not an automatic implementation**.
-When you are ready to make the changes, explicitly choose `/implement` to continue
-in the current session or `/implement-fresh` to start implementation in a fresh
-session. For more worker controls, recovery, and edge cases, see the full
+When you are ready to make the changes, choose `/implement` to start an independent
+Build session for the exact published version. For more worker controls, recovery, and edge cases, see the full
 [ensemble guide](docs/ensemble.md).
 
 ## Using the terminal UI
@@ -603,7 +602,12 @@ read its saved excerpt or open the Side Chat. The terminal shows compact
 reference labels in the same place.
 
 Build and Plan keep independent provider, model, reasoning, and optional tier selections through
-mode switches, `/new`, and `/implement-fresh` (including the approval-dialog action).
+mode switches, `/new`, and `/implement` (including the approval-dialog action).
+After implementation, resume the original Plan session and run
+`/review-implementation [target]` to compare the code and test evidence with the
+approved version. If the review reports findings, run `/fix-implementation [scope]`
+to authorize an isolated Build fix. If relevant code changed, review again first.
+
 Fresh implementation uses the saved **Build** selection, not the Plan model. `/new`
 clears conversation, Plan state, and active-skill history without an automatic model
 request; it does not reset model preferences, even if configuration defaults have
@@ -666,7 +670,7 @@ does not request client permission before running tools. Use an appropriately
 restricted OS account, container, VM, or sandbox for untrusted work.
 
 On Windows, Linux, and macOS, workspace history and generated artifacts live
-in `sessions/`, `subsessions/`, `ensemble-sessions/`, `agent-runs/`, `plans/`, and `side-chats/`
+in `sessions/`, `subsessions/`, `ensemble-sessions/`, `agent-runs/`, `plans/`, `implementations/`, and `side-chats/`
 directly under `<workspace>/.zevria/`. Continue, resume, and ACP listing do not
 look in the old `.zevria/windows/` directory.
 Logs default to `~/.zevria/logs/`. Conversations, tool output, and submitted images
@@ -674,7 +678,7 @@ can contain sensitive source material; images persist as embedded base64 in
 plaintext history. Protect these files, keep credentials out of version control,
 and remember that prompts and relevant tool output go to the configured provider.
 
-`zevria clean` **deletes the six directories above without confirmation**,
+`zevria clean` **deletes the seven directories above without confirmation**,
 regardless of which operating system wrote the data.
 Stop every session and worker using that workspace and back up any state you want
 to keep before cleaning. It preserves `.zevria/windows/`, project skills, and

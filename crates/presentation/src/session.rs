@@ -11,7 +11,6 @@ use zevria_model::CompactionTrigger;
 use zevria_model::ContextTokenSnapshot;
 use zevria_model::TokenUsage;
 use zevria_workflow::PlanDecision;
-use zevria_workflow::PlanResolution;
 use zevria_workflow::PlanVersion;
 use zevria_workflow::PlanWorkflowState;
 
@@ -38,12 +37,11 @@ pub enum OperationKind {
     PlanRevise {
         expected: PlanVersion,
     },
-    PlanImplementCurrent {
+    PlanImplement {
         expected: PlanVersion,
     },
-    PlanImplementFresh {
-        expected: PlanVersion,
-    },
+    ImplementationReview,
+    ImplementationFix,
     /// Work announced authoritatively by the engine without a local action.
     AuthoritativeTurn,
     AuthoritativeEnsemble,
@@ -55,8 +53,7 @@ impl OperationKind {
     pub const fn plan_decision(expected: PlanVersion, decision: PlanDecision) -> Self {
         match decision {
             PlanDecision::Revise => Self::PlanRevise { expected },
-            PlanDecision::ImplementCurrent => Self::PlanImplementCurrent { expected },
-            PlanDecision::ImplementFresh => Self::PlanImplementFresh { expected },
+            PlanDecision::Implement => Self::PlanImplement { expected },
         }
     }
 
@@ -69,10 +66,10 @@ impl OperationKind {
             ) | (
                 Self::TranscriptEdit | Self::Ensemble | Self::AuthoritativeEnsemble,
                 StartKind::Ensemble,
-            ) | (
-                Self::PlanImplementCurrent { .. } | Self::AuthoritativePlanHandoff,
-                StartKind::PlanHandoff,
-            ) | (Self::JobContinuation, StartKind::JobContinuation)
+            ) | (Self::AuthoritativePlanHandoff, StartKind::PlanHandoff,)
+                | (Self::JobContinuation, StartKind::JobContinuation)
+                | (Self::ImplementationReview, StartKind::ImplementationReview)
+                | (Self::ImplementationFix, StartKind::ImplementationFix)
         )
     }
 
@@ -85,12 +82,7 @@ impl OperationKind {
     }
 
     pub const fn is_plan_decision(self) -> bool {
-        matches!(
-            self,
-            Self::PlanRevise { .. }
-                | Self::PlanImplementCurrent { .. }
-                | Self::PlanImplementFresh { .. }
-        )
+        matches!(self, Self::PlanRevise { .. } | Self::PlanImplement { .. })
     }
 }
 
@@ -212,6 +204,8 @@ enum StartKind {
     Turn,
     Ensemble,
     PlanHandoff,
+    ImplementationReview,
+    ImplementationFix,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -753,6 +747,21 @@ impl SessionState {
         )
     }
 
+    pub fn start_implementation_work(
+        &mut self,
+        id: TurnId,
+        kind: OperationKind,
+    ) -> Option<StartTransition> {
+        let (start, role) = match kind {
+            OperationKind::ImplementationReview => {
+                (StartKind::ImplementationReview, ModelRole::Plan)
+            }
+            OperationKind::ImplementationFix => (StartKind::ImplementationFix, ModelRole::Build),
+            _ => return None,
+        };
+        self.start(id, SessionMode::Plan, role, start, kind)
+    }
+
     fn start(
         &mut self,
         id: TurnId,
@@ -1152,9 +1161,8 @@ impl SessionState {
         Some(kind)
     }
 
-    /// Authoritative Plan snapshots settle revision and fresh-session
-    /// decisions. Current-session implementation remains in flight until its
-    /// handoff start (and eventual terminal event).
+    /// Revision settles on the new snapshot; approval settles only when
+    /// the engine also confirms the durable fresh handoff request.
     pub fn settle_plan_state(&mut self, state: &PlanWorkflowState) -> bool {
         let SessionActivity::PendingTurn(pending) = &self.activity else {
             return false;
@@ -1167,13 +1175,6 @@ impl SessionState {
                     ..
                 },
             ) => artifact.version == expected,
-            (
-                OperationKind::PlanImplementFresh { expected },
-                PlanWorkflowState::Resolved {
-                    artifact,
-                    resolution: PlanResolution::ImplementedFresh,
-                },
-            ) => artifact.version == expected,
             _ => false,
         };
         if settled {
@@ -1184,7 +1185,7 @@ impl SessionState {
 
     pub fn settle_fresh_handoff_request(&mut self, version: PlanVersion) -> bool {
         let SessionActivity::PendingTurn(PendingTurn {
-            kind: OperationKind::PlanImplementFresh { expected },
+            kind: OperationKind::PlanImplement { expected },
             ..
         }) = self.activity
         else {

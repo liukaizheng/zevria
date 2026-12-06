@@ -576,7 +576,7 @@ fn plan_approval_keeps_conversation_navigation_available() {
     assert_eq!(app.handle_event(key(KeyCode::Down)), None);
     assert_eq!(app.plan_choice(), PlanChoice::Revise);
     assert_eq!(app.handle_event(key(KeyCode::Up)), None);
-    assert_eq!(app.plan_choice(), PlanChoice::ImplementFresh);
+    assert_eq!(app.plan_choice(), PlanChoice::Implement);
     assert_eq!(app.view_scroll(), 25);
 
     assert_eq!(app.handle_event(key(KeyCode::Home)), None);
@@ -599,35 +599,16 @@ fn short_plan_choice_area_reveals_each_clamped_navigation_target() {
     }));
 
     let first = rendered_text(&mut app, 100, 4);
-    assert!(first.contains("3. Revise the plan"));
+    assert!(first.contains("2. Revise the plan"));
     assert!(first.contains('█'));
-
     app.handle_event(key(KeyCode::Up));
     let second = rendered_text(&mut app, 100, 4);
-    assert!(second.contains("2. Clear context, then implement the plan"));
-
+    assert!(second.contains("1. Implement in new session"));
     app.handle_event(key(KeyCode::Up));
-    let third = rendered_text(&mut app, 100, 4);
-    assert!(third.contains("1. Implement the plan"));
-
-    app.handle_event(key(KeyCode::Up));
-    let wrapped = rendered_text(&mut app, 100, 4);
     assert_eq!(app.plan_choice(), PlanChoice::Implement);
-    assert!(wrapped.contains("1. Implement the plan"));
-
-    let mut terminal = Terminal::new(TestBackend::new(100, 11)).expect("terminal");
-    terminal
-        .draw(|frame| app.render(frame))
-        .expect("render plan");
-    let buffer = terminal.backend().buffer();
-    let thumbs = (5..10)
-        .filter(|&y| buffer[(98, y)].symbol() == "█")
-        .map(|y| (98, y))
-        .collect::<Vec<_>>();
-    assert!(
-        thumbs.is_empty(),
-        "the fitting Plan viewport should not draw a thumb: {thumbs:?}"
-    );
+    assert!(rendered_text(&mut app, 100, 4).contains("1. Implement in new session"));
+    app.handle_event(key(KeyCode::Down));
+    assert!(rendered_text(&mut app, 100, 4).contains("2. Revise the plan"));
 }
 
 #[test]
@@ -717,14 +698,14 @@ fn plan_approval_actions_carry_the_displayed_version() {
     }));
     assert_eq!(app.plan_choice(), PlanChoice::Revise);
 
-    assert_eq!(app.handle_event(key(KeyCode::Char('2'))), None);
-    assert_eq!(app.plan_choice(), PlanChoice::ImplementFresh);
+    assert_eq!(app.handle_event(key(KeyCode::Char('1'))), None);
+    assert_eq!(app.plan_choice(), PlanChoice::Implement);
     assert_eq!(
         app.handle_event(key(KeyCode::Enter)),
         Some(UiAction::Session(zevria_session_api::SessionCommand::Turn(
             zevria_session_api::TurnCommand::ResolvePlan {
                 expected,
-                decision: PlanDecision::ImplementFresh,
+                decision: PlanDecision::Implement,
             }
         )))
     );
@@ -774,7 +755,7 @@ fn escaped_plan_approval_reopens_with_p_and_keeps_revision_drafts_explicit() {
     let recovered = rendered_text(&mut app, 120, 11);
     assert!(recovered.contains("Submitted plan"));
     assert!(recovered.contains(&expected.to_string()));
-    assert!(recovered.contains("3. Continue revising the plan"));
+    assert!(recovered.contains("2. Continue revising the plan"));
     assert!(recovered.contains("Esc close"));
 
     assert_eq!(app.handle_event(key(KeyCode::Char('3'))), None);
@@ -791,13 +772,13 @@ fn escaped_plan_approval_reopens_with_p_and_keeps_revision_drafts_explicit() {
     ));
 
     assert_eq!(app.handle_event(key(KeyCode::Char('p'))), None);
-    assert_eq!(app.handle_event(key(KeyCode::Char('2'))), None);
+    assert_eq!(app.handle_event(key(KeyCode::Char('1'))), None);
     assert_eq!(
         app.handle_event(key(KeyCode::Enter)),
         Some(UiAction::Session(zevria_session_api::SessionCommand::Turn(
             zevria_session_api::TurnCommand::ResolvePlan {
                 expected,
-                decision: PlanDecision::ImplementFresh,
+                decision: PlanDecision::Implement,
             }
         )))
     );
@@ -1083,7 +1064,7 @@ fn resumed_ready_plan_is_deduplicated_and_copyable() {
         Some(UiAction::Session(zevria_session_api::SessionCommand::Turn(
             zevria_session_api::TurnCommand::ResolvePlan {
                 expected,
-                decision: PlanDecision::ImplementCurrent,
+                decision: PlanDecision::Implement,
             }
         )))
     );
@@ -1110,7 +1091,9 @@ fn plan_restoration_matrix_seeds_ui_without_turns_and_accepts_live_transitions()
         },
         PlanWorkflowState::Resolved {
             artifact: artifact.clone(),
-            resolution: PlanResolution::ImplementedCurrent,
+            resolution: PlanResolution::Implemented {
+                implementation_id: zevria_workflow::PlanImplementationId::new(),
+            },
         },
     ] {
         let mut items = Vec::new();
@@ -1227,7 +1210,9 @@ fn plan_restoration_matrix_seeds_ui_without_turns_and_accepts_live_transitions()
         app.reduce_without_effects(SessionEvent::Plan(PlanEvent::StateChanged {
             state: Box::new(PlanWorkflowState::Resolved {
                 artifact: revised,
-                resolution: PlanResolution::ImplementedFresh,
+                resolution: PlanResolution::Implemented {
+                    implementation_id: zevria_workflow::PlanImplementationId::new(),
+                },
             }),
         }));
         assert_eq!(
@@ -1283,12 +1268,18 @@ fn direct_plan_snapshot_preserves_composer_lock_and_settles_matching_operations(
 #[test]
 fn handoff_is_a_semantic_selectable_row_instead_of_user_prose() {
     let artifact = test_plan_artifact();
-    let handoff = PlanHandoff::new(artifact.clone(), "source-session");
+    let handoff = PlanHandoff::new(
+        zevria_workflow::PlanImplementationId::new(),
+        artifact.clone(),
+        "source-session",
+    );
     let mut app = App::new();
     app.reduce_without_effects(SessionEvent::Plan(PlanEvent::StateChanged {
         state: Box::new(PlanWorkflowState::Resolved {
             artifact: artifact.clone(),
-            resolution: PlanResolution::ImplementedCurrent,
+            resolution: PlanResolution::Implemented {
+                implementation_id: zevria_workflow::PlanImplementationId::new(),
+            },
         }),
     }));
     app.reduce_without_effects(SessionEvent::Plan(PlanEvent::HandoffStarted {
@@ -1490,13 +1481,17 @@ fn resumed_fresh_resolution_returns_to_build_and_exposes_typed_retry() {
         TranscriptItem::Plan(Box::new(PlanRecord::Resolved {
             id: artifact.version.id,
             artifact: Some(artifact.clone()),
-            resolution: PlanResolution::ImplementedFresh,
+            resolution: PlanResolution::Implemented {
+                implementation_id: zevria_workflow::PlanImplementationId::new(),
+            },
         })),
     ]);
     app.reduce_without_effects(SessionEvent::Plan(PlanEvent::StateChanged {
         state: Box::new(PlanWorkflowState::Resolved {
             artifact,
-            resolution: PlanResolution::ImplementedFresh,
+            resolution: PlanResolution::Implemented {
+                implementation_id: zevria_workflow::PlanImplementationId::new(),
+            },
         }),
     }));
 
@@ -1508,7 +1503,7 @@ fn resumed_fresh_resolution_returns_to_build_and_exposes_typed_retry() {
         Some(UiAction::Session(zevria_session_api::SessionCommand::Turn(
             zevria_session_api::TurnCommand::ResolvePlan {
                 expected,
-                decision: PlanDecision::ImplementFresh,
+                decision: PlanDecision::Implement,
             }
         )))
     );
@@ -1547,9 +1542,8 @@ fn mode_and_approval_states_render_distinct_titles_bodies_and_cursor_visibility(
     let approval = rendered_text(&mut app, 100, 20);
     assert!(approval.contains("Plan ready"));
     assert!(approval.contains("j next"));
-    assert!(approval.contains("1. Implement the plan"));
-    assert!(approval.contains("2. Clear context, then implement the plan"));
-    assert!(approval.contains("3. Revise the plan"));
+    assert!(approval.contains("1. Implement in new session"));
+    assert!(approval.contains("2. Revise the plan"));
     assert!(!approval.contains("hidden draft"));
     assert!(!cursor_visible_after_render(&mut app, 100, 20));
 
@@ -2009,7 +2003,9 @@ fn semantic_status_precedence_covers_focus_activity_plan_and_warnings() {
     fresh.reduce_without_effects(SessionEvent::Plan(PlanEvent::StateChanged {
         state: Box::new(PlanWorkflowState::Resolved {
             artifact,
-            resolution: PlanResolution::ImplementedFresh,
+            resolution: PlanResolution::Implemented {
+                implementation_id: zevria_workflow::PlanImplementationId::new(),
+            },
         }),
     }));
     let warning = fresh.status_for_test();
@@ -2179,8 +2175,10 @@ fn rounded_lower_surfaces_keep_controls_local_and_shared_hints_composer_only() {
     let version = artifact.version;
     plan.restore_plan_state(PlanWorkflowState::Ready { artifact });
     let rows = rendered_rows(&mut plan, 100, 20);
-    assert!(rows[14].contains('╭'));
-    assert!(rows[14].contains(&version.to_string()));
+    assert!(rows[15].contains('╭'));
+    assert!(rows[15].contains(&version.to_string()));
+    assert!(rows[16].contains("1. Implement in new session"));
+    assert!(rows[17].contains("2. Revise the plan"));
     assert!(rows[18].contains("j next"));
     assert!(rows[18].contains('╰'));
     assert!(!rows[..19].concat().contains("Ctrl+Enter send"));
@@ -2194,7 +2192,7 @@ fn rounded_lower_surfaces_keep_controls_local_and_shared_hints_composer_only() {
             (0..buffer.area.width)
                 .map(|x| buffer[(x, y)].symbol())
                 .collect::<String>()
-                .contains("3. Revise the plan")
+                .contains("2. Revise the plan")
         })
         .expect("selected Plan choice");
     assert!((0..buffer.area.width).any(|x| buffer[(x, selected_y)].bg == SELECTION_BG));
@@ -2204,13 +2202,13 @@ fn rounded_lower_surfaces_keep_controls_local_and_shared_hints_composer_only() {
             .all(|x| buffer[(x, selected_y)].fg == ZEVRIA_DARK.surfaces.selection_foreground)
     );
     let plan_border_x = (0..buffer.area.width)
-        .find(|&x| buffer[(x, 14)].symbol() == "╭")
+        .find(|&x| buffer[(x, 15)].symbol() == "╭")
         .expect("Plan border");
     assert_eq!(
-        buffer[(plan_border_x, 14)].fg,
+        buffer[(plan_border_x, 15)].fg,
         ZEVRIA_DARK.surfaces.border_strong
     );
-    assert_eq!(buffer[(plan_border_x, 14)].bg, ZEVRIA_DARK.surfaces.overlay);
+    assert_eq!(buffer[(plan_border_x, 15)].bg, ZEVRIA_DARK.surfaces.overlay);
 }
 
 #[test]
@@ -2603,7 +2601,7 @@ fn completion_enter_executes_parameterless_commands_through_submission() {
     assert!(compact.input().is_empty());
     assert!(compact.is_busy());
 
-    for command in ["/implement", "/implement-fresh"] {
+    for command in ["/implement"] {
         let mut app = App::new();
         enter_insert(&mut app);
         for character in command.chars() {
@@ -3188,7 +3186,7 @@ fn plan_decision_locks_before_ack_rejects_duplicates_and_recovers_from_early_fai
         Some(UiAction::Session(zevria_session_api::SessionCommand::Turn(
             zevria_session_api::TurnCommand::ResolvePlan {
                 expected,
-                decision: PlanDecision::ImplementCurrent,
+                decision: PlanDecision::Implement,
             }
         )))
     );
@@ -3210,73 +3208,10 @@ fn plan_decision_locks_before_ack_rejects_duplicates_and_recovers_from_early_fai
         Some(UiAction::Session(zevria_session_api::SessionCommand::Turn(
             zevria_session_api::TurnCommand::ResolvePlan {
                 expected,
-                decision: PlanDecision::ImplementCurrent,
+                decision: PlanDecision::Implement,
             }
         )))
     );
-}
-
-#[test]
-fn plan_fresh_snapshot_settles_pending_but_current_handoff_stays_active() {
-    let artifact = test_plan_artifact();
-    let expected = artifact.version;
-
-    let mut fresh = App::new();
-    fresh.reduce_without_effects(SessionEvent::Plan(PlanEvent::StateChanged {
-        state: Box::new(PlanWorkflowState::Ready {
-            artifact: artifact.clone(),
-        }),
-    }));
-    fresh.handle_event(key(KeyCode::Char('2')));
-    assert!(matches!(
-        fresh.handle_event(key(KeyCode::Enter)),
-        Some(UiAction::Session(zevria_session_api::SessionCommand::Turn(
-            zevria_session_api::TurnCommand::ResolvePlan {
-                decision: PlanDecision::ImplementFresh,
-                ..
-            }
-        )))
-    ));
-    fresh.reduce_without_effects(SessionEvent::Plan(PlanEvent::StateChanged {
-        state: Box::new(PlanWorkflowState::Resolved {
-            artifact: artifact.clone(),
-            resolution: PlanResolution::ImplementedFresh,
-        }),
-    }));
-    assert!(!fresh.is_busy());
-
-    let mut current = App::new();
-    current.reduce_without_effects(SessionEvent::Plan(PlanEvent::StateChanged {
-        state: Box::new(PlanWorkflowState::Ready {
-            artifact: artifact.clone(),
-        }),
-    }));
-    current.handle_event(key(KeyCode::Char('1')));
-    assert!(matches!(
-        current.handle_event(key(KeyCode::Enter)),
-        Some(UiAction::Session(zevria_session_api::SessionCommand::Turn(
-            zevria_session_api::TurnCommand::ResolvePlan {
-                decision: PlanDecision::ImplementCurrent,
-                ..
-            }
-        )))
-    ));
-    current.reduce_without_effects(SessionEvent::Plan(PlanEvent::StateChanged {
-        state: Box::new(PlanWorkflowState::Resolved {
-            artifact: artifact.clone(),
-            resolution: PlanResolution::ImplementedCurrent,
-        }),
-    }));
-    assert!(current.is_busy());
-    let turn_id = TurnId::new(405);
-    current.reduce_without_effects(SessionEvent::Plan(PlanEvent::HandoffStarted {
-        turn_id,
-        handoff: Box::new(PlanHandoff::new(artifact, "source")),
-    }));
-    assert_eq!(current.active_turn_id(), Some(turn_id));
-    current.reduce_without_effects(SessionEvent::Turn(TurnEvent::Recovered { turn_id }));
-    assert!(!current.is_busy());
-    assert_eq!(expected, current.plan_state().version().unwrap());
 }
 
 #[test]
@@ -3284,10 +3219,7 @@ fn plan_implementation_commands_target_the_retained_submitted_version() {
     let artifact = test_plan_artifact();
     let expected = artifact.version;
 
-    for (command, decision) in [
-        ("/implement", PlanDecision::ImplementCurrent),
-        ("/implement-fresh", PlanDecision::ImplementFresh),
-    ] {
+    for (command, decision) in [("/implement", PlanDecision::Implement)] {
         for activation in [key(KeyCode::Enter), ctrl_enter()] {
             let mut app = App::new();
             app.reduce_without_effects(SessionEvent::Turn(TurnEvent::ModeChanged {

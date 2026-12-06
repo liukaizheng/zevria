@@ -1117,7 +1117,7 @@ fn plan_panel_emits_versioned_resolution(cx: &mut TestAppContext) {
         receiver.try_recv().unwrap(),
         SessionCommand::Turn(TurnCommand::ResolvePlan {
             expected: version,
-            decision: PlanDecision::ImplementCurrent
+            decision: PlanDecision::Implement
         })
     );
 }

@@ -67,9 +67,8 @@ pub enum TurnEvent {
         message: Message,
         attempt_id: Option<String>,
     },
-    /// Recovery repaired terminal workflow records for an assistant response
-    /// that was already present in the restored transcript. Frontends should
-    /// unlock the turn without appending another message.
+    /// Work completed with an existing durable presentation (a recovered
+    /// response or a typed fix result). Unlock without appending a message.
     Recovered { turn_id: TurnId },
     /// The user turn failed after retaining all completed local work.
     Failed { turn_id: TurnId, error: String },
@@ -250,6 +249,34 @@ pub enum PlanEvent {
     /// The session manager must create a new session and deliver this through
     /// `TurnCommand::StartFromPlan` without converting it to text.
     FreshHandoffRequested { handoff: Box<PlanHandoff> },
+    ImplementationReviewStarted {
+        turn_id: TurnId,
+        review_id: PlanReviewId,
+        implementation_id: PlanImplementationId,
+        plan_version: PlanVersion,
+        build_session_id: String,
+    },
+    ImplementationReviewCompleted {
+        turn_id: TurnId,
+        review: Box<ImplementationReviewRecord>,
+    },
+    ImplementationFixStarted {
+        turn_id: TurnId,
+        fix_id: PlanFixId,
+        review_id: PlanReviewId,
+        implementation_id: PlanImplementationId,
+        plan_version: PlanVersion,
+        authorized_scope: String,
+    },
+    ImplementationFixProgress {
+        turn_id: TurnId,
+        fix_id: PlanFixId,
+        detail: String,
+    },
+    ImplementationFixCompleted {
+        turn_id: TurnId,
+        fix: Box<ImplementationFixRecord>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -962,7 +989,13 @@ fn fences_turn_preview(event: &SessionEvent) -> bool {
             | SessionEvent::Turn(TurnEvent::Recovered { .. })
             | SessionEvent::Turn(TurnEvent::CompactionStarted { .. })
             | SessionEvent::Turn(TurnEvent::CompactionCompleted { .. })
-            | SessionEvent::Plan(PlanEvent::HandoffStarted { .. })
+            | SessionEvent::Plan(
+                PlanEvent::HandoffStarted { .. }
+                    | PlanEvent::ImplementationReviewStarted { .. }
+                    | PlanEvent::ImplementationReviewCompleted { .. }
+                    | PlanEvent::ImplementationFixStarted { .. }
+                    | PlanEvent::ImplementationFixCompleted { .. }
+            )
             | SessionEvent::Job(JobEvent::ContinuationStarted { .. })
             | SessionEvent::Job(JobEvent::Reported { .. })
             | SessionEvent::Ensemble(EnsembleEvent::Started { .. })
@@ -1176,6 +1209,7 @@ pub struct ProgressReporter {
     pub(super) input_token_limit: u64,
     pub(super) context_window_tokens: u64,
     pub(super) suppressed: bool,
+    defer_response_previews: bool,
     call: usize,
     attempts: Arc<Mutex<Vec<crate::ResponseAttempt>>>,
     checkpoints: Option<mpsc::UnboundedSender<AttemptCheckpoint>>,
@@ -1208,6 +1242,7 @@ impl ProgressReporter {
             input_token_limit: context.input_token_limit,
             context_window_tokens: context.context_window_tokens,
             suppressed: false,
+            defer_response_previews: false,
             attempts: Arc::new(Mutex::new(Vec::new())),
             checkpoints: None,
             call: 1,
@@ -1230,10 +1265,22 @@ impl ProgressReporter {
             input_token_limit: context.input_token_limit,
             context_window_tokens: context.context_window_tokens,
             suppressed: true,
+            defer_response_previews: false,
             attempts: Arc::new(Mutex::new(Vec::new())),
             checkpoints: None,
             call: 1,
         }
+    }
+
+    /// Keep collecting evidence and network progress while a workflow needs
+    /// to publish its structured result before a response preview.
+    pub fn with_deferred_response_previews(mut self) -> Self {
+        self.defer_response_previews = true;
+        self
+    }
+
+    pub fn response_previews_deferred(&self) -> bool {
+        self.defer_response_previews
     }
 
     pub fn with_model_call(mut self, call: usize) -> Self {
@@ -1308,14 +1355,14 @@ impl ProgressReporter {
         if let Some(attempt) = &snapshot.attempt {
             self.collect_attempt(attempt.clone());
         }
-        if !self.suppressed {
+        if !self.suppressed && !self.defer_response_previews {
             self.events.stream_snapshot(self.turn.id, snapshot);
         }
     }
 
     pub async fn attempt_updated(&self, attempt: crate::ResponseAttempt) {
         self.collect_attempt(attempt.clone());
-        if !self.suppressed {
+        if !self.suppressed && !self.defer_response_previews {
             let _ = self
                 .events
                 .send(SessionEvent::Turn(TurnEvent::ResponseAttemptUpdated {
@@ -1346,10 +1393,7 @@ impl ProgressReporter {
 
     /// Publish a complete, displayable streaming snapshot.
     pub fn stream_updated(&self, message: Message) {
-        if self.suppressed {
-            return;
-        }
-        self.events.stream_updated(self.turn.id, message);
+        self.stream_snapshot(message.into());
     }
 
     /// Explicitly discard the frontend's current streaming snapshot.

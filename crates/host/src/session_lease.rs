@@ -35,6 +35,21 @@ pub struct RootSessionLease {
 }
 
 impl RootSessionLease {
+    /// Observe an existing lock without opening a transcript or changing the lease files.
+    pub(crate) fn is_active(transcript: &Path) -> anyhow::Result<bool> {
+        let path = transcript.with_extension("jsonl.lock");
+        let file = match open_lock_file(&path, false) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
+        match file.try_lock() {
+            Ok(()) => Ok(false),
+            Err(TryLockError::WouldBlock) => Ok(true),
+            Err(TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
     /// Acquire a lease without sweeping inactive sidecars, for lifecycle tests.
     #[cfg(any(test, feature = "test-support"))]
     pub fn acquire(transcript: &Path) -> anyhow::Result<Self> {

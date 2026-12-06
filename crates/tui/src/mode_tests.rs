@@ -459,7 +459,9 @@ fn artifact_snapshots_retain_selection_and_only_ready_is_modal() {
             },
             PlanWorkflowState::Resolved {
                 artifact: artifact.clone(),
-                resolution: PlanResolution::ImplementedCurrent,
+                resolution: PlanResolution::Implemented {
+                    implementation_id: zevria_workflow::PlanImplementationId::new(),
+                },
             },
         ] {
             let mut app = App::new();
@@ -518,61 +520,42 @@ fn ready_snapshot_racing_a_mode_result_stays_modal_and_cannot_be_approved_by_sel
 }
 
 #[test]
-fn explicit_implementation_mode_change_preserves_ready_modal_until_the_replacing_snapshot() {
-    for decision in [PlanDecision::ImplementCurrent, PlanDecision::ImplementFresh] {
-        let mut app = App::new();
-        let artifact = test_plan_artifact();
-        let snapshot = PlanWorkflowState::Ready {
+fn plan_approval_stays_in_plan_until_fresh_build() {
+    let mut app = App::new();
+    let artifact = test_plan_artifact();
+    app.restore_plan_state(PlanWorkflowState::Ready {
+        artifact: artifact.clone(),
+    });
+    assert!(app.handle_event(key(KeyCode::Char('1'))).is_none());
+    assert!(matches!(
+        app.handle_event(key(KeyCode::Enter)),
+        Some(UiAction::Session(zevria_session_api::SessionCommand::Turn(
+            zevria_session_api::TurnCommand::ResolvePlan {
+                decision: PlanDecision::Implement,
+                ..
+            }
+        )))
+    ));
+    assert!(app.render_parts().plan_dialog.unwrap().decision_pending);
+    let implementation_id = zevria_workflow::PlanImplementationId::new();
+    app.reduce_without_effects(SessionEvent::Plan(PlanEvent::StateChanged {
+        state: Box::new(PlanWorkflowState::Resolved {
             artifact: artifact.clone(),
-        };
-        app.restore_plan_state(snapshot.clone());
-        assert!(
-            app.handle_event(key(KeyCode::Char(
-                if decision == PlanDecision::ImplementFresh {
-                    '2'
-                } else {
-                    '1'
-                }
-            )))
-            .is_none()
-        );
-        assert_eq!(
-            app.handle_event(key(KeyCode::Enter)),
-            Some(UiAction::Session(zevria_session_api::SessionCommand::Turn(
-                zevria_session_api::TurnCommand::ResolvePlan {
-                    expected: artifact.version,
-                    decision,
-                }
-            )))
-        );
-        // Even workflow traffic cannot override Ready presentation. The engine
-        // publishes the replacement Plan snapshot before its selected mode.
-        app.reduce_without_effects(SessionEvent::Turn(TurnEvent::ModeChanged {
-            mode: SessionMode::Build,
-        }));
-        assert_eq!(app.next_mode(), SessionMode::Plan);
-        assert_eq!(app.plan_state(), snapshot);
-        assert!(app.render_parts().plan_dialog.unwrap().decision_pending);
-        assert!(app.handle_event(key(KeyCode::Enter)).is_none());
-        assert!(app.handle_event(key(KeyCode::BackTab)).is_none());
-        assert!(app.begin_model_management().is_none());
-        let resolution = match decision {
-            PlanDecision::ImplementCurrent => PlanResolution::ImplementedCurrent,
-            PlanDecision::ImplementFresh => PlanResolution::ImplementedFresh,
-            PlanDecision::Revise => unreachable!(),
-        };
-        app.reduce_without_effects(SessionEvent::Plan(PlanEvent::StateChanged {
-            state: Box::new(PlanWorkflowState::Resolved {
-                artifact,
-                resolution,
-            }),
-        }));
-        app.reduce_without_effects(SessionEvent::Turn(TurnEvent::ModeChanged {
-            mode: SessionMode::Build,
-        }));
-        assert_eq!(app.next_mode(), SessionMode::Build);
-        assert!(app.render_parts().plan_dialog.is_none());
-    }
+            resolution: PlanResolution::Implemented { implementation_id },
+        }),
+    }));
+    app.reduce_without_effects(SessionEvent::Turn(TurnEvent::ModeChanged {
+        mode: SessionMode::Plan,
+    }));
+    app.reduce_without_effects(SessionEvent::Plan(PlanEvent::FreshHandoffRequested {
+        handoff: Box::new(zevria_workflow::PlanHandoff::new(
+            implementation_id,
+            artifact,
+            "source",
+        )),
+    }));
+    assert_eq!(app.next_mode(), SessionMode::Plan);
+    assert!(app.render_parts().plan_dialog.is_none());
 }
 
 #[test]

@@ -41,6 +41,7 @@ impl SessionReplayError {
 pub struct ValidatedSessionReplay {
     pub instructions: InstructionReplayState,
     pub plan: Arc<PlanWorkflowState>,
+    pub plan_ledger: Arc<zevria_workflow::PlanImplementationLedger>,
     ensemble: crate::ensemble_review_history::EnsembleReviewReplay,
 }
 
@@ -57,6 +58,7 @@ impl ValidatedSessionReplay {
         self.instructions = self.instructions.apply_suffix(items)?;
         for item in items {
             if let TranscriptItem::Plan(record) = item {
+                Arc::make_mut(&mut self.plan_ledger).apply(record)?;
                 self.plan = Arc::new(zevria_workflow::plan::apply_plan_record(
                     Arc::unwrap_or_clone(self.plan),
                     record,
@@ -85,14 +87,30 @@ pub(crate) fn validate_replay(
         .apply_suffix(items)
         .map_err(SessionReplayError::Ensemble)?;
     let instructions = InstructionReplayState::replay_with(items, decoded);
-    let plan = replay_plan_state(items.iter().filter_map(TranscriptItem::plan_record))
+    let plan = items
+        .iter()
+        .filter_map(TranscriptItem::plan_record)
+        .try_fold(
+            (
+                PlanWorkflowState::Idle,
+                zevria_workflow::PlanImplementationLedger::default(),
+            ),
+            |(state, mut ledger), record| -> anyhow::Result<_> {
+                ledger.apply(record)?;
+                Ok((zevria_workflow::apply_plan_record(state, record)?, ledger))
+            },
+        )
         .map_err(|error| format!("{error:#}"));
     match instructions {
-        Ok(instructions) => Ok(ValidatedSessionReplay {
-            instructions,
-            plan: Arc::new(plan.map_err(SessionReplayError::Plan)?),
-            ensemble,
-        }),
+        Ok(instructions) => {
+            let (plan, ledger) = plan.map_err(SessionReplayError::Plan)?;
+            Ok(ValidatedSessionReplay {
+                instructions,
+                plan: Arc::new(plan),
+                plan_ledger: Arc::new(ledger),
+                ensemble,
+            })
+        }
         Err(error) => {
             // Preserve Skills/Plan/Both priority for invalid committed evidence.
             let skills = replay_active_skills(items).map_err(|error| format!("{error:#}"));

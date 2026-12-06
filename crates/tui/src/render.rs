@@ -83,9 +83,9 @@ impl App {
                     .plan_dialog
                     .is_some_and(|dialog| dialog.state.recovering() && dialog.unsubmitted_draft)
                 {
-                    6
-                } else {
                     5
+                } else {
+                    4
                 },
             }
         } else {
@@ -629,9 +629,11 @@ fn history_accent(entry: &crate::app::HistoryEntry, diagnostics_visible: bool) -
                 PresentationRole::Assistant => theme().roles.assistant,
                 PresentationRole::System => theme().roles.system,
             }),
-        crate::app::HistoryEntry::PlanArtifact(_) | crate::app::HistoryEntry::PlanHandoff(..) => {
-            theme().workflow.plan
-        }
+        crate::app::HistoryEntry::PlanArtifact(_)
+        | crate::app::HistoryEntry::PlanHandoff(..)
+        | crate::app::HistoryEntry::ImplementationReviewStart(_)
+        | crate::app::HistoryEntry::ImplementationReviewReport(_)
+        | crate::app::HistoryEntry::ImplementationFix(_) => theme().workflow.plan,
         crate::app::HistoryEntry::Ensemble(ensemble) => match ensemble.workflow {
             EnsembleWorkflow::Plan => theme().workflow.plan,
             EnsembleWorkflow::Review => theme().workflow.review,

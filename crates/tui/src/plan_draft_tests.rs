@@ -192,7 +192,7 @@ fn draft_only_snapshots_do_not_change_mode_or_close_recovery_and_warn_about_reta
         Some(UiAction::Session(zevria_session_api::SessionCommand::Turn(
             zevria_session_api::TurnCommand::ResolvePlan {
                 expected: artifact.version,
-                decision: PlanDecision::ImplementCurrent
+                decision: PlanDecision::Implement
             }
         )))
     );

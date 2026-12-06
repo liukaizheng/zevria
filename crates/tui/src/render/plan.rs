@@ -9,9 +9,9 @@ pub(super) fn render_plan_surface(
     let recovering = dialog.state.recovering();
     let choice = dialog.state.choice();
     let revise_label = if recovering {
-        "3. Continue revising the plan"
+        "2. Continue revising the plan"
     } else {
-        "3. Revise the plan"
+        "2. Revise the plan"
     };
     let title = format!(
         " {}{} ",
@@ -25,17 +25,12 @@ pub(super) fn render_plan_surface(
         }
     );
     let choices = [
-        (PlanChoice::Implement, "1. Implement the plan"),
-        (
-            PlanChoice::ImplementFresh,
-            "2. Clear context, then implement the plan",
-        ),
+        (PlanChoice::Implement, "1. Implement in new session"),
         (PlanChoice::Revise, revise_label),
     ];
     let selected_index = match choice {
         PlanChoice::Implement => 0,
-        PlanChoice::ImplementFresh => 1,
-        PlanChoice::Revise => 2,
+        PlanChoice::Revise => 1,
     };
     let mut eligibility = crate::hints::Eligibility::default();
     if dialog.decision_pending {

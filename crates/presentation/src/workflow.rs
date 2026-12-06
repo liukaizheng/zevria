@@ -6,8 +6,7 @@ pub enum PlanDialogCommand {
     Cancel,
     Up,
     Down,
-    PlanCurrent,
-    PlanFresh,
+    PlanImplement,
     PlanRevise,
     Copy,
     Confirm,
@@ -23,7 +22,6 @@ use zevria_workflow::PlanWorkflowState;
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum PlanChoice {
     Implement,
-    ImplementFresh,
     #[default]
     Revise,
 }
@@ -76,6 +74,7 @@ pub struct WorkflowState {
     dialog: Option<PlanDialogState>,
     hidden: bool,
     choice: PlanChoice,
+    fresh_handoff_pending: bool,
 }
 
 impl WorkflowState {
@@ -117,11 +116,18 @@ impl WorkflowState {
         }
     }
 
+    pub fn set_fresh_handoff_pending(&mut self, pending: bool) {
+        self.fresh_handoff_pending = pending;
+    }
+
     pub fn fresh_retry_version(&self) -> Option<PlanVersion> {
+        if !self.fresh_handoff_pending {
+            return None;
+        }
         match &self.snapshot {
             PlanWorkflowState::Resolved {
                 artifact,
-                resolution: PlanResolution::ImplementedFresh,
+                resolution: PlanResolution::Implemented { .. },
             } => Some(artifact.version),
             PlanWorkflowState::Idle
             | PlanWorkflowState::Planning { .. }
@@ -181,6 +187,13 @@ impl WorkflowState {
         } else {
             None
         };
+        self.fresh_handoff_pending = matches!(
+            snapshot,
+            PlanWorkflowState::Resolved {
+                resolution: PlanResolution::Implemented { .. },
+                ..
+            }
+        );
         self.snapshot = snapshot;
         true
     }
@@ -264,34 +277,14 @@ impl WorkflowState {
             return PlanIntent::Close;
         }
         match action {
-            PlanDialogCommand::Up => {
-                dialog.set_choice(match dialog.choice() {
-                    PlanChoice::Implement => PlanChoice::Implement,
-                    PlanChoice::ImplementFresh => PlanChoice::Implement,
-                    PlanChoice::Revise => PlanChoice::ImplementFresh,
-                });
-                self.choice = dialog.choice();
-                self.dialog = Some(dialog);
-                PlanIntent::None
-            }
-            PlanDialogCommand::Down => {
-                dialog.set_choice(match dialog.choice() {
-                    PlanChoice::Implement => PlanChoice::ImplementFresh,
-                    PlanChoice::ImplementFresh => PlanChoice::Revise,
-                    PlanChoice::Revise => PlanChoice::Revise,
-                });
-                self.choice = dialog.choice();
-                self.dialog = Some(dialog);
-                PlanIntent::None
-            }
-            PlanDialogCommand::PlanCurrent => {
+            PlanDialogCommand::Up | PlanDialogCommand::PlanImplement => {
                 dialog.set_choice(PlanChoice::Implement);
                 self.choice = dialog.choice();
                 self.dialog = Some(dialog);
                 PlanIntent::None
             }
-            PlanDialogCommand::PlanFresh => {
-                dialog.set_choice(PlanChoice::ImplementFresh);
+            PlanDialogCommand::Down => {
+                dialog.set_choice(PlanChoice::Revise);
                 self.choice = dialog.choice();
                 self.dialog = Some(dialog);
                 PlanIntent::None
@@ -311,11 +304,7 @@ impl WorkflowState {
             PlanDialogCommand::Confirm if !decision_pending => match dialog.choice() {
                 PlanChoice::Implement => PlanIntent::Decide {
                     expected,
-                    decision: PlanDecision::ImplementCurrent,
-                },
-                PlanChoice::ImplementFresh => PlanIntent::Decide {
-                    expected,
-                    decision: PlanDecision::ImplementFresh,
+                    decision: PlanDecision::Implement,
                 },
                 PlanChoice::Revise if dialog.recovering() => {
                     self.hide();

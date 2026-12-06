@@ -263,6 +263,7 @@ impl SessionRuntimeFactory for WorkerFactory {
                     commands,
                     task: Some(task),
                     shutdowns: self.shutdowns.clone(),
+                    pause_shutdown: None,
                 }),
             })
         })

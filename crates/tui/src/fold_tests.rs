@@ -621,6 +621,77 @@ fn turn_folds_preserve_final_entry_policy_in_normal_and_both_select_scopes() {
 }
 
 #[test]
+fn bulk_folds_keep_structured_implementation_results_as_final_outputs() {
+    use zevria_presentation::{
+        blocks::{DisplayTurn, NativeHeader},
+        conversation::{ImplementationActivity, ImplementationFixHistory},
+    };
+    use zevria_workflow::{
+        ImplementationReviewRecord, ImplementationReviewVerdict, PlanFixId, PlanImplementationId,
+        PlanReviewId,
+    };
+
+    let plan_version = test_plan_artifact().version;
+    for suffix in ['m', 'M'] {
+        let mut app = App::new();
+        start_span_turn(&mut app, 1, "review the implementation");
+        span_call(
+            &mut app,
+            1,
+            1,
+            Message::assistant("inspection progress"),
+            false,
+        );
+        app.seed_history_entry(HistoryEntry::ImplementationReviewReport(Box::new(
+            ImplementationReviewRecord {
+                review_id: PlanReviewId::new(),
+                implementation_id: PlanImplementationId::new(),
+                plan_session_id: "plan".into(),
+                plan_version,
+                build_session_id: "build".into(),
+                verdict: ImplementationReviewVerdict::Aligned,
+                summary: "Verified against the approved artifact".into(),
+                inspected_files: vec![],
+                validation_evidence: vec![],
+                findings: vec![],
+                reviewed_code_state: Default::default(),
+                explicit_target: false,
+                completed_at_unix_ms: 1,
+            },
+        )));
+        span_call(
+            &mut app,
+            1,
+            2,
+            Message::assistant("final review prose"),
+            true,
+        );
+        chord(&mut app, suffix);
+        rendered_text(&mut app, 100, 35);
+        let text = laid_out_transcript_text(&app);
+        assert!(text.contains("Implementation matches the plan"));
+        assert!(text.contains("Verified against the approved artifact"));
+        assert!(!text.contains("final review prose"));
+
+        let mut app = App::new();
+        app.seed_history_entry(HistoryEntry::ImplementationFix(ImplementationFixHistory {
+            fix_id: PlanFixId::new(),
+            plan_version,
+            authorized_scope: String::new(),
+            status: ImplementationActivity::Interrupted,
+            detail: None,
+            result: None,
+            header: NativeHeader::Prompt(DisplayTurn(1)),
+        }));
+        chord(&mut app, suffix);
+        rendered_text(&mut app, 100, 35);
+        let text = laid_out_transcript_text(&app);
+        assert!(text.contains("Implementation fix interrupted"));
+        assert!(text.contains("before trying another fix"));
+    }
+}
+
+#[test]
 fn turn_folds_respect_leading_headerless_run_dividers_and_acp_panes() {
     for suffix in ['m', 'M'] {
         let mut app = App::new();
@@ -1373,7 +1444,11 @@ fn plan_artifact_handoff_error_and_ensemble_items_fold_and_unfold() {
     let artifact = test_plan_artifact();
     app.seed_history_entry(HistoryEntry::PlanArtifact(artifact.clone()));
     app.seed_history_entry(HistoryEntry::PlanHandoff(
-        PlanHandoff::new(artifact, "source"),
+        PlanHandoff::new(
+            zevria_workflow::PlanImplementationId::new(),
+            artifact,
+            "source",
+        ),
         None,
     ));
     app.seed_history_entry(HistoryEntry::Error(numbered_lines(6)));
@@ -1496,7 +1571,9 @@ fn zr_does_not_trigger_a_pending_fresh_plan_retry() {
     let mut app = App::new();
     app.restore_plan_state(PlanWorkflowState::Resolved {
         artifact,
-        resolution: PlanResolution::ImplementedFresh,
+        resolution: PlanResolution::Implemented {
+            implementation_id: zevria_workflow::PlanImplementationId::new(),
+        },
     });
     app.seed_history_entry(history_message(assistant_message(vec![
         AssistantContent::Reasoning(zevria_content::reasoning::summaries(vec!["thought".into()])),
@@ -1508,7 +1585,7 @@ fn zr_does_not_trigger_a_pending_fresh_plan_retry() {
         Some(UiAction::Session(zevria_session_api::SessionCommand::Turn(
             zevria_session_api::TurnCommand::ResolvePlan {
                 expected,
-                decision: PlanDecision::ImplementFresh
+                decision: PlanDecision::Implement
             }
         )))
     );

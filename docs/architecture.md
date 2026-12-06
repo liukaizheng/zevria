@@ -851,9 +851,7 @@ composer feedback or `$skill` uses an exact-version typed revision command in Pl
 mode; it never approves or implements. Visible review still requires an explicit
 choice, and queued work, compaction, ensembles, edits and mode/model management
 remain blocked while Ready. Identical snapshots neither reopen it nor reset the choice. Ensemble `Published` displays the canonical artifact without a
-dialog, implicit approval, Build transition or fresh-session handoff. Matching revision and fresh-session decisions settle their
-pending operation; current-session implementation remains pending/active
-through `PlanHandoffStarted` and the Build turn. While a decision is pending,
+dialog, implicit approval, Build transition or fresh-session handoff. Revision settles on the new Plan snapshot; implementation approval settles on `FreshHandoffRequested`. The separate Build slot owns `PlanHandoffStarted` and the Build turn. While a decision is pending,
 the dialog remains reviewable but confirmation is disabled, and an early
 failure restores the initial or recovery dialog for retry.
 
@@ -1716,11 +1714,12 @@ remains a legitimate interruption rather than an unsupported format.
 
 ## Offline workspace cleanup
 
-Run `zevria clean` from the workspace to irreversibly remove these six directories
+Run `zevria clean` from the workspace to irreversibly remove these seven directories
 and everything inside them, in this order, on Windows, Linux, and macOS:
 
 - `.zevria/agent-runs`
 - `.zevria/plans`
+- `.zevria/implementations`
 - `.zevria/sessions`
 - `.zevria/subsessions`
 - `.zevria/ensemble-sessions`
@@ -1753,14 +1752,14 @@ Missing directories are successful no-ops; repeated invocations succeed without
 creating configuration, logs, storage directories, or replacement ignore guards.
 Normal session startup can recreate the storage it needs later. Before deleting
 anything, cleanup uses `symlink_metadata` to validate the resolved `.zevria` root
-and all six targets. Symlinks (including dangling links), Windows reparse points,
+and all seven targets. Symlinks (including dangling links), Windows reparse points,
 non-directory roots, and inspection failures other than `NotFound` reject the
 operation without deleting any target. Recursive removal of valid directories
 removes nested symlinks without following them or modifying their referents. These static checks do not claim protection against
 hostile concurrent filesystem replacement or arbitrary external writers.
 
 Output identifies the canonical workspace and each removed or already-absent
-directory. The six removals are not atomic: on the first genuine removal error,
+directory. The seven removals are not atomic: on the first genuine removal error,
 the command stops with a nonzero exit, the failing path, and progress counts.
 Earlier removals are not rolled back, the failing directory may be partly removed,
 and later targets are not attempted. Interruption can likewise leave partial
@@ -1802,7 +1801,7 @@ that same selection; there is no `modes.orchestrate` assignment or extra picker.
 The other mutable role's selection, Review, Explore, Builder, external workers,
 tool permissions, and other running sessions are unchanged. Independent fresh roots,
 including separate CLI/ACP launches and native workers, use current globals from the
-startup-captured configuration path. TUI and desktop replacement roots (`/new`, `/implement-fresh`,
+startup-captured configuration path. TUI and desktop replacement roots (`/new`, `/implement`,
 and the fresh-approval dialog action) instead inherit **both current selections**:
 provider, model, and reasoning level for Build and Plan independently. This includes
 choices originally resolved from configuration, not just `/model-session` overrides.
@@ -2055,11 +2054,11 @@ Synthetic summaries and transport retries have separate finite limits. See
 best-effort tradeoffs, and provider limitations.
 
 Compaction anchors are independent of editable prompt rows. Ordinary and
-direct-skill prompts, typed Plan `Handoff` records, and ensemble `ReportsReady`
-evidence can anchor automatic or manual compaction. In particular, a fresh
-`StartFromPlan` session needs no ordinary `Submit` to become compactable.
-Handoffs do not consume frontend prompt ordinals, and the other Plan lifecycle
-records are not compaction anchors.
+direct-skill prompts, typed Plan `Handoff` and `ImplementationReviewStarted`
+records, and ensemble `ReportsReady` evidence can anchor automatic or manual
+compaction. A fresh `StartFromPlan` session needs no ordinary `Submit` to become
+compactable. Neither typed Plan prompt consumes an editable frontend prompt
+ordinal. Other Plan lifecycle records are not compaction anchors.
 
 The handoff's model-visible prompt joins ordinary/direct-skill instruction text
 in bounded retained-user selection. Selection carries forward the latest
@@ -2068,8 +2067,8 @@ instructions in chronological order under the active profile's
 `retained_user_tokens` budget, using the existing middle-truncation policy.
 This bounded metadata remains available to explicit `/model` or `/model-session` conversion, which
 retains its existing retained-prompts-then-summary layout. Ordinary automatic/manual local compaction does **not** reinject
-those copies. Ensemble evidence and user-role tool-result batches are not retained
-user instructions. Truncating metadata never changes the complete approved
+those copies. Implementation review prompts, ensemble evidence, and user-role
+tool-result batches are not retained user instructions. Truncating metadata never changes the complete approved
 artifact's durable authority in its original typed handoff record.
 
 ### Adaptive local summaries and verbatim tails
@@ -2154,9 +2153,10 @@ receive only `command` plus an empty skill catalog. Build children receive exact
 `command`, `task`, `edit`, `write`, and `delete`, rooted at their reserved directory.
 Both child registries omit interaction, skill, planning, reconciliation, image-read, and nested
 launch tools physically, with skills disabled in both nominal mode policies.
-`read_image` follows the existing root registry entries, preserving their
-cacheable declaration bytes/order. When enabled, `web_search` follows `read_image`
-in the root registry. Resumed sessions append newly available definitions as
+`read_image` follows the Plan authoring tools, and optional `web_search` follows
+`read_image`. The root registry then appends `submit_implementation_review`.
+Plan declares it up front to preserve the prefix, but only an explicit review
+turn can call it. Resumed sessions append newly available definitions as
 `Additional`. Ensemble workers do not register `read_image`.
 
 Ensemble root synthesis applies a narrower policy override without changing
@@ -2606,7 +2606,7 @@ definitions: provider cacheable prefixes stay static and history remains
 append-only. Persisted notice text is replayed byte-for-byte, never re-rendered
 from snapshots. Historical tool-result footers are left untouched, not migrated.
 
-Session shutdown (`/new`, `/resume`, `/implement-fresh`, quit, or ACP close)
+Session shutdown (`/new`, `/resume`, `/implement`, quit, or ACP close)
 signals and joins the engine before closing job registration, joins the child
 supervisor, then terminates/drains command jobs before abandoned-history cleanup.
 Shutdown terminations therefore cannot trigger another model turn.
@@ -3260,15 +3260,15 @@ unsupported: loading fails before restoration/repair with guidance to start fres
 Build and use `/orchestrate <prompt>`; original log bytes remain unchanged.
 Literal marker text inside a message stays ordinary text.
 Supported histories without this record use their authoritative Plan state:
-Planning/Ready/Published restore Plan; Idle/Resolved restore Build. Model header
+Planning/Ready/Published/Resolved restore Plan; Idle restores Build. Model header
 changes, compaction, and transcript edits preserve the selection. `SetMode` uses
 a staged atomic rewrite for materialized transcripts (memory-only installation
 for pending new sessions), returns correlated `ModeResult`, and allocates no turn ID
 or provider request. Equal selections do not rewrite. Busy, read-only, restricted
 profile, degraded-persistence, and Ready requests are rejected without queueing.
 Accepted workflow actions use `ModeChanged` and commit their selected mode with
-their workflow records: revision selects Plan; current/fresh implementation and
-fresh handoffs select ordinary Build. Only the next actual request reconciles
+their workflow records: revision and approval keep the source in Plan. The
+new handoff session selects ordinary Build. Only the next actual request reconciles
 newly selected workflow instructions; saving a selection does not send them.
 
 The selected next mode and immutable in-flight mode are separate. Submission
@@ -3346,7 +3346,7 @@ places the caret after a separating space. For example, `/|hello world` can
 become `/compact hello world` without losing the draft.
 
 Unmodified `Enter` immediately submits an exact zero-argument built-in:
-`/resume`, `/new`, `/compact`, `/implement`, or `/implement-fresh`. `Enter` only
+`/resume`, `/new`, `/compact`, or `/implement`. `Enter` only
 accepts ensemble commands and `$skills`, which may need arguments, and `Tab`
 only accepts every row. A non-whitespace suffix therefore keeps an accepted
 built-in in the composer for editing rather than submitting it as a command.
@@ -3421,7 +3421,7 @@ trimmed message; an exact known `$skill [arguments]` becomes a typed skill
 turn; and exact `/ensemble-plan <prompt>` or `/ensemble-review <prompt>` input
 becomes a typed ensemble run. `/orchestrate <prompt>` becomes a typed request
 modifier and is also supported on recall. `/build`, `/plan`, `/resume`, `/new`,
-`/compact`, `/implement`, and `/implement-fresh` are fresh-only built-ins: during a recall, immediate
+`/compact`, `/implement`, `/review-implementation`, and `/fix-implementation` are fresh-only built-ins: during a recall, immediate
 Enter submission reaches the existing local notice instead of replacing
 history. Unknown commands, unknown skills, and ensemble commands missing a
 prompt are local validation errors that leave the composer and active recall
@@ -3482,17 +3482,17 @@ After a persisted draft batch or artifact publication, the engine atomically wri
 
 Native transcript rows show `create_plan · <title>` with a bounded Markdown preview and muted mirror path, and `update_plan · N edits` with a bounded +/- diff. Successful `read_plan` results are hidden. Pending submission shows only `submit_plan`; completed rows use the detail title, falling back to legacy arguments. Successful submission acknowledgements are hidden; failures always show diagnostics. `ToolResultDetail::PlanDraft` never counts as a workspace change. Restore ignores DraftSaved records for rows, using the original calls and results instead. The complete submitted Markdown remains visible in the dedicated selectable artifact entry.
 
-The Ready snapshot renders a dedicated, selectable Plan artifact plus three
-versioned actions: implement here, implement fresh, or revise. `Plan ready` or
+The Ready snapshot renders a dedicated, selectable Plan artifact plus two
+versioned actions: implement in a new session or revise. `Plan ready` or
 `Submitted plan` lives in the footer; the choice border retains only the exact
 artifact version and approval controls. Every action
 sends `ResolvePlan { expected: PlanVersion, decision }`; stale versions are
 rejected without changing state. Revision retains the ID, projection path, and
 last submitted artifact and increments the next artifact's revision. `Esc`
 hides review without changing Ready and returns the composer to Normal mode;
-`p` reopens the three-choice dialog for the retained version. `/implement` resolves it in
-the current conversation and `/implement-fresh` resolves it through a fresh
-typed handoff, even after additional unfinished revision discussion. When a newer unsubmitted draft exists, the recovery dialog explicitly warns that its changes are not included: implementation still uses the retained submitted revision. An accepted
+`p` reopens the two-choice dialog for the retained version. `/implement` starts
+an independent Build session from the submitted artifact, even after additional
+unfinished revision discussion. When a newer unsubmitted draft exists, the recovery dialog explicitly warns that its changes are not included: implementation still uses the retained submitted revision. An accepted
 Standard Build prompt while Planning still abandons the unfinished thread;
 simply selecting Build does not. Explicit orchestration is rejected while Planning
 or Ready, without revising, abandoning, or approving the Plan. Untyped submissions
@@ -3503,20 +3503,43 @@ and restores the draft. Queue dispatch, continuations, ensembles, compaction, ed
 whose retained prefix is Ready, and mode/model management remain blocked; mode
 commands cannot substitute for the version-checked decision.
 
-Current-session approval atomically appends `Resolved` and a typed `Handoff`
-record, emits a semantic handoff row, and starts an ordinary Build turn. Fresh
-approval emits `FreshPlanHandoffRequested`; the manager creates an ordinary Build
-session with both current model/reasoning selections and sends `StartFromPlan` with
-that same typed handoff value. Model choices are transition data, not approved Plan
-content, and the first Build request uses the inherited Build selection. Both current and
-fresh handoffs always select Build with a new Standard request boundary,
-regardless of an earlier orchestration request or whether the artifact was Ready
-or Published. No frontend
-constructs a magic prompt or turns the handoff into generic text. A failed fresh
-startup leaves the source Resolved and retryable.
+Approval appends `Resolved(Implemented { implementation_id })` and leaves the
+source in Plan. The manager responds to `FreshHandoffRequested` by opening a
+fresh Build session and delivering the typed `StartFromPlan` handoff. The new
+session inherits both model selections (including reasoning and service tier),
+not conversation history or provider continuation state. The handoff is a
+Standard request and its prompt contains the exact approved artifact.
 
-`Started`, `DraftSaved`, `Ready`, `Published`, `RevisionRequested`, and `Resolved` records are not model
-visible. `Handoff` is the sole workflow record projected into model history.
+The Plan transcript is the approval authority. A record in
+`.zevria/implementations/<plan-session>/<implementation-id>.json` links the
+version and Markdown digest to the Build session ID and its `Approved`,
+`Started`, `Completed`, `Failed`, or `Cancelled` state. A start that never
+attached a Build may be retried under the same approval. A completed Build
+supplies changed-file and command-result evidence, not implementation authority.
+Workspace fingerprints and changed-file summaries stay inside the project;
+external edits remain in their tool transcript. If Git no longer has the baseline
+commit, the historical diff is omitted while current status and hashes are kept.
+
+In the source Plan session, `/review-implementation [target]` selects a
+completed implementation by ID prefix, Build session ID prefix, or exact
+revision. Without a target it refuses ambiguous or superseded candidates. The
+original Plan instructions and static tool declarations are unchanged; a typed
+review input and request directive are appended. Plan authoring and write tools
+are denied, and only read-only Plan MCP tools can run. The
+`submit_implementation_review` tool records findings and fingerprints. The
+implementation store must accept the review against the current Build result
+before the Plan transcript records it as complete. Only the transcript's
+completed review can authorize a fix.
+`/fix-implementation [scope]` accepts finding IDs separated by commas or spaces,
+an optional constraint after a colon, or prose that constrains all findings.
+It requires a completed review with findings and
+compares file contents and Git HEAD before starting a fresh provider connection
+in a private Build engine. It receives only the approved artifact, authorized
+findings, and scope. Results are projected into the Plan timeline; only another
+explicit review can authorize another round of fixes. Fix transcripts live
+under `implementations/<plan-session>/fixes/` outside the root session list.
+
+Only `Handoff` and `ImplementationReviewStarted` project into model history.
 An implementation resolution may follow `Ready`, `Published`, or a matching
 retained artifact in `Planning`; no draft revision prose is promoted into the handoff.
 Construction/restoration validates and installs state from typed transcript
@@ -3548,7 +3571,7 @@ Every root or child transcript line has one record class:
 | Class | Records | Model input |
 | --- | --- | --- |
 | Session metadata | `zevria_session_models`, `zevria_session_mode` | Never |
-| Conversation content | Bare user/assistant messages (optional `zevria_request`), `zevria_skill_invocation`, tool-result batches with atomic sidecars, Plan Handoff, ensemble ReportsReady, errors | Yes, except errors and hidden sidecars |
+| Conversation content | Bare user/assistant messages (optional `zevria_request`), `zevria_skill_invocation`, tool-result batches with atomic sidecars, Plan `Handoff` and `ImplementationReviewStarted`, ensemble `ReportsReady`, errors | Yes, except errors and hidden sidecars |
 | Provider replay | `zevria_provider_replay`, with no sidecars | Native or portable projection |
 | Model-input control | `zevria_skill_directive`, `zevria_request_directive`, `zevria_compaction` | Yes |
 | Workflow state | Other Plan / ensemble records | Never |
@@ -3595,8 +3618,10 @@ There are no standalone activation records or invocation version fields. Pins
 remain hidden metadata; only the compact invocation projects as a user message,
 with ordered `zevria_skill_directive` records supplying model-facing bodies.
 Plan workflow records occupy a standalone `zevria_plan` object. `DraftSaved` stores full working snapshots and `Ready` stores the complete artifact, so replay never consults assistant prose or a generated
-Markdown file; `Handoff` stores typed metadata and its engine-generated
-model-visible prompt. Provider assistant messages instead persist a versioned native item ledger
+Markdown file. `Handoff` and `ImplementationReviewStarted` store typed metadata
+and their engine-generated model-visible prompts. Review completion and fix
+records are model-inert workflow state. Provider assistant messages instead
+persist a versioned native item ledger
 under `zevria_provider_replay` alone (no sidecars or duplicate canonical message fields):
 
 ```json

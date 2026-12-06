@@ -73,15 +73,21 @@ impl AcpConfig {
 /// Whether a runtime allocates a fresh session or opens an exact existing
 /// transcript by public ID. New IDs are live immediately, but become reopenable
 /// only after accepted conversational input materializes their transcript.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SessionStart {
     New,
-    Existing { session_id: String },
+    Existing {
+        session_id: String,
+    },
+    FromPlan {
+        handoff: Box<zevria_workflow::PlanHandoff>,
+        inherited_models: Option<zevria_model::models::SessionModels>,
+    },
 }
 
 /// Provider-neutral request passed from the ACP frontend to the composition
 /// root.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StartSessionRequest {
     pub workspace: PathBuf,
     pub start: SessionStart,
@@ -156,6 +162,8 @@ pub trait SessionRuntimeFactory: Send + Sync + 'static {
         ExecutionProfile::Interactive
     }
 
+    /// Startup may be cancelled by dropping the future before it returns.
+    /// Keep partially opened resources owned by the future until handoff.
     fn start(
         &self,
         request: StartSessionRequest,

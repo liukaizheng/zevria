@@ -12,10 +12,10 @@ use zevria_session_api::provider::ModelProvider;
 use zevria_session_api::turn::TurnContext;
 use zevria_transcript::SessionReplayError;
 use zevria_transcript::transcript::TranscriptItem;
+use zevria_workflow::ImplementationStatus;
 use zevria_workflow::ensemble::{
     EnsembleRecord, EnsembleRecovery, EnsembleRunId, EnsembleWorkflow,
 };
-use zevria_workflow::plan::PlanDecision;
 
 pub(in crate::session) enum TurnWork {
     Command(TurnCommand),
@@ -132,6 +132,9 @@ impl AcceptedTurn {
                 workflow: EnsembleWorkflow::Plan,
                 ..
             } => SessionMode::Plan,
+            AcceptedKind::PlanDecision
+            | AcceptedKind::ImplementationReview
+            | AcceptedKind::ImplementationFix => SessionMode::Plan,
             _ => SessionMode::Build,
         }
     }
@@ -153,6 +156,9 @@ pub(in crate::session) enum AcceptedKind {
         mode: SessionMode,
     },
     PlanDecision,
+    ImplementationReview,
+    ImplementationFix,
+    IsolatedImplementationFix,
 }
 
 pub(in crate::session) struct TurnCompletion;
@@ -237,11 +243,9 @@ impl<P: ModelProvider> SessionEngine<P> {
                 TranscriptEditReplacement::Ensemble { .. } => return false,
             },
             TurnCommand::StartFromPlan { .. } => SessionMode::Build,
-            TurnCommand::ResolvePlan {
-                decision: PlanDecision::ImplementCurrent,
-                ..
-            } => SessionMode::Build,
+            TurnCommand::ReviewImplementation { .. } => SessionMode::Plan,
             TurnCommand::ResolvePlan { .. }
+            | TurnCommand::FixImplementation { .. }
             | TurnCommand::Compact { .. }
             | TurnCommand::RunEnsemble { .. } => return false,
         };
@@ -292,7 +296,9 @@ impl<P: ModelProvider> SessionEngine<P> {
         {
             return self.finish_rejected(turn, events, rejection).await;
         }
-        self.sync_mcp(events).await;
+        if !matches!(command, TurnCommand::FixImplementation { .. }) {
+            self.sync_mcp(events).await;
+        }
         match command {
             TurnCommand::ContinueAfterJobs { mode } => {
                 self.continue_after_jobs(mode, events, turn).await
@@ -417,6 +423,12 @@ impl<P: ModelProvider> SessionEngine<P> {
             TurnCommand::ResolvePlan { expected, decision } => {
                 self.resolve_plan(expected, decision, events, turn).await
             }
+            TurnCommand::ReviewImplementation { target } => {
+                self.review_implementation(target, events, turn).await
+            }
+            TurnCommand::FixImplementation { scope } => {
+                self.fix_implementation(scope, events, turn).await
+            }
             TurnCommand::StartFromPlan { handoff } => {
                 self.start_from_plan(*handoff, events, turn).await
             }
@@ -476,6 +488,21 @@ impl<P: ModelProvider> SessionEngine<P> {
         }
         self.provider.reset();
         events.stream_cleared(turn.id);
+        let build_status = (accepted.mode() == SessionMode::Build
+            && !matches!(accepted.kind, AcceptedKind::ManualCompaction { .. }))
+        .then(|| {
+            let at = crate::session::workflow::implementation::unix_ms();
+            match &failure {
+                Failure::Failed { error, .. } => ImplementationStatus::Failed {
+                    failed_at_unix_ms: at,
+                    error: error.to_string(),
+                },
+                Failure::Cancelled => ImplementationStatus::Cancelled {
+                    cancelled_at_unix_ms: at,
+                },
+                Failure::Fatal(_) => unreachable!(),
+            }
+        });
         let terminal = terminal_records(&accepted.kind, &failure);
         let event = match failure {
             Failure::Failed {
@@ -520,6 +547,11 @@ impl<P: ModelProvider> SessionEngine<P> {
             }
             Failure::Fatal(_) => unreachable!(),
         };
+        if let Some(status) = build_status
+            && let Err(error) = self.record_build_terminal(status, None)
+        {
+            tracing::error!(%error, "could not persist terminal implementation status");
+        }
         let _ = events.send(event).await;
         Ok(())
     }

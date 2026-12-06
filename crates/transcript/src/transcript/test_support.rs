@@ -155,5 +155,9 @@ pub(super) fn sample_plan_handoff() -> PlanHandoff {
         ),
         source_turn_id: TurnId::new(7),
     };
-    PlanHandoff::new(artifact, "source-session")
+    PlanHandoff::new(
+        zevria_workflow::PlanImplementationId::new(),
+        artifact,
+        "source-session",
+    )
 }

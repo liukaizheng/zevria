@@ -56,10 +56,10 @@ pub enum SlashCommand {
     Plan,
     /// Summarize the active model context into a durable checkpoint.
     Compact,
-    /// Implement the last submitted Plan with the current conversation.
+    /// Implement the last submitted Plan in a fresh Build session.
     Implement,
-    /// Implement the last submitted Plan in a fresh session.
-    ImplementFresh,
+    ReviewImplementation,
+    FixImplementation,
     /// Plan from independent ACP reports, then submit one canonical Plan.
     EnsemblePlan,
     /// Produce a read-only review from independent ACP reports.
@@ -110,12 +110,17 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         command: SlashCommand::Implement,
         name: "implement",
-        description: "Implement the last submitted plan in this session",
+        description: "Implement the last submitted plan in a fresh Build session",
     },
     CommandSpec {
-        command: SlashCommand::ImplementFresh,
-        name: "implement-fresh",
-        description: "Implement the last plan with fresh context and saved Build model settings",
+        command: SlashCommand::ReviewImplementation,
+        name: "review-implementation",
+        description: "Review completed Build work against its approved plan",
+    },
+    CommandSpec {
+        command: SlashCommand::FixImplementation,
+        name: "fix-implementation",
+        description: "Fix authorized findings in a separate Build context",
     },
     CommandSpec {
         command: SlashCommand::EnsemblePlan,
@@ -225,6 +230,8 @@ pub enum ClassifiedInput {
     Message(zevria_content::UserPrompt),
     Orchestrate(zevria_content::UserPrompt),
     Builtin(SlashCommand),
+    ReviewImplementation(Option<String>),
+    FixImplementation(Option<String>),
     McpPrompt {
         server: zevria_foundation::McpServerName,
         prompt: String,
@@ -486,6 +493,14 @@ impl CommandRegistry {
                         Err(ClassificationError::MissingOrchestrationPrompt)
                     }
                     SlashCommand::Orchestrate => Ok(ClassifiedInput::Orchestrate(args)),
+                    SlashCommand::ReviewImplementation => {
+                        Ok(ClassifiedInput::ReviewImplementation(
+                            (!args.is_blank()).then(|| args.text_projection()),
+                        ))
+                    }
+                    SlashCommand::FixImplementation => Ok(ClassifiedInput::FixImplementation(
+                        (!args.is_blank()).then(|| args.text_projection()),
+                    )),
                     SlashCommand::EnsemblePlan | SlashCommand::EnsembleReview
                         if args.is_blank() =>
                     {
@@ -561,6 +576,29 @@ mod tests {
     }
 
     #[test]
+    fn implementation_controls_are_typed_and_the_removed_command_is_unknown() {
+        let registry = CommandRegistry::default();
+        assert_eq!(
+            registry.classify("/implement").unwrap(),
+            ClassifiedInput::Builtin(SlashCommand::Implement)
+        );
+        assert_eq!(
+            registry.classify("/review-implementation abcdef").unwrap(),
+            ClassifiedInput::ReviewImplementation(Some("abcdef".into()))
+        );
+        assert_eq!(
+            registry
+                .classify("/fix-implementation F1,F2: test only")
+                .unwrap(),
+            ClassifiedInput::FixImplementation(Some("F1,F2: test only".into()))
+        );
+        assert!(matches!(
+            registry.classify("/implement-fresh"),
+            Err(ClassificationError::UnknownCommand(_))
+        ));
+    }
+
+    #[test]
     fn matches_filter_each_sigil_to_its_own_namespace() {
         let registry = test_registry();
         assert_eq!(
@@ -577,7 +615,8 @@ mod tests {
                 "plan",
                 "compact",
                 "implement",
-                "implement-fresh",
+                "review-implementation",
+                "fix-implementation",
                 "ensemble-plan",
                 "ensemble-review",
                 "skills",
@@ -650,7 +689,8 @@ mod tests {
                 "plan",
                 "compact",
                 "implement",
-                "implement-fresh",
+                "review-implementation",
+                "fix-implementation",
                 "ensemble-plan",
                 "ensemble-review",
                 "skills",
@@ -727,7 +767,7 @@ mod tests {
     #[test]
     fn classification_rejects_partial_and_unknown_namespaces() {
         let registry = test_registry();
-        assert_eq!(registry.matches("/re", "/re".len()).len(), 1);
+        assert_eq!(registry.matches("/re", "/re".len()).len(), 2);
         for removed in ["/reasoning", "/reasoning-session", "/model-reasoning"] {
             assert!(registry.matches(removed, removed.len()).is_empty());
             assert_eq!(
@@ -739,7 +779,7 @@ mod tests {
             registry.classify("/re"),
             Err(ClassificationError::UnknownCommand("/re".to_string()))
         );
-        assert_eq!(registry.matches("/imple", "/imple".len()).len(), 2);
+        assert_eq!(registry.matches("/imple", "/imple".len()).len(), 1);
         assert_eq!(
             registry.classify("/new later"),
             Err(ClassificationError::UnknownCommand(
@@ -1016,7 +1056,8 @@ mod tests {
                 "plan",
                 "compact",
                 "implement",
-                "implement-fresh",
+                "review-implementation",
+                "fix-implementation",
                 "ensemble-plan",
                 "ensemble-review",
                 "skills",

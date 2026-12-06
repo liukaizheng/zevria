@@ -157,6 +157,30 @@ pub fn admit_work(
         ClassifiedInput::Orchestrate(text) => root.submit(text, RequestBehavior::Orchestrate),
         ClassifiedInput::Skill { name, args } => root.invoke_skill(name, args),
         ClassifiedInput::Ensemble { workflow, prompt } => root.run_ensemble(workflow, prompt),
+        ClassifiedInput::ReviewImplementation(_) | ClassifiedInput::FixImplementation(_)
+            if root.next_mode() != SessionMode::Plan =>
+        {
+            return InputRoute::Notice("Return to the original Plan session and select Plan mode to review or fix an implementation.".into());
+        }
+        ClassifiedInput::ReviewImplementation(_) | ClassifiedInput::FixImplementation(_)
+            if !root.admits_work() =>
+        {
+            return InputRoute::Notice("Finish the current turn or decide the Ready Plan before reviewing or fixing an implementation.".into());
+        }
+        ClassifiedInput::ReviewImplementation(target) => {
+            return root
+                .implementation_work(TurnCommand::ReviewImplementation { target })
+                .map_or(InputRoute::Retained, |command| {
+                    InputRoute::Control(Box::new(SessionCommand::Turn(command)))
+                });
+        }
+        ClassifiedInput::FixImplementation(scope) => {
+            return root
+                .implementation_work(TurnCommand::FixImplementation { scope })
+                .map_or(InputRoute::Retained, |command| {
+                    InputRoute::Control(Box::new(SessionCommand::Turn(command)))
+                });
+        }
         ClassifiedInput::Builtin(SlashCommand::Compact) => {
             return root.compact().map_or(InputRoute::Retained, |command| {
                 InputRoute::Control(Box::new(SessionCommand::Turn(command)))
@@ -746,6 +770,8 @@ impl WorkspaceModel {
             Ok(
                 ClassifiedInput::Builtin(_)
                 | ClassifiedInput::SideChat(_)
+                | ClassifiedInput::ReviewImplementation(_)
+                | ClassifiedInput::FixImplementation(_)
                 | ClassifiedInput::McpPrompt { .. },
             ) => {
                 return InputRoute::Notice(
@@ -795,6 +821,8 @@ impl WorkspaceModel {
             | ClassifiedInput::Orchestrate(_)
             | ClassifiedInput::Skill { .. }
             | ClassifiedInput::McpPrompt { .. }
+            | ClassifiedInput::ReviewImplementation(_)
+            | ClassifiedInput::FixImplementation(_)
             | ClassifiedInput::Builtin(SlashCommand::Compact)) => {
                 let mode = self.root.next_mode();
                 let behavior = if orchestrate && mode == SessionMode::Build {
@@ -824,22 +852,20 @@ impl WorkspaceModel {
                 .root
                 .select_mode(SessionMode::Plan)
                 .map(SessionCommand::Manage),
-            ClassifiedInput::Builtin(
-                command @ (SlashCommand::Implement | SlashCommand::ImplementFresh),
-            ) => {
-                let Some(artifact) = self.root.workflow.submitted_artifact() else {
-                    return InputRoute::Notice("No submitted Plan is available.".into());
+            ClassifiedInput::Builtin(SlashCommand::Implement) => {
+                let Some(version) = self
+                    .root
+                    .workflow
+                    .submitted_artifact()
+                    .map(|artifact| artifact.version)
+                    .or_else(|| self.root.workflow.fresh_retry_version())
+                else {
+                    return InputRoute::Notice(
+                        "No submitted Plan is awaiting implementation.".into(),
+                    );
                 };
-                let version = artifact.version;
                 self.root
-                    .resolve_plan(
-                        version,
-                        if command == SlashCommand::Implement {
-                            zevria_workflow::PlanDecision::ImplementCurrent
-                        } else {
-                            zevria_workflow::PlanDecision::ImplementFresh
-                        },
-                    )
+                    .resolve_plan(version, zevria_workflow::PlanDecision::Implement)
                     .map(SessionCommand::Turn)
             }
             ClassifiedInput::Builtin(SlashCommand::Model) => {

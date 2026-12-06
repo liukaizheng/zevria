@@ -118,6 +118,7 @@ pub struct SessionModel {
 pub struct RestorationInput {
     pub items: Vec<TranscriptItem>,
     pub workflow: zevria_workflow::PlanWorkflowState,
+    pub fresh_handoff_pending: bool,
     pub selected_mode: SessionMode,
     pub model_profiles: Vec<(ModelRole, ModelProfileRef)>,
     pub contexts: Vec<zevria_model::ContextTokenSnapshot>,
@@ -337,6 +338,33 @@ impl SessionModel {
                 self.conversation.push_plan_handoff(*handoff, turn);
                 self.session.set_next_mode(SessionMode::Build);
             }
+            SessionEvent::Plan(PlanEvent::ImplementationReviewStarted { turn_id, review_id, plan_version, build_session_id, .. }) => {
+                let Some(transition) = self.session.start_implementation_work(turn_id, OperationKind::ImplementationReview) else { return effects; };
+                effects.accepted = Some(transition.operation());
+                let turn = self.conversation.allocate_turn();
+                self.session.bind_display_turn(turn);
+                self.conversation.push_entry(crate::conversation::HistoryEntry::ImplementationReviewStart(crate::conversation::ImplementationReviewStart {
+                    review_id, plan_version, build_session_id, status: crate::conversation::ImplementationActivity::Running, header: NativeHeader::Prompt(turn),
+                }));
+            }
+            SessionEvent::Plan(PlanEvent::ImplementationReviewCompleted { turn_id, review }) => {
+                if self.session.accepts_active(turn_id) { self.conversation.finish_implementation_review(*review); }
+            }
+            SessionEvent::Plan(PlanEvent::ImplementationFixStarted { turn_id, fix_id, plan_version, authorized_scope, .. }) => {
+                let Some(transition) = self.session.start_implementation_work(turn_id, OperationKind::ImplementationFix) else { return effects; };
+                effects.accepted = Some(transition.operation());
+                let turn = self.conversation.allocate_turn();
+                self.session.bind_display_turn(turn);
+                self.conversation.push_entry(crate::conversation::HistoryEntry::ImplementationFix(crate::conversation::ImplementationFixHistory {
+                    fix_id, plan_version, authorized_scope, status: crate::conversation::ImplementationActivity::Running, detail: None, result: None, header: NativeHeader::Prompt(turn),
+                }));
+            }
+            SessionEvent::Plan(PlanEvent::ImplementationFixProgress { turn_id, fix_id, detail }) => {
+                if self.session.accepts_active(turn_id) { self.conversation.update_implementation_fix(fix_id, Some(detail), None); }
+            }
+            SessionEvent::Plan(PlanEvent::ImplementationFixCompleted { turn_id, fix }) => {
+                if self.session.accepts_active(turn_id) { self.conversation.update_implementation_fix(fix.fix_id, None, Some(fix)); }
+            }
             SessionEvent::Plan(PlanEvent::StateChanged { state }) => effects.plan_ready = self.apply_plan_snapshot(*state),
             SessionEvent::Plan(PlanEvent::ProjectionWarning {
                 version,
@@ -431,6 +459,7 @@ impl SessionModel {
                 self.session.update_context_usage(turn_id, *snapshot);
             }
             SessionEvent::Plan(PlanEvent::FreshHandoffRequested { handoff }) => {
+                self.workflow.set_fresh_handoff_pending(false);
                 self.session
                     .settle_fresh_handoff_request(handoff.artifact.version);
             }
@@ -523,6 +552,12 @@ impl SessionModel {
     ) -> Option<(OperationKind, Option<crate::presentation::NativeHeader>)> {
         let header = self.session.call_header();
         let kind = self.session.finish(turn_id)?;
+        if matches!(
+            kind,
+            OperationKind::ImplementationReview | OperationKind::ImplementationFix
+        ) {
+            self.conversation.interrupt_implementation_work();
+        }
         if kind == OperationKind::Submit {
             self.pending_prompt = None;
         }
@@ -756,6 +791,8 @@ impl SessionModel {
             );
         }
         self.apply_plan_snapshot(input.workflow);
+        self.workflow
+            .set_fresh_handoff_pending(input.fresh_handoff_pending);
         self.apply_selected_mode(input.selected_mode);
         self.session.set_persistence_error(input.persistence_error);
     }
@@ -790,7 +827,7 @@ impl SessionModel {
             false
         }
     }
-    fn admits_work(&self) -> bool {
+    pub(crate) fn admits_work(&self) -> bool {
         (self.scope.is_root() || matches!(self.scope, PaneScope::SideChat { .. }))
             && !self.is_busy()
             && !matches!(self.workflow.snapshot(), PlanWorkflowState::Ready { .. })
@@ -935,17 +972,28 @@ impl SessionModel {
         expected: PlanVersion,
         decision: PlanDecision,
     ) -> Option<TurnCommand> {
-        let role = if decision == PlanDecision::Revise {
-            ModelRole::Plan
-        } else {
-            ModelRole::Build
-        };
         self.begin_operation(
             OperationKind::plan_decision(expected, decision),
-            SessionMode::Build,
-            role,
+            SessionMode::Plan,
+            ModelRole::Plan,
         )
         .then_some(TurnCommand::ResolvePlan { expected, decision })
+    }
+    pub fn implementation_work(&mut self, command: TurnCommand) -> Option<TurnCommand> {
+        if !self.admits_work() || self.next_mode() != SessionMode::Plan {
+            return None;
+        }
+        let (kind, role) = match command {
+            TurnCommand::ReviewImplementation { .. } => {
+                (OperationKind::ImplementationReview, ModelRole::Plan)
+            }
+            TurnCommand::FixImplementation { .. } => {
+                (OperationKind::ImplementationFix, ModelRole::Build)
+            }
+            _ => return None,
+        };
+        self.begin_operation(kind, SessionMode::Plan, role)
+            .then_some(command)
     }
     pub fn stage_edit(&mut self, target_index: usize) {
         self.pending_edit = Some(PendingEdit {

@@ -458,7 +458,7 @@ impl ServerState {
             .clone()
             .ok_or_else(|| AcpError::invalid_request().data("initialize must complete first"))?;
         let activation_key = match &start {
-            SessionStart::New => None,
+            SessionStart::New | SessionStart::FromPlan { .. } => None,
             SessionStart::Existing { session_id } => Some(session_id.clone()),
         };
         let _guard = activation_key
@@ -488,7 +488,7 @@ impl ServerState {
             .start(StartSessionRequest {
                 workspace: workspace.clone(),
                 start,
-                mcp_servers,
+                mcp_servers: mcp_servers.clone(),
             })
             .await
             .map_err(internal_error)?;
@@ -531,6 +531,10 @@ impl ServerState {
             return Err(AcpError::invalid_params()
                 .data("ensemble Plan workers require the ACP client Plan-operation capability"));
         }
+        let models = transcript_items.iter().rev().find_map(|item| match item {
+            zevria_transcript::TranscriptItem::SessionModels(models) => Some((**models).clone()),
+            _ => None,
+        });
         let live = LiveSession::new(
             session_id.clone(),
             runtime_workspace,
@@ -542,6 +546,9 @@ impl ServerState {
             connection,
             client,
             self.profile,
+            Arc::clone(&self.factory),
+            models,
+            mcp_servers,
         );
         let duplicate = {
             let mut sessions = self.sessions.lock().expect("ACP session registry poisoned");

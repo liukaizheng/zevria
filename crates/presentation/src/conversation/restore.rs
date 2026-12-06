@@ -68,6 +68,9 @@ impl ConversationState {
                 HistoryEntry::Conversation(_)
                 | HistoryEntry::PlanHandoff(..)
                 | HistoryEntry::JobNotice(..)
+                | HistoryEntry::ImplementationReviewStart(_)
+                | HistoryEntry::ImplementationReviewReport(_)
+                | HistoryEntry::ImplementationFix(_)
                 | HistoryEntry::CompactionDivider
                 | HistoryEntry::Error(_) => None,
             })
@@ -250,6 +253,50 @@ impl ConversationState {
                         let turn = self.allocate_turn();
                         current_turn = Some(turn);
                         self.push_plan_handoff(handoff, turn);
+                    }
+                    PlanRecord::ImplementationReviewStarted {
+                        review_id,
+                        plan_version,
+                        build_session_id,
+                        ..
+                    } => {
+                        let turn = self.allocate_turn();
+                        current_turn = Some(turn);
+                        self.push_entry(HistoryEntry::ImplementationReviewStart(
+                            super::ImplementationReviewStart {
+                                review_id,
+                                plan_version,
+                                build_session_id,
+                                status: super::ImplementationActivity::Interrupted,
+                                header: NativeHeader::Prompt(turn),
+                            },
+                        ));
+                    }
+                    PlanRecord::ImplementationReviewCompleted { review } => {
+                        self.finish_implementation_review(review)
+                    }
+                    PlanRecord::ImplementationFixStarted {
+                        fix_id,
+                        plan_version,
+                        authorized_scope,
+                        ..
+                    } => {
+                        let turn = self.allocate_turn();
+                        current_turn = Some(turn);
+                        self.push_entry(HistoryEntry::ImplementationFix(
+                            super::ImplementationFixHistory {
+                                fix_id,
+                                plan_version,
+                                authorized_scope,
+                                status: super::ImplementationActivity::Interrupted,
+                                detail: None,
+                                result: None,
+                                header: NativeHeader::Prompt(turn),
+                            },
+                        ));
+                    }
+                    PlanRecord::ImplementationFixCompleted { fix } => {
+                        self.update_implementation_fix(fix.fix_id, None, Some(Box::new(fix)))
                     }
                     PlanRecord::Started { .. }
                     | PlanRecord::DraftSaved { .. }

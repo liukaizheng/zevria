@@ -33,7 +33,7 @@ use agent_client_protocol::schema::v1::{
 };
 use agent_client_protocol::{ConnectionTo, SentRequest};
 use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot, watch};
-use tokio_util::sync::CancellationToken;
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use zevria_foundation::QuestionResponse;
 use zevria_foundation::SessionMode;
 use zevria_foundation::ToolCallOutcome;
@@ -63,6 +63,11 @@ type ShutdownOutcome = Option<Result<(), String>>;
 pub(crate) struct LiveSession {
     id: SessionId,
     workspace: PathBuf,
+    factory: Arc<dyn crate::SessionRuntimeFactory>,
+    models: Option<zevria_model::models::SessionModels>,
+    mcp_servers: Vec<zevria_foundation::AcpMcpServerSpec>,
+    handoff_tasks: TaskTracker,
+    handoff_shutdown: CancellationToken,
     connection: ConnectionTo<agent_client_protocol::Client>,
     profile: ProfilePolicy,
     commands: Mutex<Option<mpsc::UnboundedSender<SessionCommand>>>,
@@ -128,6 +133,9 @@ impl LiveSession {
         connection: ConnectionTo<agent_client_protocol::Client>,
         client: ClientState,
         profile: ExecutionProfile,
+        factory: Arc<dyn crate::SessionRuntimeFactory>,
+        models: Option<zevria_model::models::SessionModels>,
+        mcp_servers: Vec<zevria_foundation::AcpMcpServerSpec>,
     ) -> Arc<Self> {
         // Ready is an unresolved approval lock. Other Plan snapshots are
         // retained artifacts, not evidence of the user's current selection.
@@ -140,6 +148,11 @@ impl LiveSession {
         Arc::new(Self {
             id: SessionId::new(id),
             workspace,
+            factory,
+            models,
+            mcp_servers,
+            handoff_tasks: TaskTracker::new(),
+            handoff_shutdown: CancellationToken::new(),
             connection,
             profile: ProfilePolicy::new(profile, &client),
             commands: Mutex::new(Some(commands)),
@@ -272,6 +285,12 @@ impl LiveSession {
     }
 
     async fn shutdown_runtime(&self, owner: watch::Sender<ShutdownOutcome>) -> anyhow::Result<()> {
+        // The event loop is stopped (or is doing its own teardown), so no
+        // new handoffs can start. Drain child runtimes before releasing the
+        // parent session permit and reporting shutdown complete.
+        self.handoff_shutdown.cancel();
+        self.handoff_tasks.close();
+        self.handoff_tasks.wait().await;
         self.discard_mode(
             None,
             AcpError::request_cancelled().data("session runtime is closing"),

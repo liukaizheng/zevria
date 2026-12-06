@@ -432,7 +432,7 @@ fn recalling_blocks_plan_review_and_decisions(cx: &mut TestAppContext) {
         cx.notify();
     });
     interact(window, cx, |window, cx| window.click("plan-implement", cx));
-    interact(window, cx, |window, cx| window.click("plan-fresh", cx));
+    interact(window, cx, |window, cx| window.click("plan-implement", cx));
     interact(window, cx, |window, cx| {
         window.press(Shortcut::CONFIRM.key(), cx)
     });

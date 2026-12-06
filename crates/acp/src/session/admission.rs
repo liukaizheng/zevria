@@ -45,6 +45,7 @@ pub(super) struct PendingPrompt {
     pub(super) successful_plan_submit: bool,
     pub(super) completed_plan_turn: bool,
     pub(super) cancel_requested: bool,
+    pub(super) handoff_cancel: Option<tokio_util::sync::CancellationToken>,
 }
 
 #[derive(Debug)]
@@ -485,17 +486,17 @@ impl LiveSession {
         prompt
             .validate()
             .map_err(|error| invalid_params(error.to_string()))?;
-        let implement = behavior == zevria_foundation::RequestBehavior::Standard
-            && !skill
-            && !prompt.has_images()
-            && prompt.text_projection().trim() == "/implement";
-        if prompt.has_images()
-            && matches!(prompt.blocks().first(), Some(zevria_content::PromptBlock::Text(prefix)) if prefix.starts_with("/implement") && prefix.split_whitespace().next().is_some_and(|command| matches!(command, "/implement" | "/implement-fresh")))
-        {
-            return Err(invalid_params(
-                "implementation controls do not accept images",
-            ));
-        }
+        let text = prompt.text_projection();
+        // A leading space escapes slash-command interpretation, just as it
+        // does in the interactive frontends. Trim arguments, not the verb.
+        let (verb, args) = text.split_once(char::is_whitespace).unwrap_or((&text, ""));
+        let args = (!args.trim().is_empty()).then(|| args.trim().to_owned());
+        let control = !skill
+            && matches!(
+                verb,
+                "/implement" | "/review-implementation" | "/fix-implementation"
+            );
+        let removed_command = !skill && verb == "/implement-fresh";
         let (outcome, response) = oneshot::channel();
         let command = {
             let mut state = self.state.lock().expect("ACP session state poisoned");
@@ -545,15 +546,12 @@ impl LiveSession {
             }
             let blank_text = !skill && prompt.is_blank();
             if self.profile.is_worker() {
-                if matches!(
-                    prompt.text_projection().split_whitespace().next(),
-                    Some("/build" | "/plan")
-                ) {
+                if !skill && matches!(verb, "/build" | "/plan") {
                     return Err(invalid_params(
                         "root mode commands are unavailable to ensemble workers; use the structured Plan/Review mode API",
                     ));
                 }
-                if skill || implement {
+                if skill || control || removed_command {
                     return Err(invalid_params(
                         "ensemble workers are report-only; skills and implementation are disabled",
                     ));
@@ -565,6 +563,21 @@ impl LiveSession {
                     return Err(invalid_params("worker feedback must not be empty"));
                 }
             }
+            if removed_command {
+                return Err(invalid_params(
+                    "/implement-fresh was removed; use /implement",
+                ));
+            }
+            if control
+                && (prompt.has_images() || behavior != zevria_foundation::RequestBehavior::Standard)
+            {
+                return Err(invalid_params(
+                    "implementation controls accept text only, without orchestration",
+                ));
+            }
+            if control && verb == "/implement" && args.is_some() {
+                return Err(invalid_params("/implement takes no arguments"));
+            }
             let input_mode = if matches!(state.plan.state, PlanWorkflowState::Ready { .. }) {
                 SessionMode::Plan
             } else {
@@ -573,16 +586,45 @@ impl LiveSession {
             let input = input.into_command(input_mode);
             let (phase, mode, command) = match &state.plan.state {
                 _ if blank_text => (PromptPhase::Normal, input_mode, input),
-                PlanWorkflowState::Ready { artifact }
-                | PlanWorkflowState::Published { artifact }
-                    if implement =>
-                {
+                plan if control && verb == "/implement" => {
+                    let artifact = match plan {
+                        PlanWorkflowState::Ready { artifact }
+                        | PlanWorkflowState::Published { artifact }
+                        | PlanWorkflowState::Resolved { artifact, .. }
+                        | PlanWorkflowState::Planning {
+                            previous: Some(artifact),
+                            ..
+                        } => artifact,
+                        _ => {
+                            return Err(invalid_params(
+                                "No submitted plan is available to implement",
+                            ));
+                        }
+                    };
                     (
                         PromptPhase::AwaitingImplementation,
-                        SessionMode::Build,
+                        SessionMode::Plan,
                         zevria_session_api::TurnCommand::ResolvePlan {
                             expected: artifact.version,
-                            decision: PlanDecision::ImplementCurrent,
+                            decision: PlanDecision::Implement,
+                        },
+                    )
+                }
+                plan if control => {
+                    if input_mode != SessionMode::Plan
+                        || matches!(plan, PlanWorkflowState::Ready { .. })
+                    {
+                        return Err(invalid_params(
+                            "Review and fix require the original Plan session in Plan mode without a pending approval",
+                        ));
+                    }
+                    (
+                        PromptPhase::Normal,
+                        SessionMode::Plan,
+                        if verb == "/review-implementation" {
+                            zevria_session_api::TurnCommand::ReviewImplementation { target: args }
+                        } else {
+                            zevria_session_api::TurnCommand::FixImplementation { scope: args }
                         },
                     )
                 }
@@ -624,6 +666,7 @@ impl LiveSession {
                 successful_plan_submit: false,
                 completed_plan_turn: false,
                 cancel_requested: false,
+                handoff_cancel: None,
             });
             command
         };
@@ -647,6 +690,10 @@ impl LiveSession {
                 return;
             };
             pending.cancel_requested = true;
+            if let Some(cancel) = &pending.handoff_cancel {
+                cancel.cancel();
+                return;
+            }
             // An unaccepted normal prompt still owns queued engine work. Wait
             // for its terminal event rather than attach a late TurnStarted to
             // a newer prompt. Deferred Plan input has not been sent yet.

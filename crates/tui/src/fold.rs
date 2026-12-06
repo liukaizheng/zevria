@@ -219,7 +219,11 @@ impl ActivityDigest {
                 });
             }
             HistoryEntry::JobNotice(..) => self.notices += 1,
-            HistoryEntry::PlanArtifact(_) | HistoryEntry::PlanHandoff(..) => self.notes += 1,
+            HistoryEntry::PlanArtifact(_)
+            | HistoryEntry::PlanHandoff(..)
+            | HistoryEntry::ImplementationReviewStart(_)
+            | HistoryEntry::ImplementationReviewReport(_)
+            | HistoryEntry::ImplementationFix(_) => self.notes += 1,
             HistoryEntry::CompactionDivider => {}
         }
     }
@@ -281,7 +285,7 @@ enum SpanAnswer {
     // The first part supplies the preview. Keep the remaining identities so
     // that no part of the final answer is counted as interim prose.
     Answer(Vec<(usize, PresentationBlockId)>),
-    Plan(usize),
+    Document(usize),
 }
 
 impl SpanAnswer {
@@ -313,11 +317,13 @@ impl SpanAnswer {
                 });
                 Some(changed)
             }
-            Self::Plan(row) => matches!(
-                conversation.entry(*row),
-                Some(HistoryEntry::PlanArtifact(_))
-            )
-            .then_some(false),
+            Self::Document(row) => conversation
+                .entry(*row)
+                .is_some_and(|entry| {
+                    matches!(entry, HistoryEntry::PlanArtifact(_))
+                        || entry.is_implementation_result()
+                })
+                .then_some(false),
         }
     }
 
@@ -337,17 +343,17 @@ impl SpanAnswer {
                     _ => preview_line(&block.primary_copy()),
                 }
             }
-            Self::Plan(row) => {
-                let HistoryEntry::PlanArtifact(plan) = history.get(row)? else {
-                    return None;
-                };
-                let line = preview_line(&plan.markdown);
-                if line.is_empty() {
-                    preview_line(&plan.title)
-                } else {
-                    line
+            Self::Document(row) => match history.get(row)? {
+                HistoryEntry::PlanArtifact(plan) => {
+                    let line = preview_line(&plan.markdown);
+                    if line.is_empty() {
+                        preview_line(&plan.title)
+                    } else {
+                        line
+                    }
                 }
-            }
+                entry => preview_line(entry.implementation_card()?.0),
+            },
         };
         (!text.is_empty()).then_some(text)
     }
@@ -514,10 +520,12 @@ impl FoldState {
                     self.unfold(message);
                 }
                 match (protected, entry) {
-                    (Some(FinalOutput::PlanArtifact), _) => self.unfold(FoldKey::Item {
-                        history_index: index,
-                        content_index: 0,
-                    }),
+                    (Some(FinalOutput::PlanArtifact | FinalOutput::ImplementationResult), _) => {
+                        self.unfold(FoldKey::Item {
+                            history_index: index,
+                            content_index: 0,
+                        })
+                    }
                     (protected, HistoryEntry::Conversation(conversation_entry))
                         if protected.is_some() || in_place =>
                     {
@@ -563,7 +571,9 @@ impl FoldState {
                                 FinalOutput::Answer(ids) => {
                                     SpanAnswer::Answer(ids.iter().map(|&id| (index, id)).collect())
                                 }
-                                FinalOutput::PlanArtifact => SpanAnswer::Plan(index),
+                                FinalOutput::PlanArtifact | FinalOutput::ImplementationResult => {
+                                    SpanAnswer::Document(index)
+                                }
                             });
                         }
                     }
@@ -626,7 +636,7 @@ impl FoldState {
                         }
                     }
                 }
-                (Some(SpanAnswer::Plan(plan)), HistoryEntry::PlanArtifact(_)) if *plan == row => {}
+                (Some(SpanAnswer::Document(document)), _) if *document == row => {}
                 _ => digest.add_entry(entry, diagnostics_visible),
             }
         }
@@ -1624,7 +1634,11 @@ mod tests {
         ]);
         conversation.complete_response(Message::assistant("Plan prose"), None, None);
         conversation.push_entry(HistoryEntry::PlanHandoff(
-            PlanHandoff::new(artifact, "source"),
+            PlanHandoff::new(
+                zevria_workflow::PlanImplementationId::new(),
+                artifact,
+                "source",
+            ),
             Some(NativeHeader::Prompt(DisplayTurn(2))),
         ));
         conversation.complete_response(Message::assistant("handoff answer"), None, None);

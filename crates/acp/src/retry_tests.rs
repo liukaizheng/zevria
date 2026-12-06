@@ -71,6 +71,9 @@ async fn live_network_diagnostics_are_quiet_until_stall_or_retry_and_preserve_st
                 connection,
                 ClientState::default(),
                 ExecutionProfile::Interactive,
+                Arc::new(crate::tests::FakeFactory::new()),
+                None,
+                Vec::new(),
             );
             for (index, delay) in delays.into_iter().enumerate() {
                 let turn_id = TurnId::new(index as u64 + 1);

@@ -412,6 +412,62 @@ fn concurrent_same_workspace_shutdown_removes_all_lease_sidecars(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn failed_plan_handoff_keeps_retry_available_without_an_active_badge(cx: &mut TestAppContext) {
+    use zevria_foundation::TurnId;
+    use zevria_workflow::{
+        PlanArtifact, PlanHandoff, PlanId, PlanImplementationId, PlanResolution, PlanVersion,
+        PlanWorkflowState,
+    };
+
+    let version = PlanVersion {
+        id: PlanId::new(),
+        revision: 1,
+    };
+    let artifact = PlanArtifact {
+        version,
+        title: "Test plan".into(),
+        markdown: "# Test plan\n".into(),
+        source_turn_id: TurnId::new(1),
+    };
+    let implementation_id = PlanImplementationId::new();
+    let handoff = PlanHandoff::new(implementation_id, artifact.clone(), "plan-session");
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let controller = cx.update(|cx| cx.new(|cx| SessionController::fixture(tx, cx)));
+    controller.update(cx, |this, cx| {
+        // The fixture has no runtime configuration, so open_slot rejects the launch.
+        let active = this.active_slot.unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let background = this.fixture_add_slot("/tmp/background-plan".into(), tx, cx);
+        for (source, attention) in [
+            (active, SessionAttention::None),
+            (background, SessionAttention::Failed),
+        ] {
+            let slot = this.slot_mut(source).unwrap();
+            slot.model
+                .root
+                .apply_plan_snapshot(PlanWorkflowState::Resolved {
+                    artifact: artifact.clone(),
+                    resolution: PlanResolution::Implemented { implementation_id },
+                });
+            let request = SessionRequest {
+                workspace: slot.workspace.clone(),
+                start: SessionStart::FromPlan {
+                    handoff: handoff.clone(),
+                    inherited_models: None,
+                },
+            };
+            this.open_plan_handoff(source, request, cx);
+            let slot = this.slot(source).unwrap();
+            assert_eq!(
+                slot.model.root.workflow.fresh_retry_version(),
+                Some(version)
+            );
+            assert_eq!(slot.attention, attention);
+        }
+    });
+}
+
+#[gpui_kit::test]
 fn opening_plan_handoff_work_clears_on_terminal_events_without_duplicate_errors(
     cx: &mut TestAppContext,
 ) {

@@ -341,7 +341,9 @@ fn checkpoints_preserve_exact_working_text_or_submitted_artifacts_and_resolution
         &PlanRecord::Resolved {
             id: artifact.version.id,
             artifact: Some(artifact),
-            resolution: PlanResolution::ImplementedCurrent,
+            resolution: PlanResolution::Implemented {
+                implementation_id: crate::PlanImplementationId::new(),
+            },
         },
     )
     .unwrap();

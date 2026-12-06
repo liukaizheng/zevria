@@ -149,7 +149,7 @@ the first stage does not save or apply anything. ACP
 loading/resuming that same root restores either command's saved local choices, including a switch acknowledged
 just before closing without another assistant response, provided a conversation
 has already been saved. Metadata-only new sessions remain unsaved. TUI `/new` and
-`/implement-fresh` (or the equivalent fresh-approval dialog action) inherit **both
+`/implement` (or the equivalent fresh-approval dialog action) inherit **both
 current Build and Plan provider/model/reasoning selections**, including choices
 originally derived from configuration. A subsequent `/new` after resume inherits
 that restored pair. `/new` resets conversation, Plan state, and active skills without
@@ -268,9 +268,9 @@ Zevria advertises and implements:
 
 Both root and worker profiles advertise image prompt support. Ordered text and embedded PNG, JPEG, WebP, and GIF blocks use the shared validated image layer; image-only prompts are valid. Original bytes and MIME types survive live projection and session replay. No URI is fetched. See [image input](image-input.md) for byte, pixel, count, animation, persistence, and model limitations.
 
-Zevria does **not** support audio prompts, embedded resources, resource-link prompts, legacy MCP SSE, additional workspace roots, client filesystem or terminal delegation, interactive authentication, session deletion, fresh-session Plan implementation, or ACP permission requests. Blank complete prompts and unsupported content blocks are rejected.
+Zevria does **not** support audio prompts, embedded resources, resource-link prompts, legacy MCP SSE, additional workspace roots, client filesystem or terminal delegation, interactive authentication, session deletion, or ACP permission requests. Blank complete prompts and unsupported content blocks are rejected.
 
-The requested `cwd` must be an existing absolute directory and is canonicalized before startup. Additional roots and MCP inputs are rejected rather than silently ignored.
+The requested `cwd` must be an existing absolute directory and is canonicalized before startup. Additional workspace roots and unsupported MCP server types are rejected rather than silently ignored.
 
 ## Tool titles and status updates
 
@@ -355,16 +355,19 @@ When a live Plan turn successfully submits an artifact, Zevria publishes the can
 
 If the client supports form elicitation, Zevria asks:
 
-- **Implement in this session** — sends the version-checked current-session handoff, keeps the same ACP prompt pending through the ensuing ordinary Standard Build turn, and resolves it only when implementation reaches a terminal event.
+- **Implement in new session** — opens a separate persisted Build session for the exact version. The original ACP prompt stays pending through completion, with progress and the Build session ID reported as diagnostics. The Build inherits the source session’s model selection and client-provided MCP servers. The original session stays in Plan.
 - **Revise** — returns the durable workflow to Planning and ends the current ACP prompt so the client can send revision instructions.
 
 Declining or cancelling the decision leaves the Ready artifact unchanged and ends the current prompt.
 
-If form elicitation is unavailable, Zevria publishes fallback instructions, leaves the artifact Ready, and ends the Plan prompt. A later text-only prompt containing exactly `/implement` approves implementation in the current session without recording that slash command as model input. Image-bearing implementation controls are rejected. Any other complete prompt while Ready first selects Revise, waits for the Planning state, and submits the same ordered text/image input in Plan mode.
+If form elicitation is unavailable, Zevria publishes fallback instructions, leaves the artifact Ready, and ends the Plan prompt. A later text-only prompt containing exactly `/implement` approves implementation in a new Build session without recording that slash command as model input. Image-bearing implementation controls are rejected. Any other complete prompt while Ready first selects Revise, waits for the Planning state, and submits the same ordered text/image input in Plan mode.
 
-`ImplementFresh` is intentionally unavailable through ACP V1. Keeping one stable ACP session ID while rotating to a new durable Zevria transcript requires a persistent alias design. The TUI retains its fresh-session implementation option; both TUI handoff paths likewise start Standard Build without orchestration. The ACP server never silently maps that choice to current-session implementation.
+The original ACP session accepts text-only `/review-implementation [target]`
+and `/fix-implementation [scope]`. The review is read-only against the approved
+version. A fix runs outside the Plan conversation and is refused if reviewed
+code drifted. Review and fix results are delivered as agent messages and are replayed on `session/load`. Use `/review-implementation` again to verify the resulting changes.
 
-Loading or resuming an ordinary Ready artifact forces Plan and publishes the artifact and fallback instructions, but never starts unsolicited implementation work. A restored ensemble `Published` artifact is displayed without an approval form or Ready fallback instructions and does not override an explicit mode selection. An explicit `/implement` may authorize its exact version later in ordinary Build only. The Ready approval behavior above applies to ordinary Plan, not worker proposals or canonical ensemble publication.
+Loading or resuming an ordinary Ready artifact forces Plan and publishes the artifact and fallback instructions, but never starts unsolicited implementation work. A restored ensemble `Published` artifact is displayed without an approval form or Ready fallback instructions and does not override an explicit mode selection. An explicit `/implement` may authorize its exact version later in a separate Build session. The Ready approval behavior above applies to ordinary Plan, not worker proposals or canonical ensemble publication.
 
 ## Questions and form elicitation
 
@@ -413,7 +416,7 @@ Listing, load, resume, and recovery never look under the old `.zevria/windows/`
 location. For existing Windows history there, see the
 [optional offline transfer](windows.md#optional-offline-transfer-of-legacy-windows-state).
 The CLI's [offline cleanup](architecture.md#offline-workspace-cleanup) removes
-only the six unified state directories and preserves the legacy subtree.
+only the seven unified state directories and preserves the legacy subtree.
 
 A new session creates no `.jsonl` file while idle, browsing commands, changing
 mode/model, refreshing guidance, or rejecting blank/invalid input. The first

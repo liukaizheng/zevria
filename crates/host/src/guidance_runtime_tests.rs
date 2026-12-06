@@ -67,6 +67,7 @@ builder = {{ provider = "test", model = "test-model", reasoning_level = "medium"
     let config_path = workspace.path().join("config.toml");
     let config = crate::test_support::write_fixture(&config_path, &source).unwrap();
     let handoff = zevria_workflow::PlanHandoff::new(
+        zevria_workflow::PlanImplementationId::new(),
         zevria_workflow::PlanArtifact {
             version: zevria_workflow::PlanVersion {
                 id: zevria_workflow::PlanId::new(),
@@ -78,6 +79,17 @@ builder = {{ provider = "test", model = "test-model", reasoning_level = "medium"
         },
         "source-session",
     );
+    zevria_session_api::PlanImplementationService::record_approved(
+        &crate::implementations::LocalPlanImplementationService {
+            workspace: workspace.path().canonicalize().unwrap(),
+            profiles: Vec::new(),
+            preamble: String::new(),
+            command: config.command,
+            web_search: None,
+        },
+        zevria_workflow::PlanImplementationRecord::approved(&handoff, 1),
+    )
+    .unwrap();
     let mut running = start_session(
         &config,
         workspace.path(),

@@ -33,6 +33,7 @@ fn views() -> SessionViews {
     let models = original_models();
     let mut root = App::new();
     root.restore_session(RestorationInput {
+        fresh_handoff_pending: false,
         items: vec![
             TranscriptItem::SessionModels(Box::new(models.clone())),
             TranscriptItem::SessionMode(SessionMode::Plan),
@@ -68,6 +69,7 @@ fn views() -> SessionViews {
 
 fn handoff() -> PlanHandoff {
     PlanHandoff::new(
+        zevria_workflow::PlanImplementationId::new(),
         zevria_workflow::PlanArtifact {
             version: zevria_workflow::PlanVersion {
                 id: zevria_workflow::PlanId::new(),

@@ -7,6 +7,10 @@ Every other file in this folder is compiled verbatim with `include_str!`:
   `compact-request.md` is the engine-owned trailing user instruction: summaries
   extend the normal request instead of changing its instruction/tool prefix.
 
+`plan-mode.md` covers approval and the user-controlled review/fix loop. A review
+reuses the ordinary Plan module; its request directive supplies the review contract.
+`implementation-fix.md` is loaded only by the isolated Build fixer.
+
 Human-facing documentation belongs in `docs/`.
 
 Any byte change, including whitespace and trailing newlines, changes the cacheable

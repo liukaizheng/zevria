@@ -337,7 +337,7 @@ pub(crate) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             ),
             ShortcutEntry::new(
                 "Confirm decision",
-                "Send a question answer or implement the open Plan",
+                "Send a question answer or implement the open Plan in a new session",
                 &[Shortcut::CONFIRM],
                 "approve apply submit return",
             ),

@@ -620,6 +620,7 @@ async fn irreducible_handoff_guidance_is_rejected_before_the_atomic_transition()
     engine.compaction = test_compaction_policy(1_000, 80, 0);
     let before = engine.conversation.items().to_vec();
     let handoff = PlanHandoff::new(
+        zevria_workflow::PlanImplementationId::new(),
         PlanArtifact {
             version: PlanVersion {
                 id: PlanId::new(),

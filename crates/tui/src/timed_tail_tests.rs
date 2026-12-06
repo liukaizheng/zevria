@@ -1159,7 +1159,7 @@ fn accepted_terminals_and_restoration_remove_timers_and_retry_notices() {
 
 #[test]
 fn pending_plan_decisions_hide_the_tail_and_settlement_does_not_leak_time() {
-    for choice in ['2', '3'] {
+    for choice in ['1', '2'] {
         let mut app = App::new();
         let artifact = test_plan_artifact();
         let now = Instant::now();
@@ -1183,10 +1183,13 @@ fn pending_plan_decisions_hide_the_tail_and_settlement_does_not_leak_time() {
         app.observe_clock(now + Duration::from_secs(10));
         assert_eq!(elapsed(&mut app), None);
         assert!(!rendered_text(&mut app, 120, 30).contains("running…"));
-        let state = if choice == '2' {
+        let implementation_id = zevria_workflow::PlanImplementationId::new();
+        let handoff =
+            zevria_workflow::PlanHandoff::new(implementation_id, artifact.clone(), "source");
+        let state = if choice == '1' {
             PlanWorkflowState::Resolved {
                 artifact,
-                resolution: PlanResolution::ImplementedFresh,
+                resolution: PlanResolution::Implemented { implementation_id },
             }
         } else {
             PlanWorkflowState::Planning {
@@ -1202,6 +1205,15 @@ fn pending_plan_decisions_hide_the_tail_and_settlement_does_not_leak_time() {
             }),
             now + Duration::from_secs(12),
         );
+        if choice == '1' {
+            reduce_at(
+                &mut app,
+                SessionEvent::Plan(PlanEvent::FreshHandoffRequested {
+                    handoff: Box::new(handoff),
+                }),
+                now + Duration::from_secs(12),
+            );
+        }
         assert!(!app.is_busy());
         start_at(&mut app, now + Duration::from_secs(20));
         assert_eq!(elapsed(&mut app), Some(Duration::ZERO));

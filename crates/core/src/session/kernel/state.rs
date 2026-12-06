@@ -153,6 +153,8 @@ pub(in crate::session) struct RootCapabilities {
     /// means this engine is not an orchestration-capable root.
     pub(in crate::session) subtask_concurrency: Option<usize>,
     pub(in crate::session) plans_dir: Option<PathBuf>,
+    pub(in crate::session) implementation_service:
+        Option<Arc<dyn zevria_session_api::PlanImplementationService>>,
     pub(in crate::session) question_responder: Option<QuestionResponder>,
     pub(in crate::session) ensemble_launcher: Option<Arc<dyn EnsembleLauncher>>,
     pub(in crate::session) worker_controls: WorkerControlRouter,

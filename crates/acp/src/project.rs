@@ -24,7 +24,10 @@ use zevria_foundation::ToolResultMetadata;
 use zevria_foundation::TurnId;
 use zevria_model::ContextTokenSnapshot;
 use zevria_model::TokenUsage;
-use zevria_workflow::PlanArtifact;
+use zevria_workflow::{
+    ImplementationFixRecord, ImplementationFixStatus, ImplementationReviewRecord,
+    ImplementationReviewVerdict, PlanArtifact, PlanFixId, PlanReviewId, PlanVersion,
+};
 
 use crate::stream::reasoning_text;
 
@@ -553,6 +556,89 @@ pub(crate) fn diagnostic_update(
     AcpSessionUpdate::AgentThoughtChunk(content_chunk(text, id))
 }
 
+pub(crate) fn implementation_review_started(
+    turn: Option<TurnId>,
+    id: PlanReviewId,
+    version: PlanVersion,
+    build: &str,
+) -> AcpSessionUpdate {
+    diagnostic_update(
+        turn,
+        &format!("implementation-review-{id}"),
+        format!("Reviewing Build {build} against Plan {version}."),
+    )
+}
+
+pub(crate) fn implementation_review_result(
+    review: &ImplementationReviewRecord,
+) -> AcpSessionUpdate {
+    let verdict = match review.verdict {
+        ImplementationReviewVerdict::Aligned => "Aligned",
+        ImplementationReviewVerdict::NeedsFixes => "Needs fixes",
+    };
+    let mut lines = vec![
+        format!("Implementation review: {verdict}"),
+        review.summary.clone(),
+    ];
+    if !review.findings.is_empty() {
+        lines.push(String::new());
+        lines.extend(
+            review
+                .findings
+                .iter()
+                .map(|finding| format!("- {}: {}", finding.id, finding.title)),
+        );
+    }
+    AcpSessionUpdate::AgentMessageChunk(content_chunk(
+        lines.join("\n"),
+        format!("zevria-implementation-review-{}-result", review.review_id),
+    ))
+}
+
+pub(crate) fn implementation_fix_started(
+    turn: Option<TurnId>,
+    id: PlanFixId,
+    version: PlanVersion,
+) -> AcpSessionUpdate {
+    diagnostic_update(
+        turn,
+        &format!("implementation-fix-{id}"),
+        format!("Fixing authorized findings for Plan {version} in a separate Build context."),
+    )
+}
+
+pub(crate) fn implementation_fix_result(fix: &ImplementationFixRecord) -> AcpSessionUpdate {
+    let status = match fix.status {
+        ImplementationFixStatus::Applied => "Applied",
+        ImplementationFixStatus::StaleNeedsReReview => "Needs re-review",
+        ImplementationFixStatus::Blocked => "Blocked",
+        ImplementationFixStatus::Failed => "Failed",
+        ImplementationFixStatus::Cancelled => "Cancelled",
+    };
+    let mut lines = vec![format!("Implementation fix: {status}"), fix.summary.clone()];
+    for (label, values) in [
+        ("Addressed findings", &fix.addressed_finding_ids),
+        ("Stale findings", &fix.stale_finding_ids),
+        ("Changed files", &fix.changed_files),
+    ] {
+        if !values.is_empty() {
+            lines.push(format!("{label}: {}", values.join(", ")));
+        }
+    }
+    if !fix.commands_run.is_empty() {
+        lines.extend([String::new(), "Commands:".into()]);
+        lines.extend(
+            fix.commands_run
+                .iter()
+                .map(|command| format!("- {}: {}", command.outcome, command.command)),
+        );
+    }
+    AcpSessionUpdate::AgentMessageChunk(content_chunk(
+        lines.join("\n"),
+        format!("zevria-implementation-fix-{}-result", fix.fix_id),
+    ))
+}
+
 pub(crate) fn plan_artifact_update(artifact: &PlanArtifact) -> AcpSessionUpdate {
     AcpSessionUpdate::AgentMessageChunk(content_chunk(
         &artifact.markdown,
@@ -571,7 +657,7 @@ pub(crate) fn worker_plan_update(artifact: &PlanArtifact) -> AcpSessionUpdate {
 
 pub(crate) fn plan_ready_instructions(artifact: &PlanArtifact) -> AcpSessionUpdate {
     AcpSessionUpdate::AgentThoughtChunk(content_chunk(
-        "The Plan artifact is ready. Choose Implement in this session or Revise when prompted. If this client cannot show forms, send /implement to approve it; any other prompt revises it in Plan mode. Implement Fresh is not available through ACP v1.",
+        "The Plan artifact is ready. Choose Implement in new session or Revise when prompted. If this client cannot show forms, send /implement to start a new Build session; other feedback revises the plan.",
         format!("zevria-plan-{}-instructions", artifact.version),
     ))
 }
@@ -630,8 +716,15 @@ fn tool_kind(name: &str, arguments: &Value) -> ToolKind {
         }
         "delete" => ToolKind::Delete,
         "launch_subtasks" => ToolKind::Think,
-        "task" | "reconcile_reports" | "question" | "create_plan" | "update_plan" | "read_plan"
-        | "submit_plan" | "skill" => ToolKind::Think,
+        "task"
+        | "reconcile_reports"
+        | "question"
+        | "create_plan"
+        | "update_plan"
+        | "read_plan"
+        | "submit_plan"
+        | zevria_foundation::SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME
+        | "skill" => ToolKind::Think,
         "mcp_list_resources" | "mcp_read_resource" => ToolKind::Read,
         _ if zevria_foundation::is_mcp_external_tool_name(name) => ToolKind::Other,
         _ if name.contains("read") => ToolKind::Read,

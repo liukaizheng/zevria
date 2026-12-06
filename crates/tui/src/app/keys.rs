@@ -184,7 +184,7 @@ impl App {
                     && self.composer.is_blank()
                     && let Some(expected) = self.model.workflow.fresh_retry_version()
                 {
-                    return self.begin_plan_decision(expected, PlanDecision::ImplementFresh);
+                    return self.begin_plan_decision(expected, PlanDecision::Implement);
                 }
                 if action == Action::Confirm
                     && self.model.workflow.fresh_retry_version().is_none()

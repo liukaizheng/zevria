@@ -145,7 +145,7 @@ async fn direct_plan_preserves_loose_markdown_projection_and_explicit_handoffs_w
         "\n\tNo heading or sections.\r\n- Exact bytes  ",
     ] {
         for baseline in [false, true] {
-            for decision in [PlanDecision::ImplementCurrent, PlanDecision::ImplementFresh] {
+            for decision in [PlanDecision::Implement] {
                 let provider = ScriptedProvider::new([Ok(Message::assistant(
                     "Explicitly authorized implementation.",
                 ))])
@@ -277,16 +277,10 @@ async fn direct_plan_preserves_loose_markdown_projection_and_explicit_handoffs_w
                     })
                     .unwrap();
                 assert_eq!(handoff.artifact, artifact);
-                assert_eq!(
-                    handoff.prompt,
-                    PlanHandoff::new(artifact, engine.conversation.session_id()).prompt
-                );
                 assert!(handoff.is_canonical());
-                assert_eq!(
-                    requests.lock().unwrap().len(),
-                    usize::from(decision == PlanDecision::ImplementCurrent)
-                );
-                if decision == PlanDecision::ImplementFresh {
+                assert_eq!(handoff.source_session_id, engine.conversation.session_id());
+                assert!(requests.lock().unwrap().is_empty());
+                {
                     let provider =
                         ScriptedProvider::new([Ok(Message::assistant("Fresh implementation."))]);
                     let requests = provider.requests.clone();
@@ -666,7 +660,7 @@ async fn direct_publication_projection_warning_and_retained_persistence_keep_the
                 .handle_command(
                     SessionCommand::Turn(TurnCommand::ResolvePlan {
                         expected: artifact.version,
-                        decision: PlanDecision::ImplementFresh,
+                        decision: PlanDecision::Implement,
                     }),
                     &events,
                 )
@@ -687,7 +681,7 @@ async fn direct_publication_projection_warning_and_retained_persistence_keep_the
             .handle_command(
                 SessionCommand::Turn(TurnCommand::ResolvePlan {
                     expected: artifact.version,
-                    decision: PlanDecision::ImplementFresh,
+                    decision: PlanDecision::Implement,
                 }),
                 &events,
             )

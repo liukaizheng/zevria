@@ -354,7 +354,10 @@ impl EntryLayout {
                             .eq((0..entry.selectable_upper_bound())
                                 .map(|index| entry_folds.item_mode(index)))
                 }
-                HistoryEntry::Ensemble(_) => {
+                HistoryEntry::Ensemble(_)
+                | HistoryEntry::ImplementationReviewStart(_)
+                | HistoryEntry::ImplementationReviewReport(_)
+                | HistoryEntry::ImplementationFix(_) => {
                     revision.is_some()
                         && self.revision == revision
                         && self
@@ -595,6 +598,36 @@ impl EntryLayout {
                 )],
                 None,
             ),
+            entry @ (HistoryEntry::ImplementationReviewStart(_)
+            | HistoryEntry::ImplementationReviewReport(_)
+            | HistoryEntry::ImplementationFix(_)) => {
+                let (title, body) = entry.implementation_card().expect("implementation card");
+                let header = match entry {
+                    HistoryEntry::ImplementationReviewStart(start) => Some(start.header),
+                    HistoryEntry::ImplementationFix(fix) => Some(fix.header),
+                    _ => None,
+                };
+                (
+                    vec![(
+                        0,
+                        prepare::render_plan_block(
+                            title,
+                            header,
+                            "",
+                            &body,
+                            &mut lines,
+                            width,
+                            entry_selection.single_item(),
+                            if message_folded.is_folded() {
+                                message_folded
+                            } else {
+                                entry_folds.item_mode(0)
+                            },
+                        ),
+                    )],
+                    None,
+                )
+            }
             HistoryEntry::JobNotice(notice, header) => (
                 vec![(
                     0,
@@ -1648,7 +1681,14 @@ mod tests {
         };
         [
             HistoryEntry::PlanArtifact(artifact.clone()),
-            HistoryEntry::PlanHandoff(PlanHandoff::new(artifact, "source-session"), None),
+            HistoryEntry::PlanHandoff(
+                PlanHandoff::new(
+                    zevria_workflow::PlanImplementationId::new(),
+                    artifact,
+                    "source-session",
+                ),
+                None,
+            ),
             HistoryEntry::Ensemble(EnsembleHistory {
                 header: None,
                 run_id: EnsembleRunId::from_string("anchor-ensemble"),

@@ -152,7 +152,7 @@ pub enum BlockKind {
     Image(Attachment),
     Document {
         title: String,
-        version: String,
+        version: Option<String>,
         handoff: bool,
     },
     Jobs {
@@ -810,7 +810,7 @@ fn project_entry(
             index,
             BlockKind::Document {
                 title: plan.title.clone(),
-                version: format!("Revision {}", plan.version.revision),
+                version: Some(format!("Revision {}", plan.version.revision)),
                 handoff: false,
             },
             plan.markdown.as_str(),
@@ -820,11 +820,30 @@ fn project_entry(
             index,
             BlockKind::Document {
                 title: handoff.artifact.title.clone(),
-                version: "Approved".into(),
+                version: Some("Approved".into()),
                 handoff: true,
             },
             handoff.artifact.markdown.as_str(),
         )],
+        entry @ (HistoryEntry::ImplementationReviewStart(_)
+        | HistoryEntry::ImplementationReviewReport(_)
+        | HistoryEntry::ImplementationFix(_)) => {
+            let (title, body) = entry.implementation_card().expect("implementation card");
+            let copy = format!("# {title}\n\n{body}");
+            let mut card = BlockData::new(
+                key,
+                index,
+                BlockKind::Document {
+                    title: title.into(),
+                    // The body already identifies the exact Plan version.
+                    version: None,
+                    handoff: false,
+                },
+                body,
+            );
+            card.primary = copy.into();
+            vec![card]
+        }
         HistoryEntry::JobNotice(notice, _) => {
             let (finished, running) = structured_notice_rows(notice);
             let mut data = BlockData::new(

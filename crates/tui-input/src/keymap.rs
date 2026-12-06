@@ -682,14 +682,19 @@ const SELECTION: &[Binding] = &[
 ];
 const PLAN: &[Binding] = &[
     b!(Copy, "copy", 2, "Plan", key(Char('y')), ctrl(Char('y'))),
-    b!(PlanCurrent, "implement", 0, "Plan", key(Char('1'))),
-    b!(PlanFresh, "implement fresh", 0, "Plan", key(Char('2'))),
+    b!(
+        PlanImplement,
+        "implement (new session)",
+        0,
+        "Plan",
+        key(Char('1'))
+    ),
     b!(
         PlanRevise,
         "revise / return",
         0,
         "Plan",
-        key(Char('3')),
+        key(Char('2')),
         key(Char('n'))
     ),
 ];

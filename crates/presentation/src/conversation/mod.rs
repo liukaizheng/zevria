@@ -2,7 +2,9 @@
 mod attempts;
 mod ensemble;
 mod headers;
+mod implementation;
 mod restore;
+pub use implementation::*;
 mod selection;
 
 use std::{
@@ -166,6 +168,9 @@ pub enum HistoryEntry {
     Conversation(ConversationEntry),
     PlanArtifact(PlanArtifact),
     PlanHandoff(PlanHandoff, Option<NativeHeader>),
+    ImplementationReviewStart(ImplementationReviewStart),
+    ImplementationReviewReport(Box<zevria_workflow::ImplementationReviewRecord>),
+    ImplementationFix(ImplementationFixHistory),
     JobNotice(zevria_foundation::CommandJobNotice, Option<NativeHeader>),
     Ensemble(EnsembleHistory),
     CompactionDivider,
@@ -296,6 +301,8 @@ impl HistoryEntry {
             Self::Conversation(entry) => entry.header,
             Self::Ensemble(entry) => entry.header,
             Self::PlanHandoff(_, header) | Self::JobNotice(_, header) => *header,
+            Self::ImplementationReviewStart(start) => Some(start.header),
+            Self::ImplementationFix(fix) => Some(fix.header),
             _ => None,
         };
         matches!(header, Some(NativeHeader::Prompt(_)))
@@ -307,7 +314,10 @@ impl HistoryEntry {
             Self::PlanArtifact(_) | Self::PlanHandoff(..) | Self::JobNotice(..) => 1,
             Self::Ensemble(ensemble) => ensemble.workers.len().saturating_add(1),
             Self::CompactionDivider => 0,
-            Self::Error(_) => 1,
+            Self::Error(_)
+            | Self::ImplementationReviewStart(_)
+            | Self::ImplementationReviewReport(_)
+            | Self::ImplementationFix(_) => 1,
         }
     }
 
@@ -391,6 +401,7 @@ impl HistoryEntry {
 pub enum FinalOutput {
     Answer(Vec<PresentationBlockId>),
     PlanArtifact,
+    ImplementationResult,
 }
 
 fn assistant_answer(block: &PresentationBlock) -> bool {
@@ -420,6 +431,9 @@ pub fn without_tool_calls(message: Message) -> Option<Message> {
 }
 
 fn selected_plain_text(entry: &HistoryEntry, content_index: usize) -> Option<String> {
+    if let Some((title, body)) = entry.implementation_card() {
+        return (content_index == 0).then(|| format!("{title}\n\n{body}"));
+    }
     match entry {
         HistoryEntry::Conversation(entry) => entry
             .blocks
@@ -442,7 +456,10 @@ fn selected_plain_text(entry: &HistoryEntry, content_index: usize) -> Option<Str
         | HistoryEntry::PlanHandoff(..)
         | HistoryEntry::JobNotice(..)
         | HistoryEntry::CompactionDivider
-        | HistoryEntry::Error(_) => None,
+        | HistoryEntry::Error(_)
+        | HistoryEntry::ImplementationReviewStart(_)
+        | HistoryEntry::ImplementationReviewReport(_)
+        | HistoryEntry::ImplementationFix(_) => None,
     }
 }
 
@@ -686,14 +703,20 @@ impl ConversationState {
         diagnostics_visible: bool,
     ) -> Option<(usize, FinalOutput)> {
         let visible = |block: &PresentationBlock| block.visible(diagnostics_visible);
-        // A submitted/published Plan is the result, even if the terminal prose
-        // and publication arrived in the opposite order.
-        if let Some(index) = group
+        // A published Plan or structured implementation result takes
+        // precedence over accompanying assistant prose.
+        if let Some(result) = group
             .clone()
             .rev()
-            .find(|&index| matches!(self.history[index], HistoryEntry::PlanArtifact(_)))
+            .find_map(|index| match &self.history[index] {
+                HistoryEntry::PlanArtifact(_) => Some((index, FinalOutput::PlanArtifact)),
+                entry if entry.is_implementation_result() => {
+                    Some((index, FinalOutput::ImplementationResult))
+                }
+                _ => None,
+            })
         {
-            return Some((index, FinalOutput::PlanArtifact));
+            return Some(result);
         }
         let headerless = !self.history.get(group.start)?.has_prompt_header();
         // Uncommitted attempts and earlier parts of indexed ACP responses are

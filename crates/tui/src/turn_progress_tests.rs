@@ -1048,7 +1048,11 @@ fn restore_counts_typed_anchors_and_canonical_responses_not_metadata_or_projecti
             SkillSnapshot::new("commit".parse().unwrap(), "Commit", "Instructions").unwrap(),
         ),
     );
-    let handoff = PlanHandoff::new(test_plan_artifact(), "source");
+    let handoff = PlanHandoff::new(
+        zevria_workflow::PlanImplementationId::new(),
+        test_plan_artifact(),
+        "source",
+    );
     app.restore(vec![
         TranscriptItem::Message(Message::assistant("orphan stays unnumbered")),
         TranscriptItem::Message(Message::user("first")),
@@ -1124,7 +1128,11 @@ fn accepted_edit_truncates_numbering_but_pending_and_rejected_edits_do_not() {
             TranscriptItem::Message(Message::user("first")),
             TranscriptItem::Message(Message::assistant("first answer")),
             TranscriptItem::Plan(Box::new(PlanRecord::Handoff {
-                handoff: PlanHandoff::new(test_plan_artifact(), "source"),
+                handoff: PlanHandoff::new(
+                    zevria_workflow::PlanImplementationId::new(),
+                    test_plan_artifact(),
+                    "source",
+                ),
             })),
             TranscriptItem::Message(Message::user("second editable prompt")),
             TranscriptItem::Message(Message::assistant("old branch")),

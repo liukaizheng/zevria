@@ -196,7 +196,11 @@ fn native_prompt_kinds_are_destinations_live_and_restored_but_metadata_is_not() 
     );
     let request =
         zevria_foundation::RequestMetadata::new(zevria_foundation::RequestBehavior::Orchestrate);
-    let handoff = PlanHandoff::new(test_plan_artifact(), "source");
+    let handoff = PlanHandoff::new(
+        zevria_workflow::PlanImplementationId::new(),
+        test_plan_artifact(),
+        "source",
+    );
     let image = zevria_content::PromptImage::from_rgba(1, 1, &[1, 2, 3, 255]).unwrap();
     for workflow in [EnsembleWorkflow::Plan, EnsembleWorkflow::Review] {
         let start = editable_ensemble_start("navigation-ensemble", workflow, "ensemble prompt");
@@ -401,7 +405,11 @@ fn reflow_folding_and_streaming_preserve_a_turn_header_not_an_old_scroll_anchor(
         TranscriptItem::Message(Message::user("wide words ".repeat(100))),
         TranscriptItem::Message(Message::assistant(numbered_lines(40))),
         TranscriptItem::Plan(Box::new(PlanRecord::Handoff {
-            handoff: PlanHandoff::new(test_plan_artifact(), "source"),
+            handoff: PlanHandoff::new(
+                zevria_workflow::PlanImplementationId::new(),
+                test_plan_artifact(),
+                "source",
+            ),
         })),
         TranscriptItem::Message(Message::assistant("answer")),
     ]);

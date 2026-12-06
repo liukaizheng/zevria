@@ -321,7 +321,9 @@ async fn new_load_and_resume_use_composed_selection_except_ready_lock() {
                 PlanRecord::Resolved {
                     id: artifact.version.id,
                     artifact: Some(artifact.clone()),
-                    resolution: PlanResolution::ImplementedCurrent,
+                    resolution: PlanResolution::Implemented {
+                        implementation_id: zevria_workflow::PlanImplementationId::new(),
+                    },
                 },
             ],
             "build",
