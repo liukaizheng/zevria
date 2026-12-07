@@ -14,7 +14,6 @@ use zevria_transcript::TranscriptItem;
 use zevria_workflow::{
     ExecutedCommandEvidence, ImplementationResult, ImplementationStatus, PlanHandoff,
     PlanImplementationRecord, PlanResolution, PlanWorkflowState, evidence_excerpt,
-    matches_implementation_target,
 };
 
 use crate::session::{
@@ -186,26 +185,12 @@ impl<P: ModelProvider> SessionEngine<P> {
 
     async fn linked_review_request(
         &mut self,
-        target: Option<&str>,
         events: &SessionEventSender,
         turn: &TurnContext,
     ) -> Result<ImplementationReviewRequest, Rejection> {
         self.admit_linked_build_workflow(events, turn).await?;
         let (service, handoff, entry) = self.load_linked_build_implementation()?;
         let build_session_id = self.conversation.session_id();
-        if let Some(target) = target
-            && !matches_implementation_target(
-                handoff.implementation_id,
-                handoff.artifact.version,
-                build_session_id,
-                target,
-            )
-        {
-            return Err(Rejection::Rejected(format!(
-                "Target {target:?} does not match implementation {} (plan {}, Build session {}). This Build cannot route a review for a different Build session.",
-                handoff.implementation_id, handoff.artifact.version, build_session_id
-            )));
-        }
         if !matches!(entry.record.status, ImplementationStatus::Completed { .. })
             || !entry
                 .record
@@ -240,14 +225,10 @@ impl<P: ModelProvider> SessionEngine<P> {
 
     pub(in crate::session) async fn request_implementation_review(
         &mut self,
-        target: Option<String>,
         events: &SessionEventSender,
         turn: &TurnContext,
     ) -> Result<(), zevria_transcript::SessionReplayError> {
-        let request = match self
-            .linked_review_request(target.as_deref(), events, turn)
-            .await
-        {
+        let request = match self.linked_review_request(events, turn).await {
             Ok(request) => request,
             Err(rejection) => return self.finish_rejected(turn, events, rejection).await,
         };
@@ -385,8 +366,8 @@ impl<P: ModelProvider> SessionEngine<P> {
                 .baseline
                 .as_ref()
                 .and_then(|snapshot| snapshot.git_head.as_deref());
-            let (completed_workspace, state) =
-                service.capture_workspace_snapshot(&changed_files, head)?;
+            let (completed_workspace, changed_files) =
+                service.workspace_evidence(&changed_files, head)?;
             record.result = Some(ImplementationResult {
                 build_session_id: self.conversation.session_id().to_owned(),
                 turn_count: self
@@ -404,7 +385,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                     .try_into()
                     .unwrap_or(u32::MAX),
                 final_summary: final_message.map(assistant_summary).unwrap_or_default(),
-                changed_files: state.files.into_iter().map(|file| file.path).collect(),
+                changed_files,
                 commands_run,
                 completed_workspace,
             });

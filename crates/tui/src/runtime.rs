@@ -114,8 +114,9 @@ fn send_turn_action(
         TurnCommand::Compact { .. } => "compaction",
         TurnCommand::RunEnsemble { .. } => "the ensemble command",
         TurnCommand::ResolvePlan { .. } => "the Plan decision",
-        TurnCommand::RequestImplementationReview { .. }
-        | TurnCommand::ReviewImplementation { .. } => "the implementation review",
+        TurnCommand::RequestImplementationReview | TurnCommand::ReviewImplementation { .. } => {
+            "the implementation review"
+        }
         TurnCommand::FixImplementation { .. } | TurnCommand::ExecuteImplementationFix { .. } => {
             "the implementation fix"
         }
@@ -477,7 +478,7 @@ fn apply_session_update(
             context,
             request.plan_transcript_path,
             TurnCommand::ReviewImplementation {
-                target: Some(request.implementation_id.to_string()),
+                implementation_id: request.implementation_id,
             },
         )),
         SessionUpdate::Lifecycle(SessionEvent::Plan(PlanEvent::ImplementationFixRequested {

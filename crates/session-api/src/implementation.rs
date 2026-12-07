@@ -2,9 +2,9 @@
 use std::path::PathBuf;
 
 use zevria_workflow::{
-    CodeDriftReport, ImplementationFinding, ImplementationFixRecord, PendingImplementationFix,
-    PlanArtifact, PlanFixId, PlanImplementationId, PlanImplementationRecord, PlanReviewId,
-    PlanVersion, WorkspaceCodeState, WorkspaceSnapshot,
+    ImplementationFinding, ImplementationFixRecord, PendingImplementationFix, PlanFixId,
+    PlanImplementationId, PlanImplementationRecord, PlanReviewId, PlanVersion, WorkspaceCodeState,
+    WorkspaceSnapshot,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,7 +22,7 @@ pub struct ImplementationReviewRequest {
     pub build_session_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImplementationFixRequest {
     pub fix_id: PlanFixId,
     pub plan_session_id: String,
@@ -30,10 +30,11 @@ pub struct ImplementationFixRequest {
     pub build_transcript_path: PathBuf,
     pub implementation_id: PlanImplementationId,
     pub review_id: PlanReviewId,
-    pub plan_artifact: PlanArtifact,
+    pub plan_version: PlanVersion,
+    pub plan_digest: String,
+    pub plan_markdown_path: String,
     pub authorized_findings: Vec<ImplementationFinding>,
     pub authorized_scope: String,
-    pub reviewed_code_state: WorkspaceCodeState,
 }
 
 pub trait PlanImplementationService: Send + Sync + 'static {
@@ -44,15 +45,18 @@ pub trait PlanImplementationService: Send + Sync + 'static {
         plan_session_id: &str,
     ) -> anyhow::Result<Vec<LoadedImplementation>>;
     fn session_transcript_path(&self, session_id: &str) -> anyhow::Result<Option<PathBuf>>;
-    fn capture_workspace_snapshot(
+    /// Collect Git evidence and workspace-relative paths without hashing file contents.
+    fn workspace_evidence(
         &self,
-        files_to_fingerprint: &[String],
+        observed_paths: &[String],
+        baseline_git_head: Option<&str>,
+    ) -> anyhow::Result<(WorkspaceSnapshot, Vec<String>)>;
+    /// Capture transient file state for reporting what a fix changed, not for admission.
+    fn capture_workspace_state(
+        &self,
+        observed_paths: &[String],
         baseline_git_head: Option<&str>,
     ) -> anyhow::Result<(WorkspaceSnapshot, WorkspaceCodeState)>;
-    fn check_code_drift(
-        &self,
-        reviewed_state: &WorkspaceCodeState,
-    ) -> anyhow::Result<Option<CodeDriftReport>>;
     fn claim_fix(
         &self,
         plan_session_id: &str,

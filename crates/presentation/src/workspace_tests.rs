@@ -109,7 +109,7 @@ fn restore_workspace(items: Vec<TranscriptItem>, subtasks: Vec<RestoredChild>) -
 
 #[test]
 fn implementation_command_visibility_and_manual_admission_follow_the_session_role() {
-    use crate::command::CommandContext;
+    use crate::command::{ClassificationError, CommandContext};
     let mut registry = CommandRegistry::default();
     for (mode, linked, approved, review, fix) in [
         (SessionMode::Build, false, false, false, false),
@@ -139,7 +139,11 @@ fn implementation_command_visibility_and_manual_admission_follow_the_session_rol
         );
         assert!(matches!(
             registry.classify("/review-implementation").unwrap(),
-            ClassifiedInput::ReviewImplementation(None)
+            ClassifiedInput::Builtin(SlashCommand::ReviewImplementation)
+        ));
+        assert!(matches!(
+            registry.classify("/review-implementation extra"),
+            Err(ClassificationError::UnknownCommand(_))
         ));
         assert!(matches!(
             registry.classify("/fix-implementation").unwrap(),

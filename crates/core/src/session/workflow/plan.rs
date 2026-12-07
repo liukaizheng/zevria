@@ -371,13 +371,7 @@ pub(in crate::session) fn ensemble_plan_terminal_error(
 }
 
 impl<P: ModelProvider> SessionEngine<P> {
-    /// A write-only convenience path, stable from the thread's first saved title.
-    pub(in crate::session) fn plan_projection_path(
-        &self,
-        id: PlanId,
-        fallback_title: &str,
-    ) -> Option<PathBuf> {
-        let root = self.capabilities.plans_dir.as_ref()?;
+    fn plan_projection_file_name(&self, id: PlanId, fallback_title: &str) -> String {
         let first_title = self
             .conversation
             .items()
@@ -395,11 +389,38 @@ impl<P: ModelProvider> SessionEngine<P> {
                 _ => None,
             })
             .unwrap_or(fallback_title);
-        Some(root.join(self.conversation.session_id()).join(format!(
+        format!(
             "{}-{}.md",
             id,
             slug_words(first_title).unwrap_or_else(|| "plan".to_string())
-        )))
+        )
+    }
+
+    /// A write-only convenience path, stable from the thread's first saved title.
+    pub(in crate::session) fn plan_projection_path(
+        &self,
+        id: PlanId,
+        fallback_title: &str,
+    ) -> Option<PathBuf> {
+        let root = self.capabilities.plans_dir.as_ref()?;
+        Some(
+            root.join(self.conversation.session_id())
+                .join(self.plan_projection_file_name(id, fallback_title)),
+        )
+    }
+
+    /// Workspace-relative reference to the original Plan's plain Markdown projection.
+    /// Derive it from the transcript without accessing the file or requiring projections to be enabled.
+    pub(in crate::session) fn plan_projection_workspace_path(
+        &self,
+        id: PlanId,
+        fallback_title: &str,
+    ) -> String {
+        format!(
+            ".zevria/plans/{}/{}",
+            self.conversation.session_id(),
+            self.plan_projection_file_name(id, fallback_title)
+        )
     }
 
     fn project_plan_text(
@@ -699,7 +720,7 @@ impl<P: ModelProvider> SessionEngine<P> {
             None
         };
         if let (Some(service), Some(record)) = (&service, &mut implementation) {
-            record.baseline = Some(service.capture_workspace_snapshot(&[], None)?.0);
+            record.baseline = Some(service.workspace_evidence(&[], None)?.0);
             record.build_session_id = Some(self.conversation.session_id().to_owned());
             record.status = ImplementationStatus::Started {
                 started_at_unix_ms: unix_ms(),

@@ -3478,7 +3478,18 @@ Each successful save stores a full `PlanRecord::DraftSaved { draft }` snapshot: 
 
 Only no-argument `submit_plan {}` completes planning; it validates and submits the stored text unchanged. Unchanged resubmission is allowed. After its short final confirmation succeeds, the engine appends `PlanRecord::Ready`, emits `TurnCompleted`, then `PlanStateChanged::Ready`. Ready and synthesized Published records must equal the cycle's saved draft in target and text; legacy cycles without drafts still replay, and confirmed-worker publication is exempt. A failed or cancelled provider confirmation leaves the durable draft available for later resubmission.
 
-After a persisted draft batch or artifact publication, the engine atomically writes `.zevria/plans/<session-id>/<plan-id>-<first-title-slug>.md`. The first saved title (draft or artifact) fixes the path. Canonical text gains a trailing newline; direct worker publication stays byte-exact. Workers/children never write projections. This mirror is write-only: never read as input, repaired on restore, or imported after manual edits. Saves overwrite manual edits; rewind/abandonment can leave stale content. Projection failures are non-blocking `PlanProjectionWarning { version, draft, path, error }` events; draft warnings are deduplicated per thread until a write succeeds. The path appears only in display metadata, never model results or the cacheable prefix.
+After a persisted draft batch or artifact publication, the engine atomically
+writes `.zevria/plans/<plan-session-id>/<plan-id>-<first-title-slug>.md`. The
+first saved title (draft or artifact) fixes the path. Canonical text gains a
+trailing newline; direct worker publication stays byte-exact. Workers/children
+never write projections. The engine never reads the mirror as workflow input,
+validates its contents, or repairs it on restore. Saves overwrite manual
+edits; rewind/abandonment can leave stale content. Projection failures are
+non-blocking `PlanProjectionWarning { version, draft, path, error }` events;
+draft warnings are deduplicated per thread until a write succeeds. The path
+appears in display metadata and as an optional, non-authoritative read-only
+reference in a fix prompt, never in Plan tool results or the static cacheable
+prefix.
 
 Native transcript rows show `create_plan · <title>` with a bounded Markdown preview and muted mirror path, and `update_plan · N edits` with a bounded +/- diff. Successful `read_plan` results are hidden. Pending submission shows only `submit_plan`; completed rows use the detail title, falling back to legacy arguments. Successful submission acknowledgements are hidden; failures always show diagnostics. `ToolResultDetail::PlanDraft` never counts as a workspace change. Restore ignores DraftSaved records for rows, using the original calls and results instead. The complete submitted Markdown remains visible in the dedicated selectable artifact entry.
 
@@ -3516,38 +3527,50 @@ version and Markdown digest to the Build session ID and its `Approved`,
 `Started`, `Completed`, `Failed`, or `Cancelled` state. A start that never
 attached a Build may be retried under the same approval. A completed Build
 supplies changed-file and command-result evidence, not implementation authority.
-Workspace fingerprints and changed-file summaries stay inside the project;
-external edits remain in their tool transcript. If Git no longer has the baseline
-commit, the historical diff is omitted while current status and hashes are kept.
+Changed-file summaries stay inside the project; external edits remain in their
+tool transcript. If Git no longer has the baseline commit, the historical diff
+is omitted while current status and changed paths are kept.
 
-In the linked Build session, `/review-implementation [target]` verifies the
-completed implementation and its exact persisted Plan link. An optional ID
-prefix, Build session ID prefix, or exact Plan version must match this Build.
-`ImplementationReviewRequested` routes a typed `ReviewImplementation` turn to
-the original Plan. The original Plan instructions and static tool declarations
-are unchanged; a typed review input and request directive are appended. Plan
-authoring and write tools are denied, and only read-only Plan MCP tools can run.
-The `submit_implementation_review` tool records findings and fingerprints. The
-implementation store must accept the review against the current Build result
-before the Plan transcript records it as complete. Only the transcript's
-completed review can authorize a fix. The source is the root that owns the
-outgoing approval; an incoming handoff from an earlier Build role does not
-prevent that root from acting as Plan for this implementation.
+In the linked Build session, `/review-implementation` takes no arguments. It
+verifies the completed result and uses the saved handoff and implementation
+record to resolve the original Plan session. `ImplementationReviewRequested`
+routes a `ReviewImplementation` turn with the exact typed implementation ID;
+the Plan session never guesses a candidate. The review compares actual file
+changes, Git diff, source, and test evidence against the approved Plan version
+from the transcript. The original Plan instructions and static tool
+declarations are unchanged; the review prompt and request directive are
+appended. Plan authoring and write tools are denied, and only read-only Plan
+MCP tools can run. The `submit_implementation_review` tool records findings,
+inspected paths, and test evidence, not workspace fingerprints. Changes to the
+workspace or Build state during review do not invalidate the report. The store
+appends it without replacing the current Build result or fix history. Only the
+transcript's completed review can authorize a fix. The source is the root that
+owns the outgoing approval; an incoming handoff from an earlier Build role
+does not prevent that root from acting as Plan for this implementation.
 
 In the source Plan session, `/fix-implementation [scope]` accepts finding IDs
 separated by commas or spaces, an optional constraint after a colon, or prose
-that constrains all findings. It checks the completed review and code drift,
-then emits `ImplementationFixRequested` without appending a model turn in Plan.
-The original Build session rechecks drift and claims that review under the
-implementation record's lock before starting `ExecuteImplementationFix`. A
-newer saved review supersedes the request even if the workspace bytes are
-unchanged. Busy, missing, or wrong-mode targets reject without claiming the
-review or substituting a session. The terminal keeps the origin runtime and
-views until the target is opened under its lease, so a startup failure after
-preflight returns to the same session. An accepted fix uses the original Build history and
-model, with a request-local tool gate and directive rather than a different
-system prefix. Completion preserves the original Build result; Plan displays
-the linked fix as a timeline card and includes it as evidence in the next review.
+that constrains all findings. It verifies the completed review, then emits
+`ImplementationFixRequested` without appending a model turn in Plan.
+The request carries the selected structured findings (including file paths,
+evidence, and plan references), scope, approved version and digest, and the
+plain projection path derived in the Plan session. The original Build validates
+the version and digest against its handoff and persisted implementation record
+and claims the review under the record's lock before executing the fix. There
+is no review fingerprint to match: the model checks whether the findings still
+apply to the current sources and diff, and small code changes are not a blocker.
+The appended prompt contains the findings, scope, Plan version, and projection
+path, not the Plan Markdown body or instructions to look up session history. The projection may be edited, overwritten, or absent: authorization
+checks only the path's shape and never reads, validates, repairs, or snapshots
+the copy on disk. A newer saved review supersedes the request. Busy, missing,
+or wrong-mode targets reject without claiming the review or substituting a
+session. The terminal keeps the origin runtime and views until the target is
+opened under its lease, so a startup failure after preflight returns to the
+same session. An accepted fix
+uses the original Build history and model, with a request-local tool gate and
+directive rather than a different system prefix. Completion preserves the
+original Build result; Plan displays the linked fix as a timeline card and
+includes it as evidence in the next review.
 
 Only `Handoff`, `ImplementationReviewStarted`, and `ImplementationFixStarted`
 project into model history.

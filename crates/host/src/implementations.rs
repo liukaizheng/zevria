@@ -12,7 +12,7 @@ use zevria_transcript::{
     transcript::{implementation_session_dir, sessions_dir},
 };
 use zevria_workflow::{
-    CodeDriftReport, ImplementationFixRecord, ImplementationReviewVerdict, ImplementationStatus,
+    ImplementationFixRecord, ImplementationReviewVerdict, ImplementationStatus,
     PendingImplementationFix, PlanImplementationId, PlanImplementationRecord, PlanWorkflowState,
     WorkspaceCodeState, WorkspaceSnapshot,
 };
@@ -122,12 +122,10 @@ impl LocalPlanImplementationService {
                     .collect::<Vec<_>>();
                 if !new_reviews.is_empty() {
                     anyhow::ensure!(
-                        saved.status == record.status
-                            && saved.result == record.result
-                            && saved.fixes == record.fixes
-                            && saved.pending_fixes == record.pending_fixes,
-                        "Build changed while the review was being saved; re-review the implementation"
+                        saved.build_session_id == record.build_session_id,
+                        "implementation is already linked to another Build session"
                     );
+                    // Append the review without overwriting newer Build or fix state.
                     record = saved;
                     record.reviews.extend(new_reviews);
                 } else {
@@ -220,25 +218,20 @@ impl PlanImplementationService for LocalPlanImplementationService {
         Ok(records)
     }
 
-    fn capture_workspace_snapshot(
+    fn workspace_evidence(
         &self,
-        files_to_fingerprint: &[String],
+        observed_paths: &[String],
         baseline_git_head: Option<&str>,
-    ) -> anyhow::Result<(WorkspaceSnapshot, WorkspaceCodeState)> {
-        workspace::capture(&self.workspace, files_to_fingerprint, baseline_git_head)
+    ) -> anyhow::Result<(WorkspaceSnapshot, Vec<String>)> {
+        workspace::evidence(&self.workspace, observed_paths, baseline_git_head)
     }
 
-    fn check_code_drift(
+    fn capture_workspace_state(
         &self,
-        reviewed_state: &WorkspaceCodeState,
-    ) -> anyhow::Result<Option<CodeDriftReport>> {
-        let paths = reviewed_state
-            .files
-            .iter()
-            .map(|file| file.path.clone())
-            .collect::<Vec<_>>();
-        let (_, current) = self.capture_workspace_snapshot(&paths, None)?;
-        Ok(workspace::compare(reviewed_state, &current))
+        observed_paths: &[String],
+        baseline_git_head: Option<&str>,
+    ) -> anyhow::Result<(WorkspaceSnapshot, WorkspaceCodeState)> {
+        workspace::capture(&self.workspace, observed_paths, baseline_git_head)
     }
 
     fn session_transcript_path(&self, session_id: &str) -> anyhow::Result<Option<PathBuf>> {

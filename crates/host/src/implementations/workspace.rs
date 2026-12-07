@@ -1,4 +1,4 @@
-//! Read-only Git evidence and deterministic file fingerprints for fix admission.
+//! Read-only Git evidence and transient file state for fix change reporting.
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -11,8 +11,7 @@ use std::{
 use anyhow::Context as _;
 use sha2::{Digest, Sha256};
 use zevria_workflow::{
-    CodeDriftReport, FileDigestState, FileFingerprint, WorkspaceCodeState, WorkspaceSnapshot,
-    evidence_excerpt,
+    FileDigestState, FileFingerprint, WorkspaceCodeState, WorkspaceSnapshot, evidence_excerpt,
 };
 
 const WORKSPACE_PATHSPEC: [&str; 3] = ["--", ".", ":(exclude).zevria"];
@@ -41,11 +40,11 @@ fn git_ok(root: &Path, args: &[&str]) -> anyhow::Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
-pub(super) fn capture(
+pub(super) fn evidence(
     root: &Path,
     files: &[String],
     baseline: Option<&str>,
-) -> anyhow::Result<(WorkspaceSnapshot, WorkspaceCodeState)> {
+) -> anyhow::Result<(WorkspaceSnapshot, Vec<String>)> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)?
         .as_millis()
@@ -59,7 +58,6 @@ pub(super) fn capture(
         captured_at_unix_ms: now,
         ..WorkspaceSnapshot::default()
     };
-    let mut status_digest = None;
     let inside_git = match git(root, &["rev-parse", "--is-inside-work-tree"]) {
         Ok(output) if !output.status.success() => {
             anyhow::ensure!(
@@ -81,7 +79,7 @@ pub(super) fn capture(
     if inside_git {
         let head = git(root, &["rev-parse", "--verify", "HEAD"])?;
         // An unborn branch has no HEAD, but status still returns its staged
-        // and untracked paths (and is included in the drift fingerprint).
+        // and untracked paths.
         if head.status.success() {
             snapshot.git_head = Some(String::from_utf8(head.stdout)?.trim().to_owned());
         }
@@ -122,8 +120,6 @@ pub(super) fn capture(
             }
         }
         snapshot.git_dirty = !summaries.is_empty();
-        // Hash the NUL-separated porcelain form, not a lossy display projection.
-        status_digest = Some(hex(&Sha256::digest(&status)));
         snapshot.status_summary = summaries.into_iter().take(128).collect();
         if let Some(base) = baseline
             && let Some((stat, paths)) = baseline_diff(root, base)?
@@ -136,7 +132,16 @@ pub(super) fn capture(
             snapshot.diff_stat = Some(evidence_excerpt(&String::from_utf8_lossy(&stat)));
         }
     }
-    let files = keys
+    Ok((snapshot, keys.into_iter().collect()))
+}
+
+pub(super) fn capture(
+    root: &Path,
+    files: &[String],
+    baseline: Option<&str>,
+) -> anyhow::Result<(WorkspaceSnapshot, WorkspaceCodeState)> {
+    let (snapshot, paths) = evidence(root, files, baseline)?;
+    let files = paths
         .into_iter()
         .map(|path| {
             let state =
@@ -148,9 +153,7 @@ pub(super) fn capture(
         .collect();
     let state = WorkspaceCodeState {
         git_head: snapshot.git_head.clone(),
-        status_digest,
         files,
-        captured_at_unix_ms: now,
     };
     Ok((snapshot, state))
 }
@@ -267,32 +270,6 @@ fn hex(bytes: &[u8]) -> String {
         write!(&mut output, "{byte:02x}").expect("String write");
     }
     output
-}
-
-pub(super) fn compare(
-    before: &WorkspaceCodeState,
-    current: &WorkspaceCodeState,
-) -> Option<CodeDriftReport> {
-    let head_changed = (before.git_head != current.git_head)
-        .then(|| (before.git_head.clone(), current.git_head.clone()));
-    let status_changed = before.status_digest != current.status_digest;
-    let current_files = path_states(current);
-    let changed_files = before
-        .files
-        .iter()
-        .filter(|old| {
-            matches!(old.state, FileDigestState::Unreadable { .. })
-                || current_files.get(old.path.as_str()).copied() != Some(&old.state)
-        })
-        .map(|file| file.path.clone())
-        .collect::<Vec<_>>();
-    (head_changed.is_some() || status_changed || !changed_files.is_empty()).then_some(
-        CodeDriftReport {
-            head_changed,
-            status_changed,
-            changed_files,
-        },
-    )
 }
 
 fn path_states(state: &WorkspaceCodeState) -> BTreeMap<&str, &FileDigestState> {

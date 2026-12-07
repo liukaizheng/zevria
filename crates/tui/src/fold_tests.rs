@@ -654,8 +654,6 @@ fn bulk_folds_keep_structured_implementation_results_as_final_outputs() {
                 inspected_files: vec![],
                 validation_evidence: vec![],
                 findings: vec![],
-                reviewed_code_state: Default::default(),
-                explicit_target: false,
                 completed_at_unix_ms: 1,
             },
         )));

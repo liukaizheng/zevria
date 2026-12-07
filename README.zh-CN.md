@@ -340,9 +340,9 @@ Plan 审阅默认选中 **Revise（修改）**。使用方向键、数字键或 
 
 Build 和 Plan 各自独立保存提供商、模型、推理级别和可选档位；切换模式、执行 `/new` 或
 `/implement`（包括审批对话框中的等效操作）都会保留这两组选项。
-实施完成后，在关联的 Build 会话运行 `/review-implementation [target]`，Zevria 会返回原 Plan 会话，
+实施完成后，在关联的 Build 会话运行 `/review-implementation`，Zevria 会返回原 Plan 会话，
 对照批准版本进行只读审查。如有发现，在 Plan 中运行 `/fix-implementation [scope]` 可授权回到同一 Build 会话修复，
-保留原有历史和模型选项。若相关代码已变更，须先从 Build 再次审查。
+保留原有历史和模型选项。修复请求直接传递获准处理的问题与约束，Plan Markdown 副本仅供参考。Build 会根据当前代码判断哪些发现仍然适用，审查后的小改动不会阻止修复。
 
 新会话中的实施使用已保存的 **Build** 选项，而不是 Plan 的模型。`/new` 清空对话、
 Plan 状态及已激活技能历史，不会自动请求模型，也不会重置模型偏好，即使配置默认值已改变。

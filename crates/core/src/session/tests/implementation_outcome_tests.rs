@@ -75,21 +75,23 @@ impl<P: ModelProvider> LinkedBuild<P> {
             }],
             inspected_files: vec!["src/lib.rs".into()],
             validation_evidence: vec![],
-            reviewed_code_state: WorkspaceCodeState::default(),
-            explicit_target: true,
             completed_at_unix_ms,
         };
         let request = ImplementationFixRequest {
             fix_id: PlanFixId::new(),
-            plan_session_id: handoff.source_session_id,
+            plan_session_id: handoff.source_session_id.clone(),
             build_session_id,
             build_transcript_path: engine.conversation.path().to_owned(),
             implementation_id: handoff.implementation_id,
             review_id: review.review_id,
-            plan_artifact: handoff.artifact,
+            plan_version: handoff.artifact.version,
+            plan_digest: original.plan_digest.clone(),
+            plan_markdown_path: format!(
+                ".zevria/plans/{}/{}-durable-approval-workflow.md",
+                handoff.source_session_id, handoff.artifact.version.id
+            ),
             authorized_findings: review.findings.clone(),
             authorized_scope: "tests only".into(),
-            reviewed_code_state: review.reviewed_code_state.clone(),
         };
         original.reviews.push(review);
         store.save_implementation(original.clone()).unwrap();
@@ -152,6 +154,77 @@ impl<P: ModelProvider> LinkedBuild<P> {
         assert!(!replay.instructions.is_implementation_fix());
         assert!(items.iter().any(|item| matches!(item.plan_record(), Some(PlanRecord::ImplementationFixStarted { build_session_id, .. }) if build_session_id == &fix.build_session_id)));
     }
+}
+
+#[tokio::test]
+async fn implementation_fix_rejects_wrong_plan_metadata_and_malformed_paths() {
+    let provider = ScriptedProvider::new([Ok(Message::assistant("Original Build"))]);
+    let requests = provider.requests.clone();
+    let mut build = LinkedBuild::start(provider).await;
+    let before = build.engine.conversation.items().to_vec();
+    let transcript = build.engine.conversation.path().to_owned();
+    let on_disk = std::fs::read(&transcript).unwrap();
+    let valid = build.request.clone();
+    let link_error = "does not match this Build session and its approved plan";
+    let invalid_links = [
+        (
+            ImplementationFixRequest {
+                plan_digest: plan_markdown_digest("# A different Plan"),
+                ..valid.clone()
+            },
+            link_error,
+        ),
+        (
+            ImplementationFixRequest {
+                plan_version: PlanVersion {
+                    revision: valid.plan_version.revision + 1,
+                    ..valid.plan_version
+                },
+                ..valid.clone()
+            },
+            link_error,
+        ),
+    ];
+    let id = valid.plan_version.id;
+    let prefix = format!(".zevria/plans/{}/{id}-", valid.plan_session_id);
+    let malformed_paths = [
+        format!("/{}", valid.plan_markdown_path),
+        format!(
+            ".zevria/plans/{}/{id}-other-session.md",
+            valid.build_session_id
+        ),
+        format!(
+            ".zevria/plans/{}/{}-other-plan.md",
+            valid.plan_session_id,
+            PlanId::new(),
+        ),
+        format!("{prefix}.md"),
+        format!("{prefix}no-extension"),
+        format!("{prefix}nested/slug.md"),
+        format!("{prefix}nested\\slug.md"),
+        format!("{prefix}nul\0slug.md"),
+    ];
+    let invalid_paths = malformed_paths.into_iter().map(|plan_markdown_path| {
+        (
+            ImplementationFixRequest {
+                plan_markdown_path,
+                ..valid.clone()
+            },
+            "no longer matches this fix authorization",
+        )
+    });
+    for (invalid, reason) in invalid_links.into_iter().chain(invalid_paths) {
+        build.request = invalid;
+        let events = build.execute().await;
+        assert!(events.iter().any(|event| matches!(event, SessionEvent::Turn(TurnEvent::Rejected { error, .. }) if error.contains(reason))), "{events:?}");
+    }
+    assert_eq!(build.engine.conversation.items(), before);
+    assert_eq!(std::fs::read(&transcript).unwrap(), on_disk);
+    assert_eq!(requests.lock().unwrap().len(), 1, "no fix model call");
+    assert_eq!(
+        build.store.records.lock().unwrap().as_slice(),
+        [build.original]
+    );
 }
 
 #[tokio::test]

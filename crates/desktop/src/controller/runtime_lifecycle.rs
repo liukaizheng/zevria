@@ -127,7 +127,7 @@ impl SessionController {
             source,
             request.plan_transcript_path,
             TurnCommand::ReviewImplementation {
-                target: Some(request.implementation_id.to_string()),
+                implementation_id: request.implementation_id,
             },
             cx,
         );

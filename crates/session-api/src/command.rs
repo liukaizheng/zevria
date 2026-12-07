@@ -126,9 +126,11 @@ pub enum TurnCommand {
         decision: PlanDecision,
     },
     /// Validate the linked Build and request routing to its original Plan session.
-    RequestImplementationReview { target: Option<String> },
-    /// Execute a read-only review in the original Plan session.
-    ReviewImplementation { target: Option<String> },
+    RequestImplementationReview,
+    /// Execute a read-only review in the original Plan session for an exact implementation.
+    ReviewImplementation {
+        implementation_id: PlanImplementationId,
+    },
     /// Authorize a fix in Plan and request routing to the linked Build session.
     FixImplementation { scope: Option<String> },
     /// Execute a restricted fix in the original Build session.
@@ -159,7 +161,7 @@ impl TurnCommand {
             | Self::ReviewImplementation { .. }
             | Self::FixImplementation { .. } => SessionMode::Plan,
             Self::StartFromPlan { .. }
-            | Self::RequestImplementationReview { .. }
+            | Self::RequestImplementationReview
             | Self::ExecuteImplementationFix { .. } => SessionMode::Build,
         }
     }

@@ -107,7 +107,7 @@ fn implementation_lifecycle_survives_restart_and_startup_cannot_rebind() {
 }
 
 #[test]
-fn non_git_drift_hashes_bytes_and_ignores_session_storage() {
+fn non_git_fix_evidence_tracks_changed_bytes_and_ignores_session_storage() {
     let directory = tempfile::tempdir().unwrap();
     let host = service(directory.path());
     fs::write(host.workspace.join("a.txt"), "one").unwrap();
@@ -119,8 +119,8 @@ fn non_git_drift_hashes_bytes_and_ignores_session_storage() {
         external_file.to_string_lossy().into_owned(),
         "../external.txt".into(),
     ];
-    let (_, before) = host
-        .capture_workspace_snapshot(
+    let (snapshot, paths) = host
+        .workspace_evidence(
             &[
                 observed_edits[0].clone(),
                 observed_edits[1].clone(),
@@ -133,7 +133,10 @@ fn non_git_drift_hashes_bytes_and_ignores_session_storage() {
             None,
         )
         .unwrap();
-    assert!(before.git_head.is_none());
+    assert!(snapshot.git_head.is_none());
+    assert_eq!(paths, ["a.txt", "deleted.txt", "nested"]);
+    let capture = || host.capture_workspace_state(&paths, None).unwrap().1;
+    let before = capture();
     assert_eq!(before.files.len(), 3);
     assert!(matches!(
         before.files[0].state,
@@ -146,60 +149,53 @@ fn non_git_drift_hashes_bytes_and_ignores_session_storage() {
     );
     fs::create_dir(host.workspace.join(".zevria")).unwrap();
     fs::write(host.workspace.join(".zevria/ignored"), "metadata").unwrap();
-    assert!(host.check_code_drift(&before).unwrap().is_none());
+    assert!(
+        host.changed_paths(&observed_edits, &before, &capture())
+            .is_empty()
+    );
     fs::write(host.workspace.join("a.txt"), "two").unwrap();
-    let drift = host.check_code_drift(&before).unwrap().unwrap();
-    assert_eq!(drift.changed_files, vec!["a.txt"]);
-    assert!(!drift.status_changed);
+    assert_eq!(
+        host.changed_paths(&observed_edits, &before, &capture()),
+        ["a.txt"]
+    );
 }
 
 #[test]
-fn git_reports_head_and_same_status_content_drift() {
+fn git_evidence_keeps_current_paths_and_omits_an_unavailable_baseline_diff() {
     let directory = tempfile::tempdir().unwrap();
     let host = service(directory.path());
     init_git_fixture(&host.workspace);
     let git = |args: &[&str]| run_git(&host.workspace, args);
     let head = host
-        .capture_workspace_snapshot(&[], None)
+        .workspace_evidence(&[], None)
         .unwrap()
         .0
         .git_head
         .unwrap();
     fs::write(host.workspace.join("src.txt"), "ready\n").unwrap();
-    let (snapshot, before) = host.capture_workspace_snapshot(&[], Some(&head)).unwrap();
+    let (snapshot, paths) = host.workspace_evidence(&[], Some(&head)).unwrap();
     assert!(snapshot.git_dirty);
     assert!(snapshot.diff_stat.unwrap().contains("src.txt"));
-    fs::write(host.workspace.join("src.txt"), "drift\n").unwrap();
-    let drift = host.check_code_drift(&before).unwrap().unwrap();
-    assert_eq!(drift.changed_files, ["src.txt"]);
-    assert!(!drift.status_changed);
+    assert_eq!(paths, ["src.txt"]);
     git(&["add", "src.txt"]);
     git(&["commit", "-qm", "move HEAD"]);
-    let drift = host.check_code_drift(&before).unwrap().unwrap();
-    assert!(drift.head_changed.is_some());
 
     let rewritten_head = host
-        .capture_workspace_snapshot(&[], None)
+        .workspace_evidence(&[], None)
         .unwrap()
         .0
         .git_head
         .unwrap();
+    assert_ne!(rewritten_head, head);
     git(&["commit", "--amend", "-qm", "rewrite HEAD"]);
     git(&["reflog", "expire", "--expire=now", "--all"]);
     git(&["gc", "--prune=now"]);
     fs::write(host.workspace.join("src.txt"), "after gc\n").unwrap();
-    let (snapshot, state) = host
-        .capture_workspace_snapshot(&[], Some(&rewritten_head))
-        .unwrap();
+    let (snapshot, paths) = host.workspace_evidence(&[], Some(&rewritten_head)).unwrap();
     assert_ne!(snapshot.git_head.as_deref(), Some(rewritten_head.as_str()));
     assert!(snapshot.diff_stat.is_none());
     assert!(snapshot.git_dirty);
-    assert!(state.status_digest.is_some());
-    assert_eq!(state.files[0].path, "src.txt");
-    assert!(matches!(
-        state.files[0].state,
-        FileDigestState::File { bytes: 9, .. }
-    ));
+    assert_eq!(paths, ["src.txt"]);
 }
 
 #[cfg(windows)]
@@ -251,7 +247,7 @@ fn detached_workspace_git_runs_without_a_console_window() {
             assert_eq!(unsafe { GetConsoleCP() }, 0, "test parent must be detached");
             let host = service(&env::current_dir().unwrap());
             let marker = host.workspace.join(MARKER);
-            let (snapshot, _) = host.capture_workspace_snapshot(&[], None).unwrap();
+            let (snapshot, _) = host.workspace_evidence(&[], None).unwrap();
             let head = snapshot.git_head.unwrap();
             let write_change = |contents: &[u8]| {
                 // Keep the index size but change the mtime so `git status` runs
@@ -261,18 +257,17 @@ fn detached_workspace_git_runs_without_a_console_window() {
                 file.set_modified(UNIX_EPOCH).unwrap();
             };
             write_change(b"ready-v1\n");
-            let (snapshot, before) = host.capture_workspace_snapshot(&[], Some(&head)).unwrap();
+            let (snapshot, before) = host.capture_workspace_state(&[], Some(&head)).unwrap();
             assert!(snapshot.git_dirty);
             assert!(snapshot.diff_stat.unwrap().contains("src.txt"));
             fs::remove_file(&marker).expect("snapshot must run the Git console probe");
 
             write_change(b"drift-v2\n");
-            let drift = host.check_code_drift(&before).unwrap().unwrap();
-            assert_eq!(drift.changed_files, ["src.txt"]);
-            assert!(!drift.status_changed);
+            let (_, after) = host.capture_workspace_state(&[], None).unwrap();
+            assert_eq!(host.changed_paths(&[], &before, &after), ["src.txt"]);
             assert!(
                 marker.is_file(),
-                "drift check must run the Git console probe"
+                "evidence capture must run the Git console probe"
             );
             println!("{VERIFIED}");
         }

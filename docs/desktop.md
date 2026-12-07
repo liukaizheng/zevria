@@ -767,7 +767,8 @@ cancels a recall or stops an edit that is waiting for acceptance. Stop still
 cancels the active root turn, including while a non-dismissible question is open.
 
 Supported shared grammar: ordinary text, `/orchestrate <prompt>`, `$skill [args]`,
-`/prompt <server>:<name>`, `/compact`, `/implement`, `/review-implementation [target]`, `/fix-implementation [scope]`, `/plan`,
+`/prompt <server>:<name>`, `/compact`, `/implement`, `/review-implementation`,
+`/fix-implementation [scope]`, `/plan`,
 `/build`, `/new`, `/resume`, `/model`, `/model-session`, `/jobs`, `/mcp`,
 `/subtasks`, and `/shortcuts`. Skill-management, worker-review, and `/ensemble-*` commands retain
 the draft and show an explicit not-yet-available notice. Input while busy is not

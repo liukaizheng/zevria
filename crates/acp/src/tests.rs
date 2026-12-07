@@ -1194,7 +1194,7 @@ impl SessionRuntimeFactory for FakeFactory {
                             }
                         }
                         SessionCommand::Turn(
-                            zevria_session_api::TurnCommand::RequestImplementationReview { .. }
+                            zevria_session_api::TurnCommand::RequestImplementationReview
                             | zevria_session_api::TurnCommand::ReviewImplementation { .. }
                             | zevria_session_api::TurnCommand::FixImplementation { .. }
                             | zevria_session_api::TurnCommand::ExecuteImplementationFix { .. },

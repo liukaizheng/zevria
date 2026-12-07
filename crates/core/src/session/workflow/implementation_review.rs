@@ -8,9 +8,9 @@ use zevria_session_api::{
 };
 use zevria_transcript::{SessionReplayError, TranscriptItem};
 use zevria_workflow::{
-    ImplementationReviewRecord, ImplementationReviewScope, ImplementationStatus, PlanRecord,
-    PlanReviewId, ValidatedImplementationReview, WorkspaceCodeState, evidence_excerpt,
-    matches_implementation_target,
+    ImplementationReviewRecord, ImplementationReviewScope, ImplementationStatus,
+    PlanImplementationId, PlanRecord, PlanReviewId, ValidatedImplementationReview,
+    evidence_excerpt,
 };
 
 use super::{
@@ -35,8 +35,13 @@ pub(in crate::session) struct ImplementationReviewGate {
 
 fn select_candidate(
     candidates: &[LoadedImplementation],
-    target: Option<&str>,
+    implementation_id: PlanImplementationId,
 ) -> Result<usize, String> {
+    if candidates.is_empty() {
+        return Err(
+            "No implementation approved in this Plan history. Run /implement first.".into(),
+        );
+    }
     let list = || {
         candidates
             .iter()
@@ -54,79 +59,24 @@ fn select_candidate(
             .collect::<Vec<_>>()
             .join("\n")
     };
-    if candidates.is_empty() {
-        return Err(
-            "No implementation approved in this Plan history. Run /implement first.".into(),
-        );
-    }
-    let completed = |entry: &LoadedImplementation| {
-        matches!(entry.record.status, ImplementationStatus::Completed { .. })
-    };
-    let explicit_hint = || {
-        format!(
-            "Run /review-implementation from the linked Build session. The optional target must match its implementation ID, Build session ID, or exact plan version.\n{}",
-            list()
-        )
-    };
-    if let Some(target) = target {
-        let matches = candidates
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| {
-                let record = &entry.record;
-                matches_implementation_target(
-                    record.implementation_id,
-                    record.plan_version,
-                    record.build_session_id.as_deref().unwrap_or_default(),
-                    target,
-                )
-            })
-            .collect::<Vec<_>>();
-        return match matches.as_slice() {
-            [(index, entry)] if completed(entry) => Ok(*index),
-            [(_, entry)] => Err(format!(
-                "The selected implementation is not completed ({}).\n{}",
-                implementation_status_label(entry),
-                list()
-            )),
-            [] => Err(format!(
-                "No implementation matches {target:?}. {}",
-                explicit_hint()
-            )),
-            _ => Err(format!(
-                "Ambiguous implementation target {target:?}. {}",
-                explicit_hint()
-            )),
-        };
-    }
-    let done = candidates
+    match candidates
         .iter()
         .enumerate()
-        .filter(|(_, entry)| completed(entry))
-        .map(|(index, _)| index)
-        .collect::<Vec<_>>();
-    match done.as_slice() {
-        [] => Err(format!(
-            "No completed implementation to review.\n{}",
+        .find(|(_, entry)| entry.record.implementation_id == implementation_id)
+    {
+        Some((index, entry))
+            if matches!(entry.record.status, ImplementationStatus::Completed { .. }) =>
+        {
+            Ok(index)
+        }
+        Some((_, entry)) => Err(format!(
+            "The selected implementation is not completed ({}).\n{}",
+            implementation_status_label(entry),
             list()
         )),
-        [index]
-            if candidates[index + 1..].iter().any(|entry| {
-                matches!(
-                    entry.record.status,
-                    ImplementationStatus::Approved { .. } | ImplementationStatus::Started { .. }
-                )
-            }) =>
-        {
-            Err(format!(
-                "A newer implementation is not finished. Wait or explicitly select the completed implementation. {}",
-                explicit_hint()
-            ))
-        }
-        [index] => Ok(*index),
-        _ => Err(format!(
-            "Multiple completed implementations; no target was selected. {}",
-            explicit_hint()
+        None => Err(format!(
+            "Implementation {implementation_id} is not approved in this Plan history. Run /review-implementation from the linked Build session.\n{}",
+            list()
         )),
     }
 }
@@ -148,7 +98,7 @@ impl<P: ModelProvider> SessionEngine<P> {
 
     async fn accept_implementation_review(
         &mut self,
-        target: Option<&str>,
+        implementation_id: PlanImplementationId,
         events: &SessionEventSender,
         turn: &TurnContext,
     ) -> Result<
@@ -156,14 +106,13 @@ impl<P: ModelProvider> SessionEngine<P> {
             AcceptedTurn,
             LoadedImplementation,
             ImplementationReviewScope,
-            WorkspaceCodeState,
             std::sync::Arc<dyn PlanImplementationService>,
         ),
         Rejection,
     > {
         let service = self.admit_implementation_workflow(events, turn).await?;
         let mut candidates = self.implementation_candidates(service.as_ref())?;
-        let index = select_candidate(&candidates, target)?;
+        let index = select_candidate(&candidates, implementation_id)?;
         let candidate = candidates.remove(index);
         let record = &candidate.record;
         let result = record
@@ -198,7 +147,7 @@ impl<P: ModelProvider> SessionEngine<P> {
             .chain(fixes.iter().flat_map(|fix| &fix.changed_files))
             .cloned()
             .collect::<Vec<_>>();
-        let (workspace, start_state) = service.capture_workspace_snapshot(&files, head)?;
+        let (workspace, files) = service.workspace_evidence(&files, head)?;
         let commands = result
             .commands_run
             .iter()
@@ -217,11 +166,10 @@ impl<P: ModelProvider> SessionEngine<P> {
         };
         let request = RequestMetadata::new(RequestBehavior::ReviewImplementation);
         let prompt = Message::user(format!(
-            "Review implementation {} (Build {}) against approved Plan version {}.\n\n\
+            "Review the completed implementation against approved Plan version {}.\n\n\
+            Start from the actual file changes and Git diff, then inspect relevant source code and test evidence to check for incomplete items, plan deviations, or verification gaps.\n\n\
             Start-of-Build git HEAD: {}\nCurrent workspace: {}\nBuild summary: {}\nObserved changed paths: {}\nRecent command evidence: {}\nRecent fix results: {}\n\n\
             Approved plan (verbatim):\n{}",
-            record.implementation_id,
-            result.build_session_id,
             artifact.version,
             head.unwrap_or("unavailable"),
             evidence_excerpt(&serde_json::to_string(&workspace).map_err(anyhow::Error::from)?),
@@ -273,45 +221,33 @@ impl<P: ModelProvider> SessionEngine<P> {
             .await;
         let mut accepted = AcceptedTurn::new(AcceptedKind::ImplementationReview);
         accepted.request = Some(request);
-        Ok((accepted, candidate, scope, start_state, service))
+        Ok((accepted, candidate, scope, service))
     }
 
     pub(in crate::session) async fn review_implementation(
         &mut self,
-        target: Option<String>,
+        implementation_id: PlanImplementationId,
         events: &SessionEventSender,
         turn: &TurnContext,
     ) -> Result<(), SessionReplayError> {
-        let (accepted, candidate, scope, start_state, service) = match self
-            .accept_implementation_review(target.as_deref(), events, turn)
+        let (accepted, candidate, scope, service) = match self
+            .accept_implementation_review(implementation_id, events, turn)
             .await
         {
             Ok(accepted) => accepted,
             Err(rejection) => return self.finish_rejected(turn, events, rejection).await,
         };
         let outcome = self
-            .run_implementation_review(
-                &accepted,
-                scope,
-                candidate,
-                start_state,
-                target.is_some(),
-                service.as_ref(),
-                events,
-                turn,
-            )
+            .run_implementation_review(&accepted, scope, candidate, service.as_ref(), events, turn)
             .await;
         self.finish_accepted(&accepted, turn, events, outcome).await
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn run_implementation_review(
         &mut self,
         accepted: &AcceptedTurn,
         scope: ImplementationReviewScope,
         candidate: LoadedImplementation,
-        start_state: WorkspaceCodeState,
-        explicit_target: bool,
         service: &dyn PlanImplementationService,
         events: &SessionEventSender,
         turn: &TurnContext,
@@ -350,45 +286,6 @@ impl<P: ModelProvider> SessionEngine<P> {
             .ok_or_else(|| anyhow::anyhow!("implementation review did not submit a report"))?
             .into_submission();
         let mut record = candidate.record;
-        let mut files = start_state
-            .files
-            .iter()
-            .map(|file| file.path.clone())
-            .collect::<Vec<_>>();
-        files.extend(
-            submission
-                .inspected_files
-                .iter()
-                .chain(
-                    submission
-                        .findings
-                        .iter()
-                        .flat_map(|finding| &finding.files),
-                )
-                .cloned(),
-        );
-        let (_, reviewed_code_state) = service.capture_workspace_snapshot(&files, None)?;
-        // A review must not silently bless a moving Build result or different bytes
-        // than those available when it began inspecting known paths.
-        let state_changed = reviewed_code_state.git_head != start_state.git_head
-            || reviewed_code_state.status_digest != start_state.status_digest
-            || start_state
-                .files
-                .iter()
-                .any(|file| !reviewed_code_state.files.contains(file));
-        let still_current = service
-            .load_for_plan_session(&record.plan_session_id)?
-            .into_iter()
-            .any(|entry| {
-                entry.record.implementation_id == record.implementation_id
-                    && entry.record.status == record.status
-                    && entry.record.result == record.result
-                    && entry.record.fixes == record.fixes
-                    && entry.record.pending_fixes == record.pending_fixes
-            });
-        if state_changed || !still_current {
-            return Err(anyhow::anyhow!("The workspace or Build result changed during review. Run /review-implementation again from the linked Build session.").into());
-        }
         let review = ImplementationReviewRecord {
             review_id: scope.review_id,
             implementation_id: scope.implementation_id,
@@ -403,12 +300,9 @@ impl<P: ModelProvider> SessionEngine<P> {
             findings: submission.findings,
             inspected_files: submission.inspected_files,
             validation_evidence: submission.validation_evidence,
-            reviewed_code_state,
-            explicit_target,
             completed_at_unix_ms: unix_ms(),
         };
-        // The store rechecks the Build result under its update lock. A rejected
-        // save must not install a completed review in the authoritative history.
+        // Persist the review before recording completion in the transcript.
         record.reviews.push(review.clone());
         service.save_implementation(record)?;
 

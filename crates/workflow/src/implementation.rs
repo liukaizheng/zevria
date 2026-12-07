@@ -78,8 +78,7 @@ pub struct WorkspaceSnapshot {
     pub captured_at_unix_ms: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileDigestState {
     File { sha256: String, bytes: u64 },
     Missing,
@@ -87,52 +86,17 @@ pub enum FileDigestState {
     Unreadable { error: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileFingerprint {
     pub path: String,
     pub state: FileDigestState,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Transient file state used only to report what changed during a fix.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorkspaceCodeState {
     pub git_head: Option<String>,
-    pub status_digest: Option<String>,
     pub files: Vec<FileFingerprint>,
-    pub captured_at_unix_ms: u64,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct CodeDriftReport {
-    pub head_changed: Option<(Option<String>, Option<String>)>,
-    pub changed_files: Vec<String>,
-    pub status_changed: bool,
-}
-
-impl fmt::Display for CodeDriftReport {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut separator = "";
-        if let Some((before, after)) = &self.head_changed {
-            write!(
-                f,
-                "Git HEAD changed ({} → {}).",
-                before.as_deref().unwrap_or("none"),
-                after.as_deref().unwrap_or("none")
-            )?;
-            separator = " ";
-        }
-        if !self.changed_files.is_empty() {
-            write!(
-                f,
-                "{separator}Changed or unverifiable files: {}.",
-                self.changed_files.join(", ")
-            )?;
-            separator = " ";
-        }
-        if self.status_changed {
-            write!(f, "{separator}Git working tree status changed.")?;
-        }
-        Ok(())
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -321,8 +285,6 @@ pub struct ImplementationReviewRecord {
     pub inspected_files: Vec<String>,
     pub validation_evidence: Vec<String>,
     pub findings: Vec<ImplementationFinding>,
-    pub reviewed_code_state: WorkspaceCodeState,
-    pub explicit_target: bool,
     pub completed_at_unix_ms: u64,
 }
 
@@ -746,18 +708,6 @@ impl PlanImplementationLedger {
     pub fn fix_was_started(&self, review_id: PlanReviewId) -> bool {
         self.started_fix_reviews.contains(&review_id)
     }
-}
-
-pub fn matches_implementation_target(
-    implementation_id: PlanImplementationId,
-    plan_version: PlanVersion,
-    build_session_id: &str,
-    target: &str,
-) -> bool {
-    !target.is_empty()
-        && (implementation_id.to_string().starts_with(target)
-            || plan_version.to_string() == target
-            || build_session_id.starts_with(target))
 }
 
 pub fn plan_markdown_digest(markdown: &str) -> String {

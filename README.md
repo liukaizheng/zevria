@@ -604,11 +604,13 @@ reference labels in the same place.
 
 Build and Plan keep independent provider, model, reasoning, and optional tier selections through
 mode switches, `/new`, and `/implement` (including the approval-dialog action).
-After implementation, run `/review-implementation [target]` in the linked Build
-session. Zevria returns to the original Plan session to review the code and test
+After implementation, run `/review-implementation` in the linked Build session.
+Zevria returns to the original Plan session to review the changes and test
 evidence against the approved version. From Plan, `/fix-implementation [scope]`
-authorizes a restricted fix in the same Build session, with its existing history
-and model selection. If relevant code changed, review again from Build first.
+sends the authorized findings and constraints to the same Build session, with
+its existing history and model selection. The Plan Markdown copy is optional
+reference only. Build checks whether the findings still apply to the current
+code; small changes since review do not block a fix.
 
 Fresh implementation uses the saved **Build** selection, not the Plan model. `/new`
 clears conversation, Plan state, and active-skill history without an automatic model

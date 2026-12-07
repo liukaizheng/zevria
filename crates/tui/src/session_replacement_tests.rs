@@ -85,22 +85,26 @@ fn implementation_routes_preflight_both_targets_before_replacing_the_tui() {
     };
     let fix = Box::new(ImplementationFixRequest {
         fix_id: zevria_workflow::PlanFixId::new(),
-        plan_session_id: handoff.source_session_id,
+        plan_session_id: handoff.source_session_id.clone(),
         build_session_id: "build".into(),
         build_transcript_path: build_path.clone(),
         implementation_id: handoff.implementation_id,
         review_id: zevria_workflow::PlanReviewId::new(),
-        plan_artifact: handoff.artifact,
+        plan_version: handoff.artifact.version,
+        plan_digest: zevria_workflow::plan_markdown_digest(&handoff.artifact.markdown),
+        plan_markdown_path: format!(
+            ".zevria/plans/{}/{}-approved-plan.md",
+            handoff.source_session_id, handoff.artifact.version.id
+        ),
         authorized_findings: vec![],
         authorized_scope: "tests only".into(),
-        reviewed_code_state: Default::default(),
     });
     for (event, path, command) in [
         (
             review,
             plan_path,
             TurnCommand::ReviewImplementation {
-                target: Some(handoff.implementation_id.to_string()),
+                implementation_id: handoff.implementation_id,
             },
         ),
         (

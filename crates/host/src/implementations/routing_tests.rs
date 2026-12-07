@@ -54,8 +54,6 @@ fn fix_claim_is_single_use_and_finish_preserves_the_original_build_result() {
         findings: vec![],
         inspected_files: vec![],
         validation_evidence: vec![],
-        reviewed_code_state: Default::default(),
-        explicit_target: true,
         completed_at_unix_ms: 4,
     });
     host.save_implementation(record.clone()).unwrap();
@@ -123,21 +121,26 @@ fn fix_claim_is_single_use_and_finish_preserves_the_original_build_result() {
     assert!(saved.pending_fixes.is_empty());
     assert_eq!(saved.fixes, [fix]);
 
-    // Prepare a new authorization as if Build had read the current review
-    // before taking the lock. A later Plan review must win at claim time.
-    let mut latest = saved;
+    // Save a review that started before the previous fix. The newer fix result
+    // must not block the save or be overwritten by the review's stale snapshot.
     let reviewed = ImplementationReviewRecord {
         review_id: PlanReviewId::new(),
-        ..latest.reviews[0].clone()
+        ..record.reviews[0].clone()
     };
+    record.reviews.push(reviewed.clone());
+    host.save_implementation(record).unwrap();
+    let mut latest = saved;
+    latest.reviews.push(reviewed.clone());
+    assert_eq!(load(), latest);
+
+    // An authorization prepared against this review must still lose to a later
+    // Plan review at claim time.
     let delayed = PendingImplementationFix {
         fix_id: PlanFixId::new(),
         review_id: reviewed.review_id,
         build_session_id: "build".into(),
         started_at_unix_ms: 8,
     };
-    latest.reviews.push(reviewed.clone());
-    host.save_implementation(latest.clone()).unwrap();
     latest.reviews.push(ImplementationReviewRecord {
         review_id: PlanReviewId::new(),
         verdict: ImplementationReviewVerdict::Aligned,
@@ -185,7 +188,7 @@ async fn resume_with_command_uses_the_existing_root_and_dispatches_the_opening_t
         crate::runtime::SessionStart::ResumeWithCommand {
             path: path.clone(),
             command: TurnCommand::ReviewImplementation {
-                target: Some(PlanImplementationId::new().to_string()),
+                implementation_id: PlanImplementationId::new(),
             },
         },
     )

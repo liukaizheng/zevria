@@ -244,8 +244,6 @@ fn review_guards_tool_additions_until_completion_and_does_not_leak_through_compa
             inspected_files: vec![],
             validation_evidence: vec![],
             findings: vec![],
-            reviewed_code_state: Default::default(),
-            explicit_target: false,
             completed_at_unix_ms: 1,
         },
     }));

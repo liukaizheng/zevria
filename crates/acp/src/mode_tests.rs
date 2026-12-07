@@ -312,7 +312,9 @@ async fn implementation_controls_use_exact_unescaped_verbs_and_respect_worker_po
             assert!(obsolete.data.unwrap().to_string().contains(if profile.is_worker() { "report-only" } else { "was removed" }));
             assert!(commands.try_recv().is_err());
             if !profile.is_worker() {
-                let error = live.begin_prompt("/review-implementation build-1".into()).err().expect("wrong origin");
+                let error = live.begin_prompt("/review-implementation extra".into()).err().expect("unexpected argument");
+                assert!(error.to_string().contains("/review-implementation takes no arguments"));
+                let error = live.begin_prompt("/review-implementation".into()).err().expect("wrong origin");
                 assert!(error.to_string().contains("linked Build session"));
                 assert!(commands.try_recv().is_err());
                 let error = live.begin_prompt("/fix-implementation".into()).err().expect("no outgoing approval");

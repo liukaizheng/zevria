@@ -515,7 +515,7 @@ fn implementation_route_reuses_live_slot_and_rejects_busy_or_wrong_mode(cx: &mut
         assert_eq!(this.active_slot, Some(plan));
         assert_eq!(this.model().root.session.operation_kind(), Some(OperationKind::AuthoritativeImplementationReview));
         assert_eq!(plan_rx.try_recv().unwrap(), SessionCommand::Turn(TurnCommand::ReviewImplementation {
-            target: Some(request.implementation_id.to_string()),
+            implementation_id: request.implementation_id,
         }));
         assert_eq!(this.slots.iter().filter(|slot| slot.matches_transcript(&request.plan_transcript_path)).count(), 1);
     });

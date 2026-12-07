@@ -524,7 +524,7 @@ async fn linked_resume_that_loses_the_lease_race_leaves_the_origin_live() {
         runtime::SessionStart::ResumeWithCommand {
             path: target.clone(),
             command: TurnCommand::ReviewImplementation {
-                target: Some(zevria_workflow::PlanImplementationId::new().to_string()),
+                implementation_id: zevria_workflow::PlanImplementationId::new(),
             },
         },
         |message| notice = Some(message),

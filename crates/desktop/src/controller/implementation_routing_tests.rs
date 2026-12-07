@@ -7,7 +7,7 @@ use zevria_presentation::conversation::HistoryEntry;
 use zevria_session_api::TurnCommand;
 use zevria_workflow::{
     ImplementationFixRecord, ImplementationFixStatus, PlanArtifact, PlanDecision, PlanId,
-    PlanRecord, PlanReviewId, PlanVersion,
+    PlanImplementationId, PlanRecord, PlanReviewId, PlanVersion,
 };
 
 fn wire_call(id: &str, name: &str, args: Value) -> Value {
@@ -79,7 +79,9 @@ fn linked_startup_that_loses_its_lease_race_keeps_the_source_live(cx: &mut TestA
         this.complete_linked_preflight(
             source,
             target_path.clone(),
-            TurnCommand::ReviewImplementation { target: None },
+            TurnCommand::ReviewImplementation {
+                implementation_id: PlanImplementationId::new(),
+            },
             probe,
             cx,
         );
@@ -153,6 +155,11 @@ fn implementation_round_trip_reopens_both_roots_and_projects_the_fix_live_and_on
         markdown: "# Round trip\n\n## Goal\nImplement the invariant.\n\n## Decisions\nUse a fixture.\n\n## Implementation\nWrite the fixture.\n\n## Validation\nCheck the invariant.\n\n## Risks\nNone.".into(),
         source_turn_id: TurnId::new(1),
     };
+    let plans_dir = workspace.join(".zevria/plans");
+    let projection_dir = plans_dir.join("round-trip-plan");
+    let projection = projection_dir.join(format!("{}-round-trip.md", artifact.version.id));
+    std::fs::create_dir_all(&projection_dir).unwrap();
+    std::fs::write(&projection, &artifact.markdown).unwrap();
     let mut writer =
         TranscriptWriter::create_with_id(&sessions_dir(&workspace), "round-trip-plan").unwrap();
     writer
@@ -209,6 +216,16 @@ fn implementation_round_trip_reopens_both_roots_and_projects_the_fix_live_and_on
     });
     controller.update(cx, |this, cx| {
         assert!(this.close_background_slot(initial_plan, cx));
+        let with_argument = "/review-implementation extra";
+        this.edit_draft(with_argument.into(), cx);
+        this.submit(cx);
+        assert_eq!(this.active_slot_id(), Some(initial_build));
+        let build = this.slot(initial_build).unwrap();
+        assert!(!build.has_active_work());
+        assert_eq!(build.draft, with_argument);
+        assert!(build.model.root.conversation.history().iter().any(|entry| {
+            matches!(entry, HistoryEntry::Error(error) if error.contains("Unknown command: /review-implementation extra"))
+        }));
         this.edit_draft("/review-implementation".into(), cx);
         this.submit(cx);
     });
@@ -253,6 +270,12 @@ fn implementation_round_trip_reopens_both_roots_and_projects_the_fix_live_and_on
         })
     });
     let review_id = review_id.unwrap();
+    // The listed file changes after review, but the authorized fix still applies.
+    let fixture_path = workspace.join("invariant.txt");
+    std::fs::write(&fixture_path, "unverified placeholder\n").unwrap();
+    // Editing the optional projection must not block the fix or trigger a repair.
+    let edited_projection = "# Later draft\n\nHand-edited; not the approved version.\n";
+    std::fs::write(&projection, edited_projection).unwrap();
     controller.update(cx, |this, cx| {
         assert_eq!(this.model().session_id, "round-trip-plan");
         assert_eq!(
@@ -332,6 +355,25 @@ fn implementation_round_trip_reopens_both_roots_and_projects_the_fix_live_and_on
     assert_eq!(fix.build_session_id, build_id);
     assert_eq!(fix.status, ImplementationFixStatus::Applied);
     assert_eq!(fix.changed_files, ["invariant.txt"]);
+    assert_eq!(
+        std::fs::read_to_string(&fixture_path).unwrap(),
+        "verified fixture\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&projection).unwrap(),
+        edited_projection
+    );
+    let children = |directory| {
+        std::fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        children(&plans_dir).as_slice(),
+        std::slice::from_ref(&projection_dir)
+    );
+    assert_eq!(children(&projection_dir), [projection]);
     let items = zevria_transcript::load(&build_path).unwrap();
     assert!(items.iter().any(|item| matches!(item.plan_record(), Some(PlanRecord::ImplementationFixStarted { fix_id, .. }) if *fix_id == fix.fix_id)));
     assert!(items.iter().any(|item| matches!(item.plan_record(), Some(PlanRecord::ImplementationFixCompleted { fix: stored }) if stored == &fix)));

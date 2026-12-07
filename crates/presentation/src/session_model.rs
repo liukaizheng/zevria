@@ -1002,7 +1002,7 @@ impl SessionModel {
         )
         .then_some(TurnCommand::ResolvePlan { expected, decision })
     }
-    pub fn request_implementation_review(&mut self, target: Option<String>) -> Option<TurnCommand> {
+    pub fn request_implementation_review(&mut self) -> Option<TurnCommand> {
         (self.admits_work()
             && self.next_mode() == SessionMode::Build
             && self.is_linked_build()
@@ -1011,7 +1011,7 @@ impl SessionModel {
                 SessionMode::Build,
                 ModelRole::Build,
             ))
-        .then_some(TurnCommand::RequestImplementationReview { target })
+        .then_some(TurnCommand::RequestImplementationReview)
     }
 
     pub fn request_implementation_fix(&mut self, scope: Option<String>) -> Option<TurnCommand> {

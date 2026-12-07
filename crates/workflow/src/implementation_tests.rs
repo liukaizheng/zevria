@@ -130,8 +130,6 @@ fn review_fixture() -> (PlanImplementationLedger, ImplementationReviewRecord) {
         inspected_files: vec![],
         validation_evidence: vec![],
         findings: vec![finding("F1"), finding("F2")],
-        reviewed_code_state: WorkspaceCodeState::default(),
-        explicit_target: false,
         completed_at_unix_ms: 1,
     };
     ledger

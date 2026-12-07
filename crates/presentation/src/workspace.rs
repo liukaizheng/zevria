@@ -159,7 +159,7 @@ pub fn admit_work(
         ClassifiedInput::Orchestrate(text) => root.submit(text, RequestBehavior::Orchestrate),
         ClassifiedInput::Skill { name, args } => root.invoke_skill(name, args),
         ClassifiedInput::Ensemble { workflow, prompt } => root.run_ensemble(workflow, prompt),
-        ClassifiedInput::ReviewImplementation(target) => {
+        ClassifiedInput::Builtin(SlashCommand::ReviewImplementation) => {
             if root.next_mode() != SessionMode::Build || !root.is_linked_build() {
                 return InputRoute::Notice(
                     "Run /review-implementation from the linked Build session in Build mode."
@@ -170,7 +170,7 @@ pub fn admit_work(
                 return InputRoute::Notice("Finish the current turn or decide the Ready Plan before reviewing an implementation.".into());
             }
             return root
-                .request_implementation_review(target)
+                .request_implementation_review()
                 .map_or(InputRoute::Retained, |command| {
                     InputRoute::Control(Box::new(SessionCommand::Turn(command)))
                 });
@@ -794,7 +794,6 @@ impl WorkspaceModel {
             Ok(
                 ClassifiedInput::Builtin(_)
                 | ClassifiedInput::SideChat(_)
-                | ClassifiedInput::ReviewImplementation(_)
                 | ClassifiedInput::FixImplementation(_)
                 | ClassifiedInput::McpPrompt { .. },
             ) => {
@@ -845,9 +844,10 @@ impl WorkspaceModel {
             | ClassifiedInput::Orchestrate(_)
             | ClassifiedInput::Skill { .. }
             | ClassifiedInput::McpPrompt { .. }
-            | ClassifiedInput::ReviewImplementation(_)
             | ClassifiedInput::FixImplementation(_)
-            | ClassifiedInput::Builtin(SlashCommand::Compact)) => {
+            | ClassifiedInput::Builtin(
+                SlashCommand::Compact | SlashCommand::ReviewImplementation,
+            )) => {
                 let mode = self.root.next_mode();
                 let behavior = if orchestrate && mode == SessionMode::Build {
                     RequestBehavior::Orchestrate

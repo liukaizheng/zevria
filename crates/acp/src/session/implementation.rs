@@ -150,7 +150,7 @@ impl LiveSession {
                 ImplementationRoute::Review(request) => (
                     request.plan_session_id,
                     TurnCommand::ReviewImplementation {
-                        target: Some(request.implementation_id.to_string()),
+                        implementation_id: request.implementation_id,
                     },
                 ),
                 ImplementationRoute::Fix(request) => (

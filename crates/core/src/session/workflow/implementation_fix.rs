@@ -12,7 +12,7 @@ use zevria_transcript::{SessionReplayError, TranscriptItem};
 use zevria_workflow::{
     ImplementationFixRecord, ImplementationFixScope, ImplementationFixStatus,
     ImplementationReviewVerdict, ImplementationStatus, PendingImplementationFix, PlanFixId,
-    PlanRecord, ValidatedImplementationFix,
+    PlanRecord, ValidatedImplementationFix, plan_markdown_digest,
 };
 
 use super::{
@@ -89,23 +89,6 @@ impl<P: ModelProvider> SessionEngine<P> {
                     .into(),
             );
         }
-        if !review.explicit_target
-            && candidates.iter().any(|entry| {
-                entry.record.implementation_id != review.implementation_id
-                    && ledger
-                        .reviews
-                        .iter()
-                        .rev()
-                        .find(|other| other.implementation_id == entry.record.implementation_id)
-                        .is_some_and(|other| {
-                            other.verdict == ImplementationReviewVerdict::NeedsFixes
-                                && !ledger.fix_was_started(other.review_id)
-                                && !entry.record.has_fix_for_review(other.review_id)
-                        })
-            })
-        {
-            return Err("Multiple implementations have unresolved reviews. Run /review-implementation from the linked Build session you want to fix first.".to_owned().into());
-        }
         if !matches!(candidate.record.status, ImplementationStatus::Completed { .. }) || candidates.iter().any(|entry|
             matches!(entry.record.status, ImplementationStatus::Completed { completed_at_unix_ms } if completed_at_unix_ms > review.completed_at_unix_ms)
             || matches!(entry.record.status, ImplementationStatus::Started { .. }) && entry.build_session_active) {
@@ -113,16 +96,15 @@ impl<P: ModelProvider> SessionEngine<P> {
         }
         let (authorized_findings, authorized_scope) =
             zevria_workflow::parse_fix_scope(scope, &review.findings)?;
-        let drift = service.check_code_drift(&review.reviewed_code_state);
         if turn.is_cancelled() {
             return Err(Rejection::Cancelled);
-        }
-        if let Some(drift) = drift? {
-            return Err(re_review_diagnostic(&drift.to_string()).into());
         }
         let build_transcript_path = service.session_transcript_path(&review.build_session_id)?.ok_or_else(|| {
             Rejection::Rejected(format!("The original Build session ({}) could not be found; no replacement session was created.", review.build_session_id))
         })?;
+        let artifact = &ledger.artifacts[&review.plan_version];
+        let plan_markdown_path =
+            self.plan_projection_workspace_path(artifact.version.id, &artifact.title);
         Ok(ImplementationFixRequest {
             fix_id: PlanFixId::new(),
             plan_session_id: review.plan_session_id.clone(),
@@ -130,10 +112,11 @@ impl<P: ModelProvider> SessionEngine<P> {
             build_transcript_path,
             implementation_id: review.implementation_id,
             review_id: review.review_id,
-            plan_artifact: ledger.artifacts[&review.plan_version].clone(),
+            plan_version: artifact.version,
+            plan_digest: candidate.record.plan_digest.clone(),
+            plan_markdown_path,
             authorized_findings,
             authorized_scope,
-            reviewed_code_state: review.reviewed_code_state.clone(),
         })
     }
 
@@ -187,7 +170,8 @@ impl<P: ModelProvider> SessionEngine<P> {
         if self.conversation.session_id() != request.build_session_id
             || handoff.implementation_id != request.implementation_id
             || handoff.source_session_id != request.plan_session_id
-            || handoff.artifact != request.plan_artifact
+            || handoff.artifact.version != request.plan_version
+            || plan_markdown_digest(&handoff.artifact.markdown) != request.plan_digest
         {
             return Err(
                 "Fix authorization does not match this Build session and its approved plan."
@@ -210,10 +194,22 @@ impl<P: ModelProvider> SessionEngine<P> {
         else {
             return Err(re_review_diagnostic("This authorization no longer refers to the latest completed review of this implementation.").into());
         };
-        // Never trust a routed payload to expand the findings or substitute its own
-        // drift baseline. The validated Plan transcript saved the original review.
+        // The projection path is an optional reference, so check only its shape.
+        let projection_prefix = format!(
+            ".zevria/plans/{}/{}-",
+            request.plan_session_id, request.plan_version.id
+        );
+        let valid_projection_path = request
+            .plan_markdown_path
+            .strip_prefix(projection_prefix.as_str())
+            .and_then(|slug_and_ext| slug_and_ext.strip_suffix(".md"))
+            .is_some_and(|slug| !slug.is_empty() && !slug.contains(['/', '\\', '\0']));
+        // The routed payload may only select findings from the saved review.
         let matches_authorization = review.implementation_id == request.implementation_id
-            && review.plan_version == request.plan_artifact.version
+            && review.plan_version == request.plan_version
+            && record.plan_version == request.plan_version
+            && record.plan_digest == request.plan_digest
+            && valid_projection_path
             && review.plan_session_id == request.plan_session_id
             && review.build_session_id == request.build_session_id
             && review.verdict == ImplementationReviewVerdict::NeedsFixes
@@ -223,7 +219,6 @@ impl<P: ModelProvider> SessionEngine<P> {
                 .result
                 .as_ref()
                 .is_some_and(|result| result.build_session_id == request.build_session_id)
-            && review.reviewed_code_state == request.reviewed_code_state
             && !request.authorized_findings.is_empty()
             && request
                 .authorized_findings
@@ -251,20 +246,28 @@ impl<P: ModelProvider> SessionEngine<P> {
                     .into(),
             );
         }
-        let (snapshot, before) = service
-            .capture_workspace_snapshot(&fingerprint_paths(&request.reviewed_code_state), None)?;
-        let drift = service.check_code_drift(&request.reviewed_code_state);
-        if turn.is_cancelled() {
-            return Err(Rejection::Cancelled);
-        }
-        if let Some(drift) = drift? {
-            return Err(re_review_diagnostic(&drift.to_string()).into());
-        }
+        // Start observing changes from the current workspace, not from the review.
+        let paths = review
+            .inspected_files
+            .iter()
+            .chain(
+                request
+                    .authorized_findings
+                    .iter()
+                    .flat_map(|finding| &finding.files),
+            )
+            .cloned()
+            .collect::<Vec<_>>();
+        let (snapshot, before) = service.capture_workspace_state(&paths, None)?;
         let metadata = RequestMetadata::new(RequestBehavior::FixImplementation);
         let prompt = Message::user(format!(
-            "Fix the authorized implementation findings.\n\nPlan version: {}\n\nApproved plan (verbatim):\n{}\n\nAuthorized scope: {}\nAuthorized findings:\n{}",
-            request.plan_artifact.version,
-            request.plan_artifact.markdown,
+            "Fix the authorized implementation findings.\n\n\
+            Plan version: {}\n\
+            Plan Markdown path (optional reference; read only if you need additional plan background; this copy may be modified, overwritten, or absent): {}\n\
+            Authorized scope: {}\n\
+            Authorized findings:\n{}",
+            request.plan_version,
+            request.plan_markdown_path,
             if request.authorized_scope.is_empty() {
                 "Repair only the listed findings"
             } else {
@@ -278,7 +281,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                 fix_id: request.fix_id,
                 review_id: request.review_id,
                 implementation_id: request.implementation_id,
-                plan_version: request.plan_artifact.version,
+                plan_version: request.plan_version,
                 build_session_id: request.build_session_id.clone(),
                 authorized_finding_ids: fix.authorized_finding_ids.clone(),
                 authorized_scope: request.authorized_scope.clone(),
@@ -336,7 +339,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                 fix_id: request.fix_id,
                 review_id: request.review_id,
                 implementation_id: request.implementation_id,
-                plan_version: request.plan_artifact.version,
+                plan_version: request.plan_version,
                 build_session_id: request.build_session_id.clone(),
                 authorized_scope: request.authorized_scope.clone(),
             }))
@@ -358,7 +361,7 @@ impl<P: ModelProvider> SessionEngine<P> {
             implementation_id: request.implementation_id,
             plan_session_id: request.plan_session_id.clone(),
             build_session_id: request.build_session_id.clone(),
-            plan_version: request.plan_artifact.version,
+            plan_version: request.plan_version,
             authorized_finding_ids: request
                 .authorized_findings
                 .iter()
@@ -414,10 +417,15 @@ impl<P: ModelProvider> SessionEngine<P> {
         }
         let (structured_edits, commands) =
             transcript_evidence(&self.conversation.items()[fix_start_index..]);
-        let mut paths = fingerprint_paths(&before);
-        paths.extend_from_slice(&structured_edits);
+        let paths = before
+            .files
+            .iter()
+            .map(|file| &file.path)
+            .chain(&structured_edits)
+            .cloned()
+            .collect::<Vec<_>>();
         fix.commands_run = commands;
-        match service.capture_workspace_snapshot(&paths, before.git_head.as_deref()) {
+        match service.capture_workspace_state(&paths, before.git_head.as_deref()) {
             Ok((snapshot, after)) => {
                 fix.post_fix_workspace = snapshot;
                 fix.changed_files = service.changed_paths(&structured_edits, &before, &after);
@@ -532,8 +540,4 @@ impl<P: ModelProvider> SessionEngine<P> {
         self.finish_accepted(&accepted, turn, events, completion)
             .await
     }
-}
-
-fn fingerprint_paths(state: &zevria_workflow::WorkspaceCodeState) -> Vec<String> {
-    state.files.iter().map(|file| file.path.clone()).collect()
 }

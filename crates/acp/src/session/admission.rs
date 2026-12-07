@@ -582,8 +582,9 @@ impl LiveSession {
                     "implementation controls accept text only, without orchestration",
                 ));
             }
-            if control && verb == "/implement" && args.is_some() {
-                return Err(invalid_params("/implement takes no arguments"));
+            if control && matches!(verb, "/implement" | "/review-implementation") && args.is_some()
+            {
+                return Err(invalid_params(format!("{verb} takes no arguments")));
             }
             let input_mode = if matches!(state.plan.state, PlanWorkflowState::Ready { .. }) {
                 SessionMode::Plan
@@ -629,9 +630,7 @@ impl LiveSession {
                     (
                         PromptPhase::AwaitingImplementationReview,
                         SessionMode::Build,
-                        zevria_session_api::TurnCommand::RequestImplementationReview {
-                            target: args,
-                        },
+                        zevria_session_api::TurnCommand::RequestImplementationReview,
                     )
                 }
                 plan if control => {

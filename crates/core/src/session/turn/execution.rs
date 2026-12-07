@@ -242,7 +242,7 @@ impl<P: ModelProvider> SessionEngine<P> {
             TurnCommand::StartFromPlan { .. } => SessionMode::Build,
             TurnCommand::ReviewImplementation { .. } => SessionMode::Plan,
             TurnCommand::ResolvePlan { .. }
-            | TurnCommand::RequestImplementationReview { .. }
+            | TurnCommand::RequestImplementationReview
             | TurnCommand::FixImplementation { .. }
             | TurnCommand::ExecuteImplementationFix { .. }
             | TurnCommand::Compact { .. }
@@ -297,7 +297,7 @@ impl<P: ModelProvider> SessionEngine<P> {
         }
         if !matches!(
             command,
-            TurnCommand::RequestImplementationReview { .. }
+            TurnCommand::RequestImplementationReview
                 | TurnCommand::FixImplementation { .. }
                 | TurnCommand::ExecuteImplementationFix { .. }
         ) {
@@ -427,12 +427,12 @@ impl<P: ModelProvider> SessionEngine<P> {
             TurnCommand::ResolvePlan { expected, decision } => {
                 self.resolve_plan(expected, decision, events, turn).await
             }
-            TurnCommand::RequestImplementationReview { target } => {
-                self.request_implementation_review(target, events, turn)
-                    .await
+            TurnCommand::RequestImplementationReview => {
+                self.request_implementation_review(events, turn).await
             }
-            TurnCommand::ReviewImplementation { target } => {
-                self.review_implementation(target, events, turn).await
+            TurnCommand::ReviewImplementation { implementation_id } => {
+                self.review_implementation(implementation_id, events, turn)
+                    .await
             }
             TurnCommand::FixImplementation { scope } => {
                 self.fix_implementation(scope, events, turn).await

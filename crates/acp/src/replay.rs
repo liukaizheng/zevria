@@ -255,8 +255,6 @@ mod tests {
             }],
             inspected_files: vec![],
             validation_evidence: vec![],
-            reviewed_code_state: Default::default(),
-            explicit_target: false,
             completed_at_unix_ms: 1,
         };
         let fix = ImplementationFixRecord {

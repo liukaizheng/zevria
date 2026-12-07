@@ -252,7 +252,6 @@ pub enum ClassifiedInput {
     Message(zevria_content::UserPrompt),
     Orchestrate(zevria_content::UserPrompt),
     Builtin(SlashCommand),
-    ReviewImplementation(Option<String>),
     FixImplementation(Option<String>),
     McpPrompt {
         server: zevria_foundation::McpServerName,
@@ -520,11 +519,6 @@ impl CommandRegistry {
                         Err(ClassificationError::MissingOrchestrationPrompt)
                     }
                     SlashCommand::Orchestrate => Ok(ClassifiedInput::Orchestrate(args)),
-                    SlashCommand::ReviewImplementation => {
-                        Ok(ClassifiedInput::ReviewImplementation(
-                            (!args.is_blank()).then(|| args.text_projection()),
-                        ))
-                    }
                     SlashCommand::FixImplementation => Ok(ClassifiedInput::FixImplementation(
                         (!args.is_blank()).then(|| args.text_projection()),
                     )),
@@ -610,9 +604,13 @@ mod tests {
             ClassifiedInput::Builtin(SlashCommand::Implement)
         );
         assert_eq!(
-            registry.classify("/review-implementation abcdef").unwrap(),
-            ClassifiedInput::ReviewImplementation(Some("abcdef".into()))
+            registry.classify("/review-implementation").unwrap(),
+            ClassifiedInput::Builtin(SlashCommand::ReviewImplementation)
         );
+        assert!(matches!(
+            registry.classify("/review-implementation abcdef"),
+            Err(ClassificationError::UnknownCommand(_))
+        ));
         assert_eq!(
             registry
                 .classify("/fix-implementation F1,F2: test only")

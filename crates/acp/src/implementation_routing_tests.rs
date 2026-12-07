@@ -134,7 +134,7 @@ impl SessionRuntimeFactory for PairFactory {
                     turns.lock().unwrap().push((id.clone(), turn.clone()));
                     let send = |event| tx.send(event);
                     let terminal = match turn {
-                        TurnCommand::RequestImplementationReview { .. } => {
+                        TurnCommand::RequestImplementationReview => {
                             assert_eq!(id, "build");
                             let _ = send(SessionEvent::Plan(
                                 PlanEvent::ImplementationReviewRequested {
@@ -161,18 +161,24 @@ impl SessionRuntimeFactory for PairFactory {
                                         build_transcript_path: workspace.join("build.jsonl"),
                                         implementation_id: handoff.implementation_id,
                                         review_id: PlanReviewId::new(),
-                                        plan_artifact: handoff.artifact.clone(),
+                                        plan_version: handoff.artifact.version,
+                                        plan_digest: zevria_workflow::plan_markdown_digest(
+                                            &handoff.artifact.markdown,
+                                        ),
+                                        plan_markdown_path: format!(
+                                            ".zevria/plans/{id}/{}-approved.md",
+                                            handoff.artifact.version.id
+                                        ),
                                         authorized_findings: vec![],
                                         authorized_scope: String::new(),
-                                        reviewed_code_state: Default::default(),
                                     }),
                                 }))
                                 .await;
                             TurnEvent::Recovered { turn_id }
                         }
-                        TurnCommand::ReviewImplementation { target } => {
+                        TurnCommand::ReviewImplementation { implementation_id } => {
                             assert_eq!(id, "plan");
-                            assert_eq!(target, Some(handoff.implementation_id.to_string()));
+                            assert_eq!(implementation_id, handoff.implementation_id);
                             let _ =
                                 send(SessionEvent::Plan(PlanEvent::ImplementationReviewStarted {
                                     turn_id,
@@ -313,6 +319,14 @@ async fn acp_routes_both_directions_to_exact_transient_and_open_roots() {
                     .block_task()
             };
             assert!(prompt("build", "/fix-implementation").await.is_err());
+            let error = prompt("build", "/review-implementation extra")
+                .await
+                .unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("/review-implementation takes no arguments")
+            );
             assert_eq!(
                 prompt("build", "/review-implementation").await?.stop_reason,
                 StopReason::EndTurn
