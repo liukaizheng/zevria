@@ -46,7 +46,6 @@ fn baseline(context: &CacheDiagnosticContext) -> Baseline {
         },
     }
 }
-#[cfg(unix)]
 #[test]
 fn private_roundtrip_profile_isolation_reset_and_interrupted_staging() {
     use std::os::unix::fs::PermissionsExt;
@@ -104,7 +103,6 @@ fn private_roundtrip_profile_isolation_reset_and_interrupted_staging() {
         Some("persisted_reset")
     );
 }
-#[cfg(unix)]
 #[test]
 fn rejected_corrupt_version_identity_counts_oversize_and_unsafe_metadata() {
     let dir = tempfile::tempdir().unwrap();
@@ -157,7 +155,6 @@ fn rejected_corrupt_version_identity_counts_oversize_and_unsafe_metadata() {
     assert_eq!(store.save(&too_many), Err("snapshot_item_limit"));
     assert_eq!(store.load().err(), Some("snapshot_item_limit"));
 }
-#[cfg(unix)]
 #[test]
 fn reject_symlinks_hardlinks_special_files_and_unwritable_storage() {
     use std::os::unix::fs::{PermissionsExt, symlink};

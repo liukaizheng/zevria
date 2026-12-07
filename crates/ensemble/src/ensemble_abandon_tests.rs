@@ -1,6 +1,8 @@
 #[cfg(unix)]
 #[tokio::test]
 async fn ensemble_abandon_stops_process_closes_question_and_releases_sibling_capacity() {
+    use zevria_workflow::ensemble_review::WORKER_CONTROL_CAPACITY;
+
     for hard_abort in [false, true] {
         let directory = tempfile::tempdir().unwrap();
         let workspace = directory.path().join("workspace");

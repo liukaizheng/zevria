@@ -321,11 +321,18 @@ impl Scratch {
                 .next()
                 .is_some()
         );
+        let original = fixture.workspace.join("source.py");
+        let copied = self.0.join("source.py");
+        assert_eq!(
+            std::fs::read(&original).unwrap(),
+            std::fs::read(&copied).unwrap(),
+            "scratch source copy must match the fixture"
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            let original = std::fs::metadata(fixture.workspace.join("source.py")).unwrap();
-            let copied = std::fs::metadata(self.0.join("source.py")).unwrap();
+            let original = std::fs::metadata(original).unwrap();
+            let copied = std::fs::metadata(copied).unwrap();
             assert_ne!(
                 (original.dev(), original.ino()),
                 (copied.dev(), copied.ino())

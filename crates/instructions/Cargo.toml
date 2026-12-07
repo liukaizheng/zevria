@@ -10,7 +10,6 @@ test-support = []
 zevria-foundation = { workspace = true }
 zevria-content = { workspace = true }
 anyhow = { workspace = true }
-libc = { workspace = true }
 rig-core = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
@@ -22,3 +21,6 @@ tracing = { workspace = true }
 [dev-dependencies]
 tempfile = { workspace = true }
 toml = { workspace = true }
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = { workspace = true }

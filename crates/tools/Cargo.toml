@@ -13,7 +13,6 @@ zevria-workflow = { workspace = true }
 anyhow = { workspace = true }
 diffy = { workspace = true }
 futures-util = { workspace = true }
-libc = { workspace = true }
 rig-agent = { workspace = true }
 rig-core = { workspace = true }
 schemars = { workspace = true }
@@ -23,6 +22,9 @@ thiserror = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 tempfile = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

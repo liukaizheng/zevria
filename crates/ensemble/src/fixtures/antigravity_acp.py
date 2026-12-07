@@ -91,7 +91,7 @@ def permission(call, expected):
 
 
 def mark(entry):
-    with trace.open("a", encoding="utf-8") as stream:
+    with trace.open("a", encoding="utf-8", newline="\n") as stream:
         stream.write(entry + "\n")
 
 

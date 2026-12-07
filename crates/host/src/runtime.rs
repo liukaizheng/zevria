@@ -41,10 +41,10 @@ use zevria_instructions::{
         ENSEMBLE_WORKER_REVIEW_INSTRUCTIONS, PLAN_MODE_INSTRUCTIONS,
     },
 };
+#[cfg(all(test, unix))]
+use zevria_session_api::SessionCommand;
 #[cfg(test)]
-use zevria_session_api::{
-    CommandJobs, SessionCommand, TurnEvent, question_channels, session_event_channel,
-};
+use zevria_session_api::{CommandJobs, TurnEvent, question_channels, session_event_channel};
 #[cfg(test)]
 use zevria_tools::CommandTool;
 #[cfg(test)]

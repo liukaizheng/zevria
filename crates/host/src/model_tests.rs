@@ -221,11 +221,12 @@ fn rejects_missing_readonly_and_symlink_targets_without_requiring_writable_catal
     let target = selection("new/with:separators", Level::Low);
     assert!(service.save("", ModelRole::Build, &target).is_err());
     assert!(!path.exists());
-    fixture(&path);
-    let expected = revision(&load(&path).unwrap()).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
+
+        fixture(&path);
+        let expected = revision(&load(&path).unwrap()).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
         assert!(service.save(&expected, ModelRole::Build, &target).is_err());
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();

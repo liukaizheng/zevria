@@ -457,9 +457,8 @@ use zevria_transcript::{
 };
 #[cfg(test)]
 use zevria_workflow::ensemble_review::{
-    ENSEMBLE_REVIEW_VERSION, WORKER_CONTROL_CAPACITY, WorkerConfirmationReceipt, WorkerControl,
-    WorkerControlAction, WorkerControlId, WorkerControlResult, WorkerControlTarget, WorkerInput,
-    WorkerPromptKind,
+    ENSEMBLE_REVIEW_VERSION, WorkerConfirmationReceipt, WorkerControl, WorkerControlAction,
+    WorkerControlId, WorkerControlResult, WorkerControlTarget, WorkerInput, WorkerPromptKind,
 };
 #[cfg(test)]
 use zevria_workflow::{

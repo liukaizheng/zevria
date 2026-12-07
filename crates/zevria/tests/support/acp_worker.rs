@@ -1,6 +1,5 @@
 //! Actual worker binary against a deterministic local Responses endpoint.
 use super::acp_skills::Rpc;
-use zevria_session_api::TurnEvent;
 #[path = "../../../tools/tests/support/inspection.rs"]
 mod inspection;
 use serde_json::{Value, json};
@@ -530,6 +529,8 @@ fn actual_worker_external_reads_and_private_scratch_survive_plan_review_load_and
 #[test]
 #[ignore = "run explicitly after the workspace suite for a fresh native-worker/parent smoke"]
 fn fresh_native_worker_and_parent_synthesis_inspection_smoke() {
+    use zevria_session_api::TurnEvent;
+
     const CHILD_CONFIG: &str = "ZEVRIA_INSPECTION_SMOKE_CONFIG";
     if let Some(path) = std::env::var_os(CHILD_CONFIG) {
         let config = zevria_host::test_support::load_config(Path::new(&path)).unwrap();

@@ -330,6 +330,6 @@ mod private {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "persistence_tests.rs"]
 mod tests;

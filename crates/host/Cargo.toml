@@ -24,7 +24,6 @@ zevria-session-api = { workspace = true }
 zevria-transcript = { workspace = true }
 zevria-workflow = { workspace = true }
 anyhow = { workspace = true }
-libc = { workspace = true }
 rig-agent = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -36,6 +35,9 @@ toml = { workspace = true }
 toml_edit = { workspace = true }
 tracing = { workspace = true }
 tempfile = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
 
 [dev-dependencies]
 zevria-core = { workspace = true, features = ["test-support"] }
