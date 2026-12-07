@@ -216,6 +216,51 @@ fn captures(
         .collect()
 }
 
+fn assert_initial_capture(records: &[AgentRunTranscriptRecord], tool_id: &str, artifact: &Path) {
+    let entries = captures(records);
+    let [(plan, capture)] = entries.as_slice() else {
+        panic!("expected one capture for {tool_id}: {entries:?}");
+    };
+    assert_eq!(
+        plan.plan_id.as_deref(),
+        Some(ANTIGRAVITY_PLAN_HANDOFF_PLAN_ID)
+    );
+    assert_eq!(
+        plan.markdown.as_deref().map(str::as_bytes),
+        Some(AGY_INITIAL_PLAN.as_bytes())
+    );
+    assert_eq!(capture.generation, 1);
+    assert!(capture.exit_tool_id.is_none());
+    let NativePlanSource::Artifact {
+        artifact_tool_id,
+        path,
+        content_digest,
+    } = &capture.source
+    else {
+        panic!("expected artifact source: {:?}", capture.source);
+    };
+    assert_eq!(artifact_tool_id, tool_id);
+    assert_eq!(
+        *content_digest,
+        NativePlanCapture::content_digest(AGY_INITIAL_PLAN.as_bytes())
+    );
+    #[cfg(windows)]
+    {
+        use std::fs::File;
+        use zevria_foundation::contained_read::file_identity;
+
+        let actual = File::open(path).expect("captured artifact");
+        let expected = File::open(artifact).expect("fixture artifact");
+        assert_eq!(
+            file_identity(&actual).unwrap(),
+            file_identity(&expected).unwrap()
+        );
+    }
+    #[cfg(not(windows))]
+    assert_eq!(path, &artifact.canonicalize().unwrap());
+    capture.validate(plan).unwrap();
+}
+
 #[test]
 fn antigravity_review_append_is_namespaced_and_review_only() {
     let transport = Some(ReviewSystemPromptTransport::AntigravityAppend);
@@ -230,7 +275,14 @@ fn antigravity_review_append_is_namespaced_and_review_only() {
 
 #[tokio::test]
 async fn antigravity_captures_single_step_and_two_step_writes_with_exact_provenance() {
-    for scenario in ["single", "two-step", "artifact-granted", "repair"] {
+    for (scenario, tool_id) in [
+        ("single", "write-1"),
+        ("two-step", "write-1"),
+        ("artifact-granted", "granted"),
+        #[cfg(windows)]
+        ("windows-artifact-granted", "granted"),
+        ("repair", "repaired"),
+    ] {
         let fixture = AgyFixture::new(scenario);
         let (outcome, records) = fixture.run(EnsembleWorkflow::Plan).await;
         assert_eq!(
@@ -239,32 +291,8 @@ async fn antigravity_captures_single_step_and_two_step_writes_with_exact_provena
             "{scenario}: {}",
             fixture_diagnostics(&outcome, &records)
         );
-        let entries = captures(&records);
-        let [(plan, capture)] = entries.as_slice() else {
-            panic!("{scenario}: {entries:?}")
-        };
-        assert_eq!(
-            plan.plan_id.as_deref(),
-            Some(ANTIGRAVITY_PLAN_HANDOFF_PLAN_ID)
-        );
-        assert_eq!(plan.markdown.as_deref(), Some(AGY_INITIAL_PLAN));
-        assert_eq!(capture.generation, 1);
-        assert!(capture.exit_tool_id.is_none());
-        assert_eq!(
-            capture.source,
-            NativePlanSource::Artifact {
-                artifact_tool_id: match scenario {
-                    "artifact-granted" => "granted",
-                    "repair" => "repaired",
-                    _ => "write-1",
-                }
-                .into(),
-                path: fixture.artifact().canonicalize().unwrap(),
-                content_digest: NativePlanCapture::content_digest(AGY_INITIAL_PLAN.as_bytes()),
-            }
-        );
-        capture.validate(plan).unwrap();
-        if scenario == "artifact-granted" {
+        assert_initial_capture(&records, tool_id, &fixture.artifact());
+        if tool_id == "granted" {
             assert!(records.iter().any(
                 |record| matches!(record, AgentRunTranscriptRecord::Event {
                 event: AgentRunEvent::Permission { decision, option_id: Some(id), .. },
@@ -272,6 +300,25 @@ async fn antigravity_captures_single_step_and_two_step_writes_with_exact_provena
             ));
         }
     }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn antigravity_windows_mixed_path_completion_captures_a_proposal() {
+    let fixture = AgyFixture::new("windows-mixed-completion");
+    let start = fixture.plan_start();
+    let mut plan = fixture.plan(&start, None);
+    plan.wait_for_settlement(1).await;
+    let state = plan.stop().await;
+    let records = fixture.records(&start);
+    assert!(
+        state.evidence.failure.is_none(),
+        "generation 1 failure: {:?}; captures: {}",
+        state.evidence.failure,
+        captures(&records).len()
+    );
+    assert!(state.eligible_snapshot().is_some(), "{state:#?}");
+    assert_initial_capture(&records, "mixed-write", &fixture.artifact());
 }
 
 #[tokio::test]
@@ -467,6 +514,18 @@ async fn antigravity_invalid_artifact_evidence_fails_closed() {
         ),
         ("mismatched-path", "conflicting target paths"),
         ("mismatched-diff", "outside its session artifact directory"),
+        #[cfg(windows)]
+        ("windows-conflicting-location", "conflicting target paths"),
+        #[cfg(windows)]
+        (
+            "windows-foreign-diff",
+            "outside its session artifact directory",
+        ),
+        #[cfg(windows)]
+        (
+            "windows-workspace-diff",
+            "outside its session artifact directory",
+        ),
         ("hardlink", "one hard link"),
         #[cfg(unix)]
         ("symlink", "unsafe Antigravity artifact"),
@@ -503,6 +562,8 @@ async fn antigravity_invalid_artifact_evidence_fails_closed() {
 async fn antigravity_denies_workspace_edits_and_returns_a_read_only_review() {
     for (scenario, workflow) in [
         ("workspace-denied", EnsembleWorkflow::Plan),
+        #[cfg(windows)]
+        ("windows-workspace-denied", EnsembleWorkflow::Plan),
         ("review", EnsembleWorkflow::Review),
     ] {
         let fixture = AgyFixture::new(scenario);

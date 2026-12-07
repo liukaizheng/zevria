@@ -508,7 +508,7 @@ impl Report<'_> {
             }));
         let mut target: Option<ArtifactTarget> = None;
         for path in paths {
-            let checked = artifacts.validate_target(path)?;
+            let checked = artifacts.validate_reported_target(path)?;
             if target
                 .as_ref()
                 .is_some_and(|target| target.path != checked.path)

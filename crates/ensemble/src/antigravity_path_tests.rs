@@ -184,6 +184,55 @@ fn windows_target_aliases_resolve_to_one_checked_artifact_path() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_reported_targets_keep_strict_disk_path_rules() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let root = BrainRoot::resolve(&[], Some(temp.path()), &workspace).unwrap();
+    let session = root.session("agy-session").unwrap();
+    std::fs::create_dir_all(&session.directory).unwrap();
+    let path = session.directory.join("plan.md");
+    std::fs::write(&path, "# Plan").unwrap();
+
+    let forward = path
+        .to_str()
+        .unwrap()
+        .strip_prefix(r"\\?\")
+        .unwrap()
+        .replace('\\', "/");
+    let reported = format!("/{forward}");
+    let reported = Path::new(&reported);
+    assert!(session.validate_target(reported).is_err());
+    assert_eq!(
+        session.validate_reported_target(reported).unwrap().path,
+        session.validate_target(&path).unwrap().path
+    );
+
+    let (drive, rest) = forward.split_once(":/").unwrap();
+    let (parent, name) = forward.rsplit_once('/').unwrap();
+    for invalid in [
+        format!("/{parent}/./{name}"),
+        format!("/{parent}/../agy-session/{name}"),
+        format!("{drive}:{rest}"),
+        format!("/{drive}:{rest}"),
+        format!(r"/{drive}:\{rest}"),
+        format!(r"\{forward}"),
+        format!("//{forward}"),
+        String::from(r"\\server\share\plan.md"),
+        String::from(r"\\.\C:\plan.md"),
+        format!("file:///{forward}"),
+    ] {
+        assert!(
+            session
+                .validate_reported_target(Path::new(&invalid))
+                .is_err(),
+            "{invalid}"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn rejects_symlinked_config_roots_session_dirs_and_scratch_ancestors() {

@@ -148,6 +148,27 @@ for line in sys.stdin:
             call["content"] = [{"type": "diff", "path": str(workspace / "source.md"),
                                 "oldText": "old", "newText": "new"}]
             update("tool_call", **call)
+        elif scenario in ("windows-mixed-completion", "windows-conflicting-location",
+                          "windows-foreign-diff", "windows-workspace-diff"):
+            # agy keeps rawInput unchanged on completion but reports locations
+            # and diffs with a leading slash before the drive letter.
+            call = tool("mixed-write", plan_path, status="in_progress", content=initial)
+            call["rawInput"]["Overwrite"] = True
+            update("tool_call", **call)
+            artifact_dir.mkdir(parents=True, exist_ok=True)
+            plan_path.write_bytes(initial.encode("utf-8"))
+            reported = "/" + plan_path.as_posix()
+            locations = [{"path": reported}]
+            diffs = [{"type": "diff", "path": reported, "newText": initial}]
+            if scenario == "windows-conflicting-location":
+                other = artifact_dir / "other.md"
+                other.write_bytes(initial.encode("utf-8"))
+                locations.append({"path": "/" + other.as_posix()})
+            elif scenario in ("windows-foreign-diff", "windows-workspace-diff"):
+                outside = (artifact_dir.with_name("other-session") / plan_path.name
+                           if scenario == "windows-foreign-diff" else workspace / "source.md")
+                diffs.append({"type": "diff", "path": "/" + outside.as_posix(), "newText": initial})
+            update("tool_call_update", **{**call, "status": "completed", "locations": locations, "content": diffs})
         elif scenario == "workspace-observed":
             # Real agy announces the workspace write before updating it to
             # pending and requesting permission. The announcement fails closed.
@@ -162,6 +183,18 @@ for line in sys.stdin:
         elif scenario == "artifact-granted":
             permission(tool("granted", plan_path, status="pending", content=initial), "allow")
             mutate("granted", plan_path, initial, split=True)
+        elif scenario in ("windows-artifact-granted", "windows-workspace-denied"):
+            granted = scenario == "windows-artifact-granted"
+            target = plan_path if granted else workspace / "source.md"
+            call = tool("granted", target, status="pending", content=initial)
+            posix = target.as_posix()
+            # The permission report has only rawInput.Path. If granted, the
+            # mutation that follows uses the native path and original drive case.
+            call["rawInput"]["Path"] = "/" + posix[0].swapcase() + posix[1:]
+            call["locations"] = []
+            permission(call, "allow" if granted else "deny")
+            if granted:
+                mutate("granted", plan_path, initial, split=True)
         elif scenario == "denied-malformed-input":
             mutate("valid", plan_path, initial)
             malformed = tool("invalid", plan_path, content=17, status="pending")

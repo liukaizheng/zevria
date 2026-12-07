@@ -67,6 +67,19 @@ impl BrainRoot {
 }
 
 impl SessionArtifacts {
+    pub(super) fn validate_reported_target(&self, path: &Path) -> Result<ArtifactTarget, String> {
+        // agy can prepend a slash to a Windows drive-absolute path in ACP.
+        // Remove only that slash; the result still needs strict validation.
+        #[cfg(windows)]
+        if let Some(reported) = path.to_str()
+            && let [b'/', drive, b':', b'/', ..] = reported.as_bytes()
+            && drive.is_ascii_alphabetic()
+        {
+            return self.validate_target(Path::new(&reported[1..]));
+        }
+        self.validate_target(path)
+    }
+
     #[cfg(not(windows))]
     pub(super) fn validate_target(&self, path: &Path) -> Result<ArtifactTarget, String> {
         let path = normalize_absolute(path)?;
