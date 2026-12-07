@@ -13,12 +13,15 @@ use zevria_foundation::ToolResultMetadata;
 use zevria_foundation::subtask::{SubtaskDescriptor, SubtaskStatus};
 use zevria_foundation::{
     QUESTION_TOOL_NAME, QuestionAnswer, QuestionAnswerValue, QuestionResponse,
-    RECONCILE_REPORTS_TOOL_NAME, SUBMIT_PLAN_TOOL_NAME, TASK_TOOL_NAME, TaskList, TaskStatus,
-    WebSearchActionSummary, WebSearchResultDetail,
+    RECONCILE_REPORTS_TOOL_NAME, SUBMIT_FIX_RESULT_TOOL_NAME,
+    SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME, SUBMIT_PLAN_TOOL_NAME, TASK_TOOL_NAME, TaskList,
+    TaskStatus, WebSearchActionSummary, WebSearchResultDetail,
 };
 use zevria_workflow::{
-    AgentRunLocation, RecordedDecisionDisposition, ReportDisagreementClassification,
-    ReportDisagreementResolution, ReportReconciliation, UnavailableDecisionDisposition,
+    AgentRunLocation, ImplementationFindingCategory, ImplementationFixSubmission,
+    ImplementationReviewSubmission, ImplementationReviewVerdict, RecordedDecisionDisposition,
+    ReportDisagreementClassification, ReportDisagreementResolution, ReportReconciliation,
+    SubmittedFixStatus, UnavailableDecisionDisposition,
 };
 
 use crate::status_icon::StatusIcon;
@@ -472,7 +475,10 @@ pub fn native_header_status(call: &ToolCall, state: &NativeToolState) -> StatusI
     let status = native_tool_status(state);
     if status == PresentedToolStatus::Completed {
         match call.function.name.as_str() {
-            TASK_TOOL_NAME | RECONCILE_REPORTS_TOOL_NAME => {
+            TASK_TOOL_NAME
+            | RECONCILE_REPORTS_TOOL_NAME
+            | SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME
+            | SUBMIT_FIX_RESULT_TOOL_NAME => {
                 let confirmed = state.result.is_some()
                     && state
                         .metadata
@@ -1150,7 +1156,10 @@ impl PresentationBlock {
             PresentationBlockKind::Tool(PresentedTool::Native { call, state })
                 if matches!(
                     call.function.name.as_str(),
-                    TASK_TOOL_NAME | RECONCILE_REPORTS_TOOL_NAME
+                    TASK_TOOL_NAME
+                        | RECONCILE_REPORTS_TOOL_NAME
+                        | SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME
+                        | SUBMIT_FIX_RESULT_TOOL_NAME
                 ) =>
             {
                 Some(
@@ -1276,9 +1285,11 @@ pub fn tool_result_plain_text(result: &ToolResult) -> String {
 }
 
 /// Row-type markers are deliberately separate from lifecycle/status icons.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ListMarker {
     Status(StatusIcon),
     Disagreement,
+    Finding,
 }
 
 impl ListMarker {
@@ -1286,6 +1297,7 @@ impl ListMarker {
         match self {
             Self::Status(icon) => icon.glyph(0),
             Self::Disagreement => "⚖",
+            Self::Finding => "!",
         }
     }
 }
@@ -1294,6 +1306,8 @@ pub struct PresentedListRow {
     pub marker: ListMarker,
     pub text: String,
     pub annotation: String,
+    /// Optional text (e.g. the finding title) bounded only when rendered.
+    pub trailing: Option<String>,
     pub muted: bool,
     /// Complete source text for readable copying, never viewport-truncated.
     copy_details: Vec<String>,
@@ -1302,9 +1316,15 @@ pub struct PresentedListRow {
 pub struct PresentedNativeList {
     pub label: String,
     pub status: StatusIcon,
+    /// Inline explanation in both renderers (used by `task`).
     pub explanation: Option<String>,
+    /// Summary for the Desktop drawer and readable copy, not the TUI rows.
+    pub summary: Option<String>,
     pub rows: Vec<PresentedListRow>,
-    pub reconciliation: bool,
+    /// Copy-only trailing lines.
+    copy_footer: Vec<String>,
+    /// Indented rows whose untrusted fields are sanitized and bounded on render.
+    pub structured: bool,
 }
 
 impl PresentedNativeList {
@@ -1313,17 +1333,49 @@ impl PresentedNativeList {
         if let Some(explanation) = &self.explanation {
             lines.push(explanation.clone());
         }
+        if let Some(summary) = &self.summary {
+            lines.push(summary.clone());
+        }
         for row in &self.rows {
-            lines.push(format!(
-                "{} {}{}",
-                row.marker.glyph(),
-                row.text,
-                row.annotation
-            ));
+            let mut line = format!("{} {}{}", row.marker.glyph(), row.text, row.annotation);
+            if let Some(trailing) = &row.trailing {
+                line.push_str(" · ");
+                line.push_str(trailing);
+            }
+            lines.push(line);
             lines.extend(row.copy_details.iter().cloned());
         }
+        lines.extend(self.copy_footer.iter().cloned());
         lines.join("\n")
     }
+}
+
+/// Replace control and direction-changing characters in a display-only list field.
+/// Leave the source fields intact for readable copying.
+pub fn sanitize_structured_list_field(text: &str) -> String {
+    text.chars()
+        .map(|ch| {
+            if ch.is_control()
+                || matches!(ch, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect()
+}
+
+/// Compact header facts from normalized review arguments, without business validation.
+pub fn implementation_review_summary(arguments: Option<&serde_json::Value>) -> Option<String> {
+    let review = serde_json::from_value(arguments?.clone()).ok()?;
+    Some(format_implementation_review_summary(&review))
+}
+
+/// Compact header facts from normalized fix arguments, without business validation.
+pub fn implementation_fix_summary(arguments: Option<&serde_json::Value>) -> Option<String> {
+    let fix = serde_json::from_value(arguments?.clone()).ok()?;
+    Some(format_implementation_fix_summary(&fix))
 }
 
 pub fn native_list(call: &ToolCall, state: &NativeToolState) -> Option<PresentedNativeList> {
@@ -1339,6 +1391,7 @@ pub fn native_list(call: &ToolCall, state: &NativeToolState) -> Option<Presented
                 ),
                 status,
                 explanation: tasks.explanation,
+                summary: None,
                 rows: tasks
                     .tasks
                     .into_iter()
@@ -1346,11 +1399,13 @@ pub fn native_list(call: &ToolCall, state: &NativeToolState) -> Option<Presented
                         marker: ListMarker::Status(task_icon(task.status)),
                         text: task.step,
                         annotation: String::new(),
+                        trailing: None,
                         muted: task.status == TaskStatus::Completed,
                         copy_details: Vec::new(),
                     })
                     .collect(),
-                reconciliation: false,
+                copy_footer: Vec::new(),
+                structured: false,
             })
         }
         RECONCILE_REPORTS_TOOL_NAME => {
@@ -1410,6 +1465,7 @@ pub fn native_list(call: &ToolCall, state: &NativeToolState) -> Option<Presented
                         disagreement_classification_label(disagreement.classification),
                         disagreement_resolution_label(&disagreement.resolution)
                     ),
+                    trailing: None,
                     muted: false,
                     copy_details,
                 });
@@ -1422,6 +1478,7 @@ pub fn native_list(call: &ToolCall, state: &NativeToolState) -> Option<Presented
                         " · recorded · {}",
                         recorded_decision_disposition_label(&decision.disposition)
                     ),
+                    trailing: None,
                     muted: false,
                     copy_details: vec![match decision.disposition {
                         RecordedDecisionDisposition::Applied { explanation } => explanation,
@@ -1439,6 +1496,7 @@ pub fn native_list(call: &ToolCall, state: &NativeToolState) -> Option<Presented
                         " · unavailable · {}",
                         unavailable_decision_disposition_label(&decision.disposition)
                     ),
+                    trailing: None,
                     muted: false,
                     copy_details: vec![match decision.disposition {
                         UnavailableDecisionDisposition::RootQuestionRequired { reason } => reason,
@@ -1452,11 +1510,137 @@ pub fn native_list(call: &ToolCall, state: &NativeToolState) -> Option<Presented
                 label,
                 status,
                 explanation: None,
+                summary: None,
                 rows,
-                reconciliation: true,
+                copy_footer: Vec::new(),
+                structured: true,
+            })
+        }
+        SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME => {
+            let review: ImplementationReviewSubmission =
+                serde_json::from_value(state.arguments.as_ref()?.clone()).ok()?;
+            let label = format!(
+                "{SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME} · {}",
+                format_implementation_review_summary(&review)
+            );
+            let mut copy_footer = Vec::new();
+            if !review.inspected_files.is_empty() {
+                copy_footer.push(format!(
+                    "Inspected files: {}",
+                    review.inspected_files.join(", ")
+                ));
+            }
+            if !review.validation_evidence.is_empty() {
+                copy_footer.push("Verification:".into());
+                copy_footer.extend(
+                    review
+                        .validation_evidence
+                        .into_iter()
+                        .map(|item| format!("- {item}")),
+                );
+            }
+            Some(PresentedNativeList {
+                label,
+                status,
+                explanation: None,
+                summary: (!review.summary.trim().is_empty()).then_some(review.summary),
+                rows: review
+                    .findings
+                    .into_iter()
+                    .map(|finding| {
+                        let mut copy_details = vec![
+                            finding.details,
+                            format!("Plan reference: {}", finding.plan_reference),
+                            format!("Evidence: {}", finding.evidence),
+                        ];
+                        if !finding.files.is_empty() {
+                            copy_details.push(format!("Files: {}", finding.files.join(", ")));
+                        }
+                        PresentedListRow {
+                            marker: ListMarker::Finding,
+                            text: finding.id,
+                            annotation: format!(" · {}", finding_category_label(finding.category)),
+                            trailing: Some(finding.title),
+                            muted: false,
+                            copy_details,
+                        }
+                    })
+                    .collect(),
+                copy_footer,
+                structured: true,
+            })
+        }
+        SUBMIT_FIX_RESULT_TOOL_NAME => {
+            let fix: ImplementationFixSubmission =
+                serde_json::from_value(state.arguments.as_ref()?.clone()).ok()?;
+            let label = format!(
+                "{SUBMIT_FIX_RESULT_TOOL_NAME} · {}",
+                format_implementation_fix_summary(&fix)
+            );
+            let rows = [
+                (fix.addressed_finding_ids, StatusIcon::Done, " · addressed"),
+                (fix.stale_finding_ids, StatusIcon::Pending, " · stale"),
+            ]
+            .into_iter()
+            .flat_map(|(ids, icon, annotation)| {
+                ids.into_iter().map(move |id| PresentedListRow {
+                    marker: ListMarker::Status(icon),
+                    text: id,
+                    annotation: annotation.into(),
+                    trailing: None,
+                    muted: false,
+                    copy_details: Vec::new(),
+                })
+            })
+            .collect();
+            Some(PresentedNativeList {
+                label,
+                status,
+                explanation: None,
+                summary: (!fix.summary.trim().is_empty()).then_some(fix.summary),
+                rows,
+                copy_footer: Vec::new(),
+                structured: true,
             })
         }
         _ => None,
+    }
+}
+
+fn format_implementation_review_summary(review: &ImplementationReviewSubmission) -> String {
+    let mut label = match review.verdict {
+        ImplementationReviewVerdict::Aligned => "aligned".to_string(),
+        ImplementationReviewVerdict::NeedsFixes => "needs fixes".to_string(),
+    };
+    if review.verdict == ImplementationReviewVerdict::NeedsFixes || !review.findings.is_empty() {
+        label.push_str(" · ");
+        label.push_str(&count_label(review.findings.len(), "finding", "findings"));
+    }
+    label.push_str(" · ");
+    label.push_str(&count_label(review.inspected_files.len(), "file", "files"));
+    label
+}
+
+fn format_implementation_fix_summary(fix: &ImplementationFixSubmission) -> String {
+    let mut label = match fix.status {
+        SubmittedFixStatus::Applied => "applied".to_string(),
+        SubmittedFixStatus::StaleNeedsRereview => "needs re-review".to_string(),
+        SubmittedFixStatus::Blocked => "blocked".to_string(),
+    };
+    if !fix.addressed_finding_ids.is_empty() {
+        label.push_str(&format!(" · {} addressed", fix.addressed_finding_ids.len()));
+    }
+    if !fix.stale_finding_ids.is_empty() {
+        label.push_str(&format!(" · {} stale", fix.stale_finding_ids.len()));
+    }
+    label
+}
+
+fn finding_category_label(category: ImplementationFindingCategory) -> &'static str {
+    match category {
+        ImplementationFindingCategory::IncompleteItem => "incomplete item",
+        ImplementationFindingCategory::PlanDeviation => "plan deviation",
+        ImplementationFindingCategory::ValidationGap => "validation gap",
     }
 }
 
@@ -1503,10 +1687,175 @@ fn unavailable_decision_disposition_label(
 
 #[cfg(test)]
 mod tests {
-    use rig_core::message::{CallId, ToolName};
+    use rig_core::message::{CallId, ToolFunction, ToolName};
+    use serde_json::{Value, json};
     use zevria_foundation::READ_IMAGE_TOOL_NAME;
 
     use super::*;
+
+    fn native_list_block(name: &str, args: Value) -> PresentationBlock {
+        let state = NativeToolState::new(NativeToolCallStatus::Executing, &args);
+        let call = ToolCall::new(
+            CallId::from_wire("list"),
+            ToolFunction::new(ToolName::new(name).unwrap(), args),
+        );
+        PresentationBlock {
+            id: PresentationBlockId(0),
+            revision: 0,
+            role: Some(PresentationRole::Assistant),
+            prompt_group: None,
+            prompt: None,
+            visibility: BlockVisibility::Always,
+            kind: PresentationBlockKind::Tool(PresentedTool::Native {
+                call: Box::new(call),
+                state: Box::new(state),
+            }),
+        }
+    }
+
+    #[test]
+    fn implementation_review_list_preserves_findings_and_verification_in_readable_copy() {
+        let findings = [
+            json!({
+                "id": "F1", "category": "incomplete_item", "title": "Missing checks",
+                "details": "The smoke test has not run.", "plan_reference": "Verification step 2",
+                "evidence": "No test output", "files": ["src/lib.rs"]
+            }),
+            json!({
+                "id": "F2", "category": "validation_gap", "title": "Missing fixture",
+                "details": "No empty fixture.", "plan_reference": "Verification step 3",
+                "evidence": "Test list", "files": []
+            }),
+        ];
+        for (verdict, count, files, expected) in [
+            ("needs_fixes", 1, 1, "needs fixes · 1 finding · 1 file"),
+            ("needs_fixes", 2, 2, "needs fixes · 2 findings · 2 files"),
+            ("aligned", 0, 2, "aligned · 2 files"),
+            // Decodable requests stay readable even if validation rejects the verdict.
+            ("needs_fixes", 0, 0, "needs fixes · 0 findings · 0 files"),
+            ("aligned", 1, 1, "aligned · 1 finding · 1 file"),
+        ] {
+            let args = json!({
+                "verdict": verdict, "summary": "Review summary\nwith a second line",
+                "inspected_files": &(["src/lib.rs", "src/main.rs"])[..files],
+                "validation_evidence": ["cargo fmt --check", "cargo test --release"],
+                "findings": &findings[..count],
+            });
+            for args in [json!(args.to_string()), args] {
+                let block = native_list_block(SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME, args);
+                let (call, state) = block.native_tool().unwrap();
+                assert_eq!(
+                    implementation_review_summary(state.arguments.as_ref()).as_deref(),
+                    Some(expected)
+                );
+                let list = native_list(call, state).unwrap();
+                assert_eq!(
+                    list.label,
+                    format!("submit_implementation_review · {expected}")
+                );
+                assert!(list.structured && list.explanation.is_none());
+                assert_eq!(
+                    list.summary.as_deref(),
+                    Some("Review summary\nwith a second line")
+                );
+                assert_eq!(list.rows.len(), count);
+                if count != 0 {
+                    assert_eq!(list.rows[0].marker, ListMarker::Finding);
+                    assert_eq!(list.rows[0].trailing.as_deref(), Some("Missing checks"));
+                }
+                if count == 2 {
+                    let readable = block.readable_list_copy().unwrap();
+                    assert_eq!(
+                        readable,
+                        concat!(
+                            "submit_implementation_review · needs fixes · 2 findings · 2 files ◐\n",
+                            "Review summary\nwith a second line\n",
+                            "! F1 · incomplete item · Missing checks\n",
+                            "The smoke test has not run.\nPlan reference: Verification step 2\n",
+                            "Evidence: No test output\nFiles: src/lib.rs\n",
+                            "! F2 · validation gap · Missing fixture\n",
+                            "No empty fixture.\nPlan reference: Verification step 3\nEvidence: Test list\n",
+                            "Inspected files: src/lib.rs, src/main.rs\n",
+                            "Verification:\n- cargo fmt --check\n- cargo test --release",
+                        )
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn implementation_fix_list_preserves_each_submitted_status_and_id() {
+        for (status, addressed, stale, expected, rows) in [
+            (
+                "applied",
+                vec!["F1", "F2"],
+                vec![],
+                "applied · 2 addressed",
+                "\n✓ F1 · addressed\n✓ F2 · addressed",
+            ),
+            (
+                "stale_needs_rereview",
+                vec!["F1"],
+                vec!["F2"],
+                "needs re-review · 1 addressed · 1 stale",
+                "\n✓ F1 · addressed\n○ F2 · stale",
+            ),
+            (
+                "stale_needs_rereview",
+                vec![],
+                vec!["F2"],
+                "needs re-review · 1 stale",
+                "\n○ F2 · stale",
+            ),
+            ("blocked", vec![], vec![], "blocked", ""),
+        ] {
+            let args = json!({
+                "status": status, "summary": "Fix summary",
+                "addressed_finding_ids": addressed, "stale_finding_ids": stale,
+            });
+            for args in [json!(args.to_string()), args] {
+                let block = native_list_block(SUBMIT_FIX_RESULT_TOOL_NAME, args);
+                let (call, state) = block.native_tool().unwrap();
+                assert_eq!(
+                    implementation_fix_summary(state.arguments.as_ref()).as_deref(),
+                    Some(expected)
+                );
+                let list = native_list(call, state).unwrap();
+                assert_eq!(list.label, format!("submit_fix_result · {expected}"));
+                assert!(list.structured && list.explanation.is_none());
+                assert_eq!(list.summary.as_deref(), Some("Fix summary"));
+                assert_eq!(list.rows.len(), addressed.len() + stale.len());
+                assert_eq!(
+                    block.readable_list_copy().unwrap(),
+                    format!("submit_fix_result · {expected} ◐\nFix summary{rows}")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_implementation_lists_fall_back_to_exact_arguments() {
+        for name in [
+            SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME,
+            SUBMIT_FIX_RESULT_TOOL_NAME,
+        ] {
+            for args in [
+                json!("  {not json"),
+                json!({"summary": "missing required fields"}),
+            ] {
+                let block = native_list_block(name, args);
+                let (call, state) = block.native_tool().unwrap();
+                assert!(native_list(call, state).is_none());
+                assert_eq!(
+                    implementation_review_summary(state.arguments.as_ref()),
+                    None
+                );
+                assert_eq!(implementation_fix_summary(state.arguments.as_ref()), None);
+                assert_eq!(block.readable_list_copy(), Some(block.primary_copy()));
+            }
+        }
+    }
 
     #[test]
     fn web_search_answer_strips_only_source_urls_replaced_by_the_sidecar() {

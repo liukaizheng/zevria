@@ -10,8 +10,8 @@ use crate::presentation::{
     PresentedPlanContent, PresentedTool, PromptPhase, TextFlavor, TranscriptAppearance,
     WebActivityPresentation, image_facts_label, image_read_summary, image_resized_label,
     launch_batch_notice, native_header_status, native_list, question_answer_text,
-    question_note_lines, question_response, subtask_icon, tool_argument, tool_call_denied,
-    tool_call_failed, tool_result_plain_text,
+    question_note_lines, question_response, sanitize_structured_list_field, subtask_icon,
+    tool_argument, tool_call_denied, tool_call_failed, tool_result_plain_text,
 };
 use crate::status_icon::{StatusIcon, StatusIconColor};
 use crate::text::{display_width, format_elapsed};
@@ -27,8 +27,8 @@ use unicode_segmentation::UnicodeSegmentation as _;
 use zevria_foundation::{
     CREATE_PLAN_TOOL_NAME, FileChange, LAUNCH_SUBTASKS_TOOL_NAME, QUESTION_TOOL_NAME,
     QuestionResponse, READ_IMAGE_TOOL_NAME, READ_PLAN_TOOL_NAME, RECONCILE_REPORTS_TOOL_NAME,
-    SKILL_TOOL_NAME, SUBMIT_PLAN_TOOL_NAME, TASK_TOOL_NAME, UPDATE_PLAN_TOOL_NAME,
-    WEB_SEARCH_TOOL_NAME,
+    SKILL_TOOL_NAME, SUBMIT_FIX_RESULT_TOOL_NAME, SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME,
+    SUBMIT_PLAN_TOOL_NAME, TASK_TOOL_NAME, UPDATE_PLAN_TOOL_NAME, WEB_SEARCH_TOOL_NAME,
 };
 use zevria_workflow::{AgentRunStatus, EnsembleWorkflow, PlanArtifact, PlanHandoff};
 
@@ -936,6 +936,14 @@ pub(crate) fn fold_body_rows_measured(
 /// Clip on grapheme boundaries, preserving inherited and per-span styling.
 /// Leading whitespace (including an ACP card's inset) is not summary content.
 pub(crate) fn truncate_line_to_width(line: &Line<'_>, max_width: usize) -> Vec<Span<'static>> {
+    clip_line_to_width(line, max_width, true)
+}
+
+fn clip_line_to_width(
+    line: &Line<'_>,
+    max_width: usize,
+    trim_leading_whitespace: bool,
+) -> Vec<Span<'static>> {
     if max_width == 0 {
         return Vec::new();
     }
@@ -947,7 +955,9 @@ pub(crate) fn truncate_line_to_width(line: &Line<'_>, max_width: usize) -> Vec<S
                 .graphemes(true)
                 .map(move |grapheme| (grapheme, line.style.patch(span.style)))
         })
-        .skip_while(|(grapheme, _)| grapheme.chars().all(char::is_whitespace));
+        .skip_while(|(grapheme, _)| {
+            trim_leading_whitespace && grapheme.chars().all(char::is_whitespace)
+        });
     let truncated = graphemes
         .clone()
         .map(|(text, _)| display_width(text))
@@ -1351,9 +1361,12 @@ fn render_tool_call(
     }
     if matches!(
         call.function.name.as_str(),
-        TASK_TOOL_NAME | RECONCILE_REPORTS_TOOL_NAME
+        TASK_TOOL_NAME
+            | RECONCILE_REPORTS_TOOL_NAME
+            | SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME
+            | SUBMIT_FIX_RESULT_TOOL_NAME
     ) {
-        return Some(render_native_list(call, state, lines));
+        return Some(render_native_list(call, state, lines, wrap_width));
     }
     if call.function.name == READ_PLAN_TOOL_NAME {
         if state
@@ -1702,20 +1715,21 @@ fn render_native_list(
     call: &ToolCall,
     state: &ToolCallState,
     lines: &mut Vec<Line<'static>>,
+    wrap_width: u16,
 ) -> FoldHeader {
+    let fit_submission_rows = matches!(
+        call.function.name.as_str(),
+        SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME | SUBMIT_FIX_RESULT_TOOL_NAME
+    );
     let list = native_list(call, state);
     let status = list
         .as_ref()
         .map_or_else(|| native_header_status(call, state), |list| list.status);
     let header = FoldHeader::single(
         list.as_ref().map_or_else(
-            || {
-                if call.function.name == TASK_TOOL_NAME {
-                    "task · invalid list"
-                } else {
-                    "reconcile_reports · <invalid arguments>"
-                }
-                .to_string()
+            || match call.function.name.as_str() {
+                TASK_TOOL_NAME => "task · invalid list".to_string(),
+                name => format!("{name} · <invalid arguments>"),
             },
             |list| list.label.clone(),
         ),
@@ -1732,50 +1746,62 @@ fn render_native_list(
                 lines,
             );
         }
+        let indent = if list.structured { "  " } else { "" };
+        let muted = Style::default().fg(theme().text.muted);
         for row in list.rows {
-            let color = match row.marker {
+            let marker_color = match row.marker {
                 ListMarker::Status(icon) => icon.color(),
                 ListMarker::Disagreement => theme().roles.tools,
+                ListMarker::Finding => theme().feedback.warning,
             };
-            let indent = if list.reconciliation { "  " } else { "" };
-            lines.push(Line::from(vec![
+            let text_style = if row.muted {
+                muted
+            } else {
+                Style::default().fg(theme().text.primary)
+            };
+            let mut spans = vec![
                 Span::styled(
                     format!("{indent}{} ", row.marker.glyph()),
-                    Style::default().fg(color),
+                    Style::default().fg(marker_color),
                 ),
                 Span::styled(
-                    if list.reconciliation {
-                        reconciliation_label(&row.text)
+                    if list.structured {
+                        structured_label(&row.text, "<invalid id>")
                     } else {
                         row.text
                     },
-                    Style::default().fg(if row.muted {
-                        theme().text.muted
-                    } else {
-                        theme().text.primary
-                    }),
+                    text_style,
                 ),
-                Span::styled(row.annotation, Style::default().fg(theme().text.muted)),
-            ]));
+                Span::styled(row.annotation, muted),
+            ];
+            if let Some(trailing) = row.trailing {
+                spans.push(Span::styled(" · ", muted));
+                spans.push(Span::styled(
+                    if list.structured {
+                        structured_label(&trailing, "<empty title>")
+                    } else {
+                        trailing
+                    },
+                    text_style,
+                ));
+            }
+            let line = Line::from(spans);
+            lines.push(if fit_submission_rows {
+                // Budget the entire styled row, including indentation and trusted labels.
+                Line::from(clip_line_to_width(&line, usize::from(wrap_width), false))
+            } else {
+                line
+            });
         }
     }
     render_tool_diagnostic(state, lines);
     header
 }
 
-fn reconciliation_label(text: &str) -> String {
-    let text = text
-        .chars()
-        .map(|character| {
-            if character.is_control() {
-                ' '
-            } else {
-                character
-            }
-        })
-        .collect::<String>();
+fn structured_label(text: &str, fallback: &str) -> String {
+    let text = sanitize_structured_list_field(text);
     compact_single_line(&text, MAX_RECONCILIATION_LABEL_GRAPHEMES)
-        .unwrap_or_else(|| "<invalid id>".to_string())
+        .unwrap_or_else(|| fallback.to_string())
 }
 
 fn render_submit_plan_call(

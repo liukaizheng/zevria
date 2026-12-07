@@ -548,7 +548,8 @@ fn restored_task_list_with_an_in_progress_item_stays_static_when_open(cx: &mut T
     let row = data(&view, cx).remove(1);
     assert_eq!(row.phase, Phase::Restored);
     assert!(matches!(&row.data.kind, BlockKind::Step(Step::Tool(tool))
-        if matches!(&tool.detail, ToolDetail::List { items, .. } if items[0].status == Some(StatusIcon::Running))));
+        if matches!(&tool.detail, ToolDetail::List { items, .. }
+            if items[0].marker == zevria_presentation::blocks::ListMarker::Status(StatusIcon::Running))));
     interact(window, cx, |window, cx| {
         window.click("block-disclosure", cx)
     });

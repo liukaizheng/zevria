@@ -151,8 +151,16 @@ fn every_native_header_path_has_one_diamond_and_semantic_outcome() {
             json!({"title": "Title", "markdown": "# Title"}),
         ),
         (
-            "reconcile_reports",
+            RECONCILE_REPORTS_TOOL_NAME,
             serde_json::to_value(test_reconciliation()).unwrap(),
+        ),
+        (
+            SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME,
+            test_implementation_review_arguments(),
+        ),
+        (
+            SUBMIT_FIX_RESULT_TOOL_NAME,
+            test_implementation_fix_arguments(),
         ),
     ] {
         for (state, outcome, icon) in [
@@ -271,13 +279,32 @@ fn lists_and_subtasks_share_icons_in_rendering_and_primary_copy() {
 fn readable_native_lists_preserve_operation_evidence_full_source_and_raw_payloads() {
     let mut reconciliation = test_reconciliation();
     reconciliation.disagreements[0].id = format!("untruncated-{}", "界e\u{301}".repeat(120));
-    for (name, arguments) in [
-        ("task", task_arguments()),
+    let long = |field| json!(format!("{field}: {}", "界e\u{301}".repeat(120)));
+    let mut review = test_implementation_review_arguments();
+    let finding_fields = ["id", "title", "details", "plan_reference", "evidence"];
+    for field in finding_fields {
+        review["findings"][0][field] = long(field);
+    }
+    review["findings"][0]["files"][0] = long("finding file");
+    review["inspected_files"][0] = long("inspected file");
+    review["validation_evidence"][0] = long("verification");
+    review["summary"] = long("review summary");
+    let mut fix = test_implementation_fix_arguments();
+    fix["summary"] = long("fix summary");
+    fix["addressed_finding_ids"][0] = long("addressed ID");
+    fix["stale_finding_ids"][0] = long("stale ID");
+
+    let cases = [
+        (TASK_TOOL_NAME, task_arguments()),
         (
-            "reconcile_reports",
+            RECONCILE_REPORTS_TOOL_NAME,
             serde_json::to_value(&reconciliation).unwrap(),
         ),
-    ] {
+        (SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME, review),
+        (SUBMIT_FIX_RESULT_TOOL_NAME, fix),
+    ];
+    for (name, arguments) in &cases {
+        let name = *name;
         for encoded in [false, true] {
             let arguments = if encoded {
                 json!(arguments.to_string())
@@ -343,7 +370,7 @@ fn readable_native_lists_preserve_operation_evidence_full_source_and_raw_payload
                         .find(|line| line.to_string() == "✓ finished")
                         .unwrap();
                     assert_eq!(done.spans[1].style.fg, Some(ZEVRIA_DARK.text.muted));
-                } else {
+                } else if name == RECONCILE_REPORTS_TOOL_NAME {
                     assert!(readable.contains(&format!(
                         "⚖ {} · factual",
                         reconciliation.disagreements[0].id
@@ -386,6 +413,35 @@ fn readable_native_lists_preserve_operation_evidence_full_source_and_raw_payload
                     .map(|text| readable.find(text).unwrap());
                     assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
                     assert_icon(&render(&block, 80, false, false), StatusIcon::Dismissed);
+                } else {
+                    let args = native_state.arguments.as_ref().unwrap();
+                    assert!(readable.contains(args["summary"].as_str().unwrap()));
+                    if name == SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME {
+                        let finding = &args["findings"][0];
+                        for source in finding_fields
+                            .map(|field| &finding[field])
+                            .into_iter()
+                            .chain([
+                                &finding["files"][0],
+                                &args["inspected_files"][0],
+                                &args["validation_evidence"][0],
+                            ])
+                        {
+                            assert!(
+                                readable.contains(source.as_str().unwrap()),
+                                "truncated {source}"
+                            );
+                        }
+                    } else {
+                        assert!(readable.contains(&format!(
+                            "✓ {} · addressed",
+                            args["addressed_finding_ids"][0].as_str().unwrap()
+                        )));
+                        assert!(readable.contains(&format!(
+                            "○ {} · stale",
+                            args["stale_finding_ids"][0].as_str().unwrap()
+                        )));
+                    }
                 }
                 for width in [1, 12, 80] {
                     render(&block, width, true, true);
@@ -409,12 +465,7 @@ fn readable_native_lists_preserve_operation_evidence_full_source_and_raw_payload
         }
     }
     // Neither half of the completion evidence is sufficient on its own.
-    for name in ["task", "reconcile_reports"] {
-        let args = if name == "task" {
-            task_arguments()
-        } else {
-            serde_json::to_value(test_reconciliation()).unwrap()
-        };
+    for (name, args) in cases {
         for missing_result in [false, true] {
             let mut block = native(
                 name,
@@ -530,7 +581,12 @@ fn readable_y_is_block_only_independent_of_yank_and_fold_chords_in_every_pane() 
 #[test]
 fn readable_y_fallbacks_and_message_copy_preserve_primary_contracts() {
     let mut blocks = vec![checklist()];
-    for name in ["task", "reconcile_reports"] {
+    for name in [
+        TASK_TOOL_NAME,
+        RECONCILE_REPORTS_TOOL_NAME,
+        SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME,
+        SUBMIT_FIX_RESULT_TOOL_NAME,
+    ] {
         for args in [json!("{malformed"), json!({"invalid": "arguments"})] {
             let block = native(name, args, ToolCallStatus::Executing, None);
             assert_eq!(block.readable_list_copy(), Some(block.primary_copy()));

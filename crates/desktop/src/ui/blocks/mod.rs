@@ -42,9 +42,13 @@ use std::{
 use zevria_content::{decode_image_base64, readable::sanitize_readable, tool_result_image};
 use zevria_foundation::{
     CommandJobId, CommandJobSnapshot, CommandJobStatus, FileChange, READ_IMAGE_TOOL_NAME,
+    RECONCILE_REPORTS_TOOL_NAME, SUBMIT_FIX_RESULT_TOOL_NAME,
+    SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME, TASK_TOOL_NAME,
 };
 use zevria_presentation::{
-    blocks::{PresentationBlock, PresentationBlockId, image_facts_label, image_resized_label},
+    blocks::{
+        ListMarker, PresentationBlock, PresentationBlockId, image_facts_label, image_resized_label,
+    },
     conversation::HistoryEntry,
     jobs::{JobsInspector, format_job_duration, job_status_icon},
     status_icon::StatusIcon,
@@ -1105,6 +1109,18 @@ impl BlockView {
         } else {
             format!("{label}: {target}")
         };
+        let label = style::LABEL
+            .apply(div())
+            .truncate()
+            .text_color(t.text.primary)
+            .child(label);
+        // Let the fixed review label fit at its natural width, retaining truncation in narrow panes.
+        let label = if matches!(step, Step::Tool(tool) if tool.name == SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME)
+        {
+            label.min_w_0()
+        } else {
+            label.max_w(px(140.))
+        };
         let mut header = div()
             .min_w_0()
             .flex_1()
@@ -1119,14 +1135,7 @@ impl BlockView {
                         .child(style::step_icon(icon, t.text.muted)),
                 )
             })
-            .child(
-                style::LABEL
-                    .apply(div())
-                    .max_w(px(140.))
-                    .truncate()
-                    .text_color(t.text.primary)
-                    .child(label),
-            )
+            .child(label)
             .child(summary);
         if let Step::Tool(tool) = step {
             header = header.children(self.tool_meta(tool, cx));
@@ -1362,36 +1371,37 @@ impl BlockView {
                 introduction,
                 items,
             } => {
-                content =
-                    content
-                        .when_some(introduction.clone(), |panel, label| {
-                            panel.child(style::body().child(label))
-                        })
-                        .children(items.iter().map(|item| {
-                            div()
-                                .flex()
-                                .items_start()
-                                .gap(px(8.))
-                                .child(div().pt(px(3.)).flex_shrink_0().child(
-                                    item.status.map_or_else(
-                                        || {
-                                            style::step_icon(Lucide::Scale, t.text.muted)
-                                                .into_any_element()
-                                        },
-                                        |s| style::step_status(s, t.text.muted, cx),
-                                    ),
-                                ))
-                                .child(
-                                    style::SECONDARY
-                                        .apply(div())
-                                        .text_color(if item.muted {
-                                            t.text.muted
-                                        } else {
-                                            t.text.primary
-                                        })
-                                        .child(item.text.clone()),
-                                )
-                        }));
+                content = content
+                    .when_some(introduction.clone(), |panel, label| {
+                        panel.child(style::body().child(label))
+                    })
+                    .children(items.iter().map(|item| {
+                        let marker = match item.marker {
+                            ListMarker::Status(s) => style::step_status(s, t.text.muted, cx),
+                            ListMarker::Disagreement => {
+                                style::step_icon(Lucide::Scale, t.text.muted).into_any_element()
+                            }
+                            ListMarker::Finding => {
+                                style::step_icon(Lucide::TriangleAlert, t.feedback.warning)
+                                    .into_any_element()
+                            }
+                        };
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap(px(8.))
+                            .child(div().pt(px(3.)).flex_shrink_0().child(marker))
+                            .child(
+                                style::SECONDARY
+                                    .apply(div())
+                                    .text_color(if item.muted {
+                                        t.text.muted
+                                    } else {
+                                        t.text.primary
+                                    })
+                                    .child(item.text.clone()),
+                            )
+                    }));
             }
             ToolDetail::Questions(questions) => {
                 content = content.children(questions.iter().map(|question| {
@@ -2136,7 +2146,10 @@ fn tool_icon(name: &str) -> Lucide {
         "delete" => Lucide::Delete,
         READ_IMAGE_TOOL_NAME => Lucide::Eye,
         "web_search" => Lucide::Search,
-        "task" | "reconcile_reports" => Lucide::ListChecks,
+        TASK_TOOL_NAME
+        | RECONCILE_REPORTS_TOOL_NAME
+        | SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME
+        | SUBMIT_FIX_RESULT_TOOL_NAME => Lucide::ListChecks,
         "question" => Lucide::Info,
         "launch_subtasks" => Lucide::Bot,
         "skill" | "skill_read" | "create_plan" | "read_plan" | "update_plan" | "submit_plan" => {

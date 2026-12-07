@@ -5590,6 +5590,415 @@ fn reconcile_reports_copy_and_restore_keep_full_artifact_access() {
     }
 }
 
+fn render_implementation_submission(
+    name: &str,
+    arguments: serde_json::Value,
+    outcome: Option<ToolCallOutcome>,
+) -> Vec<ratatui::text::Line<'static>> {
+    let id = "implementation-render";
+    let mut state = crate::app::ToolCallState::new(ToolCallStatus::Executing, &arguments);
+    if let Some(outcome) = outcome {
+        state.status = ToolCallStatus::Finished;
+        state.result = Some(test_tool_result(id, name, "raw result payload"));
+        let mut metadata = file_metadata(id, None, name, outcome, Vec::new());
+        if !outcome.is_success() {
+            metadata = metadata.with_diagnostic("Submission rejected\nCheck the findings.");
+        }
+        state.metadata = Some(metadata);
+    }
+    let message = assistant_message(vec![tool_call(id, None, name, arguments)]);
+    let mut lines = Vec::new();
+    // Isolate the source-field limits here; the pane width is exercised through the buffer below.
+    layout_native_message(&message, Some(&[Some(state)]), &mut lines, 400, None);
+    lines.into_iter().skip(1).collect() // Skip the assistant role header.
+}
+
+#[test]
+fn submit_implementation_review_renders_structured_rows_for_both_argument_encodings() {
+    let name = SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME;
+    let arguments = test_implementation_review_arguments();
+    for arguments in [json!(arguments.to_string()), arguments] {
+        let lines = render_implementation_submission(name, arguments, None);
+        assert_eq!(
+            lines.iter().map(line_text).collect::<Vec<_>>(),
+            [
+                "◆ submit_implementation_review · needs fixes · 2 findings · 2 files ◐",
+                "  ! F1 · plan deviation · 恢复会改变历史提示词前缀",
+                "  ! F2 · validation gap · 缺少手工往返验收",
+            ]
+        );
+        for row in &lines[1..] {
+            assert_eq!(row.spans[0].style.fg, Some(ZEVRIA_DARK.feedback.warning));
+            assert_eq!(row.spans[2].style.fg, Some(ZEVRIA_DARK.text.muted));
+            assert_eq!(
+                row.spans.last().unwrap().style.fg,
+                Some(ZEVRIA_DARK.text.primary)
+            );
+        }
+    }
+
+    let aligned = json!({
+        "verdict": "aligned", "summary": "Aligned summary",
+        "inspected_files": ["a.rs", "b.rs", "c.rs"], "validation_evidence": [], "findings": [],
+    });
+    let lines = render_implementation_submission(name, aligned, Some(ToolCallOutcome::Success));
+    assert_eq!(
+        lines.iter().map(line_text).collect::<Vec<_>>(),
+        ["◆ submit_implementation_review · aligned · 3 files ✓",]
+    );
+}
+
+#[test]
+fn submit_fix_result_renders_structured_rows_for_all_statuses() {
+    for (args, expected) in [
+        (
+            json!({
+                "status": "applied", "summary": "Applied summary",
+                "addressed_finding_ids": ["F1", "F2"], "stale_finding_ids": [],
+            }),
+            vec![
+                "◆ submit_fix_result · applied · 2 addressed ✓",
+                "  ✓ F1 · addressed",
+                "  ✓ F2 · addressed",
+            ],
+        ),
+        (
+            test_implementation_fix_arguments(),
+            vec![
+                "◆ submit_fix_result · needs re-review · 1 addressed · 1 stale ✓",
+                "  ✓ F1 · addressed",
+                "  ○ F2 · stale",
+            ],
+        ),
+        (
+            json!({
+                "status": "blocked", "summary": "Blocked summary",
+                "addressed_finding_ids": [], "stale_finding_ids": [],
+            }),
+            vec!["◆ submit_fix_result · blocked ✓"],
+        ),
+    ] {
+        for args in [json!(args.to_string()), args] {
+            let lines = render_implementation_submission(
+                SUBMIT_FIX_RESULT_TOOL_NAME,
+                args,
+                Some(ToolCallOutcome::Success),
+            );
+            assert_eq!(lines.iter().map(line_text).collect::<Vec<_>>(), expected);
+            for row in &lines[1..] {
+                let color = if row.spans[0].content.trim() == "✓" {
+                    ZEVRIA_DARK.feedback.success
+                } else {
+                    ZEVRIA_DARK.text.muted
+                };
+                assert_eq!(row.spans[0].style.fg, Some(color));
+            }
+        }
+    }
+}
+
+#[test]
+fn rejected_implementation_submissions_keep_rows_and_diagnostics_separate() {
+    let mut review = test_implementation_review_arguments();
+    review["verdict"] = json!("aligned"); // Structurally sound, but aligned cannot include findings.
+    let mut fix = test_implementation_fix_arguments();
+    fix["addressed_finding_ids"] = json!(["F2"]); // Duplicate ID across addressed and stale.
+    for (name, args, summary) in [
+        (
+            SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME,
+            review,
+            "aligned · 2 findings · 2 files",
+        ),
+        (
+            SUBMIT_FIX_RESULT_TOOL_NAME,
+            fix,
+            "needs re-review · 1 addressed · 1 stale",
+        ),
+    ] {
+        for (outcome, glyph) in [
+            (ToolCallOutcome::Error, '✗'),
+            (ToolCallOutcome::Denied, '⊘'),
+        ] {
+            let lines = render_implementation_submission(name, args.clone(), Some(outcome));
+            assert_eq!(
+                line_text(&lines[0]),
+                format!("◆ {name} · {summary} {glyph}")
+            );
+            assert_eq!(lines.len(), 5);
+            assert!(
+                lines[1..3]
+                    .iter()
+                    .all(|line| line_text(line).starts_with("  "))
+            );
+            assert_eq!(
+                lines[3..].iter().map(line_text).collect::<Vec<_>>(),
+                ["Submission rejected", "Check the findings."]
+            );
+            assert!(
+                lines[3..]
+                    .iter()
+                    .all(|line| line.style.fg == Some(ZEVRIA_DARK.feedback.error))
+            );
+        }
+        for malformed in [
+            json!(" {INVALID_SENTINEL"),
+            json!({"summary": "missing fields"}),
+        ] {
+            let lines =
+                render_implementation_submission(name, malformed, Some(ToolCallOutcome::Error));
+            assert_eq!(
+                lines.iter().map(line_text).collect::<Vec<_>>(),
+                [
+                    format!("◆ {name} · <invalid arguments> ✗"),
+                    "Submission rejected".to_string(),
+                    "Check the findings.".to_string(),
+                ]
+            );
+        }
+    }
+}
+
+#[test]
+fn implementation_submissions_sanitize_and_bound_ids_and_titles() {
+    let mut review = test_implementation_review_arguments();
+    let id = format!("F1\n\u{7}\u{202e}{}\u{2069}", "e\u{301}".repeat(110));
+    review["findings"][0]["id"] = json!(id);
+    review["findings"][0]["title"] = json!(format!("长\u{061c}\u{2028}{}\t", "界".repeat(110)));
+    review["findings"][1]["id"] = json!("\0\n\u{200e}");
+    review["findings"][1]["title"] = json!("\u{202d}\t\u{061c}");
+    let lines =
+        render_implementation_submission(SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME, review, None);
+    let compact_id = format!("F1 {}…", "e\u{301}".repeat(93));
+    let compact_title = format!("长 {}…", "界".repeat(94));
+    assert_eq!(lines.len(), 3);
+    assert_eq!(
+        line_text(&lines[1]),
+        format!("  ! {compact_id} · plan deviation · {compact_title}")
+    );
+    assert_eq!(
+        line_text(&lines[2]),
+        "  ! <invalid id> · validation gap · <empty title>"
+    );
+
+    let mut fix = test_implementation_fix_arguments();
+    fix["addressed_finding_ids"] = json!([id]);
+    fix["stale_finding_ids"] = json!(["\0\n\u{200e}"]);
+    let lines = render_implementation_submission(SUBMIT_FIX_RESULT_TOOL_NAME, fix, None);
+    assert_eq!(lines.len(), 3);
+    assert_eq!(
+        line_text(&lines[1]),
+        format!("  ✓ {compact_id} · addressed")
+    );
+    assert_eq!(line_text(&lines[2]), "  ○ <invalid id> · stale");
+}
+
+#[test]
+fn implementation_submission_rows_fit_the_rendered_pane_without_truncating_copy() {
+    // Each overlong field is below the grapheme cap; the composed row still exceeds the pane.
+    let title = "界".repeat(60);
+    let addressed = format!("F1-{}", "a".repeat(90));
+    let stale = format!("F2-{}", "b".repeat(90));
+    let mut review = test_implementation_review_arguments();
+    review["findings"][0]["title"] = json!(title);
+    let mut fix = test_implementation_fix_arguments();
+    fix["addressed_finding_ids"] = json!([addressed]);
+    fix["stale_finding_ids"] = json!([stale, "F3"]);
+
+    for (name, args, expected_rows, full_source) in [
+        (
+            SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME,
+            review,
+            vec![
+                ("  ! F1 · plan deviation · ", true),
+                ("  ! F2 · validation gap · ", false),
+            ],
+            vec![title.as_str()],
+        ),
+        (
+            SUBMIT_FIX_RESULT_TOOL_NAME,
+            fix,
+            vec![
+                ("  ✓ F1-", true),
+                ("  ○ F2-", true),
+                ("  ○ F3 · stale", false),
+            ],
+            vec![addressed.as_str(), stale.as_str()],
+        ),
+    ] {
+        let id = "implementation-width";
+        let mut app = App::new();
+        app.restore(vec![
+            TranscriptItem::Message(assistant_message(vec![tool_call(id, None, name, args)])),
+            TranscriptItem::ToolResults {
+                message: tool_result_message(id, None, name, "Accepted"),
+                metadata: vec![file_metadata(
+                    id,
+                    None,
+                    name,
+                    ToolCallOutcome::Success,
+                    Vec::new(),
+                )],
+                skill_applications: Vec::new(),
+            },
+        ]);
+        app.set_view_for_test(0, false);
+        for width in [80, 100] {
+            let buffer = rendered_buffer(&mut app, width, 24);
+            let area = conversation_content_area(&buffer, false);
+            let rows = (area.y..area.bottom())
+                .map(|y| {
+                    (area.x..area.right())
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>();
+            let header = rows
+                .iter()
+                .position(|row| row.starts_with(&format!("◆ {name} · ")))
+                .unwrap();
+            assert!(rows[header].trim_end().ends_with('✓'));
+            let visible_rows = &rows[header + 1..][..expected_rows.len()];
+            for (row, (prefix, clipped)) in visible_rows.iter().zip(&expected_rows) {
+                assert!(row.starts_with(prefix), "{name} at width {width}: {rows:?}");
+                assert_eq!(
+                    row.trim_end().ends_with('…'),
+                    *clipped,
+                    "{name} at width {width}: {row:?}"
+                );
+            }
+        }
+
+        app.select_for_test(cursor(0, 0));
+        let Some(UiAction::Copy { text }) = app.handle_event(key(KeyCode::Char('Y'))) else {
+            panic!("expected readable report copy for {name}");
+        };
+        for source in full_source {
+            assert!(text.contains(source), "truncated copy for {name}");
+        }
+    }
+}
+
+#[test]
+fn implementation_submissions_copy_restore_and_fold_structured_rows() {
+    for (name, args, header_suffix, readable_row) in [
+        (
+            SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME,
+            test_implementation_review_arguments(),
+            "needs fixes · 2 findings · 2 files ✓",
+            "! F1 · plan deviation",
+        ),
+        (
+            SUBMIT_FIX_RESULT_TOOL_NAME,
+            test_implementation_fix_arguments(),
+            "needs re-review · 1 addressed · 1 stale ✓",
+            "✓ F1 · addressed",
+        ),
+    ] {
+        let summary = args["summary"].as_str().unwrap().to_string();
+        for args in [json!(serde_json::to_string_pretty(&args).unwrap()), args] {
+            let output = "Exact tool output\nwithout display formatting";
+            let id = "implementation-copy";
+            let (call, raw) = match args {
+                serde_json::Value::String(raw) => {
+                    // Use the provider adapter to retain the original JSON formatting.
+                    let function =
+                        ToolFunction::parse(rig_core::message::ToolName::new(name).unwrap(), &raw);
+                    let call = zevria_content::message::tool_call_from_wire_text(
+                        "fc_implementation-copy",
+                        id,
+                        function,
+                        raw.clone(),
+                    );
+                    (AssistantContent::ToolCall(call), raw)
+                }
+                args => {
+                    let raw = args.to_string();
+                    (tool_call(id, None, name, args), raw)
+                }
+            };
+            let call = assistant_message(vec![call]);
+            let result = tool_result_message(id, None, name, output);
+            let metadata = vec![file_metadata(
+                id,
+                None,
+                name,
+                ToolCallOutcome::Success,
+                Vec::new(),
+            )];
+            let mut live = App::new();
+            apply_turn_event(
+                &mut live,
+                SessionEvent::Turn(TurnEvent::Intermediate {
+                    attempt_id: None,
+                    turn_id: TEST_TURN_ID,
+                    message: call.clone(),
+                }),
+            );
+            apply_turn_event(
+                &mut live,
+                SessionEvent::Turn(TurnEvent::ToolResults {
+                    turn_id: TEST_TURN_ID,
+                    message: result.clone(),
+                    metadata: metadata.clone(),
+                }),
+            );
+            live.reduce_without_effects(SessionEvent::Turn(TurnEvent::Completed {
+                attempt_id: None,
+                turn_id: TEST_TURN_ID,
+                message: Message::Assistant(rig_core::message::AssistantMessage::new(Vec::new())),
+            }));
+            let transcript = serde_json::to_string(&[
+                TranscriptItem::Message(call),
+                TranscriptItem::ToolResults {
+                    message: result,
+                    metadata,
+                    skill_applications: Vec::new(),
+                },
+            ])
+            .unwrap();
+            let mut restored = App::new();
+            restored.restore(serde_json::from_str(&transcript).unwrap());
+
+            live.set_view_for_test(0, false);
+            restored.set_view_for_test(0, false);
+            let rendered = rendered_text(&mut live, 160, 24);
+            let label = format!("{name} · {header_suffix}");
+            let header = format!("◆ {label}");
+            assert!(rendered.contains(&header));
+            assert!(!rendered.contains("Exact tool output"));
+            assert_eq!(rendered_text(&mut restored, 160, 24), rendered);
+            live.select_for_test(cursor(0, 0));
+            let readable = live.handle_event(key(KeyCode::Char('Y')));
+            assert!(matches!(&readable, Some(UiAction::Copy { text })
+                if text.starts_with(&label) && text.contains(&summary) && text.contains(readable_row)));
+
+            for app in [&mut live, &mut restored] {
+                app.select_for_test(cursor(0, 0));
+                assert_eq!(
+                    app.handle_event(key(KeyCode::Char('y'))),
+                    Some(UiAction::Copy { text: raw.clone() })
+                );
+                assert_eq!(
+                    app.handle_event(key(KeyCode::Char('y'))),
+                    Some(UiAction::Copy {
+                        text: output.into()
+                    })
+                );
+                assert_eq!(app.handle_event(key(KeyCode::Char('Y'))), readable);
+                app.handle_event(key(KeyCode::Char('z')));
+                app.handle_event(key(KeyCode::Char('c')));
+                let folded = rendered_text(app, 160, 24);
+                assert!(folded.contains(&format!("▸ {header} · 2 more rows")));
+                assert!(!folded.contains(readable_row));
+                assert_eq!(app.handle_event(key(KeyCode::Char('Y'))), readable);
+                app.handle_event(key(KeyCode::Char('z')));
+                app.handle_event(key(KeyCode::Char('o')));
+                assert!(rendered_text(app, 160, 24).contains(readable_row));
+            }
+        }
+    }
+}
+
 #[test]
 fn submit_plan_tool_calls_render_compact_rows_for_both_argument_encodings() {
     let artifact = test_plan_artifact();
