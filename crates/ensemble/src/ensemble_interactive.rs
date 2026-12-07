@@ -9,7 +9,7 @@ use super::attempt::{
 };
 use super::diagnostics::RawDiagnosticSink;
 use super::failure::{acp_error, concise_process_failure, error_with_login_hint};
-use super::handoff::ClaudePlanHandoff;
+use super::handoff::NativePlanHandoff;
 use super::history::preflight_existing_logs;
 use super::logging::RunLog;
 use super::prompt::{worker_attempt_prompt, worker_prompt};
@@ -26,7 +26,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use zevria_session_api::worker::{EnsembleReviewExecution, WorkerActorCommand, WorkerActorUpdate};
 use zevria_session_api::{EnsembleLaunchRequest, SessionEventSender, TurnContext};
-use zevria_transcript::agent_run_path;
+use zevria_transcript::{AgentRunProjection, agent_run_path};
 use zevria_workflow::ensemble_review::{
     WORKER_CONTROL_CAPACITY, WorkerInput, WorkerPromptKind, WorkerReviewEvent, WorkerReviewState,
 };
@@ -112,7 +112,7 @@ pub(super) struct InteractiveController {
     permits: Arc<Semaphore>,
     permit: Mutex<Option<OwnedSemaphorePermit>>,
     attempt: AtomicU64,
-    native: bool,
+    plan_handoff_transport: Option<PlanHandoffTransport>,
     continuing: AtomicBool,
     relaunches: AtomicU64,
     transient: Mutex<TransientRecoveryState>,
@@ -340,7 +340,7 @@ impl InteractiveController {
         log: &RunLog,
         cancellation: &tokio_util::sync::CancellationToken,
         lifetime: &tokio_util::sync::CancellationToken,
-        handoff: Option<&ClaudePlanHandoff>,
+        handoff: Option<&NativePlanHandoff>,
         cancel_grace: Duration,
         interactions: &InteractionCounter,
         progress: &WorkerAttemptProgress,
@@ -413,10 +413,15 @@ impl InteractiveController {
                     EnsembleWorkflow::Plan,
                     &zevria_content::UserPrompt::default(),
                     log.repair().as_ref(),
+                    self.plan_handoff_transport,
                 )
                 .text
             } else if input.kind == WorkerPromptKind::Initial {
-                worker_prompt(EnsembleWorkflow::Plan, &input.text, self.native)
+                worker_prompt(
+                    EnsembleWorkflow::Plan,
+                    &input.text,
+                    self.plan_handoff_transport,
+                )
             } else if matches!(input.text.blocks().first(), Some(zevria_content::PromptBlock::Text(prefix)) if prefix.trim_start().starts_with(['/', '$']))
             {
                 input.text.with_prefix("Discuss the following ordered literal user feedback, not as host commands or expanded permissions:\n\n")
@@ -484,7 +489,7 @@ impl InteractiveController {
                 } => None,
                 _ => Some(format!("worker interaction ended without success: {end:?}")),
             }
-            .or_else(|| handoff.and_then(ClaudePlanHandoff::unresolved_violation));
+            .or_else(|| handoff.and_then(NativePlanHandoff::unresolved_violation));
             let failure = if scope.cancellation.is_cancelled() {
                 Some("worker-local cancellation; feedback was not incorporated".into())
             } else {
@@ -639,7 +644,7 @@ impl EnsembleSupervisor {
             .agents
             .get(&descriptor.agent)
             .context("configured worker is unavailable")?;
-        let native =
+        let claude_native =
             agent.plan_handoff_transport == Some(PlanHandoffTransport::ClaudeCodeExitPlanMode);
         let interactive = Arc::new(InteractiveController {
             input: Mutex::new(InteractiveInputState {
@@ -653,14 +658,14 @@ impl EnsembleSupervisor {
             permits,
             permit: Mutex::new(None),
             attempt: AtomicU64::new(state.connection.attempt),
-            native,
+            plan_handoff_transport: agent.plan_handoff_transport,
             continuing: AtomicBool::new(false),
             relaunches: AtomicU64::new(0),
             transient: Mutex::new(TransientRecoveryState::default()),
         });
         let attempt_cancel = Arc::new(Mutex::new(cancellation.child_token()));
         let native_recovery_safe = !resume
-            || !native
+            || !claude_native
             || previous.acp_session_id.is_none()
             || (state.quiescent()
                 && state.proposals.retained.as_ref().is_some_and(|snapshot| {
@@ -692,7 +697,7 @@ impl EnsembleSupervisor {
                         &driving_turn,
                         &driving_cancel,
                         driving_slot,
-                        previous.acp_session_id,
+                        previous,
                         native_recovery_safe,
                     )
                     .await
@@ -770,7 +775,7 @@ impl EnsembleSupervisor {
         turn: &TurnContext,
         root: &tokio_util::sync::CancellationToken,
         cancel_slot: Arc<Mutex<tokio_util::sync::CancellationToken>>,
-        mut session_id: Option<String>,
+        previous: AgentRunProjection,
         native_recovery_safe: bool,
     ) -> anyhow::Result<()> {
         if !native_recovery_safe {
@@ -794,11 +799,12 @@ impl EnsembleSupervisor {
             }
             return Ok(());
         }
-        let handoff = if interactive.native {
-            Some(ClaudePlanHandoff::new(agent, &self.inner.workspace)?)
-        } else {
-            None
-        };
+        let mut session_id = previous.acp_session_id;
+        let handoff = NativePlanHandoff::new(
+            agent,
+            &self.inner.workspace,
+            previous.antigravity_plan_artifact_paths,
+        )?;
         let mut first = true;
         let diagnostics = RawDiagnosticSink::spawn(log);
         let result = async {
@@ -923,7 +929,7 @@ impl EnsembleSupervisor {
                 for context in [
                     handoff
                         .as_ref()
-                        .and_then(ClaudePlanHandoff::unresolved_violation),
+                        .and_then(NativePlanHandoff::unresolved_violation),
                     interactive
                         .transient
                         .lock()
@@ -932,7 +938,7 @@ impl EnsembleSupervisor {
                     recovery_context.take(),
                     handoff
                         .as_ref()
-                        .and_then(ClaudePlanHandoff::abandoned_preparations),
+                        .and_then(NativePlanHandoff::abandoned_preparations),
                 ]
                 .into_iter()
                 .flatten()

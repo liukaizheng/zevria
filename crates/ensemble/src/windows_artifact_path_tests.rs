@@ -6,13 +6,11 @@ fn ordinary(path: &Path) -> PathBuf {
     PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(text))
 }
 
-fn directory_spellings(path: &Path) -> Vec<PathBuf> {
+pub(in crate::supervisor) fn short_path(path: &Path) -> Option<PathBuf> {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
 
-    let long = std::fs::canonicalize(path).unwrap();
-    let mut paths = vec![ordinary(&long), long.clone()];
-    let wide = long
+    let wide = path
         .as_os_str()
         .encode_wide()
         .chain(Some(0))
@@ -20,22 +18,29 @@ fn directory_spellings(path: &Path) -> Vec<PathBuf> {
     // SAFETY: the input is NUL-terminated; the second call owns an output buffer
     // of the size requested by the first call, including the terminator.
     let required = unsafe { GetShortPathNameW(wide.as_ptr(), std::ptr::null_mut(), 0) };
-    if required != 0 {
-        let mut buffer = vec![0; required as usize];
-        let written = unsafe { GetShortPathNameW(wide.as_ptr(), buffer.as_mut_ptr(), required) };
-        assert!(
-            written > 0 && written < required,
-            "short path query failed: {}",
-            std::io::Error::last_os_error()
+    if required == 0 {
+        return None;
+    }
+    let mut buffer = vec![0; required as usize];
+    let written = unsafe { GetShortPathNameW(wide.as_ptr(), buffer.as_mut_ptr(), required) };
+    assert!(
+        written > 0 && written < required,
+        "short path query failed: {}",
+        std::io::Error::last_os_error()
+    );
+    let short = PathBuf::from(std::ffi::OsString::from_wide(&buffer[..written as usize]));
+    (normalize_disk_path(&short).unwrap() != normalize_disk_path(path).unwrap()).then_some(short)
+}
+
+fn directory_spellings(path: &Path) -> Vec<PathBuf> {
+    let long = std::fs::canonicalize(path).unwrap();
+    let mut paths = vec![ordinary(&long), long.clone()];
+    if let Some(short) = short_path(&long) {
+        assert_eq!(
+            identity(&open_directory(&short).unwrap()).unwrap(),
+            identity(&open_directory(&long).unwrap()).unwrap()
         );
-        let short = PathBuf::from(std::ffi::OsString::from_wide(&buffer[..written as usize]));
-        if normalize_disk_path(&short).unwrap() != normalize_disk_path(&long).unwrap() {
-            assert_eq!(
-                identity(&open_directory(&short).unwrap()).unwrap(),
-                identity(&open_directory(&long).unwrap()).unwrap()
-            );
-            paths.extend([ordinary(&short), short]);
-        }
+        paths.extend([ordinary(&short), short]);
     }
     if paths.len() == 2 {
         eprintln!(

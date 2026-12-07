@@ -15,8 +15,8 @@ Agent Client Protocol (ACP) agent for editors and other clients.
 ## Highlights
 
 - **Collaborative Plan writing:** `/ensemble-plan <prompt>` gathers independent
-  proposals from configured ACP agents—including Claude Code and Codex in the
-  default setup—and synthesizes a Plan after you review and confirm the proposals.
+  proposals from configured ACP agents (Codex, Claude Code, Antigravity CLI, and
+  Zevria by default) and synthesizes a Plan after you review and confirm the proposals.
   Workers must be installed and authenticated.
 - **Vim-style transcript navigation:** switch between Normal and Insert modes,
   move quickly through messages, copy message or tool content, and fold or unfold
@@ -386,10 +386,11 @@ implement it.
 
 Zevria needs its own working provider/model configuration for the root planning
 and synthesis step. The workers also need to be configured and ready to launch.
-New configurations include Codex, Claude Code, and Zevria in the Plan-worker list.
-The default Codex and Claude Code entries start ACP adapters through `npx`; make
-sure `npx` is available and authenticate each agent using its normal CLI setup
-before starting an ensemble. Zevria cannot log in to an external agent for you.
+New configurations select Codex, Claude Code, Antigravity CLI, and Zevria for
+both Plan and Review. The Codex and Claude Code entries start ACP adapters
+through `npx`; Antigravity starts directly with `agy acp`. Make sure the required
+executables are on `PATH` and authenticate each external agent using its normal
+CLI setup before starting an ensemble. Zevria cannot log in to an external agent for you.
 
 To use **just Codex and Claude Code** as workers, set `plan_agents` in the
 `[ensemble]` section of `~/.zevria/config.toml`. If the table already exists,

@@ -1,9 +1,10 @@
-//! Claude plan-handoff validation and artifact lifecycle.
+//! Native plan-handoff dispatch and Claude's exit-tool lifecycle.
 
+use super::attempt::WorkerEnd;
 use super::failure::acp_error;
 use super::logging::RunLog;
 use super::permission::artifact_mutation_permission_option;
-use crate::config::EnsembleAgentConfig;
+use crate::config::{EnsembleAgentConfig, PlanHandoffTransport};
 use agent_client_protocol::schema::v1::{
     ContentBlock, Error as AcpError, Meta, RequestPermissionRequest,
     SessionUpdate as AcpSessionUpdate, ToolCall, ToolCallContent, ToolCallStatus, ToolCallUpdate,
@@ -25,9 +26,134 @@ use zevria_workflow::{NativePlanCapture, NativePlanSource};
 mod artifact_snapshot;
 use artifact_snapshot::*;
 
+#[path = "antigravity_handoff.rs"]
+mod antigravity_handoff;
+use antigravity_handoff::AntigravityPlanHandoff;
+pub(super) use antigravity_handoff::ArtifactPermission as AntigravityArtifactPermission;
+
 #[cfg(windows)]
 #[path = "windows_artifact_path.rs"]
 mod windows_artifact_path;
+
+#[derive(Clone)]
+pub(super) enum NativePlanHandoff {
+    Claude(ClaudePlanHandoff),
+    Antigravity(AntigravityPlanHandoff),
+}
+
+impl NativePlanHandoff {
+    pub(super) fn new(
+        agent: &EnsembleAgentConfig,
+        workspace: &Path,
+        known_antigravity_paths: impl IntoIterator<Item = PathBuf>,
+    ) -> anyhow::Result<Option<Self>> {
+        Ok(match agent.plan_handoff_transport {
+            Some(PlanHandoffTransport::ClaudeCodeExitPlanMode) => {
+                Some(Self::Claude(ClaudePlanHandoff::new(agent, workspace)?))
+            }
+            Some(PlanHandoffTransport::AntigravityPlanArtifact) => Some(Self::Antigravity(
+                AntigravityPlanHandoff::new(agent, workspace, known_antigravity_paths)
+                    .map_err(anyhow::Error::msg)?,
+            )),
+            None => None,
+        })
+    }
+
+    pub(super) fn transport(&self) -> PlanHandoffTransport {
+        match self {
+            Self::Claude(_) => PlanHandoffTransport::ClaudeCodeExitPlanMode,
+            Self::Antigravity(_) => PlanHandoffTransport::AntigravityPlanArtifact,
+        }
+    }
+
+    pub(super) fn start_attempt(
+        &self,
+        lifetime: tokio_util::sync::CancellationToken,
+    ) -> Option<ClaudePlanAttempt> {
+        match self {
+            Self::Claude(handoff) => Some(handoff.start_attempt(lifetime)),
+            Self::Antigravity(handoff) => {
+                handoff.start_attempt();
+                None
+            }
+        }
+    }
+
+    pub(super) fn session_established(&self, session_id: &str) -> Result<(), String> {
+        match self {
+            Self::Claude(_) => Ok(()),
+            Self::Antigravity(handoff) => handoff.session_established(session_id),
+        }
+    }
+
+    pub(super) fn begin_generation_at(&self, generation: u64) -> Result<(), AcpError> {
+        match self {
+            Self::Claude(handoff) => handoff.begin_generation_at(generation),
+            Self::Antigravity(handoff) => {
+                handoff.begin_generation_at(generation);
+                Ok(())
+            }
+        }
+    }
+
+    pub(super) fn inspect_update(&self, update: &AcpSessionUpdate) -> Result<(), String> {
+        match self {
+            Self::Claude(handoff) => handoff.inspect_update(update),
+            Self::Antigravity(handoff) => handoff.inspect_update(update),
+        }
+    }
+
+    pub(super) async fn wait_for_capture(&self) {
+        match self {
+            Self::Claude(handoff) => handoff.wait_for_capture().await,
+            // No independent settlement task: the prompt response owns capture.
+            Self::Antigravity(_) => std::future::pending::<()>().await,
+        }
+    }
+
+    pub(super) fn is_settling(&self) -> bool {
+        matches!(self, Self::Claude(handoff) if handoff.is_settling())
+    }
+
+    pub(super) fn is_completed(&self) -> bool {
+        match self {
+            Self::Claude(handoff) => handoff.is_completed(),
+            Self::Antigravity(handoff) => handoff.is_completed(),
+        }
+    }
+
+    pub(super) fn capture_error(&self) -> Option<String> {
+        match self {
+            Self::Claude(handoff) => handoff.capture_error(),
+            Self::Antigravity(_) => None,
+        }
+    }
+
+    pub(super) fn unresolved_violation(&self) -> Option<String> {
+        match self {
+            Self::Claude(handoff) => handoff.unresolved_violation(),
+            Self::Antigravity(handoff) => handoff.unresolved_violation(),
+        }
+    }
+
+    pub(super) fn abandoned_preparations(&self) -> Option<String> {
+        match self {
+            Self::Claude(handoff) => handoff.abandoned_preparations(),
+            Self::Antigravity(_) => None,
+        }
+    }
+
+    pub(super) async fn finalize_end_turn(
+        &self,
+        log: &RunLog,
+        cancellation: &tokio_util::sync::CancellationToken,
+    ) -> Result<Option<WorkerEnd>, AcpError> {
+        match self {
+            Self::Claude(_) => Ok(None),
+            Self::Antigravity(handoff) => handoff.finalize_end_turn(log, cancellation).await,
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct ClaudePlanHandoff {
@@ -224,18 +350,6 @@ pub(super) enum ClaudeHandoffPermission {
 pub(super) enum ClaudePlanCandidate {
     Explicit(String),
     Artifact { path_hint: Option<PathBuf> },
-}
-
-#[derive(Debug, Clone, Default)]
-pub(super) struct ArtifactEvidence {
-    directory_identity: Option<String>,
-    // Pin the first terminal observation, never refresh it on terminal replay.
-    file_version: Option<zevria_foundation::contained_read::FileSnapshot>,
-    // Only Write.rawInput.content (also in permission requests) establishes
-    // whole-file scope. Edit/MultiEdit hunks and Write display diffs can be
-    // partial or context-expanded, even with oldText: null. They remain path
-    // and display evidence, never authoritative document contents.
-    whole_file_content: Option<String>,
 }
 
 impl ArtifactEvidence {
@@ -774,7 +888,7 @@ impl ClaudePlanHandoff {
         };
         let capture = NativePlanCapture {
             generation,
-            exit_tool_id: tool_call_id,
+            exit_tool_id: Some(tool_call_id),
             source: provenance,
         };
         capture.validate(&plan).map_err(|error| error.to_string())?;
@@ -791,7 +905,10 @@ impl ClaudePlanHandoff {
             .map_err(|error| format!("native handoff permission persistence failed: {error}"))?;
         self.rejection_delivered()?;
         let (plan, capture) = self.resolve_capture().await?;
-        let id = capture.exit_tool_id.clone();
+        let id = capture
+            .exit_tool_id
+            .clone()
+            .expect("validated Claude exit tool ID");
         log.emit(AgentRunEvent::NativePlanCaptured { plan, capture })
             .await
             .map_err(|error| format!("native capture persistence failed: {error}"))?;

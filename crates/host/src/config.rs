@@ -103,8 +103,8 @@ max_sessions = 4
 expose_session_list = true
 
 [ensemble]
-plan_agents = ["codex", "claude", "zevria"]
-review_agents = ["codex", "claude", "zevria"]
+plan_agents = ["codex", "claude", "agy", "zevria"]
+review_agents = ["codex", "claude", "agy", "zevria"]
 max_concurrent_agents = 4
 review_startup_timeout_seconds = 120
 review_turn_timeout_seconds = 18000
@@ -131,6 +131,17 @@ plan_handoff_transport = "claude_code_exit_plan_mode"
 review_system_prompt_transport = "claude_code_append"
 env = {}
 login_hint = "Authenticate Claude Code in a terminal before running an ensemble."
+
+[ensemble.agents.agy]
+label = "Antigravity CLI"
+command = "agy"
+args = ["acp"]
+plan_mode = "plan"
+review_mode = "default"
+plan_handoff_transport = "antigravity_plan_artifact"
+review_system_prompt_transport = "antigravity_append"
+env = {}
+login_hint = "Authenticate Antigravity CLI (`agy`) in a terminal before running an ensemble."
 
 [ensemble.agents.zevria]
 label = "Zevria"

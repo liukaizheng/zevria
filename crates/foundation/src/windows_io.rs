@@ -138,6 +138,36 @@ fn disk_parts(path: &Path) -> io::Result<(u8, Vec<std::ffi::OsString>)> {
     Ok((drive.to_ascii_uppercase(), parts))
 }
 
+/// Retrieve a stable long-name spelling from an already checked handle. This
+/// is naming evidence only; never use it in place of a protected open or an
+/// identity comparison to authorize a reported path.
+pub fn normalized_handle_path(file: &File) -> io::Result<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt as _;
+    let flags = fs::FILE_NAME_NORMALIZED | fs::VOLUME_NAME_DOS;
+    // SAFETY: the file handle is live. With zero capacity this call only
+    // queries the required buffer size (including the trailing NUL).
+    let needed =
+        unsafe { fs::GetFinalPathNameByHandleW(file.as_raw_handle(), ptr::null_mut(), 0, flags) };
+    if needed == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut wide = vec![0u16; needed as usize];
+    // SAFETY: wide owns the number of writable u16 elements specified here.
+    let written = unsafe {
+        fs::GetFinalPathNameByHandleW(file.as_raw_handle(), wide.as_mut_ptr(), needed, flags)
+    };
+    if written == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if written >= needed {
+        return Err(io::Error::other(
+            "protected path changed while obtaining its spelling",
+        ));
+    }
+    let path = std::ffi::OsString::from_wide(&wide[..written as usize]);
+    normalize_disk_path(Path::new(&path))
+}
+
 /// Normalize only the drive-prefix spelling. This performs no filesystem
 /// resolution, so it cannot erase a reparse component before a protected open.
 pub fn normalize_disk_path(path: &Path) -> io::Result<std::path::PathBuf> {

@@ -10,7 +10,7 @@ Zevria 是一个用 Rust 编写的终端编程智能体。它可以检查代码�
 
 ## 亮点
 
-- **协作编写计划：** `/ensemble-plan <prompt>` 会收集已配置 ACP 智能体（默认设置包括 Claude Code 和 Codex）各自独立提出的方案；待你审阅并确认这些方案后，再综合生成一份计划。参与的智能体必须已安装并完成身份验证。
+- **协作编写计划：** `/ensemble-plan <prompt>` 会收集已配置 ACP 智能体（默认为 Codex、Claude Code、Antigravity CLI 和 Zevria）各自独立提出的方案；待你审阅并确认这些方案后，再综合生成一份计划。参与的智能体必须已安装并完成身份验证。
 - **Vim 风格的对话导航：** 使用熟悉的 Vim 风格按键，在 Normal 和 Insert 模式间切换、快速浏览消息、复制消息或工具内容，以及折叠或展开对话条目和轮次。
 
 ## 开始使用
@@ -242,7 +242,7 @@ Zevria 回复后，你会回到 Normal 模式。试试以下步骤：
 
 ### 1. 准备智能体
 
-Zevria 自身必须配置好工作用的 provider/model，以完成根计划的综合步骤。工作智能体也必须已配置并可启动。新的配置包含 Codex、Claude Code 和 Zevria 作为计划工作智能体。默认的 Codex 和 Claude Code 条目通过 `npx` 启动 ACP 适配器；请确保 `npx` 可用，并按各智能体的常规 CLI 流程完成身份验证。Zevria 无法替你登录外部智能体。
+Zevria 自身必须配置好工作用的 provider/model，以完成根计划的综合步骤。工作智能体也必须已配置并可启动。新配置默认在计划和审查中使用 Codex、Claude Code、Antigravity CLI 和 Zevria。Codex 和 Claude Code 条目通过 `npx` 启动 ACP 适配器；Antigravity 直接运行 `agy acp`。请确保所需的可执行文件在 `PATH` 中，并按各外部智能体的常规 CLI 流程完成身份验证。Zevria 无法替你登录外部智能体。
 
 如果**只想使用 Codex 和 Claude Code** 作为工作智能体，请在 `~/.zevria/config.toml` 的 `[ensemble]` 部分设置 `plan_agents`。如果该表已存在，请替换其 `plan_agents` 值，不要再添加第二个 `[ensemble]` 表：
 

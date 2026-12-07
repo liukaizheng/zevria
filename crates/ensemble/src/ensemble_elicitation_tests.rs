@@ -37,6 +37,55 @@ fn codex_acp_1_13_1_elicitation_fixture() -> serde_json::Value {
 }
 
 #[test]
+fn antigravity_1_5_14_ask_question_round_trips_without_folding_unmarked_fields() {
+    use serde_json::json;
+    let raw = json!({
+        "mode": "form", "sessionId": "session-1", "toolCallId": "ask-question-1",
+        "message": "Antigravity has questions before publishing a plan.",
+        "requestedSchema": {"type": "object", "required": ["q1", "q2"], "properties": {
+            "q1": {"type": "string", "title": "Choose a name", "oneOf": [
+                {"const": "q1_a", "title": "A"}, {"const": "q1_b", "title": "B"}
+            ]},
+            "q1_other": {"type": "string", "title": "Other name"},
+            "q2": {"type": "array", "title": "Choose targets", "items": {"anyOf": [
+                {"const": "q2_a", "title": "Target A"}, {"const": "q2_b", "title": "Target B"}
+            ]}},
+            "q2_other": {"type": "string", "title": "Other targets"}
+        }}
+    });
+    let request: agent_client_protocol_schema::v1::CreateElicitationRequest =
+        serde_json::from_value(raw).unwrap();
+    assert_eq!(elicitation_field_count(&request), 4);
+    let converted = convert_elicitation(
+        &request, Some("session-1"), "Antigravity CLI", QuestionRequestId::new("agy-question"),
+    ).unwrap();
+    let answers = converted.request.questions.iter().map(|question| {
+        let (required, answer) = match question.id.as_str() {
+            "q1" => {
+                assert_eq!(question.kind, QuestionPromptKind::SingleSelect { allow_other: false });
+                (true, Some(QuestionAnswerValue::String("B".into())))
+            }
+            "q2" => {
+                assert!(matches!(question.kind, QuestionPromptKind::MultiSelect { .. }));
+                (true, Some(QuestionAnswerValue::Strings(vec!["Target A".into(), "Target B".into()])))
+            }
+            "q1_other" => (false, None),
+            "q2_other" => (false, Some(QuestionAnswerValue::String("Custom targets".into()))),
+            id => panic!("unexpected question {id}"),
+        };
+        assert_eq!(question.required, required);
+        answer
+    }).collect();
+    let response = fixture_answers(&converted, answers);
+    let decision = converted.normalized_decision(&response).unwrap();
+    assert_eq!(decision.answers.len(), 4);
+    assert_eq!(
+        serde_json::to_value(converted.accepted_content(response).unwrap()).unwrap(),
+        json!({"q1": "q1_b", "q2": ["q2_a", "q2_b"], "q2_other": "Custom targets"})
+    );
+}
+
+#[test]
 fn codex_1_13_1_six_properties_become_three_required_questions_and_round_trip() {
     use serde_json::json;
     let fixture = codex_acp_1_13_1_elicitation_fixture();

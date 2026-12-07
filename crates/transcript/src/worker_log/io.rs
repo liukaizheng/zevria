@@ -10,8 +10,8 @@ use std::{
 use anyhow::Context as _;
 use serde::{Deserialize, Deserializer};
 use zevria_workflow::{
-    AgentRunEvent, AgentUnavailableDecision, CLAUDE_PLAN_HANDOFF_PLAN_ID,
-    MAX_AGENT_RUN_RECORD_BYTES, WorkerReviewEvent,
+    AgentRunEvent, AgentUnavailableDecision, MAX_AGENT_RUN_RECORD_BYTES, WorkerReviewEvent,
+    is_native_plan_handoff_id,
 };
 
 use crate::jsonl::with_record_buffer;
@@ -371,8 +371,9 @@ fn unsupported_worker_tail(line: &[u8], validation: &AgentRunValidation) -> bool
     {
         return true;
     }
-    if partial_json_field(line, &["event", "message_id"])
-        .is_some_and(|value| value == CLAUDE_PLAN_HANDOFF_PLAN_ID)
+    if partial_json_field(line, &["event", "type"]).is_some_and(|value| value == "agent_message")
+        && partial_json_field(line, &["event", "message_id"])
+            .is_some_and(|value| value.as_str().is_some_and(is_native_plan_handoff_id))
     {
         return true;
     }

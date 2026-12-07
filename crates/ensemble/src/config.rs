@@ -95,6 +95,7 @@ impl fmt::Debug for EnsembleAgentConfig {
 #[serde(rename_all = "snake_case")]
 pub enum PlanHandoffTransport {
     ClaudeCodeExitPlanMode,
+    AntigravityPlanArtifact,
 }
 
 /// Optional provider extension used to reinforce the ordinary review prompt.
@@ -103,6 +104,7 @@ pub enum PlanHandoffTransport {
 #[serde(rename_all = "snake_case")]
 pub enum ReviewSystemPromptTransport {
     ClaudeCodeAppend,
+    AntigravityAppend,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,15 +159,30 @@ impl Default for EnsembleConfig {
             login_hint: "Authenticate Claude Code in a terminal before running an ensemble."
                 .to_string(),
         };
+        let agy = EnsembleAgentConfig {
+            label: "Antigravity CLI".to_string(),
+            command: "agy".to_string(),
+            args: vec!["acp".to_string()],
+            plan_mode: Some("plan".to_string()),
+            review_mode: Some("default".to_string()),
+            plan_handoff_transport: Some(PlanHandoffTransport::AntigravityPlanArtifact),
+            review_system_prompt_transport: Some(ReviewSystemPromptTransport::AntigravityAppend),
+            login_hint:
+                "Authenticate Antigravity CLI (`agy`) in a terminal before running an ensemble."
+                    .to_string(),
+            ..EnsembleAgentConfig::default()
+        };
         Self {
             plan_agents: vec![
                 "codex".to_string(),
                 "claude".to_string(),
+                "agy".to_string(),
                 "zevria".to_string(),
             ],
             review_agents: vec![
                 "codex".to_string(),
                 "claude".to_string(),
+                "agy".to_string(),
                 "zevria".to_string(),
             ],
             max_concurrent_agents: 4,
@@ -174,6 +191,7 @@ impl Default for EnsembleConfig {
             cancel_grace_seconds: 5,
             max_synthesis_bytes_per_agent: 128 * 1024,
             agents: BTreeMap::from([
+                ("agy".to_string(), agy),
                 ("claude".to_string(), claude),
                 ("codex".to_string(), codex),
                 ("zevria".to_string(), EnsembleAgentConfig::built_in_zevria()),

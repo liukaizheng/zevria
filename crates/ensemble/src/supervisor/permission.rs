@@ -3,7 +3,8 @@
 use super::attempt::{AttemptShared, PendingInteraction};
 use super::failure::{acp_error, set_violation};
 use super::handoff::{
-    ClaudeHandoffPermission, ClaudePlanAdmission, ClaudePlanPermissionTicket, NativeCaptureGuard,
+    AntigravityArtifactPermission, ClaudeHandoffPermission, ClaudePlanAdmission,
+    ClaudePlanPermissionTicket, NativeCaptureGuard, NativePlanHandoff,
 };
 use super::logging::RunLog;
 use super::wire::{permission_name, tool_kind_name};
@@ -97,7 +98,7 @@ where
         .await;
     }
 
-    if let Some(plan_handoff) = plan_handoff {
+    if let Some(NativePlanHandoff::Claude(plan_handoff)) = plan_handoff {
         let (permission, ticket) = plan_handoff
             .queue_permission(
                 &request,
@@ -226,12 +227,28 @@ where
     }
 
     let tool_kind = request.tool_call.fields.kind;
-    let choice = select_permission_option(
-        constraint_policy,
-        &request.options,
-        tool_kind,
-        cancellation.is_cancelled(),
-    );
+    let artifact_permission = match plan_handoff {
+        Some(NativePlanHandoff::Antigravity(handoff)) => handoff.permission(&request),
+        _ => AntigravityArtifactPermission::Ordinary,
+    };
+    let cancelled = cancellation.is_cancelled()
+        || worker_lifetime.is_cancelled()
+        || peer_cancellation.is_cancelled();
+    let choice = match artifact_permission {
+        _ if cancelled => None,
+        AntigravityArtifactPermission::AllowOnce => {
+            artifact_mutation_permission_option(&request.options)
+        }
+        AntigravityArtifactPermission::Deny => select_permission_option(
+            WorkflowConstraintPolicy::EnforcedReadOnly,
+            &request.options,
+            Some(ToolKind::Edit),
+            false,
+        ),
+        AntigravityArtifactPermission::Ordinary => {
+            select_permission_option(constraint_policy, &request.options, tool_kind, false)
+        }
+    };
     let kind_name = tool_kind.map(|kind| tool_kind_name(&kind).to_owned());
     let (outcome, decision, option_id) = match choice {
         Some(option) => (
@@ -242,7 +259,7 @@ where
             Some(option.option_id.to_string()),
         ),
         None => {
-            let decision = if cancellation.is_cancelled() {
+            let decision = if cancelled {
                 "cancelled".to_string()
             } else {
                 let error = match constraint_policy {

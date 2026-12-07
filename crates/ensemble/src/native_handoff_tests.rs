@@ -274,7 +274,7 @@ async fn native_refined_edit_capture_survives_timeout_continuation_and_replay() 
             capture.generation, 1,
             "continuation preserves the proposal generation"
         );
-        assert_eq!(capture.exit_tool_id, "exit-1");
+        assert_eq!(capture.exit_tool_id.as_deref(), Some("exit-1"));
         let terminal = records.iter().position(|record| matches!(record,
             AgentRunTranscriptRecord::Event { event: AgentRunEvent::ToolCallUpdate { id, status: Some(status), .. } }
                 if id == "edit-1" && status == "completed"

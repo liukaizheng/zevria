@@ -125,7 +125,7 @@ impl EnsembleSupervisor {
         // Root cancellation propagates into every child token, while a mode
         // or permission violation cancels only this worker.
         let cancellation = turn.cancellation().child_token();
-        let base_prompt = worker_prompt(EnsembleWorkflow::Review, &start.prompt, false);
+        let base_prompt = worker_prompt(EnsembleWorkflow::Review, &start.prompt, None);
         let diagnostics = RawDiagnosticSink::spawn(&log);
         let mut attempt_mode = if resume {
             WorkerAttemptMode::DurableRecovery {

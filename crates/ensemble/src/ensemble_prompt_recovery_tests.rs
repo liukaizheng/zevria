@@ -29,7 +29,7 @@ async fn transient_continuation_sync_failure_prevents_dispatch_and_retains_origi
             .contains("continuation not scheduled")
     );
     assert!(state.reserve("server_error", &error));
-    let failure = log_transient_continuation(EnsembleWorkflow::Plan, &log)
+    let failure = log_transient_continuation(EnsembleWorkflow::Plan, &log, None)
         .await
         .unwrap_err();
     assert!(error_with_login_hint(&failure, "").contains("scripted sync failure"));
@@ -419,7 +419,7 @@ async fn transient_continuation_and_semantic_repair_have_independent_budgets() {
         } else {
             assert_eq!(
                 prompts[1].text,
-                semantic_repair_prompt(EnsembleWorkflow::Plan).into()
+                semantic_repair_prompt(EnsembleWorkflow::Plan, None).into()
             );
             assert_eq!(prompts[2].text, prompts[1].text);
             assert!(prompts[2].repair.is_none());

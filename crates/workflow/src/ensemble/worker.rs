@@ -14,6 +14,15 @@ use crate::{ConfirmedWorkerPlan, WorkerReviewEvent};
 
 /// Stable synthetic plan identifier for validated Claude Code native handoffs.
 pub const CLAUDE_PLAN_HANDOFF_PLAN_ID: &str = "zevria-claude-code-exit-plan-mode";
+/// Stable synthetic plan identifier for validated Antigravity artifact handoffs.
+pub const ANTIGRAVITY_PLAN_HANDOFF_PLAN_ID: &str = "zevria-antigravity-plan-artifact";
+
+pub fn is_native_plan_handoff_id(id: &str) -> bool {
+    matches!(
+        id,
+        CLAUDE_PLAN_HANDOFF_PLAN_ID | ANTIGRAVITY_PLAN_HANDOFF_PLAN_ID
+    )
+}
 
 /// Stable root-visible identity for one configured worker process.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,12 +129,13 @@ impl AgentStructuredPlan {
 }
 
 /// Host-validated origin of a frozen native proposal. ACP metadata cannot create
-/// this event; only the host's rejection-and-snapshot path may publish it.
+/// this event; only the host's native handoff paths may publish it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativePlanCapture {
     pub generation: u64,
-    pub exit_tool_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_tool_id: Option<String>,
     pub source: NativePlanSource,
 }
 
@@ -146,16 +156,25 @@ impl NativePlanCapture {
     }
 
     pub fn validate(&self, plan: &AgentStructuredPlan) -> anyhow::Result<()> {
+        anyhow::ensure!(self.generation > 0, "native capture requires a generation");
         anyhow::ensure!(
-            self.generation > 0 && !self.exit_tool_id.trim().is_empty(),
-            "native capture requires a generation and exit tool identity"
-        );
-        anyhow::ensure!(
-            plan.plan_id.as_deref() == Some(CLAUDE_PLAN_HANDOFF_PLAN_ID)
-                && plan.entries.is_empty()
-                && plan.has_markdown_proof(),
+            plan.entries.is_empty() && plan.has_markdown_proof(),
             "native capture requires an exact Markdown snapshot"
         );
+        match plan.plan_id.as_deref() {
+            Some(CLAUDE_PLAN_HANDOFF_PLAN_ID) => anyhow::ensure!(
+                self.exit_tool_id
+                    .as_deref()
+                    .is_some_and(|id| !id.trim().is_empty()),
+                "Claude native capture requires an exit tool identity"
+            ),
+            Some(ANTIGRAVITY_PLAN_HANDOFF_PLAN_ID) => anyhow::ensure!(
+                self.exit_tool_id.is_none()
+                    && matches!(self.source, NativePlanSource::Artifact { .. }),
+                "Antigravity native capture requires artifact provenance without an exit tool"
+            ),
+            _ => anyhow::bail!("unknown native capture plan ID"),
+        }
         if let NativePlanSource::Artifact {
             artifact_tool_id,
             path,

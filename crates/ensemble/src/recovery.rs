@@ -9,10 +9,11 @@ use super::failure::{
     acp_error, error_with_login_hint, is_unexpected_process_termination,
     transient_prompt_error_kind,
 };
-use super::handoff::ClaudePlanHandoff;
+use super::handoff::NativePlanHandoff;
 use super::logging::RunLog;
 use super::prompt::{live_continuation_prompt, semantic_repair_prompt};
 use super::wire::stop_reason_name;
+use crate::config::PlanHandoffTransport;
 use agent_client_protocol::schema::v1::{
     AgentCapabilities, CancelNotification, Error as AcpError, Meta, PromptRequest,
     SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
@@ -86,7 +87,7 @@ impl TransientRecoveryState {
 pub(super) struct PromptRunContext<'a> {
     pub(super) cancellation: &'a tokio_util::sync::CancellationToken,
     pub(super) elicitation_lifetime: &'a tokio_util::sync::CancellationToken,
-    pub(super) plan_handoff: Option<&'a ClaudePlanHandoff>,
+    pub(super) plan_handoff: Option<&'a NativePlanHandoff>,
     pub(super) prompt_dispatched: &'a AtomicBool,
     pub(super) semantic_end: &'a Mutex<Option<WorkerEnd>>,
     pub(super) transient_recovery: &'a Mutex<TransientRecoveryState>,
@@ -412,10 +413,10 @@ pub(super) async fn run_prompt_sequence(
     }
 
     if matches!(end, WorkerEnd::PromptResponse { .. })
-        && let Some(error) = plan_handoff.and_then(ClaudePlanHandoff::unresolved_violation)
+        && let Some(error) = plan_handoff.and_then(NativePlanHandoff::unresolved_violation)
     {
-        // Proposal-local failures are not connection-global violations. Feedback
-        // may start another generation; unresolved mutation evidence survives.
+        // Do not spend a repair prompt while the handoff still has unresolved
+        // mutations. This fails the round, not the whole connection.
         end = WorkerEnd::NativeHandoffFailed(error);
     }
     let repair = match &end {
@@ -431,7 +432,8 @@ pub(super) async fn run_prompt_sequence(
     if let Some(repair) = repair
         && log.repair().is_none()
     {
-        let repair_prompt = semantic_repair_prompt(workflow);
+        let repair_prompt =
+            semantic_repair_prompt(workflow, plan_handoff.map(NativePlanHandoff::transport));
         log.emit(AgentRunEvent::Prompt {
             text: repair_prompt.clone(),
             continuation: true,
@@ -470,7 +472,15 @@ pub(super) async fn dispatch_prompt_with_transient_recovery(
     context: &PromptRunContext<'_>,
     deadline: &mut Option<tokio::time::Instant>,
 ) -> Result<WorkerEnd, AcpError> {
-    let result = run_prompt_once(connection, session_id.clone(), prompt, *deadline, context).await;
+    let result = run_prompt_once(
+        connection,
+        session_id.clone(),
+        prompt,
+        *deadline,
+        log,
+        context,
+    )
+    .await;
     let error = match result {
         Err(error) => error,
         Ok(end) => return Ok(end),
@@ -520,7 +530,12 @@ pub(super) async fn dispatch_prompt_with_transient_recovery(
     if let Some(end) = prompt_recovery_end(log, context).await? {
         return Ok(end);
     }
-    let prompt = log_transient_continuation(workflow, log).await?;
+    let prompt = log_transient_continuation(
+        workflow,
+        log,
+        context.plan_handoff.map(NativePlanHandoff::transport),
+    )
+    .await?;
     if let Some(end) = prompt_recovery_end(log, context).await? {
         return Ok(end);
     }
@@ -537,14 +552,23 @@ pub(super) async fn dispatch_prompt_with_transient_recovery(
     *deadline = context
         .turn_timeout
         .map(|timeout| tokio::time::Instant::now() + timeout);
-    run_prompt_once(connection, session_id, prompt.into(), *deadline, context).await
+    run_prompt_once(
+        connection,
+        session_id,
+        prompt.into(),
+        *deadline,
+        log,
+        context,
+    )
+    .await
 }
 
 pub(super) async fn log_transient_continuation(
     workflow: EnsembleWorkflow,
     log: &RunLog,
+    plan_handoff: Option<PlanHandoffTransport>,
 ) -> Result<String, AcpError> {
-    let prompt = live_continuation_prompt(workflow, log.repair().as_ref());
+    let prompt = live_continuation_prompt(workflow, log.repair().as_ref(), plan_handoff);
     // Prompt is a sync boundary. Never send a continuation whose intent could
     // not be durably recorded, and never consume another semantic repair.
     log.emit(AgentRunEvent::Prompt {
@@ -614,6 +638,7 @@ pub(super) async fn run_prompt_once(
     session_id: SessionId,
     prompt: zevria_content::UserPrompt,
     deadline: Option<tokio::time::Instant>,
+    log: &RunLog,
     context: &PromptRunContext<'_>,
 ) -> Result<WorkerEnd, AcpError> {
     let PromptRunContext {
@@ -675,7 +700,7 @@ pub(super) async fn run_prompt_once(
             if tokio::time::timeout(cancel_grace, &mut request).await.is_err() && context.keep_alive {
                 return Err(acp_error("native proposal stop did not settle; close and recover the same ACP session before another prompt"));
             }
-            Ok(plan_handoff.and_then(ClaudePlanHandoff::capture_error).map_or(WorkerEnd::NativeHandoffCompleted, WorkerEnd::NativeHandoffFailed))
+            Ok(plan_handoff.and_then(NativePlanHandoff::capture_error).map_or(WorkerEnd::NativeHandoffCompleted, WorkerEnd::NativeHandoffFailed))
         }
         response = &mut request => {
             if let Some(handoff) = plan_handoff {
@@ -698,9 +723,14 @@ pub(super) async fn run_prompt_once(
                 return Ok(WorkerEnd::LocalCancelled);
             }
             let response = response?;
-            Ok(WorkerEnd::PromptResponse {
-                stop_reason: stop_reason_name(&response.stop_reason),
-            })
+            let stop_reason = stop_reason_name(&response.stop_reason);
+            if stop_reason == "end_turn"
+                && let Some(handoff) = plan_handoff
+                && let Some(end) = handoff.finalize_end_turn(log, cancellation).await?
+            {
+                return Ok(end);
+            }
+            Ok(WorkerEnd::PromptResponse { stop_reason })
         }
         () = &mut timeout => {
             // The connection may terminate during cancellation grace. Retain

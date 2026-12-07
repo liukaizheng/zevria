@@ -133,7 +133,7 @@ Panes distinguish queued/dispatched input, awaiting confirmation, prose-only rep
 
 Plan has no host startup, recovery, prompt or user-wait deadline. A hung attempt can occupy capacity until locally cancelled or abandoned; providers/tools may still return their own timeout errors. Idle process count may exceed active concurrency.
 
-Each `[ensemble.agents.<name>]` supplies an executable, arguments, environment overrides, label, exact `plan_mode`/`review_mode`, workflow config-option maps and `login_hint`. Commands launch directly without a shell and inherit the parent's environment. New configurations select Codex, Claude and Zevria; configured subsets and explicit definitions remain authoritative. The default native Zevria entry is:
+Each `[ensemble.agents.<name>]` supplies an executable, arguments, environment overrides, label, exact `plan_mode`/`review_mode`, workflow config-option maps and `login_hint`. Commands launch directly without a shell and inherit the parent's environment. New configurations select Codex, Claude Code, Antigravity CLI, and Zevria for both Plan and Review; configured subsets and explicit definitions remain authoritative. The default native Zevria entry is:
 
 ```toml
 [ensemble.agents.zevria]
@@ -169,7 +169,7 @@ Scratch notes and draft files are disposable evidence, not canonical Plan public
 
 Restart/reopen native workers to adopt compiled module changes. Saved native sessions rebuild the current instruction set under the engine protocol's authority boundary. Worker Plan/Review and synthesis Plan/Review each select their own role module plus the inspection capability, without stacking ordinary mode prose. Skill directive format is v1; sessions containing unsupported skill directive versions require a fresh session. Continuation sends `continue`, not a regenerated launch envelope, and historical prompts are not rewritten. A fresh ensemble is the reliable way to receive the full revised envelope, particularly for third-party ACP agents. Their own policies and sandboxes remain authoritative; Zevria does not promise external-agent support for these operations.
 
-Ordinary Plan permission policy chooses only one-shot responses: `allow_once` for read/search/fetch/execute, one-shot rejection for unsafe/unknown kinds. Execute can still mutate if an agent ignores its instructions. Review deliberately selects `allow_once` for inspection choices and never `allow_always`; missing one-shot grants cancel the worker.
+Ordinary Plan permission policy chooses `allow_once` for read/search/fetch/execute and rejection for unsafe/unknown kinds, preferring `reject_once`. Execute can still mutate if an agent ignores its instructions. Review selects `allow_once` and never `allow_always`; missing one-shot grants cancel the worker. Antigravity Review uses the same read-only permission filter as ordinary Plan, without any artifact grant.
 
 Claude support is explicitly enabled by `plan_handoff_transport = "claude_code_exit_plan_mode"`, not inferred from its name. A temporary-looking path never enables external mutation permissions; scratch permission is conditional on the agent's own active policy, separate from this handoff. Only metadata-validated Write/Edit/MultiEdit operations on direct regular `.md` children of the configured Claude plans directory or workspace `.claude/plans` can receive a one-shot grant. Every available path must agree; symlinks, nested paths and unrelated mutations are rejected. Directory creation occurs only immediately before an eligible grant. Artifacts are provider-owned, retained during cleanup, and not automatically ignored in source control.
 
@@ -191,7 +191,32 @@ The captured bytes and provenance are journaled together; replay uses that snaps
 
 Native settlement uses `cancel_grace_seconds` as a bounded window, followed by normal bounded stop/close handling. This is not an overall Plan deadline. Missing/ambiguous sources, unsafe files, pending terminal evidence, stale handoffs, cancellation/disconnection, timeout and permission/capture persistence failures produce distinct diagnostics. Failed rounds cannot make their candidate eligible; prior successful proposals and user decisions retain the existing review rules. Unresolved or ambiguous mutation evidence is never cleared merely to make a retry succeed.
 
-Ambiguous Claude artifact ownership after a whole-process restart is currently blocked conservatively; an eligible retained proposal can still be confirmed. Full durable artifact-scheduler reconstruction is not available. Fake adapters establish host behavior, not production-version compatibility: exercise exact Codex/Claude adapters in a disposable workspace before relying on a new combination.
+Ambiguous Claude artifact ownership after a whole-process restart is currently blocked conservatively; an eligible retained proposal can still be confirmed. Full durable artifact-scheduler reconstruction is not available for Claude. Fake adapters establish host behavior, not production-version compatibility: exercise your exact adapter version in a disposable workspace before relying on a new combination.
+
+### Antigravity CLI
+
+The built-in `agy` agent starts Antigravity's ACP server directly. Install `agy` on `PATH` and authenticate it in a terminal first. This is its generated definition:
+
+```toml
+[ensemble.agents.agy]
+label = "Antigravity CLI"
+command = "agy"
+args = ["acp"]
+plan_mode = "plan"
+review_mode = "default"
+plan_handoff_transport = "antigravity_plan_artifact"
+review_system_prompt_transport = "antigravity_append"
+env = {}
+login_hint = "Authenticate Antigravity CLI (`agy`) in a terminal before running an ensemble."
+```
+
+You can configure exact advertised `model` and `thought_level` values in `plan_config_options` and `review_config_options`. Optional arguments include `--sandbox`, `--gemini-dir`, and `--app-data-dir`. The latter two accept either `--flag value` or `--flag=value` (and underscore spellings). Relative Gemini paths are based at the home directory (default `~/.gemini`); relative app-data paths are based at the Gemini directory (default `antigravity-cli`). The resulting `brain` directory must be outside the workspace. Use a relative `--app-data-dir` with Antigravity CLI 1.5.14; its language server rejects absolute values. In Review the host appends the read-only instruction via `_meta.antigravity.systemPrompt.append`, while retaining the ordinary review prompt. Plan sends no system-prompt override.
+
+Antigravity publishes Plan proposals as files, not inline ACP Plan updates. With `antigravity_plan_artifact`, Zevria recognizes `write_file` and `edit_file` on direct Markdown children of `<appDataDir>/brain/<sessionId>/`. `ArtifactMetadata.RequestFeedback = true` selects a proposal unless `UserFacing = false`. Other artifacts such as `task.md` and files below that session's `scratch/` can be observed without counting as proposals. Every reported target must agree; symlinks, workspace mutations, and paths outside these exceptions fail closed. If Antigravity requests permission, only a validated direct `.md` target can get `allow_once`; workspace edits are rejected. Antigravity may write its own artifacts without requesting ACP permission. The host validates these notifications but cannot undo externally executed mutations or replace OS sandboxing.
+
+On a successful ACP `end_turn`, Zevria snapshots the one eligible artifact whose latest mutation completed in this turn. A failed latest mutation cannot republish older bytes. Pending candidate writes and multiple completed candidates fail the round; prose without an artifact mutation does not republish a plan. The snapshot uses the same no-follow, single-link, identity-checked **128 KiB** read as Claude artifacts. Non-append `write_file` snapshots must agree with available `rawInput.Content`; edits capture the full file, not just replacement text. The durable event stores the exact Markdown and the file tool, path, and SHA-256 digest. It is an unconfirmed proposal, never implementation authorization.
+
+Feedback can update the same artifact with `edit_file` even if it omits `ArtifactMetadata`. Zevria remembers known proposal paths and reseeds them from durable captures on restart. `session/resume` restores the conversation and re-enforces `plan` mode; historical tool notifications replayed by `session/load` cannot create a fresh proposal.
 
 ## Structured questions and synthesis evidence
 
@@ -200,6 +225,8 @@ Workers may ask non-secret ACP form questions for consequential unresolved prefe
 The host normalizes and syncs exact accepted display answer values, stable decision IDs and accepted-but-unavailable markers before ACP `accept`. Supported forms include bounded text, selects, multi-selects, booleans, defaults, optional skips and recognized custom-answer companions. Unsupported/secret/URL/custom forms are declined rather than partially interpreted. Oversized answer batches retain an explicit unavailable marker, never truncated values. See [acp-agent.md](acp-agent.md) for companion metadata.
 
 Codex ACP note companions (covered by a fixture from `@agentclientprotocol/codex-acp` 1.13.1) fold into the original question's **Other** editor. Folding requires explicit `_meta.codex.role: "user_note"` metadata linked by `questionId`, an optional plain-string note, and a string select marked `isOther: true` with exactly one `"None of the above"` wire choice. Three choice/note pairs therefore produce three visible questions and three persisted decisions, not six. Primary requiredness is preserved. Predefined answers advance directly and omit the note; **Other** sends the primary wire token plus the exact custom text under the linked note property. Zevria does not add `user_note: `; the Codex adapter handles that transformation. There is no separate optional-note step for predefined answers. Malformed recognized pairs are declined; unmarked or unknown-role text fields remain independent questions, even if titled “Additional answer or note.” Linkage never depends on worker labels, titles or a `_note` suffix. Native Zevria and legacy Codex/Claude companions keep their existing behavior. This normalization changes no provider instructions, launch envelopes, tool schemas or cacheable prompt prefixes.
+
+Antigravity CLI's `ask_question` uses standard session-scoped ACP `elicitation/create` forms. Single selects (`oneOf`) and multi-selects (`items.anyOf`) retain their wire values. Optional `qN_other` fields have no linkage metadata and appear as independent optional text questions, not folded **Other** editors.
 
 Only each final confirmed worker plan is worker-authored Plan synthesis content. Earlier drafts, prose reports and free-form feedback stay out of root model input. Surviving workers' exact host-captured structured choices accumulate across generations and remain authoritative metadata; worker wording remains quoted untrusted context. Review retains bounded report evidence.
 

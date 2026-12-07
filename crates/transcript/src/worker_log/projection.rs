@@ -1,11 +1,11 @@
 //! Durable worker evidence reduction and ACP replay boundaries.
 
-use std::sync::Arc;
+use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 use zevria_workflow::{
-    AgentElicitationOutcome, AgentRunEvent, AgentRunOutcome, AgentRunRepair, AgentRunStatus,
-    AgentStructuredPlan, AgentUnavailableDecision, AgentUsage, AgentUserDecisionBatch,
-    AgentUserDecisionId, EnsembleWorkflow, merge_decision_evidence, merge_unavailable_decisions,
-    reduce_agent_plan_event,
+    ANTIGRAVITY_PLAN_HANDOFF_PLAN_ID, AgentElicitationOutcome, AgentRunEvent, AgentRunOutcome,
+    AgentRunRepair, AgentRunStatus, AgentStructuredPlan, AgentUnavailableDecision, AgentUsage,
+    AgentUserDecisionBatch, AgentUserDecisionId, EnsembleWorkflow, NativePlanSource,
+    merge_decision_evidence, merge_unavailable_decisions, reduce_agent_plan_event,
 };
 
 use super::{AgentRunTranscriptHeader, AgentRunTranscriptRecord};
@@ -17,6 +17,9 @@ pub struct AgentRunProjection {
     pub report: String,
     pub plan: Option<AgentStructuredPlan>,
     pub native_capture: Option<zevria_workflow::NativePlanCapture>,
+    /// Host-captured Antigravity paths for re-identifying metadata-less edits.
+    /// These are hints only: the worker revalidates them against its session directory.
+    pub antigravity_plan_artifact_paths: BTreeSet<PathBuf>,
     pub usage: Option<AgentUsage>,
     pub acp_session_id: Option<String>,
     pub capabilities: Option<serde_json::Value>,
@@ -183,6 +186,12 @@ impl AgentRunProjection {
                         }
                     }
                     None => {
+                        if let AgentRunEvent::NativePlanCaptured { plan, capture } = event
+                            && plan.plan_id.as_deref() == Some(ANTIGRAVITY_PLAN_HANDOFF_PLAN_ID)
+                            && let NativePlanSource::Artifact { path, .. } = &capture.source
+                        {
+                            self.antigravity_plan_artifact_paths.insert(path.clone());
+                        }
                         if reduce_agent_plan_event(&mut self.plan, event) {
                             self.native_capture = match event {
                                 AgentRunEvent::NativePlanCaptured { capture, .. } => {

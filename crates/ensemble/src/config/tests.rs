@@ -118,8 +118,22 @@ fn missing_codex_settings_are_not_inserted_by_executable_resolution() {
 #[test]
 fn ensemble_defaults_and_secret_debug_behavior_remain_typed() {
     let defaults = EnsembleConfig::default();
-    assert_eq!(defaults.plan_agents, ["codex", "claude", "zevria"]);
-    assert_eq!(defaults.review_agents, ["codex", "claude", "zevria"]);
+    assert_eq!(defaults.plan_agents, ["codex", "claude", "agy", "zevria"]);
+    assert_eq!(defaults.review_agents, defaults.plan_agents);
+    let agy = &defaults.agents["agy"];
+    assert_eq!(agy.label, "Antigravity CLI");
+    assert_eq!(agy.command, "agy");
+    assert_eq!(agy.args, ["acp"]);
+    assert_eq!(agy.plan_mode.as_deref(), Some("plan"));
+    assert_eq!(agy.review_mode.as_deref(), Some("default"));
+    assert_eq!(
+        agy.plan_handoff_transport,
+        Some(PlanHandoffTransport::AntigravityPlanArtifact)
+    );
+    assert_eq!(
+        agy.review_system_prompt_transport,
+        Some(ReviewSystemPromptTransport::AntigravityAppend)
+    );
     assert_eq!(defaults.max_synthesis_bytes_per_agent, 131_072);
     defaults.validate().expect("ensemble defaults");
 

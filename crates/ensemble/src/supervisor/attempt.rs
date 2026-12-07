@@ -9,7 +9,7 @@ use super::elicitation_request::{
     ElicitationHandlerContext, WorkerElicitationCleanup, handle_elicitation_request,
 };
 use super::failure::{acp_error, is_unexpected_process_termination};
-use super::handoff::ClaudePlanHandoff;
+use super::handoff::NativePlanHandoff;
 use super::interactive::{InteractiveAttempt, optional_timeout};
 use super::logging::RunLog;
 use super::normalization::handle_notification;
@@ -20,7 +20,7 @@ use super::recovery::{
     recover_session, run_prompt_sequence,
 };
 use super::{EnsembleSupervisor, interactive};
-use crate::config::EnsembleAgentConfig;
+use crate::config::{EnsembleAgentConfig, ReviewSystemPromptTransport};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::schema::v1::{
     CreateElicitationRequest, Error as AcpError, Implementation, InitializeRequest,
@@ -95,7 +95,7 @@ pub(super) struct WorkerAttemptContext<'a> {
     pub(super) mode: WorkerAttemptMode,
     pub(super) log: &'a RunLog,
     pub(super) cancellation: &'a tokio_util::sync::CancellationToken,
-    pub(super) plan_handoff: Option<&'a ClaudePlanHandoff>,
+    pub(super) plan_handoff: Option<&'a NativePlanHandoff>,
     pub(super) transient_recovery: &'a Mutex<TransientRecoveryState>,
     pub(super) turn: &'a TurnContext,
     pub(super) diagnostics: RawDiagnosticSender,
@@ -108,7 +108,7 @@ pub(super) struct AttemptShared {
     pub(super) log: RunLog,
     pub(super) cancellation: tokio_util::sync::CancellationToken,
     pub(super) lifetime: tokio_util::sync::CancellationToken,
-    pub(super) plan_handoff: Option<ClaudePlanHandoff>,
+    pub(super) plan_handoff: Option<NativePlanHandoff>,
     pub(super) source_label: String,
     pub(super) turn: TurnContext,
     pub(super) violation: Mutex<Option<String>>,
@@ -233,7 +233,14 @@ impl EnsembleSupervisor {
             diagnostics,
             interactive,
         } = context;
-        let constraint_policy = WorkflowConstraintPolicy::for_workflow(workflow);
+        let constraint_policy = if workflow == EnsembleWorkflow::Review
+            && agent_config.review_system_prompt_transport
+                == Some(ReviewSystemPromptTransport::AntigravityAppend)
+        {
+            WorkflowConstraintPolicy::EnforcedReadOnly
+        } else {
+            WorkflowConstraintPolicy::for_workflow(workflow)
+        };
         let shared = Arc::new(AttemptShared {
             log: log.clone(),
             cancellation: cancellation.clone(),
@@ -250,7 +257,7 @@ impl EnsembleSupervisor {
             interactions: InteractionCounter::default(),
         });
         let permission_attempt =
-            plan_handoff.map(|handoff| handoff.start_attempt(shared.lifetime.clone()));
+            plan_handoff.and_then(|handoff| handoff.start_attempt(shared.lifetime.clone()));
         let permission_attempt_id = permission_attempt.as_ref().map(|attempt| attempt.id);
         let elicitation_cleanup = WorkerElicitationCleanup {
             shared: shared.clone(),
@@ -351,8 +358,13 @@ impl EnsembleSupervisor {
         let recovery_session_id = mode.recovery_session_id();
         let recovering = mode.is_recovery();
         let consumed_repair = log.repair();
-        let attempt_prompt =
-            worker_attempt_prompt(&mode, workflow, base_prompt, consumed_repair.as_ref());
+        let attempt_prompt = worker_attempt_prompt(
+            &mode,
+            workflow,
+            base_prompt,
+            consumed_repair.as_ref(),
+            plan_handoff.map(NativePlanHandoff::transport),
+        );
         let connected = shared.clone();
         let (started_tx, started_rx) = oneshot::channel();
         let connection = Box::pin(builder.connect_with(process, async move |connection| {
@@ -451,6 +463,9 @@ impl EnsembleSupervisor {
                 })
                 .await
                 .map_err(acp_error)?;
+            if let Some(handoff) = &connected.plan_handoff {
+                handoff.session_established(&durable_session_id).map_err(acp_error)?;
+            }
             *connected.progress
                 .durable_session_id
                 .lock()
@@ -549,7 +564,7 @@ impl EnsembleSupervisor {
             .lock()
             .expect("worker attempt progress lock poisoned")
             .clone();
-        if semantic_end.is_none() && plan_handoff.is_some_and(ClaudePlanHandoff::is_completed) {
+        if semantic_end.is_none() && plan_handoff.is_some_and(NativePlanHandoff::is_completed) {
             semantic_end = Some(WorkerEnd::NativeHandoffCompleted);
         }
         WorkerAttemptResult {

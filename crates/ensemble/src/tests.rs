@@ -37,7 +37,10 @@ include!("ensemble_history_preflight_tests.rs");
 
 #[cfg(windows)]
 #[path = "windows_artifact_path_tests.rs"]
-mod windows_artifact_path_tests;
+pub(super) mod windows_artifact_path_tests;
+
+#[path = "antigravity_handoff_tests.rs"]
+mod antigravity_handoff_tests;
 
 #[path = "diagnostics_tests.rs"]
 mod diagnostics_tests;
@@ -683,7 +686,7 @@ async fn every_batch_rejects_unsupported_existing_logs_before_starting_any_worke
     .expect("create worker header");
     for event in [
         AgentRunEvent::Prompt {
-            text: worker_prompt(start.workflow, &start.prompt, false).display_projection(),
+            text: worker_prompt(start.workflow, &start.prompt, None).display_projection(),
             continuation: false,
             repair: None,
         },
@@ -3916,9 +3919,9 @@ fn live_retry_gate_requires_durable_in_progress_continuation_work() {
 #[test]
 fn attempt_prompt_selection_keeps_restart_and_live_recovery_distinct() {
     for workflow in [EnsembleWorkflow::Plan, EnsembleWorkflow::Review] {
-        let base = worker_prompt(workflow, &"inspect the workspace".into(), false);
+        let base = worker_prompt(workflow, &"inspect the workspace".into(), None);
         assert_eq!(
-            worker_attempt_prompt(&WorkerAttemptMode::Fresh, workflow, &base, None),
+            worker_attempt_prompt(&WorkerAttemptMode::Fresh, workflow, &base, None, None),
             WorkerPrompt {
                 text: base.clone(),
                 continuation: false,
@@ -3934,6 +3937,7 @@ fn attempt_prompt_selection_keeps_restart_and_live_recovery_distinct() {
                 workflow,
                 &base,
                 None,
+                None,
             ),
             WorkerPrompt {
                 text: continuation_prompt(workflow, &base),
@@ -3948,6 +3952,7 @@ fn attempt_prompt_selection_keeps_restart_and_live_recovery_distinct() {
             workflow,
             &base,
             None,
+            None,
         );
         assert_eq!(live.text, "continue".into());
         assert_eq!(live.text.text_len(), 8);
@@ -3958,8 +3963,7 @@ fn attempt_prompt_selection_keeps_restart_and_live_recovery_distinct() {
 #[test]
 fn every_review_prompt_contains_the_source_read_only_fallback_envelope() {
     let request = "review the changes\nfocus on recovery";
-    let fallback =
-        worker_prompt(EnsembleWorkflow::Review, &request.into(), false).text_projection();
+    let fallback = worker_prompt(EnsembleWorkflow::Review, &request.into(), None).text_projection();
     assert!(fallback.contains(REVIEW_WORKER_INSTRUCTION));
     assert!(fallback.contains(request));
     assert!(!fallback.contains("invoke mutating tools"));
@@ -3968,9 +3972,16 @@ fn every_review_prompt_contains_the_source_read_only_fallback_envelope() {
 #[test]
 fn all_worker_envelopes_defer_to_active_policy_without_blanket_scratch_denial() {
     for (workflow, handoff) in [
-        (EnsembleWorkflow::Plan, false),
-        (EnsembleWorkflow::Plan, true),
-        (EnsembleWorkflow::Review, false),
+        (EnsembleWorkflow::Plan, None),
+        (
+            EnsembleWorkflow::Plan,
+            Some(PlanHandoffTransport::ClaudeCodeExitPlanMode),
+        ),
+        (
+            EnsembleWorkflow::Plan,
+            Some(PlanHandoffTransport::AntigravityPlanArtifact),
+        ),
+        (EnsembleWorkflow::Review, None),
     ] {
         let prompt =
             worker_prompt(workflow, &"inspect diagnostics".into(), handoff).text_projection();
@@ -3994,8 +4005,12 @@ fn all_worker_envelopes_defer_to_active_policy_without_blanket_scratch_denial() 
 
 #[test]
 fn planning_prompt_defers_scratch_permission_and_preserves_configured_native_handoff() {
-    let configured =
-        worker_prompt(EnsembleWorkflow::Plan, &"plan it".into(), true).text_projection();
+    let configured = worker_prompt(
+        EnsembleWorkflow::Plan,
+        &"plan it".into(),
+        Some(PlanHandoffTransport::ClaudeCodeExitPlanMode),
+    )
+    .text_projection();
     assert!(configured.contains("Inspect the workspace first"));
     assert!(
         configured.contains(
@@ -4016,8 +4031,7 @@ fn planning_prompt_defers_scratch_permission_and_preserves_configured_native_han
     assert!(!configured.contains("exactly one generated Markdown"));
     assert!(!configured.contains("that single artifact"));
 
-    let ordinary =
-        worker_prompt(EnsembleWorkflow::Plan, &"plan it".into(), false).text_projection();
+    let ordinary = worker_prompt(EnsembleWorkflow::Plan, &"plan it".into(), None).text_projection();
     assert!(ordinary.contains("Inspect the workspace first"));
     assert!(
         ordinary.contains(
@@ -4343,7 +4357,7 @@ for line in sys.stdin:
         .expect("prompt request");
     assert_eq!(
         prompt_request["params"]["prompt"][0]["text"],
-        worker_prompt(EnsembleWorkflow::Review, &start.prompt, false).text_projection()
+        worker_prompt(EnsembleWorkflow::Review, &start.prompt, None).text_projection()
     );
     let selected_mode = client_requests
         .iter()
@@ -8009,7 +8023,7 @@ for line in sys.stdin:
             writer
                 .append(&AgentRunTranscriptRecord::Event {
                     event: AgentRunEvent::Prompt {
-                        text: semantic_repair_prompt(EnsembleWorkflow::Plan),
+                        text: semantic_repair_prompt(EnsembleWorkflow::Plan, None),
                         continuation: true,
                         repair: Some(AgentRunRepair::EarlyStop {
                             stop_reason: "max_tokens".into(),

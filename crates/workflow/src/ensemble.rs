@@ -32,10 +32,11 @@ pub use synthesis::{
     validate_synthesis_image_budget, validate_worker_synthesis_payload,
 };
 pub use worker::{
-    AgentPlanEntry, AgentProtocolDirection, AgentRunDescriptor, AgentRunEvent, AgentRunLocation,
-    AgentRunOutcome, AgentRunRepair, AgentRunStatus, AgentRunSummary, AgentStructuredPlan,
-    AgentUsage, CLAUDE_PLAN_HANDOFF_PLAN_ID, NativePlanCapture, NativePlanSource,
-    WORKER_ABANDONMENT_REASON, reduce_agent_plan_event,
+    ANTIGRAVITY_PLAN_HANDOFF_PLAN_ID, AgentPlanEntry, AgentProtocolDirection, AgentRunDescriptor,
+    AgentRunEvent, AgentRunLocation, AgentRunOutcome, AgentRunRepair, AgentRunStatus,
+    AgentRunSummary, AgentStructuredPlan, AgentUsage, CLAUDE_PLAN_HANDOFF_PLAN_ID,
+    NativePlanCapture, NativePlanSource, WORKER_ABANDONMENT_REASON, is_native_plan_handoff_id,
+    reduce_agent_plan_event,
 };
 
 pub const MAX_AGENT_RUN_RECORD_BYTES: usize = 64 * 1024 * 1024;

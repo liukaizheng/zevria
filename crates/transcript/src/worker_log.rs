@@ -9,7 +9,7 @@ use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
 use zevria_workflow::{
     AgentElicitationOutcome, AgentRunDescriptor, AgentRunEvent, AgentRunId, AgentRunOutcome,
-    AgentRunStatus, CLAUDE_PLAN_HANDOFF_PLAN_ID, EnsembleRunId, EnsembleWorkflow,
+    AgentRunStatus, EnsembleRunId, EnsembleWorkflow, is_native_plan_handoff_id,
 };
 
 mod io;
@@ -29,9 +29,9 @@ use std::{
 };
 #[cfg(test)]
 use zevria_workflow::{
-    AgentPlanEntry, AgentRunRepair, AgentStructuredPlan, AgentUnavailableDecision,
-    AgentUserDecisionAnswer, AgentUserDecisionBatch, AgentUserDecisionId, AgentUserDecisionValue,
-    MAX_AGENT_RUN_RECORD_BYTES,
+    ANTIGRAVITY_PLAN_HANDOFF_PLAN_ID, AgentPlanEntry, AgentRunRepair, AgentStructuredPlan,
+    AgentUnavailableDecision, AgentUserDecisionAnswer, AgentUserDecisionBatch, AgentUserDecisionId,
+    AgentUserDecisionValue, CLAUDE_PLAN_HANDOFF_PLAN_ID, MAX_AGENT_RUN_RECORD_BYTES,
 };
 
 /// Versioned first line in every worker transcript. Environment values and
@@ -113,7 +113,7 @@ impl AgentRunTranscriptRecord {
                 event: AgentRunEvent::AgentMessage { message_id, .. },
             } => {
                 anyhow::ensure!(
-                    message_id.as_deref() != Some(CLAUDE_PLAN_HANDOFF_PLAN_ID),
+                    !message_id.as_deref().is_some_and(is_native_plan_handoff_id),
                     "expected structured Plan event, not a historical handoff marker"
                 );
             }
@@ -370,7 +370,7 @@ mod tests {
         };
         let capture = NativePlanCapture {
             generation: 2,
-            exit_tool_id: "exit-2".into(),
+            exit_tool_id: Some("exit-2".into()),
             source: NativePlanSource::Artifact {
                 artifact_tool_id: "write-2".into(),
                 path: std::env::temp_dir().join("nonexistent-native-plan.md"),
@@ -401,7 +401,9 @@ mod tests {
         invalid_capture.generation = 0;
         assert!(invalid_capture.validate(&plan).is_err());
         invalid_capture = capture.clone();
-        invalid_capture.exit_tool_id.clear();
+        invalid_capture.exit_tool_id = None;
+        assert!(invalid_capture.validate(&plan).is_err());
+        invalid_capture.exit_tool_id = Some(" ".into());
         assert!(invalid_capture.validate(&plan).is_err());
         let mut projection = AgentRunProjection::from_records(&[record]);
         assert_eq!(projection.plan.as_ref(), Some(&plan));
@@ -432,6 +434,72 @@ mod tests {
             projection.outcome.is_none(),
             "capture is not an approved outcome"
         );
+    }
+
+    #[test]
+    fn antigravity_capture_has_artifact_only_provenance_and_seeds_recovery() {
+        use zevria_workflow::{MAX_PLAN_ARTIFACT_BYTES, NativePlanCapture, NativePlanSource};
+        let markdown = "  # Exact snapshot\r\n\r\n- Tail spaces.  \r\n";
+        let path = std::env::temp_dir().join("missing-antigravity-plan.md");
+        let plan = AgentStructuredPlan {
+            plan_id: Some(ANTIGRAVITY_PLAN_HANDOFF_PLAN_ID.into()),
+            markdown: Some(markdown.into()),
+            entries: vec![],
+        };
+        let capture = NativePlanCapture {
+            generation: 1,
+            exit_tool_id: None,
+            source: NativePlanSource::Artifact {
+                artifact_tool_id: "write-1".into(),
+                path: path.clone(),
+                content_digest: NativePlanCapture::content_digest(markdown.as_bytes()),
+            },
+        };
+        let record = AgentRunTranscriptRecord::Event {
+            event: AgentRunEvent::NativePlanCaptured {
+                plan: plan.clone(),
+                capture: capture.clone(),
+            },
+        };
+        let wire = serde_json::to_value(&record).unwrap();
+        assert!(wire["event"]["capture"].get("exit_tool_id").is_none());
+        assert_eq!(
+            serde_json::from_value::<AgentRunTranscriptRecord>(wire.clone()).unwrap(),
+            record
+        );
+
+        for (field, value) in [
+            ("exit_tool_id", serde_json::json!("not-an-exit")),
+            ("source", serde_json::json!({"kind": "explicit"})),
+        ] {
+            let mut invalid = wire.clone();
+            invalid["event"]["capture"][field] = value;
+            assert!(serde_json::from_value::<AgentRunTranscriptRecord>(invalid).is_err());
+        }
+        let mut invalid = wire;
+        invalid["event"]["capture"]["source"]["content_digest"] = "bad".into();
+        assert!(serde_json::from_value::<AgentRunTranscriptRecord>(invalid.clone()).is_err());
+        let oversized = "x".repeat(MAX_PLAN_ARTIFACT_BYTES + 1);
+        invalid["event"]["capture"]["source"]["content_digest"] =
+            NativePlanCapture::content_digest(oversized.as_bytes()).into();
+        invalid["event"]["plan"]["markdown"] = oversized.into();
+        assert!(serde_json::from_value::<AgentRunTranscriptRecord>(invalid).is_err());
+
+        let mut projection = AgentRunProjection::from_records(&[record]);
+        for event in [
+            AgentRunEvent::ReplayBoundary,
+            AgentRunEvent::SessionEstablished {
+                session_id: "session".into(),
+                capabilities: serde_json::json!({}),
+                safe_mode: "plan".into(),
+                recovered: true,
+            },
+        ] {
+            projection.apply(&AgentRunTranscriptRecord::Event { event });
+        }
+        assert_eq!(projection.plan, Some(plan));
+        assert_eq!(projection.native_capture, Some(capture));
+        assert_eq!(projection.antigravity_plan_artifact_paths, [path].into());
     }
 
     #[test]
@@ -1338,6 +1406,14 @@ mod tests {
                 true,
             ),
             (
+                r#"{"record":"event","event":{"type":"agent_message","message_id":"zevria-claude-code-exit-plan-mode","text":"#,
+                false,
+            ),
+            (
+                r#"{"record":"event","event":{"type":"agent_message","message_id":"zevria-antigravity-plan-artifact","text":"#,
+                false,
+            ),
+            (
                 r#"{"record":"event","event":{"type":"future_event","payload":{"#,
                 false,
             ),
@@ -1665,12 +1741,17 @@ mod tests {
     }
 
     #[test]
-    fn historical_claude_marker_is_rejected() {
-        let value = serde_json::json!({"record":"event", "event":{
-            "type":"agent_message", "message_id":CLAUDE_PLAN_HANDOFF_PLAN_ID,
-            "text":"# Historical plan"
-        }});
-        assert!(serde_json::from_value::<AgentRunTranscriptRecord>(value).is_err());
+    fn native_plan_message_markers_are_rejected() {
+        for id in [
+            CLAUDE_PLAN_HANDOFF_PLAN_ID,
+            ANTIGRAVITY_PLAN_HANDOFF_PLAN_ID,
+        ] {
+            let value = serde_json::json!({"record":"event", "event":{
+                "type":"agent_message", "message_id":id,
+                "text":"# Not a native capture"
+            }});
+            assert!(serde_json::from_value::<AgentRunTranscriptRecord>(value).is_err());
+        }
     }
 
     #[test]
