@@ -1,0 +1,60 @@
+"""Rebuild the desktop icon exports from app-icon.svg (requires resvg CLI 0.45.1)."""
+
+from pathlib import Path
+import struct
+import subprocess
+import xml.etree.ElementTree as ET
+
+ASSETS = Path(__file__).resolve().parents[1] / "crates/desktop/assets"
+ICON_SIZES = (16, 24, 32, 48, 64, 128, 256)
+
+
+def dock_svg(source):
+    # AppKit scales the whole 512 px canvas; match the Dock's 416 px footprint.
+    ns = "http://www.w3.org/2000/svg"
+    ET.register_namespace("", ns)
+    canvas = ET.Element(f"{{{ns}}}svg", width="512", height="512", viewBox="0 0 512 512")
+    canvas.append(ET.Comment(" Generated from app-icon.svg by tools/render-desktop-icons.py. "))
+    artwork = ET.fromstring(source)
+    artwork.attrib.update(x="48", y="48", width="416", height="416")
+    canvas.append(artwork)
+    ET.indent(canvas, space="  ")
+    return ET.tostring(canvas, encoding="utf-8") + b"\n"
+
+
+def png(source, width):
+    return subprocess.check_output(
+        ["resvg", "--skip-system-fonts", "--resources-dir", str(ASSETS), "--width", str(width), "-", "-c"],
+        input=source,
+    )
+
+
+def windows_ico(source):
+    directory = bytearray(struct.pack("<HHH", 0, 1, len(ICON_SIZES)))
+    payload = bytearray()
+    data_start = 6 + 16 * len(ICON_SIZES)
+    for size in ICON_SIZES:
+        frame = png(source, size)
+        # ICO encodes a 256 px dimension as zero; each frame is a 32-bit RGBA PNG.
+        entry = struct.pack(
+            "<4B2H2I", size % 256, size % 256, 0, 0, 1, 32, len(frame), data_start + len(payload)
+        )
+        directory.extend(entry)
+        payload.extend(frame)
+    return directory + payload
+
+
+def main():
+    source = (ASSETS / "app-icon.svg").read_bytes()
+    dock = dock_svg(source)
+    for name, data in (
+        ("app-icon.png", png(source, 512)),
+        ("app-icon-macos.svg", dock),
+        ("app-icon-macos.png", png(dock, 512)),
+        ("app-icon.ico", windows_ico(source)),
+    ):
+        (ASSETS / name).write_bytes(data)
+
+
+if __name__ == "__main__":
+    main()

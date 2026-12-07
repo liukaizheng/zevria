@@ -1,6 +1,34 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 128 128" role="img" aria-labelledby="title">
-  <title id="title">Zevria — Prompt Z</title>
-  <path fill="#191714" d="M28 4H100C116 4 124 12 124 28V100C124 116 116 124 100 124H28C12 124 4 116 4 100V28C4 12 12 4 28 4Z"/>
-  <path fill="#ECE9E2" d="M26 26H102V41L44 87H74V102H26V87L84 41H26Z"/>
-  <rect x="82" y="87" width="20" height="15" fill="#63DFB1"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 128 128"
+     role="img" aria-labelledby="title description">
+  <title id="title">Zevria — Type block</title>
+  <desc id="description">A copper block cursor with Zevria’s Z recessed into its face, hovering above a matching socket.</desc>
+  <defs>
+    <linearGradient id="ink" x1="25" y1="0" x2="94" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#554465"/>
+      <stop offset="1" stop-color="#33293E"/>
+    </linearGradient>
+    <linearGradient id="copper" x1="53" y1="20" x2="69" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFC498"/>
+      <stop offset="1" stop-color="#F1A47B"/>
+    </linearGradient>
+    <!-- The flat outline also opens the Zevria wordmark. -->
+    <path id="initial" d="M0 0 H28.4 V6.65 L11.2 20.75 H28.4 V27.4 H0 V20.75 L17.2 6.65 H0 Z"/>
+    <clipPath id="recess"><use href="#initial"/></clipPath>
+  </defs>
+  <rect width="128" height="128" rx="29" fill="url(#ink)"/>
+  <!-- The aperture and the cursor have the same footprint, 29 units apart. -->
+  <path fill="#A69BB6" d="M17.5 83.1 L56.5 63.3 L110.6 85.4 V89.1 Q110.6 90.7 108.1 92
+                          L75.8 108.9 Q72.6 110.6 69.2 109.2 L20.1 89.4 Q17.5 88.3 17.5 86.6 Z"/>
+  <path fill="#DED7E8" d="M20 81.2 L53.4 63.9 Q56.3 62.4 59.3 63.6 L108.1 83.3 Q113.1 85.3 108.1 87.9
+                          L75.8 104.8 Q72.6 106.5 69.2 105.1 L20.1 85.3 Q15 83.25 20 81.2 Z"/>
+  <path fill="#51435F" d="M42 78.4 L50 74.2 L86 88.6 L78 92.8 Z"/>
+  <path fill="#867892" d="M42 78.4 L50 74.2 V77.5 L45.6 79.84 Z"/>
+  <path fill="url(#copper)" d="M42 14.4 L50 10.2 L86 24.6 V59.6 L78 63.8 L42 49.4 Z"/>
+  <path fill="#D28A70" d="M78 28.8 L86 24.6 V59.6 L78 63.8 Z"/>
+  <path fill="#FFE0B7" d="M42 14.4 L50 10.2 L86 24.6 L78 28.8 Z"/>
+  <!-- The shaded edge and inset floor follow the same projection as the block. -->
+  <g transform="matrix(1 .4 0 1 45.8 19.72)" clip-path="url(#recess)">
+    <rect width="28.4" height="27.4" fill="#865747"/>
+    <use href="#initial" fill="#4B394F" transform="translate(2 -1.85)"/>
+  </g>
 </svg>

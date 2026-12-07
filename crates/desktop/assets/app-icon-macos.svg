@@ -1,20 +1,33 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
-  <title id="title">Zevria — 回锋 (macOS)</title>
-  <desc id="desc">A warm white Z ribbon with a mint reverse face at the far turn.</desc>
-  <!-- Export app-icon-macos.png at 512 by 512 with the canvas left transparent. -->
-  <!-- Continuous corners fitted to the system icon silhouette on a centered 416 px tile. -->
-  <path fill="#191714" d="M204.834 48H307.166
-    C364.457 48 400.768 48 432.384 79.616
-    C464 111.232 464 147.543 464 204.834V307.166
-    C464 364.457 464 400.768 432.384 432.384
-    C400.768 464 364.457 464 307.166 464H204.834
-    C147.543 464 111.232 464 79.616 432.384
-    C48 400.768 48 364.457 48 307.166V204.834
-    C48 147.543 48 111.232 79.616 79.616
-    C111.232 48 147.543 48 204.834 48Z"/>
-  <!-- Continuous ribbon and the exposed reverse face. -->
-  <path fill="#EFECE4" d="M151 151 339 129C365 126 381 136 383 150Q385 164 365 185L331 220 244 309
-    Q240 313 246 313L364 305Q373 304 372 313L367 343Q366 351 358 352L147 370
-    C125 372 115 359 119 346Q121 334 137 319L292 179 145 198Q137 199 138 191L143 159Q144 152 151 151Z"/>
-  <path fill="#9DC7B7" d="M339 129C365 126 381 136 383 150Q385 164 365 185L331 220C342 186 365 151 339 129Z"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- Generated from app-icon.svg by tools/render-desktop-icons.py. -->
+  <svg width="416" height="416" viewBox="0 0 128 128" role="img" aria-labelledby="title description" x="48" y="48">
+    <title id="title">Zevria — Type block</title>
+    <desc id="description">A copper block cursor with Zevria’s Z recessed into its face, hovering above a matching socket.</desc>
+    <defs>
+      <linearGradient id="ink" x1="25" y1="0" x2="94" y2="128" gradientUnits="userSpaceOnUse">
+        <stop offset="0" stop-color="#554465" />
+        <stop offset="1" stop-color="#33293E" />
+      </linearGradient>
+      <linearGradient id="copper" x1="53" y1="20" x2="69" y2="60" gradientUnits="userSpaceOnUse">
+        <stop offset="0" stop-color="#FFC498" />
+        <stop offset="1" stop-color="#F1A47B" />
+      </linearGradient>
+      <path id="initial" d="M0 0 H28.4 V6.65 L11.2 20.75 H28.4 V27.4 H0 V20.75 L17.2 6.65 H0 Z" />
+      <clipPath id="recess">
+        <use href="#initial" />
+      </clipPath>
+    </defs>
+    <rect width="128" height="128" rx="29" fill="url(#ink)" />
+    <path fill="#A69BB6" d="M17.5 83.1 L56.5 63.3 L110.6 85.4 V89.1 Q110.6 90.7 108.1 92                           L75.8 108.9 Q72.6 110.6 69.2 109.2 L20.1 89.4 Q17.5 88.3 17.5 86.6 Z" />
+    <path fill="#DED7E8" d="M20 81.2 L53.4 63.9 Q56.3 62.4 59.3 63.6 L108.1 83.3 Q113.1 85.3 108.1 87.9                           L75.8 104.8 Q72.6 106.5 69.2 105.1 L20.1 85.3 Q15 83.25 20 81.2 Z" />
+    <path fill="#51435F" d="M42 78.4 L50 74.2 L86 88.6 L78 92.8 Z" />
+    <path fill="#867892" d="M42 78.4 L50 74.2 V77.5 L45.6 79.84 Z" />
+    <path fill="url(#copper)" d="M42 14.4 L50 10.2 L86 24.6 V59.6 L78 63.8 L42 49.4 Z" />
+    <path fill="#D28A70" d="M78 28.8 L86 24.6 V59.6 L78 63.8 Z" />
+    <path fill="#FFE0B7" d="M42 14.4 L50 10.2 L86 24.6 L78 28.8 Z" />
+    <g transform="matrix(1 .4 0 1 45.8 19.72)" clip-path="url(#recess)">
+      <rect width="28.4" height="27.4" fill="#865747" />
+      <use href="#initial" fill="#4B394F" transform="translate(2 -1.85)" />
+    </g>
+  </svg>
 </svg>
