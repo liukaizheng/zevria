@@ -42,3 +42,6 @@ libc = { workspace = true }
 [dev-dependencies]
 zevria-core = { workspace = true, features = ["test-support"] }
 rig-core = { workspace = true }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_System_Console", "Win32_System_Threading"] }

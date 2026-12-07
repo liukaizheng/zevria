@@ -18,7 +18,10 @@ use zevria_workflow::{
 const WORKSPACE_PATHSPEC: [&str; 3] = ["--", ".", ":(exclude).zevria"];
 
 fn git(root: &Path, args: &[&str]) -> io::Result<Output> {
-    Command::new("git")
+    let mut command = Command::new("git");
+    #[cfg(windows)]
+    zevria_foundation::windows_process::configure_captured_std_command(&mut command);
+    command
         .current_dir(root)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("LC_ALL", "C")

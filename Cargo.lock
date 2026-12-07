@@ -11416,6 +11416,7 @@ dependencies = [
  "toml 1.1.4+spec-1.1.0",
  "toml_edit 0.25.12+spec-1.1.0",
  "tracing",
+ "windows-sys 0.61.2",
  "zevria-acp",
  "zevria-content",
  "zevria-core",

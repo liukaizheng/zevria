@@ -10,6 +10,37 @@ fn service(workspace: &Path) -> LocalPlanImplementationService {
     }
 }
 
+fn run_git(root: &Path, args: &[&str]) {
+    let mut command = std::process::Command::new("git");
+    #[cfg(windows)]
+    zevria_foundation::windows_process::configure_captured_std_command(&mut command);
+    let output = command
+        .current_dir(root)
+        .args([
+            "-c",
+            "user.name=Tests",
+            "-c",
+            "user.email=tests@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn init_git_fixture(root: &Path) {
+    run_git(root, &["init", "-q"]);
+    fs::write(root.join("src.txt"), "baseline\n").unwrap();
+    run_git(root, &["add", "src.txt"]);
+    run_git(root, &["commit", "-qm", "initial"]);
+}
+
 #[test]
 fn implementation_lifecycle_survives_restart_and_startup_cannot_rebind() {
     let directory = tempfile::tempdir().unwrap();
@@ -126,30 +157,8 @@ fn non_git_drift_hashes_bytes_and_ignores_session_storage() {
 fn git_reports_head_and_same_status_content_drift() {
     let directory = tempfile::tempdir().unwrap();
     let host = service(directory.path());
-    let git = |args: &[&str]| {
-        let output = std::process::Command::new("git")
-            .current_dir(&host.workspace)
-            .args([
-                "-c",
-                "user.name=Tests",
-                "-c",
-                "user.email=tests@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    };
-    git(&["init", "-q"]);
-    fs::write(host.workspace.join("src.txt"), "baseline\n").unwrap();
-    git(&["add", "src.txt"]);
-    git(&["commit", "-qm", "initial"]);
+    init_git_fixture(&host.workspace);
+    let git = |args: &[&str]| run_git(&host.workspace, args);
     let head = host
         .capture_workspace_snapshot(&[], None)
         .unwrap()
@@ -191,4 +200,121 @@ fn git_reports_head_and_same_status_content_drift() {
         state.files[0].state,
         FileDigestState::File { bytes: 9, .. }
     ));
+}
+
+#[cfg(windows)]
+#[test]
+fn detached_workspace_git_runs_without_a_console_window() {
+    use std::{
+        env,
+        io::{self, Write as _},
+        os::windows::process::CommandExt as _,
+        process::Command,
+        time::UNIX_EPOCH,
+    };
+    use windows_sys::Win32::System::{
+        Console::{AttachConsole, FreeConsole, GetConsoleCP, GetConsoleWindow},
+        Threading::DETACHED_PROCESS,
+    };
+
+    const MODE: &str = "ZEVRIA_TEST_WORKSPACE_CONSOLE_MODE";
+    const EXE: &str = "ZEVRIA_TEST_WORKSPACE_CONSOLE_EXE";
+    const TEST: &str =
+        "implementations::tests::detached_workspace_git_runs_without_a_console_window";
+    const MARKER: &str = ".git/zevria-console-verified";
+    const VERIFIED: &str = "detached workspace Git verified";
+
+    match env::var(MODE).as_deref() {
+        Ok("filter") => {
+            // Git's clean filter runs while Git is still waiting for its output.
+            // Trace2 includes the live Git PID as a hexadecimal -P suffix.
+            let sid = env::var("GIT_TRACE2_PARENT_SID").unwrap();
+            let (_, pid) = sid.rsplit_once("-P").unwrap();
+            let pid = u32::from_str_radix(pid, 16).unwrap();
+            // Attach to Git directly rather than relying on what its shell inherited.
+            // SAFETY: These APIs validate the PID and affect only this probe's attachment.
+            let attached = unsafe { FreeConsole() != 0 && AttachConsole(pid) != 0 };
+            assert!(
+                attached,
+                "attach to Git console: {}",
+                io::Error::last_os_error()
+            );
+            // SAFETY: GetConsoleWindow takes no arguments and returns a borrowed HWND.
+            assert!(
+                unsafe { GetConsoleWindow() }.is_null(),
+                "Git opened a console window"
+            );
+            fs::write(MARKER, "").unwrap();
+        }
+        Ok("detached") => {
+            // SAFETY: GetConsoleCP takes no arguments.
+            assert_eq!(unsafe { GetConsoleCP() }, 0, "test parent must be detached");
+            let host = service(&env::current_dir().unwrap());
+            let marker = host.workspace.join(MARKER);
+            let (snapshot, _) = host.capture_workspace_snapshot(&[], None).unwrap();
+            let head = snapshot.git_head.unwrap();
+            let write_change = |contents: &[u8]| {
+                // Keep the index size but change the mtime so `git status` runs
+                // the clean filter instead of deciding from file metadata alone.
+                let mut file = fs::File::create(host.workspace.join("src.txt")).unwrap();
+                file.write_all(contents).unwrap();
+                file.set_modified(UNIX_EPOCH).unwrap();
+            };
+            write_change(b"ready-v1\n");
+            let (snapshot, before) = host.capture_workspace_snapshot(&[], Some(&head)).unwrap();
+            assert!(snapshot.git_dirty);
+            assert!(snapshot.diff_stat.unwrap().contains("src.txt"));
+            fs::remove_file(&marker).expect("snapshot must run the Git console probe");
+
+            write_change(b"drift-v2\n");
+            let drift = host.check_code_drift(&before).unwrap().unwrap();
+            assert_eq!(drift.changed_files, ["src.txt"]);
+            assert!(!drift.status_changed);
+            assert!(
+                marker.is_file(),
+                "drift check must run the Git console probe"
+            );
+            println!("{VERIFIED}");
+        }
+        Err(env::VarError::NotPresent) => {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            init_git_fixture(root);
+            fs::write(
+                root.join(".gitattributes"),
+                "src.txt filter=zevria-console\n",
+            )
+            .unwrap();
+            run_git(
+                root,
+                &[
+                    "config",
+                    "filter.zevria-console.clean",
+                    &format!("{MODE}=filter \"${EXE}\" --exact {TEST} --nocapture >&2 && cat"),
+                ],
+            );
+            run_git(root, &["config", "filter.zevria-console.required", "true"]);
+
+            let exe = env::current_exe().unwrap();
+            let output = Command::new(&exe)
+                .args(["--exact", TEST, "--nocapture"])
+                .current_dir(root)
+                .env(MODE, "detached")
+                .env(EXE, &exe)
+                .env("GIT_TRACE2_EVENT", "1")
+                .env_remove("GIT_TRACE2_PARENT_SID")
+                .creation_flags(DETACHED_PROCESS)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains(VERIFIED),
+                "detached workspace test failed ({}):\n{}\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+        }
+        mode => panic!("unexpected {MODE}: {mode:?}"),
+    }
 }
