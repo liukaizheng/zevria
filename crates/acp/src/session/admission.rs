@@ -58,6 +58,13 @@ pub(super) enum PromptPhase {
     AwaitingDecision,
     DecisionRevise,
     AwaitingImplementation,
+    AwaitingImplementationReview,
+    AwaitingImplementationFix,
+    QueuedImplementationRoute(Box<super::implementation::ImplementationRoute>),
+    RoutedImplementation {
+        id: u64,
+        relay: super::implementation::ImplementationRelay,
+    },
 }
 
 pub(super) enum SessionInput {
@@ -610,22 +617,40 @@ impl LiveSession {
                         },
                     )
                 }
+                plan if control && verb == "/review-implementation" => {
+                    if input_mode != SessionMode::Build
+                        || !state.is_linked_build
+                        || matches!(plan, PlanWorkflowState::Ready { .. })
+                    {
+                        return Err(invalid_params(
+                            "Implementation review must be started from the linked Build session in Build mode without a pending approval",
+                        ));
+                    }
+                    (
+                        PromptPhase::AwaitingImplementationReview,
+                        SessionMode::Build,
+                        zevria_session_api::TurnCommand::RequestImplementationReview {
+                            target: args,
+                        },
+                    )
+                }
                 plan if control => {
                     if input_mode != SessionMode::Plan
                         || matches!(plan, PlanWorkflowState::Ready { .. })
                     {
                         return Err(invalid_params(
-                            "Review and fix require the original Plan session in Plan mode without a pending approval",
+                            "Implementation fix requires the original Plan session in Plan mode without a pending approval",
+                        ));
+                    }
+                    if !state.has_implementation_approval {
+                        return Err(invalid_params(
+                            "This Plan session has not approved an implementation. Run /fix-implementation in the Plan session that approved the linked Build.",
                         ));
                     }
                     (
-                        PromptPhase::Normal,
+                        PromptPhase::AwaitingImplementationFix,
                         SessionMode::Plan,
-                        if verb == "/review-implementation" {
-                            zevria_session_api::TurnCommand::ReviewImplementation { target: args }
-                        } else {
-                            zevria_session_api::TurnCommand::FixImplementation { scope: args }
-                        },
+                        zevria_session_api::TurnCommand::FixImplementation { scope: args },
                     )
                 }
                 PlanWorkflowState::Ready { artifact }
@@ -676,6 +701,91 @@ impl LiveSession {
             return Err(error);
         }
         Ok(PromptWait { response })
+    }
+
+    pub(super) fn begin_routed_implementation_turn(
+        &self,
+        command: zevria_session_api::TurnCommand,
+        relay: super::implementation::ImplementationRelay,
+    ) -> Result<(PromptWait, u64), AcpError> {
+        let mode = command.mode();
+        debug_assert!(matches!(
+            command,
+            zevria_session_api::TurnCommand::ReviewImplementation { .. }
+                | zevria_session_api::TurnCommand::ExecuteImplementationFix { .. }
+        ));
+        let id = self.next_management_request.fetch_add(1, Ordering::Relaxed);
+        let (outcome, response) = oneshot::channel();
+        {
+            let mut state = self.state.lock().expect("ACP session state poisoned");
+            let admission = &state.admission;
+            if self.is_closed() || admission.unavailable.is_some() {
+                return Err(invalid_params(format!(
+                    "Target session {} is unavailable",
+                    self.id
+                )));
+            }
+            if admission.pending.is_some()
+                || admission.preparing.is_some()
+                || admission.pending_mode.is_some()
+                || admission
+                    .skill_requests
+                    .values()
+                    .any(|request| request.mutation)
+            {
+                return Err(invalid_params(format!(
+                    "Target session {} is busy; finish its current work before routing",
+                    self.id
+                )));
+            }
+            if matches!(state.plan.state, PlanWorkflowState::Ready { .. }) {
+                return Err(invalid_params(format!(
+                    "Target session {} has a Ready Plan awaiting a decision",
+                    self.id
+                )));
+            }
+            if admission.mode != mode {
+                return Err(invalid_params(format!(
+                    "Target session {} is in {:?} mode; switch it to {mode:?} mode before routing",
+                    self.id, admission.mode
+                )));
+            }
+            // Reserve and enqueue under the same admission lock. Cancellation
+            // cannot get ahead of the turn or cancel a later sibling prompt.
+            let commands = self
+                .commands
+                .lock()
+                .expect("ACP command sender lock poisoned");
+            commands
+                .as_ref()
+                .ok_or_else(|| invalid_params("Target session is closed"))?
+                .send(SessionCommand::Turn(command))
+                .map_err(|_| invalid_params("Target session engine is unavailable"))?;
+            relay.started();
+            state.admission.pending = Some(PendingPrompt {
+                outcome,
+                turn_id: None,
+                mode,
+                phase: PromptPhase::RoutedImplementation { id, relay },
+                successful_plan_submit: false,
+                completed_plan_turn: false,
+                cancel_requested: false,
+                handoff_cancel: None,
+            });
+        }
+        Ok((PromptWait { response }, id))
+    }
+
+    pub(super) fn cancel_routed_implementation_turn(&self, id: u64) {
+        let mut state = self.state.lock().expect("ACP session state poisoned");
+        if let Some(pending) = state.admission.pending.as_mut().filter(|pending|
+            matches!(pending.phase, PromptPhase::RoutedImplementation { id: current, .. } if current == id))
+        {
+            pending.cancel_requested = true;
+            if let Some(commands) = self.commands.lock().expect("ACP command sender lock poisoned").as_ref() {
+                let _ = commands.send(SessionCommand::Control(zevria_session_api::ControlCommand::CancelTurn { turn_id: pending.turn_id }));
+            }
+        }
     }
 
     pub(crate) fn cancel(&self) {

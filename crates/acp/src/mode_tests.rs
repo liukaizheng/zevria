@@ -121,6 +121,9 @@ where
                 Arc::new(crate::tests::FakeFactory::new()),
                 None,
                 Vec::new(),
+                std::sync::Weak::new(),
+                false,
+                false,
             );
             run(live.clone(), receiver).await?;
             live.send_update(diagnostic_update(
@@ -309,10 +312,17 @@ async fn implementation_controls_use_exact_unescaped_verbs_and_respect_worker_po
             assert!(obsolete.data.unwrap().to_string().contains(if profile.is_worker() { "report-only" } else { "was removed" }));
             assert!(commands.try_recv().is_err());
             if !profile.is_worker() {
-                let review = live.begin_prompt("/review-implementation   build-1 ".into())?;
-                assert!(matches!(commands.recv().await, Some(SessionCommand::Turn(TurnCommand::ReviewImplementation { target: Some(target) })) if target == "build-1"));
+                let error = live.begin_prompt("/review-implementation build-1".into()).err().expect("wrong origin");
+                assert!(error.to_string().contains("linked Build session"));
+                assert!(commands.try_recv().is_err());
+                let error = live.begin_prompt("/fix-implementation".into()).err().expect("no outgoing approval");
+                assert!(error.to_string().contains("has not approved"));
+                assert!(commands.try_recv().is_err());
+                live.handle_event(SessionEvent::Plan(PlanEvent::ImplementationApprovalChanged { has_approval: true }))?;
+                let fix = live.begin_prompt("/fix-implementation   F1: tests only ".into())?;
+                assert!(matches!(commands.recv().await, Some(SessionCommand::Turn(TurnCommand::FixImplementation { scope: Some(scope) })) if scope == "F1: tests only"));
                 live.finish_prompt(Ok(StopReason::EndTurn));
-                review.response.await.unwrap()?;
+                fix.response.await.unwrap()?;
             }
             Ok(())
         }).await;

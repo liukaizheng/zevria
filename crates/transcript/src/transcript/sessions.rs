@@ -50,7 +50,7 @@ pub fn plans_dir(workspace: &Path) -> PathBuf {
     zevria_foundation::runtime_paths::workspace_state_root(workspace).join("plans")
 }
 
-/// Cross-session implementation records and private fix transcripts.
+/// Cross-session implementation records, including linked fix claims and results.
 pub fn implementations_dir(workspace: &Path) -> PathBuf {
     zevria_foundation::runtime_paths::workspace_state_root(workspace).join("implementations")
 }

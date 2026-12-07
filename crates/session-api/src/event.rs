@@ -237,6 +237,9 @@ pub enum PlanEvent {
     /// Hosts seed restored state from `SessionEngine::plan_state`;
     /// frontends never infer it from assistant messages or turn completion.
     StateChanged { state: Box<PlanWorkflowState> },
+    /// Whether this root has an outgoing approval in its effective history.
+    /// Independent of any incoming Build handoff and the selected mode.
+    ImplementationApprovalChanged { has_approval: bool },
     /// The transcript remains canonical, but its convenience Markdown
     /// projection could not be written after a draft save or publication.
     /// Draft warnings are deduplicated per plan until a later write succeeds.
@@ -249,6 +252,12 @@ pub enum PlanEvent {
     /// The session manager must create a new session and deliver this through
     /// `TurnCommand::StartFromPlan` without converting it to text.
     FreshHandoffRequested { handoff: Box<PlanHandoff> },
+    ImplementationReviewRequested {
+        request: Box<ImplementationReviewRequest>,
+    },
+    ImplementationFixRequested {
+        request: Box<ImplementationFixRequest>,
+    },
     ImplementationReviewStarted {
         turn_id: TurnId,
         review_id: PlanReviewId,
@@ -266,12 +275,8 @@ pub enum PlanEvent {
         review_id: PlanReviewId,
         implementation_id: PlanImplementationId,
         plan_version: PlanVersion,
+        build_session_id: String,
         authorized_scope: String,
-    },
-    ImplementationFixProgress {
-        turn_id: TurnId,
-        fix_id: PlanFixId,
-        detail: String,
     },
     ImplementationFixCompleted {
         turn_id: TurnId,

@@ -74,7 +74,11 @@ pub fn is_compaction_prompt_item(item: &TranscriptItem) -> bool {
 fn is_workflow_prompt(item: &TranscriptItem) -> bool {
     matches!(
         item.plan_record(),
-        Some(PlanRecord::Handoff { .. } | PlanRecord::ImplementationReviewStarted { .. })
+        Some(
+            PlanRecord::Handoff { .. }
+                | PlanRecord::ImplementationReviewStarted { .. }
+                | PlanRecord::ImplementationFixStarted { .. }
+        )
     ) || matches!(
         item.ensemble_record(),
         Some(EnsembleRecord::ReportsReady { .. })

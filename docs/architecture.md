@@ -3520,26 +3520,37 @@ Workspace fingerprints and changed-file summaries stay inside the project;
 external edits remain in their tool transcript. If Git no longer has the baseline
 commit, the historical diff is omitted while current status and hashes are kept.
 
-In the source Plan session, `/review-implementation [target]` selects a
-completed implementation by ID prefix, Build session ID prefix, or exact
-revision. Without a target it refuses ambiguous or superseded candidates. The
-original Plan instructions and static tool declarations are unchanged; a typed
-review input and request directive are appended. Plan authoring and write tools
-are denied, and only read-only Plan MCP tools can run. The
-`submit_implementation_review` tool records findings and fingerprints. The
+In the linked Build session, `/review-implementation [target]` verifies the
+completed implementation and its exact persisted Plan link. An optional ID
+prefix, Build session ID prefix, or exact Plan version must match this Build.
+`ImplementationReviewRequested` routes a typed `ReviewImplementation` turn to
+the original Plan. The original Plan instructions and static tool declarations
+are unchanged; a typed review input and request directive are appended. Plan
+authoring and write tools are denied, and only read-only Plan MCP tools can run.
+The `submit_implementation_review` tool records findings and fingerprints. The
 implementation store must accept the review against the current Build result
 before the Plan transcript records it as complete. Only the transcript's
-completed review can authorize a fix.
-`/fix-implementation [scope]` accepts finding IDs separated by commas or spaces,
-an optional constraint after a colon, or prose that constrains all findings.
-It requires a completed review with findings and
-compares file contents and Git HEAD before starting a fresh provider connection
-in a private Build engine. It receives only the approved artifact, authorized
-findings, and scope. Results are projected into the Plan timeline; only another
-explicit review can authorize another round of fixes. Fix transcripts live
-under `implementations/<plan-session>/fixes/` outside the root session list.
+completed review can authorize a fix. The source is the root that owns the
+outgoing approval; an incoming handoff from an earlier Build role does not
+prevent that root from acting as Plan for this implementation.
 
-Only `Handoff` and `ImplementationReviewStarted` project into model history.
+In the source Plan session, `/fix-implementation [scope]` accepts finding IDs
+separated by commas or spaces, an optional constraint after a colon, or prose
+that constrains all findings. It checks the completed review and code drift,
+then emits `ImplementationFixRequested` without appending a model turn in Plan.
+The original Build session rechecks drift and claims that review under the
+implementation record's lock before starting `ExecuteImplementationFix`. A
+newer saved review supersedes the request even if the workspace bytes are
+unchanged. Busy, missing, or wrong-mode targets reject without claiming the
+review or substituting a session. The terminal keeps the origin runtime and
+views until the target is opened under its lease, so a startup failure after
+preflight returns to the same session. An accepted fix uses the original Build history and
+model, with a request-local tool gate and directive rather than a different
+system prefix. Completion preserves the original Build result; Plan displays
+the linked fix as a timeline card and includes it as evidence in the next review.
+
+Only `Handoff`, `ImplementationReviewStarted`, and `ImplementationFixStarted`
+project into model history.
 An implementation resolution may follow `Ready`, `Published`, or a matching
 retained artifact in `Planning`; no draft revision prose is promoted into the handoff.
 Construction/restoration validates and installs state from typed transcript

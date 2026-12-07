@@ -82,10 +82,6 @@ builder = {{ provider = "test", model = "test-model", reasoning_level = "medium"
     zevria_session_api::PlanImplementationService::record_approved(
         &crate::implementations::LocalPlanImplementationService {
             workspace: workspace.path().canonicalize().unwrap(),
-            profiles: Vec::new(),
-            preamble: String::new(),
-            command: config.command,
-            web_search: None,
         },
         zevria_workflow::PlanImplementationRecord::approved(&handoff, 1),
     )

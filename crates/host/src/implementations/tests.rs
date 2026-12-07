@@ -7,10 +7,6 @@ use zevria_workflow::{
 fn service(workspace: &Path) -> LocalPlanImplementationService {
     LocalPlanImplementationService {
         workspace: workspace.canonicalize().unwrap(),
-        profiles: Vec::new(),
-        preamble: String::new(),
-        command: CommandConfig::default(),
-        web_search: None,
     }
 }
 
@@ -124,74 +120,6 @@ fn non_git_drift_hashes_bytes_and_ignores_session_storage() {
     let drift = host.check_code_drift(&before).unwrap().unwrap();
     assert_eq!(drift.changed_files, vec!["a.txt"]);
     assert!(!drift.status_changed);
-}
-
-#[tokio::test]
-async fn fix_startup_preflight_prioritizes_cancellation_over_drift() {
-    use tokio_util::sync::CancellationToken;
-    use zevria_foundation::{ModelProfileRef, ReasoningLevel};
-    use zevria_model::models::ModelSelection;
-    use zevria_workflow::{PlanFixId, PlanReviewId};
-
-    let directory = tempfile::tempdir().unwrap();
-    let host = service(directory.path());
-    let path = host.workspace.join("a.txt");
-    fs::write(&path, "reviewed").unwrap();
-    let (_, reviewed_code_state) = host
-        .capture_workspace_snapshot(&["a.txt".into()], None)
-        .unwrap();
-    fs::write(&path, "changed").unwrap();
-    let request = ImplementationFixRequest {
-        fix_id: PlanFixId::new(),
-        plan_session_id: "plan-session".into(),
-        implementation_id: PlanImplementationId::new(),
-        review_id: PlanReviewId::new(),
-        plan_artifact: PlanArtifact {
-            version: PlanVersion {
-                id: PlanId::new(),
-                revision: 1,
-            },
-            title: "Test plan".into(),
-            markdown: "# Test plan\n".into(),
-            source_turn_id: TurnId::new(1),
-        },
-        authorized_findings: vec![],
-        authorized_scope: String::new(),
-        reviewed_code_state,
-        build_model: ModelSelection::new(
-            ModelProfileRef::new("unused", "unused"),
-            ReasoningLevel::Medium,
-        ),
-    };
-    let (events, _receiver) = session_event_channel(8);
-    for (cancelled, status, summary) in [
-        (
-            false,
-            ImplementationFixStatus::StaleNeedsReReview,
-            "Changed or unverifiable files: a.txt.",
-        ),
-        (
-            true,
-            ImplementationFixStatus::Cancelled,
-            "Fix cancelled before startup.",
-        ),
-    ] {
-        let token = CancellationToken::new();
-        if cancelled {
-            token.cancel();
-        }
-        let outcome = host
-            .execute_fix(
-                request.clone(),
-                events.clone(),
-                TurnContext::new(TurnId::new(2), SessionMode::Plan, token),
-            )
-            .await
-            .unwrap();
-        assert_eq!(outcome.status, status);
-        assert_eq!(outcome.summary, summary);
-        assert!(outcome.fix_transcript_path.is_none());
-    }
 }
 
 #[test]

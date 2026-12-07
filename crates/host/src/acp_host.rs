@@ -91,6 +91,7 @@ impl SessionRuntimeFactory for AcpHostFactory {
             let runtime::RestoredSession {
                 session_id,
                 transcript_items,
+                implementation_fixes,
                 plan_state,
                 selected_mode,
                 startup_notices,
@@ -112,6 +113,7 @@ impl SessionRuntimeFactory for AcpHostFactory {
                 session_id,
                 workspace,
                 transcript_items,
+                implementation_fixes,
                 plan_state,
                 selected_mode,
                 startup_notices,

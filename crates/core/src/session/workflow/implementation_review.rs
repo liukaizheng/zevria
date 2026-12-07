@@ -10,6 +10,7 @@ use zevria_transcript::{SessionReplayError, TranscriptItem};
 use zevria_workflow::{
     ImplementationReviewRecord, ImplementationReviewScope, ImplementationStatus, PlanRecord,
     PlanReviewId, ValidatedImplementationReview, WorkspaceCodeState, evidence_excerpt,
+    matches_implementation_target,
 };
 
 use super::{
@@ -63,7 +64,7 @@ fn select_candidate(
     };
     let explicit_hint = || {
         format!(
-            "Use /review-implementation <id> with a completed implementation ID, Build session ID, or exact plan version.\n{}",
+            "Run /review-implementation from the linked Build session. The optional target must match its implementation ID, Build session ID, or exact plan version.\n{}",
             list()
         )
     };
@@ -73,13 +74,12 @@ fn select_candidate(
             .enumerate()
             .filter(|(_, entry)| {
                 let record = &entry.record;
-                !target.is_empty()
-                    && (record.implementation_id.to_string().starts_with(target)
-                        || record.plan_version.to_string() == target
-                        || record
-                            .build_session_id
-                            .as_ref()
-                            .is_some_and(|id| id.starts_with(target)))
+                matches_implementation_target(
+                    record.implementation_id,
+                    record.plan_version,
+                    record.build_session_id.as_deref().unwrap_or_default(),
+                    target,
+                )
             })
             .collect::<Vec<_>>();
         return match matches.as_slice() {
@@ -183,10 +183,14 @@ impl<P: ModelProvider> SessionEngine<P> {
             .baseline
             .as_ref()
             .and_then(|snapshot| snapshot.git_head.as_deref());
-        let fixes = ledger
+        let mut seen = std::collections::HashSet::new();
+        let fixes = record
             .fixes
             .iter()
-            .filter(|fix| fix.implementation_id == record.implementation_id)
+            .chain(&ledger.fixes)
+            .filter(|fix| {
+                fix.implementation_id == record.implementation_id && seen.insert(fix.fix_id)
+            })
             .collect::<Vec<_>>();
         let files = result
             .changed_files
@@ -379,9 +383,11 @@ impl<P: ModelProvider> SessionEngine<P> {
                 entry.record.implementation_id == record.implementation_id
                     && entry.record.status == record.status
                     && entry.record.result == record.result
+                    && entry.record.fixes == record.fixes
+                    && entry.record.pending_fixes == record.pending_fixes
             });
         if state_changed || !still_current {
-            return Err(anyhow::anyhow!("The workspace or Build result changed during review. Run /review-implementation again.").into());
+            return Err(anyhow::anyhow!("The workspace or Build result changed during review. Run /review-implementation again from the linked Build session.").into());
         }
         let review = ImplementationReviewRecord {
             review_id: scope.review_id,

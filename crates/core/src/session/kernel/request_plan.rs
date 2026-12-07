@@ -8,8 +8,8 @@ use zevria_foundation::policy::TurnPolicy;
 use zevria_instructions::skill::SkillCatalog;
 use zevria_model::ToolDeclarations;
 use zevria_session_api::provider::ModelProvider;
-use zevria_transcript::tool_window;
 use zevria_transcript::transcript::{Conversation, TranscriptItem};
+use zevria_transcript::{ToolDeclarationPlacement, ToolDeclarationRecord, tool_window};
 
 #[derive(Clone, Copy)]
 pub(in crate::session) enum HistoryView<'a> {
@@ -43,6 +43,7 @@ pub(in crate::session) struct RequestPlan {
     pub(in crate::session) mcp_pending: bool,
     validation: Option<String>,
     pub(in crate::session) frozen: bool,
+    implementation_fix: bool,
 }
 
 impl RequestPlan {
@@ -54,14 +55,42 @@ impl RequestPlan {
     }
 }
 
+/// Preserve an existing declaration window during a fix. A legacy window
+/// can append the one new declaration needed to submit the typed result.
+pub(in crate::session) fn fix_tool_update(
+    update: Option<TranscriptItem>,
+) -> Option<TranscriptItem> {
+    let update = update?;
+    if let TranscriptItem::ToolDeclarations(record) = &update
+        && record.placement == ToolDeclarationPlacement::Additional
+    {
+        let tool = record
+            .tools
+            .iter()
+            .find(|tool| tool.name == zevria_foundation::SUBMIT_FIX_RESULT_TOOL_NAME)?;
+        return Some(TranscriptItem::ToolDeclarations(Box::new(
+            ToolDeclarationRecord::new(
+                ToolDeclarationPlacement::Additional,
+                ToolDeclarations::new(vec![tool.clone()]).expect("single declaration"),
+            )
+            .expect("valid declaration"),
+        )));
+    }
+    Some(update)
+}
+
 impl<P: ModelProvider> SessionEngine<P> {
     pub(in crate::session) fn request_plan(&self, policy: &TurnPolicy) -> Arc<RequestPlan> {
         let mut cache = self
             .request_plans
             .lock()
             .expect("request plan cache poisoned");
+        let implementation_fix = self
+            .instruction_replay()
+            .is_ok_and(|state| state.is_implementation_fix());
         if let Some(plan) = cache.iter().find(|plan| {
             plan.policy == *policy
+                && plan.implementation_fix == implementation_fix
                 && plan.application == self.application_prompt
                 && plan.context == *self.context_policy(policy.model_role)
         }) {
@@ -83,6 +112,7 @@ impl<P: ModelProvider> SessionEngine<P> {
             instructions,
             validation,
             available,
+            implementation_fix,
         );
         if cache.len() >= 8 {
             cache.clear();
@@ -98,6 +128,7 @@ impl<P: ModelProvider> SessionEngine<P> {
         instructions: Arc<str>,
         validation: Option<String>,
         available: bool,
+        implementation_fix: bool,
     ) -> Arc<RequestPlan> {
         let items = history.items(&self.conversation);
         let desired = self.desired_tool_declarations(policy);
@@ -106,6 +137,10 @@ impl<P: ModelProvider> SessionEngine<P> {
         let tool_bytes: Arc<[u8]> = serde_json::to_vec(tools.as_ref())
             .expect("tools serialize")
             .into();
+        let mut tool_update = self.tool_declaration_update_from(&desired, &window);
+        if implementation_fix {
+            tool_update = fix_tool_update(tool_update);
+        }
         Arc::new(RequestPlan {
             policy: policy.clone(),
             application: self.application_prompt.clone(),
@@ -122,7 +157,8 @@ impl<P: ModelProvider> SessionEngine<P> {
             instructions,
             tools,
             tool_bytes,
-            tool_update: self.tool_declaration_update_from(&desired, &window),
+            tool_update,
+            implementation_fix,
             catalog: self.skills.catalog.clone(),
             catalog_available: available,
             bodies_enabled: available,
@@ -156,6 +192,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                 committed.instructions.clone(),
                 committed.validation.clone(),
                 committed.catalog_available,
+                false,
             ),
         }
     }
@@ -220,6 +257,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                     plan.instructions.clone(),
                     plan.validation.clone(),
                     plan.catalog_available,
+                    plan.implementation_fix,
                 )
             })
             .collect();

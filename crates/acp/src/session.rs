@@ -1,5 +1,6 @@
 mod admission;
 mod elicitation_driver;
+mod implementation;
 mod plan;
 mod profile_policy;
 mod projection;
@@ -21,7 +22,7 @@ mod retry_tests;
 use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
     path::PathBuf,
-    sync::{Arc, Mutex, atomic::Ordering},
+    sync::{Arc, Mutex, Weak, atomic::Ordering},
 };
 use zevria_session_api::{
     EnsembleEvent, JobEvent, ManagementEvent, PlanEvent, QuestionEvent, SubtaskEvent, TurnEvent,
@@ -64,6 +65,7 @@ pub(crate) struct LiveSession {
     id: SessionId,
     workspace: PathBuf,
     factory: Arc<dyn crate::SessionRuntimeFactory>,
+    server: Weak<crate::agent::ServerState>,
     models: Option<zevria_model::models::SessionModels>,
     mcp_servers: Vec<zevria_foundation::AcpMcpServerSpec>,
     handoff_tasks: TaskTracker,
@@ -84,6 +86,8 @@ pub(crate) struct LiveSession {
 // Admission, Plan decisions, and projection share one commit boundary, not
 // one set of state variables. No async work holds the session lock.
 struct State {
+    is_linked_build: bool,
+    has_implementation_approval: bool,
     admission: AdmissionState,
     plan: PlanDecisionCoordinator,
     projection: ProjectionState,
@@ -136,6 +140,9 @@ impl LiveSession {
         factory: Arc<dyn crate::SessionRuntimeFactory>,
         models: Option<zevria_model::models::SessionModels>,
         mcp_servers: Vec<zevria_foundation::AcpMcpServerSpec>,
+        server: Weak<crate::agent::ServerState>,
+        is_linked_build: bool,
+        has_implementation_approval: bool,
     ) -> Arc<Self> {
         // Ready is an unresolved approval lock. Other Plan snapshots are
         // retained artifacts, not evidence of the user's current selection.
@@ -149,6 +156,7 @@ impl LiveSession {
             id: SessionId::new(id),
             workspace,
             factory,
+            server,
             models,
             mcp_servers,
             handoff_tasks: TaskTracker::new(),
@@ -160,6 +168,8 @@ impl LiveSession {
             event_task: Mutex::new(None),
             permit: Mutex::new(Some(permit)),
             state: Mutex::new(State {
+                is_linked_build,
+                has_implementation_approval,
                 admission: AdmissionState {
                     mode,
                     pending: None,

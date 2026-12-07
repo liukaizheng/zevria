@@ -248,7 +248,7 @@ async fn main() -> anyhow::Result<()> {
 
     // `--continue` resolves before the terminal takes over, so a missing
     // session still fails fast and legibly.
-    let mut next_start = if args.continue_session {
+    let start = if args.continue_session {
         let sessions_dir = transcript::sessions_dir(&workspace);
         runtime::SessionStart::Resume(zevria_host::sessions::latest(&workspace)?.with_context(
             || {
@@ -269,11 +269,9 @@ async fn main() -> anyhow::Result<()> {
     let mut alternate_scroll = AlternateScrollGuard::enable();
     let mut bracketed_paste = BracketedPasteGuard::enable();
     let mut keyboard_enhancement = KeyboardEnhancementGuard::push();
-    // Session switches tear the whole stack down and rebuild it here:
-    // `/resume` loads the chosen transcript like `--continue`, `/new` starts
-    // an empty root with no opening prompt, and `/implement` seeds a
-    // fresh root with the approved Plan handoff. Both replacements retain the
-    // source root's committed Build/Plan selections, not its conversation.
+    // Ordinary replacements open after teardown. Linked implementation work
+    // secures the target runtime and its lease before releasing the origin.
+    let mut next_start = TerminalStart::Pending(start);
     let session_outcome = loop {
         match run_session(
             &mut terminal,
@@ -284,10 +282,8 @@ async fn main() -> anyhow::Result<()> {
         )
         .await
         {
-            Ok(outcome) => match replacement_start(outcome) {
-                Some(start) => next_start = start,
-                None => break Ok(()),
-            },
+            Ok(Some(start)) => next_start = start,
+            Ok(None) => break Ok(()),
             Err(error) => break Err(error),
         }
     };
@@ -301,11 +297,21 @@ async fn main() -> anyhow::Result<()> {
     session_outcome
 }
 
-/// Translate transition data only after the outgoing stack has shut down.
+// Owned startup data crosses the terminal replacement boundary once.
+#[allow(clippy::large_enum_variant)]
+enum TerminalStart {
+    Pending(runtime::SessionStart),
+    Open(Box<runtime::StartedSession>),
+}
+
+/// Translate a UI transition without starting any work.
 fn replacement_start(outcome: UiOutcome) -> Option<runtime::SessionStart> {
     match outcome {
         UiOutcome::Quit => None,
         UiOutcome::Resume(path) => Some(runtime::SessionStart::Resume(path)),
+        UiOutcome::ResumeWithCommand { path, command } => {
+            Some(runtime::SessionStart::ResumeWithCommand { path, command })
+        }
         UiOutcome::New { models } => Some(runtime::SessionStart::New {
             inherited_models: Some(models),
         }),
@@ -313,6 +319,29 @@ fn replacement_start(outcome: UiOutcome) -> Option<runtime::SessionStart> {
             handoff,
             inherited_models: Some(models),
         }),
+    }
+}
+
+/// Attempt the real startup, not another lease probe. On failure the caller
+/// still owns the original runtime and views, so it can stay on that session.
+async fn open_linked_replacement(
+    config: &Config,
+    workspace: &Path,
+    start: runtime::SessionStart,
+    on_rejected: impl FnOnce(String),
+) -> Option<Box<runtime::StartedSession>> {
+    let runtime::SessionStart::ResumeWithCommand { path, .. } = &start else {
+        unreachable!("linked replacement requires an exact resume with work");
+    };
+    let target = path.display().to_string();
+    match runtime::start_session(config, workspace, start).await {
+        Ok(started) => Some(Box::new(started)),
+        Err(error) => {
+            on_rejected(format!(
+                "Could not open linked session {target}; stayed in the original session: {error:#}"
+            ));
+            None
+        }
     }
 }
 
@@ -324,31 +353,30 @@ async fn run_session(
     terminal_events: &mut TerminalEvents,
     app_config: &Config,
     workspace: &Path,
-    start: runtime::SessionStart,
-) -> anyhow::Result<UiOutcome> {
-    draw_status_frame(
-        terminal,
-        match &start {
-            runtime::SessionStart::Resume(_) => "Resuming session…",
-            runtime::SessionStart::New { .. } | runtime::SessionStart::FromPlan { .. } => {
-                "Connecting…"
-            }
-        },
-    )?;
-
+    start: TerminalStart,
+) -> anyhow::Result<Option<TerminalStart>> {
     let runtime::StartedSession {
         mut running,
         restored: restoration,
-    } = {
-        let starting = runtime::start_session(app_config, workspace, start);
-        tokio::pin!(starting);
-        tokio::select! {
-            biased;
-            interrupted = terminal_events.wait_for_interrupt() => {
-                interrupted?;
-                return Ok(UiOutcome::Quit);
+    } = match start {
+        TerminalStart::Open(started) => *started,
+        TerminalStart::Pending(start) => {
+            draw_status_frame(
+                terminal,
+                if start.resume_path().is_some() {
+                    "Resuming session…"
+                } else {
+                    "Connecting…"
+                },
+            )?;
+            tokio::select! {
+                biased;
+                interrupted = terminal_events.wait_for_interrupt() => {
+                    interrupted?;
+                    return Ok(None);
+                }
+                started = runtime::start_session(app_config, workspace, start) => started?,
             }
-            started = &mut starting => started?,
         }
     };
     let model_profiles = zevria_foundation::ModelRole::ALL.into_iter().map(|role| {
@@ -365,6 +393,7 @@ async fn run_session(
         workspace.to_path_buf(),
         zevria_tui::RestorationInput {
             items: restoration.transcript_items,
+            implementation_fixes: restoration.implementation_fixes,
             workflow: restoration.plan_state,
             fresh_handoff_pending: restoration.fresh_handoff_pending,
             selected_mode: restoration.selected_mode,
@@ -390,6 +419,7 @@ async fn run_session(
     }
 
     let catalog_workspace = workspace.to_path_buf();
+    let preflight_workspace = workspace.to_path_buf();
     let catalog_session = restoration.session_id.clone();
     let ui_context = UiContext {
         sessions_dir: restoration.sessions_dir.clone(),
@@ -397,38 +427,45 @@ async fn run_session(
         session_catalog: Box::new(move || {
             zevria_host::sessions::resumable(&catalog_workspace, Some(&catalog_session))
         }),
+        preflight_target: Box::new(move |path, mode| {
+            zevria_host::implementations::preflight_session_target(&preflight_workspace, path, mode)
+        }),
     };
     let command_tx = running.command_sender();
     let mut event_rx = running.take_event_receiver()?;
     let mut exit_rx = running.take_exit_receiver()?;
-    #[allow(clippy::large_enum_variant)] // One stack-local teardown outcome.
-    enum ActiveSessionExit {
-        Ui(anyhow::Result<UiOutcome>),
-        Runtime(Option<runtime::RuntimeTaskExit>),
-    }
-
-    let active_exit = {
-        let ui = run_ui(
-            terminal,
-            terminal_events,
-            views,
-            &command_tx,
-            &mut event_rx,
-            &ui_context,
-        );
-        tokio::pin!(ui);
-        tokio::select! {
-            biased;
-            exit = exit_rx.recv() => ActiveSessionExit::Runtime(exit),
-            result = &mut ui => ActiveSessionExit::Ui(result),
-        }
+    let runtime_error = |exit: Option<runtime::RuntimeTaskExit>| {
+        exit.map_or_else(
+            || anyhow::anyhow!("session background-task monitor closed unexpectedly"),
+            unexpected_runtime_exit,
+        )
     };
-    let outcome = match active_exit {
-        ActiveSessionExit::Ui(outcome) => outcome,
-        ActiveSessionExit::Runtime(Some(exit)) => Err(unexpected_runtime_exit(exit)),
-        ActiveSessionExit::Runtime(None) => Err(anyhow::anyhow!(
-            "session background-task monitor closed unexpectedly"
-        )),
+    let outcome = loop {
+        let ui_result = tokio::select! {
+            biased;
+            exit = exit_rx.recv() => Err(runtime_error(exit)),
+            result = run_ui(terminal, terminal_events, &mut views, &command_tx, &mut event_rx, &ui_context) => result,
+        };
+        match ui_result {
+            Ok(UiOutcome::ResumeWithCommand { path, command }) => {
+                if let Err(error) = draw_status_frame(terminal, "Resuming linked session…") {
+                    break Err(error);
+                }
+                let target = tokio::select! {
+                    biased;
+                    exit = exit_rx.recv() => break Err(runtime_error(exit)),
+                    interrupted = terminal_events.wait_for_interrupt() => break interrupted.map(|()| None),
+                    target = open_linked_replacement(app_config, workspace, runtime::SessionStart::ResumeWithCommand { path, command }, |notice| views.show_root_error(notice)) => target,
+                };
+                if let Some(target) = target {
+                    break Ok(Some(TerminalStart::Open(target)));
+                }
+                // The target may have changed since read-only preflight. Keep
+                // this session, its draft, and the pending origin settlement.
+            }
+            Ok(other) => break Ok(replacement_start(other).map(TerminalStart::Pending)),
+            Err(error) => break Err(error),
+        }
     };
 
     drop(command_tx);
@@ -445,13 +482,21 @@ async fn run_session(
             }
         }
     };
-    if let Err(error) = cleanup {
-        if outcome.is_ok() {
-            return Err(error);
+    match (outcome, cleanup) {
+        (outcome, Ok(())) => outcome,
+        (Ok(next), Err(error)) => {
+            if let Some(TerminalStart::Open(target)) = next
+                && let Err(target_error) = target.running.shutdown().await
+            {
+                tracing::error!("linked session cleanup also failed: {target_error:#}");
+            }
+            Err(error)
         }
-        tracing::error!("session cleanup also failed: {error:#}");
+        (Err(error), Err(cleanup_error)) => {
+            tracing::error!("session cleanup also failed: {cleanup_error:#}");
+            Err(error)
+        }
     }
-    outcome
 }
 
 fn unexpected_runtime_exit(exit: runtime::RuntimeTaskExit) -> anyhow::Error {

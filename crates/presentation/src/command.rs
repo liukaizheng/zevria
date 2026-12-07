@@ -74,6 +74,28 @@ pub struct CommandSpec {
     pub description: &'static str,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CommandContext {
+    pub mode: zevria_foundation::SessionMode,
+    pub is_linked_build: bool,
+    pub has_implementation_approval: bool,
+}
+
+impl CommandSpec {
+    fn visible_in(&self, context: CommandContext) -> bool {
+        use zevria_foundation::SessionMode;
+        match self.command {
+            SlashCommand::ReviewImplementation => {
+                context.mode == SessionMode::Build && context.is_linked_build
+            }
+            SlashCommand::FixImplementation => {
+                context.mode == SessionMode::Plan && context.has_implementation_approval
+            }
+            _ => true,
+        }
+    }
+}
+
 /// Every built-in command, in menu order. Adding one is a new
 /// [`SlashCommand`] variant, an entry here, and frontend execution handling.
 pub const COMMANDS: &[CommandSpec] = &[
@@ -115,12 +137,12 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         command: SlashCommand::ReviewImplementation,
         name: "review-implementation",
-        description: "Review completed Build work against its approved plan",
+        description: "Switch to the source Plan session and review this Build against its approved plan",
     },
     CommandSpec {
         command: SlashCommand::FixImplementation,
         name: "fix-implementation",
-        description: "Fix authorized findings in a separate Build context",
+        description: "Switch to the linked Build session and fix authorized review findings",
     },
     CommandSpec {
         command: SlashCommand::EnsemblePlan,
@@ -326,6 +348,7 @@ pub struct CommandRegistry {
     mcp_prompts: Vec<(String, String)>,
     worker: bool,
     disabled: bool,
+    context: CommandContext,
 }
 
 impl CommandRegistry {
@@ -334,9 +357,7 @@ impl CommandRegistry {
     pub fn new(skills: Vec<SkillMeta>) -> Self {
         Self {
             skills,
-            mcp_prompts: vec![],
-            worker: false,
-            disabled: false,
+            ..Self::default()
         }
     }
 
@@ -357,6 +378,10 @@ impl CommandRegistry {
             ..Self::default()
         }
     }
+    pub fn set_context(&mut self, context: CommandContext) {
+        self.context = context;
+    }
+
     pub fn set_skills(&mut self, skills: Vec<SkillMeta>) {
         self.skills = skills;
     }
@@ -408,7 +433,9 @@ impl CommandRegistry {
             CompletionKind::Command => self
                 .commands()
                 .iter()
-                .filter(|spec| spec.name.starts_with(&completion.prefix))
+                .filter(|spec| {
+                    spec.visible_in(self.context) && spec.name.starts_with(&completion.prefix)
+                })
                 .map(MatchEntry::Builtin)
                 .collect(),
             CompletionKind::Skill => self
@@ -615,8 +642,6 @@ mod tests {
                 "plan",
                 "compact",
                 "implement",
-                "review-implementation",
-                "fix-implementation",
                 "ensemble-plan",
                 "ensemble-review",
                 "skills",
@@ -689,8 +714,6 @@ mod tests {
                 "plan",
                 "compact",
                 "implement",
-                "review-implementation",
-                "fix-implementation",
                 "ensemble-plan",
                 "ensemble-review",
                 "skills",
@@ -767,7 +790,7 @@ mod tests {
     #[test]
     fn classification_rejects_partial_and_unknown_namespaces() {
         let registry = test_registry();
-        assert_eq!(registry.matches("/re", "/re".len()).len(), 2);
+        assert_eq!(registry.matches("/re", "/re".len()).len(), 1);
         for removed in ["/reasoning", "/reasoning-session", "/model-reasoning"] {
             assert!(registry.matches(removed, removed.len()).is_empty());
             assert_eq!(
@@ -1056,8 +1079,6 @@ mod tests {
                 "plan",
                 "compact",
                 "implement",
-                "review-implementation",
-                "fix-implementation",
                 "ensemble-plan",
                 "ensemble-review",
                 "skills",

@@ -115,7 +115,19 @@ impl ConversationState {
     }
 
     /// Rebuild the pane from persisted transcript items.
-    pub fn restore(&mut self, mut items: Vec<TranscriptItem>) {
+    pub fn restore(&mut self, items: Vec<TranscriptItem>) {
+        self.restore_with_implementation_fixes(items, Vec::new());
+    }
+
+    pub(crate) fn restore_with_implementation_fixes(
+        &mut self,
+        mut items: Vec<TranscriptItem>,
+        fixes: Vec<zevria_workflow::ImplementationFixRecord>,
+    ) {
+        let mut fixes_by_review = std::collections::HashMap::<_, Vec<_>>::new();
+        for fix in fixes {
+            fixes_by_review.entry(fix.review_id).or_default().push(fix);
+        }
         if let Some(boundary) = items
             .iter()
             .position(|item| matches!(item, TranscriptItem::SideChatForkBoundary))
@@ -273,11 +285,18 @@ impl ConversationState {
                         ));
                     }
                     PlanRecord::ImplementationReviewCompleted { review } => {
-                        self.finish_implementation_review(review)
+                        let fixes = fixes_by_review
+                            .remove(&review.review_id)
+                            .unwrap_or_default();
+                        self.finish_implementation_review(review);
+                        for fix in fixes {
+                            self.record_external_implementation_fix(fix);
+                        }
                     }
                     PlanRecord::ImplementationFixStarted {
                         fix_id,
                         plan_version,
+                        build_session_id,
                         authorized_scope,
                         ..
                     } => {
@@ -287,16 +306,16 @@ impl ConversationState {
                             super::ImplementationFixHistory {
                                 fix_id,
                                 plan_version,
+                                build_session_id,
                                 authorized_scope,
                                 status: super::ImplementationActivity::Interrupted,
-                                detail: None,
                                 result: None,
-                                header: NativeHeader::Prompt(turn),
+                                header: Some(NativeHeader::Prompt(turn)),
                             },
                         ));
                     }
                     PlanRecord::ImplementationFixCompleted { fix } => {
-                        self.update_implementation_fix(fix.fix_id, None, Some(Box::new(fix)))
+                        self.finish_implementation_fix(Box::new(fix))
                     }
                     PlanRecord::Started { .. }
                     | PlanRecord::DraftSaved { .. }

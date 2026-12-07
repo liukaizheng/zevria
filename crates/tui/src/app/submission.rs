@@ -162,6 +162,14 @@ impl App {
         classified: ClassifiedInput,
     ) -> Option<UiAction> {
         use zevria_presentation::workspace::{InputRoute, admit_work};
+        if matches!(
+            classified,
+            ClassifiedInput::ReviewImplementation(_) | ClassifiedInput::FixImplementation(_)
+        ) && self.queue.len() > 0
+        {
+            self.push_error("Clear or send queued follow-ups before switching sessions.".into());
+            return None;
+        }
         match classified {
             ClassifiedInput::SideChat(prompt) => Some(UiAction::OpenSideChat {
                 prompt,

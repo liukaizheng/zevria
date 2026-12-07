@@ -15,6 +15,14 @@ impl App {
         self.view.invalidate_rendered_geometry();
         self.composer.close_edit_group();
         self.model.apply_selected_mode(mode);
+        self.sync_command_context();
+    }
+
+    pub(super) fn sync_command_context(&mut self) {
+        if self.pane.is_root() {
+            self.composer
+                .set_command_context(self.model.command_context());
+        }
     }
 
     pub(crate) fn mode_selection_pending(&self) -> bool {
@@ -61,6 +69,7 @@ impl App {
                 result,
             },
         ));
+        self.sync_command_context();
         self.apply_reduction(reduction);
     }
 }

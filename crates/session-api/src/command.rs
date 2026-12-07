@@ -66,9 +66,7 @@ pub enum SessionCommand {
 #[derive(Debug, Clone, PartialEq)]
 pub enum TurnCommand {
     /// Frontend-dispatched, engine-validated Standard request for finished jobs.
-    ContinueAfterJobs {
-        mode: SessionMode,
-    },
+    ContinueAfterJobs { mode: SessionMode },
     Submit {
         text: UserPrompt,
         mode: SessionMode,
@@ -112,9 +110,7 @@ pub enum TurnCommand {
     },
     /// Create a context checkpoint without adding a synthetic user command
     /// to the transcript.
-    Compact {
-        mode: SessionMode,
-    },
+    Compact { mode: SessionMode },
     /// Run independent ACP workers and synthesize their reports through the
     /// visible root model. This command is frontend-only and is never exposed
     /// as a model-callable tool.
@@ -129,16 +125,18 @@ pub enum TurnCommand {
         expected: PlanVersion,
         decision: PlanDecision,
     },
-    ReviewImplementation {
-        target: Option<String>,
-    },
-    FixImplementation {
-        scope: Option<String>,
+    /// Validate the linked Build and request routing to its original Plan session.
+    RequestImplementationReview { target: Option<String> },
+    /// Execute a read-only review in the original Plan session.
+    ReviewImplementation { target: Option<String> },
+    /// Authorize a fix in Plan and request routing to the linked Build session.
+    FixImplementation { scope: Option<String> },
+    /// Execute a restricted fix in the original Build session.
+    ExecuteImplementationFix {
+        request: Box<crate::ImplementationFixRequest>,
     },
     /// Begin a fresh session from an engine-generated typed handoff.
-    StartFromPlan {
-        handoff: Box<PlanHandoff>,
-    },
+    StartFromPlan { handoff: Box<PlanHandoff> },
 }
 
 impl TurnCommand {
@@ -160,7 +158,9 @@ impl TurnCommand {
             Self::ResolvePlan { .. }
             | Self::ReviewImplementation { .. }
             | Self::FixImplementation { .. } => SessionMode::Plan,
-            Self::StartFromPlan { .. } => SessionMode::Build,
+            Self::StartFromPlan { .. }
+            | Self::RequestImplementationReview { .. }
+            | Self::ExecuteImplementationFix { .. } => SessionMode::Build,
         }
     }
 }

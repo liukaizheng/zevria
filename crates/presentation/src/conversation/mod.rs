@@ -302,7 +302,7 @@ impl HistoryEntry {
             Self::Ensemble(entry) => entry.header,
             Self::PlanHandoff(_, header) | Self::JobNotice(_, header) => *header,
             Self::ImplementationReviewStart(start) => Some(start.header),
-            Self::ImplementationFix(fix) => Some(fix.header),
+            Self::ImplementationFix(fix) => fix.header,
             _ => None,
         };
         matches!(header, Some(NativeHeader::Prompt(_)))

@@ -174,8 +174,8 @@ pub enum TranscriptItem {
     SkillInvocation(Box<SkillInvocation>),
     /// Append-only untrusted command data with verbatim model-visible text.
     CommandJobNotice(Box<CommandJobNotice>),
-    /// Engine-owned Plan workflow state. `Handoff` and
-    /// `ImplementationReviewStarted` project messages into model history.
+    /// Engine-owned Plan workflow state. `Handoff`, `ImplementationReviewStarted`,
+    /// and `ImplementationFixStarted` project messages into model history.
     /// The other records are lifecycle metadata.
     Plan(Box<PlanRecord>),
     /// Engine-owned ensemble workflow state. Only `ReportsReady` projects its

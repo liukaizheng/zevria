@@ -423,8 +423,11 @@ pub enum PlanRecord {
         review_id: PlanReviewId,
         implementation_id: PlanImplementationId,
         plan_version: PlanVersion,
+        build_session_id: String,
         authorized_finding_ids: Vec<String>,
         authorized_scope: String,
+        request: RequestMetadata,
+        prompt: Message,
     },
     ImplementationFixCompleted {
         fix: ImplementationFixRecord,
@@ -432,11 +435,25 @@ pub enum PlanRecord {
 }
 
 impl PlanRecord {
+    /// An outgoing implementation approval in this transcript, not an
+    /// incoming handoff from a different Plan session.
+    pub fn is_implementation_approval(&self) -> bool {
+        matches!(
+            self,
+            Self::Resolved {
+                artifact: Some(_),
+                resolution: PlanResolution::Implemented { .. },
+                ..
+            }
+        )
+    }
+
     /// Only typed request owners project into model history.
     pub fn model_message(&self) -> Option<&Message> {
         match self {
             Self::Handoff { handoff } => Some(&handoff.prompt),
-            Self::ImplementationReviewStarted { prompt, .. } => Some(prompt),
+            Self::ImplementationReviewStarted { prompt, .. }
+            | Self::ImplementationFixStarted { prompt, .. } => Some(prompt),
             _ => None,
         }
     }

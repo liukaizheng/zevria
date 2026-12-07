@@ -18,11 +18,11 @@ pub struct ImplementationReviewStart {
 pub struct ImplementationFixHistory {
     pub fix_id: PlanFixId,
     pub plan_version: PlanVersion,
+    pub build_session_id: String,
     pub authorized_scope: String,
     pub status: ImplementationActivity,
-    pub detail: Option<String>,
     pub result: Option<Box<ImplementationFixRecord>>,
-    pub header: NativeHeader,
+    pub header: Option<NativeHeader>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,7 +93,10 @@ impl HistoryEntry {
                 )
             }
             Self::ImplementationFix(fix) => {
-                let mut body = format!("Plan `{}`", fix.plan_version);
+                let mut body = format!(
+                    "Plan `{}`\n\nBuild session `{}`",
+                    fix.plan_version, fix.build_session_id
+                );
                 if !fix.authorized_scope.is_empty() {
                     body.push_str(&format!("\n\nScope: {}", fix.authorized_scope));
                 }
@@ -131,12 +134,9 @@ impl HistoryEntry {
                         ImplementationFixStatus::Failed => "Implementation fix failed",
                     }
                 } else if fix.status == ImplementationActivity::Interrupted {
-                    body.push_str("\n\nRun `/review-implementation` before trying another fix.");
+                    body.push_str("\n\nRun `/review-implementation` from the linked Build session before trying another fix.");
                     "Implementation fix interrupted"
                 } else {
-                    if let Some(detail) = &fix.detail {
-                        body.push_str(&format!("\n\n{detail}"));
-                    }
                     "Fixing implementation"
                 };
                 (title, body)
@@ -156,21 +156,35 @@ impl ConversationState {
         self.push_entry(HistoryEntry::ImplementationReviewReport(Box::new(review)));
     }
 
-    pub(crate) fn update_implementation_fix(
-        &mut self,
-        fix_id: PlanFixId,
-        detail: Option<String>,
-        result: Option<Box<ImplementationFixRecord>>,
-    ) {
+    pub(crate) fn finish_implementation_fix(&mut self, result: Box<ImplementationFixRecord>) {
         if let Some((index, HistoryEntry::ImplementationFix(entry))) = self.history.iter_mut().enumerate().rev().find(|(_, entry)|
-            matches!(entry, HistoryEntry::ImplementationFix(fix) if fix.fix_id == fix_id)) {
-            if let Some(result) = result {
-                entry.status = ImplementationActivity::Completed;
-                entry.result = Some(result);
-            }
-            entry.detail = detail;
+            matches!(entry, HistoryEntry::ImplementationFix(fix) if fix.fix_id == result.fix_id)) {
+            entry.status = ImplementationActivity::Completed;
+            entry.result = Some(result);
             self.touch_entry(index);
         }
+    }
+
+    /// Display a linked result without allocating a model turn or a prompt number.
+    pub fn record_external_implementation_fix(&mut self, fix: ImplementationFixRecord) -> bool {
+        if self.history.iter().any(|entry| matches!(entry, HistoryEntry::ImplementationFix(prior) if prior.fix_id == fix.fix_id))
+            || !self.history.iter().any(|entry| matches!(entry, HistoryEntry::ImplementationReviewReport(review)
+                if review.review_id == fix.review_id && review.implementation_id == fix.implementation_id
+                    && review.plan_session_id == fix.plan_session_id && review.build_session_id == fix.build_session_id
+                    && review.plan_version == fix.plan_version))
+        {
+            return false;
+        }
+        self.push_entry(HistoryEntry::ImplementationFix(ImplementationFixHistory {
+            fix_id: fix.fix_id,
+            plan_version: fix.plan_version,
+            build_session_id: fix.build_session_id.clone(),
+            authorized_scope: fix.authorized_scope.clone(),
+            status: ImplementationActivity::Completed,
+            result: Some(Box::new(fix)),
+            header: None,
+        }));
+        true
     }
 
     pub(crate) fn interrupt_implementation_work(&mut self) {

@@ -453,6 +453,8 @@ impl<P: ModelProvider> SessionEngine<P> {
             return Err(Rejection::Cancelled);
         }
         let previous = self.plan_state()?.clone();
+        let replacing = matches!(anchor, TurnAnchor::ReplaceFrom(_));
+        let had_approval = replacing && self.has_implementation_approval()?;
         match self.commit(RecordChange::anchored(
             anchor,
             records,
@@ -468,7 +470,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                     .await);
             }
         };
-        if matches!(anchor, TurnAnchor::ReplaceFrom(_)) {
+        if replacing {
             self.capabilities.job_follow.raise_floor(turn.id);
         }
         self.emit_selected_mode(events).await;
@@ -485,6 +487,10 @@ impl<P: ModelProvider> SessionEngine<P> {
             }))
             .await;
         self.emit_plan_state_if_changed(previous, events).await?;
+        if replacing {
+            self.emit_implementation_approval_if_changed(had_approval, events)
+                .await?;
+        }
         Ok((accepted, start))
     }
 

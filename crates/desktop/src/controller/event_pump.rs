@@ -5,10 +5,12 @@ use super::{
     SessionSlot, SessionStart, SlotId,
 };
 use zevria_foundation::{CommandJobStatus, SideChatStatus};
-use zevria_presentation::{Reduction, Settlement, session::OperationKind};
+use zevria_presentation::{
+    Reduction, Settlement, session::OperationKind, workspace::WorkspaceReduction,
+};
 use zevria_session_api::{
-    JobEvent, ModeSelectionResult, SessionCommand, SessionEvent, SessionUpdate, SideChatEvent,
-    TurnEvent,
+    JobEvent, ModeSelectionResult, PlanEvent, SessionCommand, SessionEvent, SessionUpdate,
+    SideChatEvent, TurnEvent,
 };
 
 fn is_prompt_submission(kind: OperationKind) -> bool {
@@ -98,6 +100,9 @@ impl SessionController {
         };
         let before = background.then(|| slot.sidebar_fingerprint());
         let mut fresh = None;
+        let mut review_request = None;
+        let mut fix_request = None;
+        let mut completed_fixes = Vec::new();
         let mut launch_failed = None;
         for update in batch {
             match &update {
@@ -113,11 +118,17 @@ impl SessionController {
                 )) => {
                     launch_failed = launch_failed.or_else(|| slot.handoff_source.take());
                 }
+                SessionUpdate::Lifecycle(SessionEvent::Plan(
+                    PlanEvent::ImplementationFixCompleted { turn_id, fix },
+                )) if slot.model.root.session.accepts_active(*turn_id) => {
+                    completed_fixes.push(fix.as_ref().clone());
+                }
                 _ => {}
             }
-            if let Some(handoff) = slot.apply(update, background) {
-                fresh = Some(handoff);
-            }
+            let reduction = slot.apply(update, background);
+            fresh = reduction.fresh.or(fresh);
+            review_request = reduction.review_request.or(review_request);
+            fix_request = reduction.fix_request.or(fix_request);
         }
         if let Some(source) = launch_failed {
             let weak = cx.weak_entity();
@@ -154,7 +165,39 @@ impl SessionController {
                 }
             }
         }
-        let notify = before.is_none_or(|before| before != slot.sidebar_fingerprint());
+        let mut notify = before.is_none_or(|before| before != slot.sidebar_fingerprint());
+        if !completed_fixes.is_empty() {
+            let workspace = slot.workspace.clone();
+            for fix in completed_fixes {
+                let active = self.active_slot;
+                if let Some(plan) = self.slots.iter_mut().find(|slot| {
+                    slot.workspace == workspace && slot.model.session_id == fix.plan_session_id
+                }) && plan
+                    .model
+                    .root
+                    .conversation
+                    .record_external_implementation_fix(fix)
+                {
+                    if active != Some(plan.id) && plan.attention != SessionAttention::Failed {
+                        plan.attention = SessionAttention::Completed;
+                    }
+                    notify = true;
+                }
+            }
+        }
+        if review_request.is_some() || fix_request.is_some() {
+            let weak = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    if let Some(request) = review_request {
+                        this.route_implementation_review(id, request, cx);
+                    }
+                    if let Some(request) = fix_request {
+                        this.route_implementation_fix(id, request, cx);
+                    }
+                });
+            });
+        }
         if self.pending_quit || notify {
             cx.notify();
         }
@@ -164,11 +207,7 @@ impl SessionController {
 }
 
 impl SessionSlot {
-    fn apply(
-        &mut self,
-        update: SessionUpdate,
-        background: bool,
-    ) -> Option<zevria_workflow::PlanHandoff> {
+    fn apply(&mut self, update: SessionUpdate, background: bool) -> WorkspaceReduction {
         let was_working = background && self.has_active_work();
         let mut attention = SessionAttention::None;
         enum OpeningTerminal {
@@ -247,13 +286,20 @@ impl SessionSlot {
         };
         self.settle_side_chat_draft(&update);
         if self.intercept_discarded_side_chat(&update) {
-            return None;
+            return WorkspaceReduction::default();
         }
         self.model.observe_clock(Instant::now());
-        let reduction = self.model.apply(update);
+        let mut reduction = self.model.apply(update);
         let mut root_settled = false;
-        if let Some(root) = reduction.root {
-            if root.accepted == Some(OperationKind::AuthoritativePlanHandoff) {
+        if let Some(root) = reduction.root.take() {
+            if matches!(
+                root.accepted,
+                Some(
+                    OperationKind::AuthoritativePlanHandoff
+                        | OperationKind::AuthoritativeImplementationReview
+                        | OperationKind::AuthoritativeImplementationFix
+                )
+            ) {
                 self.starts_with_work = false;
             }
             root_settled = root.settled.is_some();
@@ -306,7 +352,10 @@ impl SessionSlot {
             self.reject_pending_edit();
             self.draft_slot.accept();
         }
-        if reduction.fresh.is_none() {
+        if reduction.fresh.is_none()
+            && reduction.review_request.is_none()
+            && reduction.fix_request.is_none()
+        {
             self.dispatch_job_continuation();
             if background && self.attention != SessionAttention::Failed {
                 if attention == SessionAttention::Failed
@@ -320,7 +369,7 @@ impl SessionSlot {
                 }
             }
         }
-        reduction.fresh
+        reduction
     }
     fn settle_side_chat_draft(&mut self, update: &SessionUpdate) {
         let SessionUpdate::Lifecycle(SessionEvent::SideChat(event)) = update else {

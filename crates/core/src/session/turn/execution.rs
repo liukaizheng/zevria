@@ -132,9 +132,7 @@ impl AcceptedTurn {
                 workflow: EnsembleWorkflow::Plan,
                 ..
             } => SessionMode::Plan,
-            AcceptedKind::PlanDecision
-            | AcceptedKind::ImplementationReview
-            | AcceptedKind::ImplementationFix => SessionMode::Plan,
+            AcceptedKind::PlanDecision | AcceptedKind::ImplementationReview => SessionMode::Plan,
             _ => SessionMode::Build,
         }
     }
@@ -158,7 +156,6 @@ pub(in crate::session) enum AcceptedKind {
     PlanDecision,
     ImplementationReview,
     ImplementationFix,
-    IsolatedImplementationFix,
 }
 
 pub(in crate::session) struct TurnCompletion;
@@ -245,7 +242,9 @@ impl<P: ModelProvider> SessionEngine<P> {
             TurnCommand::StartFromPlan { .. } => SessionMode::Build,
             TurnCommand::ReviewImplementation { .. } => SessionMode::Plan,
             TurnCommand::ResolvePlan { .. }
+            | TurnCommand::RequestImplementationReview { .. }
             | TurnCommand::FixImplementation { .. }
+            | TurnCommand::ExecuteImplementationFix { .. }
             | TurnCommand::Compact { .. }
             | TurnCommand::RunEnsemble { .. } => return false,
         };
@@ -296,7 +295,12 @@ impl<P: ModelProvider> SessionEngine<P> {
         {
             return self.finish_rejected(turn, events, rejection).await;
         }
-        if !matches!(command, TurnCommand::FixImplementation { .. }) {
+        if !matches!(
+            command,
+            TurnCommand::RequestImplementationReview { .. }
+                | TurnCommand::FixImplementation { .. }
+                | TurnCommand::ExecuteImplementationFix { .. }
+        ) {
             self.sync_mcp(events).await;
         }
         match command {
@@ -423,11 +427,19 @@ impl<P: ModelProvider> SessionEngine<P> {
             TurnCommand::ResolvePlan { expected, decision } => {
                 self.resolve_plan(expected, decision, events, turn).await
             }
+            TurnCommand::RequestImplementationReview { target } => {
+                self.request_implementation_review(target, events, turn)
+                    .await
+            }
             TurnCommand::ReviewImplementation { target } => {
                 self.review_implementation(target, events, turn).await
             }
             TurnCommand::FixImplementation { scope } => {
                 self.fix_implementation(scope, events, turn).await
+            }
+            TurnCommand::ExecuteImplementationFix { request } => {
+                self.execute_implementation_fix(*request, events, turn)
+                    .await
             }
             TurnCommand::StartFromPlan { handoff } => {
                 self.start_from_plan(*handoff, events, turn).await
@@ -489,7 +501,10 @@ impl<P: ModelProvider> SessionEngine<P> {
         self.provider.reset();
         events.stream_cleared(turn.id);
         let build_status = (accepted.mode() == SessionMode::Build
-            && !matches!(accepted.kind, AcceptedKind::ManualCompaction { .. }))
+            && !matches!(
+                accepted.kind,
+                AcceptedKind::ManualCompaction { .. } | AcceptedKind::ImplementationFix
+            ))
         .then(|| {
             let at = crate::session::workflow::implementation::unix_ms();
             match &failure {

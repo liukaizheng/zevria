@@ -163,8 +163,11 @@ fn start_fix(review: &ImplementationReviewRecord, fix_id: PlanFixId, ids: &[&str
         review_id: review.review_id,
         implementation_id: review.implementation_id,
         plan_version: review.plan_version,
+        build_session_id: review.build_session_id.clone(),
         authorized_finding_ids: ids.iter().map(|id| (*id).into()).collect(),
         authorized_scope: String::new(),
+        request: RequestMetadata::new(RequestBehavior::FixImplementation),
+        prompt: Message::user("Fix F1"),
     }
 }
 
@@ -195,15 +198,41 @@ fn ledger_remembers_interrupted_starts_and_revalidates_completion_records() {
     let old_fix = PlanFixId::new();
     assert!(
         ledger
+            .apply(&start_fix(&reviewed, old_fix, &["F1"]))
+            .is_err()
+    );
+    let handoff = PlanHandoff::new(
+        reviewed.implementation_id,
+        ledger.artifacts[&reviewed.plan_version].clone(),
+        &reviewed.plan_session_id,
+    );
+    let mut build = PlanImplementationLedger::default();
+    build
+        .apply(&PlanRecord::Handoff {
+            handoff: handoff.clone(),
+        })
+        .unwrap();
+    let mut stored = PlanImplementationRecord::approved(&handoff, 0);
+    assert!(!stored.has_fix_for_review(reviewed.review_id));
+    stored.pending_fixes.push(PendingImplementationFix {
+        fix_id: old_fix,
+        review_id: reviewed.review_id,
+        build_session_id: reviewed.build_session_id.clone(),
+        started_at_unix_ms: 1,
+    });
+    assert!(stored.has_fix_for_review(reviewed.review_id));
+    assert!(stored.has_fix_id(old_fix));
+    assert!(
+        build
             .apply(&start_fix(&reviewed, old_fix, &["F1", "F1"]))
             .is_err()
     );
-    ledger
+    build
         .apply(&start_fix(&reviewed, old_fix, &["F1"]))
         .unwrap();
-    assert!(ledger.fix_was_started(reviewed.review_id));
+    assert!(build.fix_was_started(reviewed.review_id));
     assert!(
-        ledger
+        build
             .apply(&start_fix(&reviewed, PlanFixId::new(), &["F1"]))
             .is_err()
     );
@@ -217,14 +246,12 @@ fn ledger_remembers_interrupted_starts_and_revalidates_completion_records() {
         })
         .unwrap();
     assert!(
-        ledger
+        build
             .apply(&start_fix(&reviewed, old_fix, &["F1"]))
             .is_err()
     );
     let fix_id = PlanFixId::new();
-    ledger
-        .apply(&start_fix(&reviewed, fix_id, &["F1"]))
-        .unwrap();
+    build.apply(&start_fix(&reviewed, fix_id, &["F1"])).unwrap();
     let mut fix = ImplementationFixRecord {
         fix_id,
         review_id: reviewed.review_id,
@@ -240,19 +267,29 @@ fn ledger_remembers_interrupted_starts_and_revalidates_completion_records() {
         changed_files: vec![],
         commands_run: vec![],
         post_fix_workspace: WorkspaceSnapshot::default(),
-        fix_transcript_path: None,
+        build_session_id: reviewed.build_session_id.clone(),
         completed_at_unix_ms: 2,
     };
     assert!(
-        ledger
+        build
             .apply(&PlanRecord::ImplementationFixCompleted { fix: fix.clone() })
             .is_err()
     );
     fix.addressed_finding_ids = vec!["F1".into()];
-    ledger
-        .apply(&PlanRecord::ImplementationFixCompleted { fix })
+    let mut wrong_build = fix.clone();
+    wrong_build.build_session_id = "another-build".into();
+    assert!(
+        build
+            .apply(&PlanRecord::ImplementationFixCompleted { fix: wrong_build })
+            .is_err()
+    );
+    build
+        .apply(&PlanRecord::ImplementationFixCompleted { fix: fix.clone() })
         .unwrap();
-    assert!(ledger.fix_was_started(old_review));
-    assert!(ledger.fix_was_started(reviewed.review_id));
-    assert_eq!(ledger.fixes.len(), 1);
+    assert!(build.fix_was_started(old_review));
+    assert!(build.fix_was_started(reviewed.review_id));
+    assert_eq!(build.fixes.len(), 1);
+    stored.pending_fixes.clear();
+    stored.fixes.push(fix);
+    assert!(stored.has_fix_for_review(reviewed.review_id));
 }

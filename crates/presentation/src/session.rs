@@ -40,12 +40,14 @@ pub enum OperationKind {
     PlanImplement {
         expected: PlanVersion,
     },
-    ImplementationReview,
-    ImplementationFix,
+    ImplementationReviewRequest,
+    ImplementationFixRequest,
     /// Work announced authoritatively by the engine without a local action.
     AuthoritativeTurn,
     AuthoritativeEnsemble,
     AuthoritativePlanHandoff,
+    AuthoritativeImplementationReview,
+    AuthoritativeImplementationFix,
     AuthoritativeJobContinuation,
 }
 
@@ -68,8 +70,14 @@ impl OperationKind {
                 StartKind::Ensemble,
             ) | (Self::AuthoritativePlanHandoff, StartKind::PlanHandoff,)
                 | (Self::JobContinuation, StartKind::JobContinuation)
-                | (Self::ImplementationReview, StartKind::ImplementationReview)
-                | (Self::ImplementationFix, StartKind::ImplementationFix)
+                | (
+                    Self::AuthoritativeImplementationReview,
+                    StartKind::ImplementationReview
+                )
+                | (
+                    Self::AuthoritativeImplementationFix,
+                    StartKind::ImplementationFix
+                )
         )
     }
 
@@ -752,14 +760,16 @@ impl SessionState {
         id: TurnId,
         kind: OperationKind,
     ) -> Option<StartTransition> {
-        let (start, role) = match kind {
-            OperationKind::ImplementationReview => {
-                (StartKind::ImplementationReview, ModelRole::Plan)
+        let (start, mode) = match kind {
+            OperationKind::AuthoritativeImplementationReview => {
+                (StartKind::ImplementationReview, SessionMode::Plan)
             }
-            OperationKind::ImplementationFix => (StartKind::ImplementationFix, ModelRole::Build),
+            OperationKind::AuthoritativeImplementationFix => {
+                (StartKind::ImplementationFix, SessionMode::Build)
+            }
             _ => return None,
         };
-        self.start(id, SessionMode::Plan, role, start, kind)
+        self.start(id, mode, role_for_mode(mode), start, kind)
     }
 
     fn start(

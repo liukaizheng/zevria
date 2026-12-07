@@ -32,10 +32,6 @@ pub fn module_docs() -> Vec<(&'static str, &'static str)> {
             include_str!("../../../docs/instructions/build-mode.md"),
         ),
         (
-            "implementation-fix",
-            include_str!("../../../docs/instructions/implementation-fix.md"),
-        ),
-        (
             "implementation-style",
             include_str!("../../../docs/instructions/implementation-style.md"),
         ),

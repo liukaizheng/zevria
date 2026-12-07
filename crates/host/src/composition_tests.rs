@@ -155,6 +155,7 @@ async fn production_registry_pins_names_order_and_schemas() {
             "submit_plan",
             "read_image",
             "submit_implementation_review",
+            "submit_fix_result",
         ]
     );
     let snapshot = definitions
@@ -198,6 +199,7 @@ async fn production_registry_pins_names_order_and_schemas() {
         SubmitPlanTool::new(131_072).parameters(),
         ReadImageTool::new(workspace.path().to_path_buf()).parameters(),
         zevria_tools::SubmitImplementationReviewTool.parameters(),
+        zevria_tools::SubmitFixResultTool.parameters(),
     ];
     assert_eq!(
         definitions
@@ -308,6 +310,16 @@ async fn production_registry_pins_names_order_and_schemas() {
                     "inspected_files",
                     "validation_evidence",
                     "findings"
+                ]),
+                serde_json::json!(false)
+            ),
+            (
+                "submit_fix_result",
+                serde_json::json!([
+                    "status",
+                    "summary",
+                    "addressed_finding_ids",
+                    "stale_finding_ids"
                 ]),
                 serde_json::json!(false)
             ),
@@ -423,6 +435,7 @@ fn production_policies_pin_mode_directives_and_plan_tool_access() {
                 "launch_subtasks".to_string(),
                 "skill".to_string(),
                 "skill_read".to_string(),
+                "submit_fix_result".to_string(),
             ][..]
         )
     );

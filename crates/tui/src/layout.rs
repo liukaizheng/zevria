@@ -604,7 +604,7 @@ impl EntryLayout {
                 let (title, body) = entry.implementation_card().expect("implementation card");
                 let header = match entry {
                     HistoryEntry::ImplementationReviewStart(start) => Some(start.header),
-                    HistoryEntry::ImplementationFix(fix) => Some(fix.header),
+                    HistoryEntry::ImplementationFix(fix) => fix.header,
                     _ => None,
                 };
                 (

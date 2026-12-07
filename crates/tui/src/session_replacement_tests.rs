@@ -33,6 +33,7 @@ fn views() -> SessionViews {
     let models = original_models();
     let mut root = App::new();
     root.restore_session(RestorationInput {
+        implementation_fixes: Vec::new(),
         fresh_handoff_pending: false,
         items: vec![
             TranscriptItem::SessionModels(Box::new(models.clone())),
@@ -65,6 +66,86 @@ fn views() -> SessionViews {
         persistence_error: None,
     });
     SessionViews::new(root, PathBuf::from("."))
+}
+
+#[test]
+fn implementation_routes_preflight_both_targets_before_replacing_the_tui() {
+    use zevria_session_api::{ImplementationFixRequest, ImplementationReviewRequest};
+    let handoff = handoff();
+    let plan_path = PathBuf::from("plan.jsonl");
+    let build_path = PathBuf::from("build.jsonl");
+    let review = PlanEvent::ImplementationReviewRequested {
+        request: Box::new(ImplementationReviewRequest {
+            plan_session_id: handoff.source_session_id.clone(),
+            plan_transcript_path: plan_path.clone(),
+            implementation_id: handoff.implementation_id,
+            plan_version: handoff.artifact.version,
+            build_session_id: "build".into(),
+        }),
+    };
+    let fix = Box::new(ImplementationFixRequest {
+        fix_id: zevria_workflow::PlanFixId::new(),
+        plan_session_id: handoff.source_session_id,
+        build_session_id: "build".into(),
+        build_transcript_path: build_path.clone(),
+        implementation_id: handoff.implementation_id,
+        review_id: zevria_workflow::PlanReviewId::new(),
+        plan_artifact: handoff.artifact,
+        authorized_findings: vec![],
+        authorized_scope: "tests only".into(),
+        reviewed_code_state: Default::default(),
+    });
+    for (event, path, command) in [
+        (
+            review,
+            plan_path,
+            TurnCommand::ReviewImplementation {
+                target: Some(handoff.implementation_id.to_string()),
+            },
+        ),
+        (
+            PlanEvent::ImplementationFixRequested {
+                request: fix.clone(),
+            },
+            build_path,
+            TurnCommand::ExecuteImplementationFix { request: fix },
+        ),
+    ] {
+        for rejection in [
+            Some("Target session is busy"),
+            Some("Target is in the wrong mode"),
+            Some("Target is missing"),
+            None,
+        ] {
+            let mut views = views();
+            let expected_path = path.clone();
+            let expected_mode = command.mode();
+            let context = UiContext {
+                preflight_target: Box::new(move |path, mode| {
+                    assert_eq!(path, expected_path);
+                    assert_eq!(mode, expected_mode);
+                    rejection.map_or(Ok(()), |reason| Err(reason.into()))
+                }),
+                ..UiContext::test_no_routing()
+            };
+            let outcome = apply_session_update(
+                &mut views,
+                &context,
+                SessionUpdate::Lifecycle(SessionEvent::Plan(event.clone())),
+            )
+            .unwrap();
+            assert_eq!(
+                outcome,
+                rejection.is_none().then(|| UiOutcome::ResumeWithCommand {
+                    path: path.clone(),
+                    command: command.clone()
+                })
+            );
+            if let Some(reason) = rejection {
+                assert!(format!("{:?}", views.root().history()).contains(reason));
+            }
+        }
+    }
 }
 
 fn handoff() -> PlanHandoff {
@@ -177,16 +258,25 @@ fn new_and_both_fresh_delivery_paths_snapshot_an_immediately_acknowledged_select
                 }))
                 .unwrap();
             let mut done = false;
-            let outcome = drain_update_burst(&mut views, &mut updates, &mut done)
-                .unwrap()
-                .unwrap();
+            let outcome = drain_update_burst(
+                &mut views,
+                &crate::runtime::UiContext::test_no_routing(),
+                &mut updates,
+                &mut done,
+            )
+            .unwrap()
+            .unwrap();
             assert!(!done);
             outcome
         } else {
             assert!(
-                apply_session_update(&mut views, SessionUpdate::Lifecycle(acknowledged))
-                    .unwrap()
-                    .is_none()
+                apply_session_update(
+                    &mut views,
+                    &UiContext::test_no_routing(),
+                    SessionUpdate::Lifecycle(acknowledged)
+                )
+                .unwrap()
+                .is_none()
             );
             if delivery == "new" {
                 views
@@ -205,6 +295,7 @@ fn new_and_both_fresh_delivery_paths_snapshot_an_immediately_acknowledged_select
             } else {
                 apply_session_update(
                     &mut views,
+                    &UiContext::test_no_routing(),
                     SessionUpdate::Lifecycle(SessionEvent::Plan(
                         PlanEvent::FreshHandoffRequested {
                             handoff: Box::new(handoff.clone()),
@@ -310,6 +401,7 @@ fn pending_cancelled_rejected_and_incorrectly_correlated_results_cannot_replace_
         assert_eq!(
             apply_session_update(
                 &mut views,
+                &UiContext::test_no_routing(),
                 SessionUpdate::Lifecycle(SessionEvent::Plan(PlanEvent::FreshHandoffRequested {
                     handoff: Box::new(handoff.clone())
                 }))
@@ -387,14 +479,22 @@ fn incomplete_or_invalid_committed_state_errors_instead_of_using_telemetry_or_de
             SessionUpdate::Lifecycle(SessionEvent::Plan(PlanEvent::FreshHandoffRequested {
                 handoff: Box::new(handoff()),
             }));
-        assert!(apply_session_update(&mut views, handoff).is_err());
+        assert!(apply_session_update(&mut views, &UiContext::test_no_routing(), handoff).is_err());
         let (events, mut updates) = session_event_channel(8);
         events
             .try_send(SessionEvent::Plan(PlanEvent::FreshHandoffRequested {
                 handoff: Box::new(self::handoff()),
             }))
             .unwrap();
-        assert!(drain_update_burst(&mut views, &mut updates, &mut false).is_err());
+        assert!(
+            drain_update_burst(
+                &mut views,
+                &crate::runtime::UiContext::test_no_routing(),
+                &mut updates,
+                &mut false
+            )
+            .is_err()
+        );
     }
     let mut views = views();
     views

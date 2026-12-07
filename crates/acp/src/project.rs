@@ -599,11 +599,14 @@ pub(crate) fn implementation_fix_started(
     turn: Option<TurnId>,
     id: PlanFixId,
     version: PlanVersion,
+    build_session_id: &str,
 ) -> AcpSessionUpdate {
     diagnostic_update(
         turn,
         &format!("implementation-fix-{id}"),
-        format!("Fixing authorized findings for Plan {version} in a separate Build context."),
+        format!(
+            "Fixing authorized findings for Plan {version} in Build session {build_session_id}."
+        ),
     )
 }
 
@@ -615,7 +618,11 @@ pub(crate) fn implementation_fix_result(fix: &ImplementationFixRecord) -> AcpSes
         ImplementationFixStatus::Failed => "Failed",
         ImplementationFixStatus::Cancelled => "Cancelled",
     };
-    let mut lines = vec![format!("Implementation fix: {status}"), fix.summary.clone()];
+    let mut lines = vec![
+        format!("Implementation fix: {status}"),
+        format!("Build session: {}", fix.build_session_id),
+        fix.summary.clone(),
+    ];
     for (label, values) in [
         ("Addressed findings", &fix.addressed_finding_ids),
         ("Stale findings", &fix.stale_finding_ids),
@@ -723,6 +730,7 @@ fn tool_kind(name: &str, arguments: &Value) -> ToolKind {
         | "update_plan"
         | "read_plan"
         | "submit_plan"
+        | zevria_foundation::SUBMIT_FIX_RESULT_TOOL_NAME
         | zevria_foundation::SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME
         | "skill" => ToolKind::Think,
         "mcp_list_resources" | "mcp_read_resource" => ToolKind::Read,
@@ -1023,6 +1031,7 @@ mod tests {
                 )),
             ],
             Path::new("/tmp"),
+            &[],
         );
         assert!(
             matches!(&restored[0], AcpSessionUpdate::ToolCall(call) if call.status == ToolCallStatus::Failed)

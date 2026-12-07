@@ -589,7 +589,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                 AcceptedKind::Ensemble { .. }
                     | AcceptedKind::ManualCompaction { .. }
                     | AcceptedKind::ImplementationReview
-                    | AcceptedKind::IsolatedImplementationFix
+                    | AcceptedKind::ImplementationFix
             ) {
                 self.deliver_job_notices(policy, &submission_gate, &progress)
                     .await?;
@@ -599,8 +599,15 @@ impl<P: ModelProvider> SessionEngine<P> {
             let review_progress = submission_gate
                 .review
                 .as_ref()
-                .filter(|review| review.submission.is_some())
-                .map(|_| progress.clone().with_deferred_response_previews());
+                .is_some_and(|review| review.submission.is_some())
+                .then(|| progress.clone().with_deferred_response_previews())
+                .or_else(|| {
+                    submission_gate
+                        .fix
+                        .as_ref()
+                        .filter(|fix| fix.submission.is_some())
+                        .map(|_| progress.clone().with_deferred_response_previews())
+                });
             let response_progress = review_progress.as_ref().unwrap_or(&progress);
             let response = loop {
                 if submission_gate.review.is_some() {
@@ -811,7 +818,9 @@ impl<P: ModelProvider> SessionEngine<P> {
         events: &SessionEventSender,
         turn: &TurnContext,
     ) -> Result<TurnCompletion, Failure> {
-        if accepted.mode() == SessionMode::Build {
+        if accepted.mode() == SessionMode::Build
+            && !matches!(accepted.kind, AcceptedKind::ImplementationFix)
+        {
             self.record_build_started()?;
         }
         let policy = self.policies.policy(accepted.mode()).clone();
@@ -1004,6 +1013,7 @@ impl<P: ModelProvider> SessionEngine<P> {
             })),
         });
         if accepted.mode() == SessionMode::Build
+            && !matches!(accepted.kind, AcceptedKind::ImplementationFix)
             && let SessionEvent::Turn(TurnEvent::Completed { message, .. }) = &terminal
         {
             self.record_build_terminal(

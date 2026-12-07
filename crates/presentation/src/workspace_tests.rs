@@ -6,6 +6,7 @@ use zevria_foundation::{
     LAUNCH_SUBTASKS_TOOL_NAME, SubtaskEntryMetadata, ToolCallOutcome, ToolResultDetail,
     ToolResultMetadata,
 };
+use zevria_session_api::TurnCommand;
 use zevria_transcript::TranscriptItem;
 
 const TURN: TurnId = TurnId::new(1);
@@ -88,6 +89,7 @@ fn restore_workspace(items: Vec<TranscriptItem>, subtasks: Vec<RestoredChild>) -
         session_id: "root".into(),
         transcript_path: PathBuf::new(),
         session: RestorationInput {
+            implementation_fixes: Vec::new(),
             fresh_handoff_pending: false,
             items,
             workflow: PlanWorkflowState::Idle,
@@ -103,6 +105,75 @@ fn restore_workspace(items: Vec<TranscriptItem>, subtasks: Vec<RestoredChild>) -
         notices: vec![],
         subtasks,
     })
+}
+
+#[test]
+fn implementation_command_visibility_and_manual_admission_follow_the_session_role() {
+    use crate::command::CommandContext;
+    let mut registry = CommandRegistry::default();
+    for (mode, linked, approved, review, fix) in [
+        (SessionMode::Build, false, false, false, false),
+        (SessionMode::Build, true, true, true, false),
+        (SessionMode::Plan, false, false, false, false),
+        (SessionMode::Plan, false, true, false, true),
+        (SessionMode::Plan, true, false, false, false),
+        (SessionMode::Plan, true, true, false, true),
+    ] {
+        registry.set_context(CommandContext {
+            mode,
+            is_linked_build: linked,
+            has_implementation_approval: approved,
+        });
+        let matches = registry.matches("/", 1);
+        assert_eq!(
+            matches
+                .iter()
+                .any(|entry| entry.name() == "review-implementation"),
+            review
+        );
+        assert_eq!(
+            matches
+                .iter()
+                .any(|entry| entry.name() == "fix-implementation"),
+            fix
+        );
+        assert!(matches!(
+            registry.classify("/review-implementation").unwrap(),
+            ClassifiedInput::ReviewImplementation(None)
+        ));
+        assert!(matches!(
+            registry.classify("/fix-implementation").unwrap(),
+            ClassifiedInput::FixImplementation(None)
+        ));
+    }
+    let mut root = SessionModel::default();
+    let admit = |input, root: &mut SessionModel| {
+        let mode = root.next_mode();
+        admit_work(
+            root,
+            registry.classify(input).unwrap(),
+            RequestBehavior::Standard,
+            mode,
+        )
+    };
+    assert!(
+        matches!(admit("/review-implementation", &mut root), InputRoute::Notice(notice) if notice.contains("linked Build session"))
+    );
+    assert!(
+        matches!(admit("/fix-implementation", &mut root), InputRoute::Notice(notice) if notice.contains("original Plan session"))
+    );
+    assert!(!root.is_busy());
+    root.apply_selected_mode(SessionMode::Plan);
+    assert!(
+        matches!(admit("/fix-implementation", &mut root), InputRoute::Notice(notice) if notice.contains("has not approved"))
+    );
+    root.reduce(SessionEvent::Plan(
+        PlanEvent::ImplementationApprovalChanged { has_approval: true },
+    ));
+    assert!(
+        matches!(admit("/fix-implementation F1", &mut root), InputRoute::Control(command)
+        if matches!(command.as_ref(), SessionCommand::Turn(TurnCommand::FixImplementation { scope: Some(scope) }) if scope == "F1"))
+    );
 }
 
 #[test]

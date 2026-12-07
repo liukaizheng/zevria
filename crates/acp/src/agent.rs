@@ -390,7 +390,7 @@ pub(crate) async fn serve_on(
         .map_err(anyhow::Error::from)
 }
 
-struct ServerState {
+pub(crate) struct ServerState {
     profile: ExecutionProfile,
     config: AcpConfig,
     startup_workspace: PathBuf,
@@ -402,9 +402,15 @@ struct ServerState {
     closing: AtomicBool,
 }
 
+pub(crate) enum RoutedSessionTarget {
+    Live(Arc<LiveSession>),
+    Closed(ActivationGuard),
+}
+
 struct ActivatedSession {
     live: Arc<LiveSession>,
     transcript_items: Vec<TranscriptItem>,
+    implementation_fixes: Vec<zevria_workflow::ImplementationFixRecord>,
     startup_notices: Vec<String>,
     events: zevria_session_api::SessionEventReceiver,
     background_exit:
@@ -431,6 +437,7 @@ impl ServerState {
             activated.live.send_updates(replay_transcript(
                 &activated.transcript_items,
                 activated.live.workspace(),
+                &activated.implementation_fixes,
             ))?;
         }
         publish_startup(&activated.live, &activated.startup_notices)?;
@@ -496,6 +503,7 @@ impl ServerState {
             session_id,
             workspace: runtime_workspace,
             transcript_items,
+            implementation_fixes,
             selected_mode,
             plan_state,
             startup_notices,
@@ -535,6 +543,16 @@ impl ServerState {
             zevria_transcript::TranscriptItem::SessionModels(models) => Some((**models).clone()),
             _ => None,
         });
+        let is_linked_build = transcript_items.iter().any(|item| {
+            matches!(
+                item.plan_record(),
+                Some(zevria_workflow::PlanRecord::Handoff { .. })
+            )
+        });
+        let has_implementation_approval = transcript_items
+            .iter()
+            .filter_map(TranscriptItem::plan_record)
+            .any(zevria_workflow::PlanRecord::is_implementation_approval);
         let live = LiveSession::new(
             session_id.clone(),
             runtime_workspace,
@@ -549,6 +567,9 @@ impl ServerState {
             Arc::clone(&self.factory),
             models,
             mcp_servers,
+            Arc::downgrade(self),
+            is_linked_build,
+            has_implementation_approval,
         );
         let duplicate = {
             let mut sessions = self.sessions.lock().expect("ACP session registry poisoned");
@@ -568,9 +589,24 @@ impl ServerState {
         Ok(ActivatedSession {
             live,
             transcript_items,
+            implementation_fixes,
             startup_notices,
             events,
             background_exit,
+        })
+    }
+
+    pub(crate) fn routed_target(&self, id: &str) -> Result<RoutedSessionTarget, AcpError> {
+        if self.closing.load(Ordering::Acquire) {
+            return Err(AcpError::request_cancelled().data("ACP connection is closing"));
+        }
+        // Match activation's lock order; a transient target stays reserved until
+        // its runtime and lease have both been shut down.
+        let guard = ActivationGuard::reserve(Arc::clone(&self.activating), id.to_owned())?;
+        let sessions = self.sessions.lock().expect("ACP session registry poisoned");
+        Ok(match sessions.get(id) {
+            Some(live) => RoutedSessionTarget::Live(live.clone()),
+            None => RoutedSessionTarget::Closed(guard),
         })
     }
 
@@ -666,7 +702,7 @@ impl ServerState {
     }
 }
 
-struct ActivationGuard {
+pub(crate) struct ActivationGuard {
     activating: Arc<Mutex<HashSet<String>>>,
     key: String,
 }

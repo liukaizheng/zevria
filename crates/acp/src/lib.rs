@@ -144,6 +144,7 @@ pub struct StartedSession {
     pub session_id: String,
     pub workspace: PathBuf,
     pub transcript_items: Vec<TranscriptItem>,
+    pub implementation_fixes: Vec<zevria_workflow::ImplementationFixRecord>,
     /// Explicit engine selection, independent of retained Plan artifacts.
     pub selected_mode: SessionMode,
     pub plan_state: PlanWorkflowState,

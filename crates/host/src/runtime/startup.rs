@@ -33,9 +33,9 @@ use zevria_mcp::{McpConfigSource, McpManager};
 use zevria_provider::{OpenAiWebSearchExecutor, ProviderRouter, ProviderRouterFactory};
 use zevria_session_api::mcp::McpSessionService;
 use zevria_session_api::{
-    CommandJobs, QuestionRequester, QuestionResponder, SessionCommand, SessionEventReceiver,
-    SessionEventSender, SubtaskLaunchRequest, SubtaskLauncher, WebSearchExecutor,
-    question_channels, session_event_channel, subtask_channels_with_capacity,
+    CommandJobs, PlanImplementationService, QuestionRequester, QuestionResponder, SessionCommand,
+    SessionEventReceiver, SessionEventSender, SubtaskLaunchRequest, SubtaskLauncher, TurnCommand,
+    WebSearchExecutor, question_channels, session_event_channel, subtask_channels_with_capacity,
 };
 use zevria_transcript::{
     agent_runs_dir,
@@ -154,6 +154,9 @@ async fn resolve<'a>(
             SessionStart::FromPlan { .. } => {
                 anyhow::bail!("ensemble workers cannot implement a Plan handoff")
             }
+            SessionStart::ResumeWithCommand { .. } => {
+                anyhow::bail!("ensemble workers cannot accept Plan implementation routing")
+            }
             _ => {}
         }
     }
@@ -167,10 +170,8 @@ async fn resolve<'a>(
             .unwrap_or_else(|| zevria_foundation::config::models_path_for(&path));
         (path, models)
     });
-    let resume = match &start {
-        SessionStart::Resume(path) => Some(path.clone()),
-        _ => None,
-    };
+    let resume = start.resume_path().map(Path::to_path_buf);
+    let linked_resume = matches!(start, SessionStart::ResumeWithCommand { .. });
     let (workspace, directory, refreshed_models) =
         tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
             let workspace = if workspace_is_canonical {
@@ -180,13 +181,22 @@ async fn resolve<'a>(
             };
             let directory = sessions_dir(&workspace, profile);
             if let Some(path) = resume {
-                if profile.is_worker() {
+                if profile.is_worker() || linked_resume {
                     anyhow::ensure!(
                         path.parent() == Some(directory.as_path()),
-                        "worker transcript must be in the ensemble-sessions namespace"
+                        if profile.is_worker() {
+                            "worker transcript must be in the ensemble-sessions namespace"
+                        } else {
+                            "target transcript must be in the runtime's session namespace"
+                        }
                     );
                 }
-                let metadata = std::fs::metadata(&path).with_context(|| {
+                let metadata = if linked_resume {
+                    std::fs::symlink_metadata(&path)
+                } else {
+                    std::fs::metadata(&path)
+                }
+                .with_context(|| {
                     format!("failed to inspect session transcript at {}", path.display())
                 })?;
                 anyhow::ensure!(
@@ -205,8 +215,8 @@ async fn resolve<'a>(
         })
         .await
         .context("startup configuration and workspace task failed")??;
-    let (id, path) = match &start {
-        SessionStart::Resume(path) => {
+    let (id, path) = match start.resume_path() {
+        Some(path) => {
             let id = path
                 .file_stem()
                 .and_then(|stem| stem.to_str())
@@ -218,9 +228,9 @@ async fn resolve<'a>(
                     }
                 })?
                 .to_string();
-            (id, path.clone())
+            (id, path.to_path_buf())
         }
-        SessionStart::New { .. } | SessionStart::FromPlan { .. } => {
+        None => {
             let id = transcript::pick_session_id();
             let path = directory.join(format!("{id}.jsonl"));
             (id, path)
@@ -243,7 +253,7 @@ async fn open_storage(
     include_children: bool,
 ) -> anyhow::Result<OpenedStorage<'_>> {
     let lease = prepare_session_lease(&resolved.path).await?;
-    let loaded = if matches!(resolved.start, SessionStart::Resume(_)) {
+    let loaded = if resolved.start.resume_path().is_some() {
         let path = resolved.path.clone();
         Some(
             tokio::task::spawn_blocking(move || transcript::load_report(&path))
@@ -264,12 +274,21 @@ async fn open_storage(
         )),
         "a Side Chat transcript must be opened through its parent session"
     );
+    if let (Some(report), SessionStart::ResumeWithCommand { command, .. }) =
+        (&loaded, &resolved.start)
+        && matches!(
+            command,
+            TurnCommand::ReviewImplementation { .. } | TurnCommand::ExecuteImplementationFix { .. }
+        )
+    {
+        crate::implementations::validate_linked_target(report, command.mode())?;
+    }
     let inherited = match &resolved.start {
         SessionStart::New { inherited_models }
         | SessionStart::FromPlan {
             inherited_models, ..
         } => inherited_models.as_ref(),
-        SessionStart::Resume(_) => None,
+        SessionStart::Resume(_) | SessionStart::ResumeWithCommand { .. } => None,
     };
     let models = crate::session_models::resolve(
         resolved.model_config(),
@@ -468,7 +487,10 @@ fn startup_preflight(storage: &OpenedStorage<'_>, provider: &ProviderRouter) -> 
     for role in roles {
         let profile = &storage.models.routing.for_role(role).profile;
         let origin = match (&storage.resolved.start, role) {
-            (SessionStart::Resume(_), ModelRole::Build | ModelRole::Plan) => "restored selection",
+            (
+                SessionStart::Resume(_) | SessionStart::ResumeWithCommand { .. },
+                ModelRole::Build | ModelRole::Plan,
+            ) => "restored selection",
             (
                 SessionStart::New {
                     inherited_models: Some(_),
@@ -627,10 +649,6 @@ async fn build_engine(
                 .with_implementation_service(Arc::new(
                     crate::implementations::LocalPlanImplementationService {
                         workspace: resolved.workspace.clone(),
-                        profiles: storage.models.routing.catalog().cloned().collect(),
-                        preamble: resolved.model_config().session.preamble.clone(),
-                        command: config.command,
-                        web_search: web_search.clone(),
                     },
                 ))
                 .with_plans_dir(transcript::plans_dir(&resolved.workspace));
@@ -777,7 +795,7 @@ fn spawn(storage: OpenedStorage<'_>, built: BuiltEngine) -> anyhow::Result<Start
         event_tx,
         event_rx,
         command_jobs,
-        startup_notices,
+        mut startup_notices,
         mcp,
         model_snapshots,
         root,
@@ -787,17 +805,38 @@ fn spawn(storage: OpenedStorage<'_>, built: BuiltEngine) -> anyhow::Result<Start
     let selected_mode = engine.selected_mode();
     let fresh_handoff_pending = engine.has_pending_fresh_handoff();
     let (command_tx, command_rx) = unbounded_channel();
-    let cleanup_abandoned_history = matches!(resolved.start, SessionStart::Resume(_));
-    if let SessionStart::FromPlan { handoff, .. } = resolved.start {
-        // Queue the opening command while we still own the receiver and have
-        // not started any background services.
+    let cleanup_abandoned_history = resolved.start.resume_path().is_some();
+    let implementation_fixes = if cleanup_abandoned_history && !resolved.profile.is_worker() {
+        let service = crate::implementations::LocalPlanImplementationService {
+            workspace: resolved.workspace.clone(),
+        };
+        match service.load_for_plan_session(&resolved.id) {
+            Ok(entries) => entries
+                .into_iter()
+                .flat_map(|entry| entry.record.fixes)
+                .collect(),
+            Err(error) => {
+                startup_notices.push(format!(
+                    "Could not restore linked implementation fixes: {error:#}"
+                ));
+                Vec::new()
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    let opening = match resolved.start {
+        SessionStart::FromPlan { handoff, .. } => Some(TurnCommand::StartFromPlan {
+            handoff: Box::new(handoff),
+        }),
+        SessionStart::ResumeWithCommand { command, .. } => Some(command),
+        _ => None,
+    };
+    if let Some(command) = opening {
+        // Queue while we still own the receiver and have not started any services.
         command_tx
-            .send(SessionCommand::Turn(
-                zevria_session_api::TurnCommand::StartFromPlan {
-                    handoff: Box::new(handoff),
-                },
-            ))
-            .expect("the opening command receiver is still held");
+            .send(SessionCommand::Turn(command))
+            .expect("opening command receiver is still held");
     }
 
     let (exit_tx, exit_rx) = unbounded_channel();
@@ -890,6 +929,7 @@ fn spawn(storage: OpenedStorage<'_>, built: BuiltEngine) -> anyhow::Result<Start
             agent_runs_root: agent_runs_dir(&resolved.workspace, &resolved.id),
             transcript_path: resolved.path,
             transcript_items,
+            implementation_fixes,
             skill_context,
             startup_notices,
             mcp_prompts,

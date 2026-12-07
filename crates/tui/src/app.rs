@@ -678,6 +678,7 @@ impl App {
     pub fn restore(&mut self, items: Vec<TranscriptItem>) {
         self.model.restore_transcript(items);
         self.reset_frontend();
+        self.sync_command_context();
     }
 
     fn reset_frontend(&mut self) {
@@ -698,6 +699,7 @@ impl App {
     pub fn restore_session(&mut self, input: RestorationInput) {
         self.reset_frontend();
         self.model.restore(input);
+        self.sync_command_context();
         self.leave_insert_if_composer_locked();
     }
 
@@ -706,6 +708,7 @@ impl App {
     pub fn restore_plan_state(&mut self, state: zevria_workflow::PlanWorkflowState) {
         self.view.invalidate_rendered_geometry();
         self.apply_plan_snapshot(state);
+        self.sync_command_context();
         self.leave_insert_if_composer_locked();
     }
 
@@ -1300,6 +1303,7 @@ impl App {
         self.observe_clock(now);
         let anchor = self.presentation_selection_anchor();
         let reduction = update(&mut self.model);
+        self.sync_command_context();
         let effects = self.apply_reduction(reduction);
         self.restore_presentation_selection(anchor);
         self.view

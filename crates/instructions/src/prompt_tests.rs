@@ -68,7 +68,6 @@ fn command_disabled_policies() -> Vec<TurnPolicy> {
 
 fn workflow_docs() -> Vec<&'static str> {
     vec![
-        IMPLEMENTATION_FIX_INSTRUCTIONS,
         BUILD_MODE_INSTRUCTIONS,
         PLAN_MODE_INSTRUCTIONS,
         EXPLORE_AGENT_INSTRUCTIONS,

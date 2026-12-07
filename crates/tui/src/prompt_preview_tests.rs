@@ -60,7 +60,13 @@ async fn first_frame_echoes_the_prompt_while_provider_count_is_blocked() {
         .await
         .unwrap()
         .unwrap();
-    drain_update_burst(&mut views, &mut updates, &mut done).unwrap();
+    drain_update_burst(
+        &mut views,
+        &crate::runtime::UiContext::test_no_routing(),
+        &mut updates,
+        &mut done,
+    )
+    .unwrap();
     assert!(!done);
     let pending = frame(&mut views);
     assert!(
@@ -130,7 +136,13 @@ fn transport_loss_settles_unaccepted_prompts_through_draft_recovery() {
             views.workspace.root.set_input_for_test("newer draft", 11);
             let (events, mut updates) = zevria_session_api::session_event_channel(4);
             drop(events);
-            drain_update_burst(&mut views, &mut updates, &mut done).unwrap();
+            drain_update_burst(
+                &mut views,
+                &crate::runtime::UiContext::test_no_routing(),
+                &mut updates,
+                &mut done,
+            )
+            .unwrap();
             assert_eq!(views.workspace.root.input(), "newer draft");
             views.workspace.root.set_input_for_test("", 0);
             views.workspace.root.handle_event(Event::Key(KeyEvent::new(

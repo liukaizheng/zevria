@@ -11,6 +11,9 @@ use tokio::{
     task::JoinHandle,
 };
 use zevria_host::RunningSession;
+use zevria_session_api::{
+    ImplementationFixRequest, ImplementationReviewRequest, SessionCommand, TurnCommand,
+};
 
 struct OpenedSession {
     running: RunningSession,
@@ -114,6 +117,216 @@ impl SessionController {
         }
     }
 
+    pub(super) fn route_implementation_review(
+        &mut self,
+        source: SlotId,
+        request: ImplementationReviewRequest,
+        cx: &mut Context<Self>,
+    ) {
+        self.route_linked_session_work(
+            source,
+            request.plan_transcript_path,
+            TurnCommand::ReviewImplementation {
+                target: Some(request.implementation_id.to_string()),
+            },
+            cx,
+        );
+    }
+
+    pub(super) fn route_implementation_fix(
+        &mut self,
+        source: SlotId,
+        request: ImplementationFixRequest,
+        cx: &mut Context<Self>,
+    ) {
+        self.route_linked_session_work(
+            source,
+            request.build_transcript_path.clone(),
+            TurnCommand::ExecuteImplementationFix {
+                request: Box::new(request),
+            },
+            cx,
+        );
+    }
+
+    fn route_linked_session_work(
+        &mut self,
+        source: SlotId,
+        target_path: PathBuf,
+        command: TurnCommand,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_quitting() {
+            return;
+        }
+        let Some(workspace) = self.slot(source).map(|slot| slot.workspace.clone()) else {
+            return;
+        };
+        if self.try_route_open_target(source, &target_path, &command, cx) {
+            return;
+        }
+        let barriers = self
+            .retiring
+            .iter()
+            .filter(|retired| {
+                retired.transcript_path.as_deref() == Some(target_path.as_path())
+                    || (retired.looking_up_latest && retired.workspace == workspace)
+            })
+            .map(|retired| retired.done.clone())
+            .collect::<Vec<_>>();
+        let probe_path = target_path.clone();
+        let probe_workspace = workspace;
+        let expected = command.mode();
+        let preflight = cx.global::<EngineRuntime>().spawn(async move {
+            for mut barrier in barriers {
+                let _ = barrier.wait_for(|done| *done).await;
+            }
+            tokio::task::spawn_blocking(move || {
+                zevria_host::implementations::preflight_session_target(
+                    &probe_workspace,
+                    &probe_path,
+                    expected,
+                )
+            })
+            .await
+            .map_err(|error| format!("Target session preflight stopped: {error}"))?
+        });
+        cx.spawn(async move |owner, cx| {
+            let result = preflight
+                .await
+                .unwrap_or_else(|error| Err(format!("Target session preflight stopped: {error}")));
+            let _ = owner.update(cx, |this, cx| {
+                this.complete_linked_preflight(source, target_path, command, result, cx);
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn complete_linked_preflight(
+        &mut self,
+        source: SlotId,
+        target_path: PathBuf,
+        command: TurnCommand,
+        result: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_quitting() {
+            return;
+        }
+        let Some(workspace) = self.slot(source).map(|slot| slot.workspace.clone()) else {
+            return;
+        };
+        // A slot may have acquired the target while preflight was running.
+        if self.try_route_open_target(source, &target_path, &command, cx) {
+            return;
+        }
+        if let Err(reason) = result {
+            self.linked_route_rejected(source, reason, cx);
+            return;
+        }
+        let Some(config) = self.config.clone() else {
+            self.linked_route_rejected(
+                source,
+                "The linked session could not be opened.".into(),
+                cx,
+            );
+            return;
+        };
+        // The probe does not own the target. Leave the source pane and its
+        // runtime in place until startup has acquired the lease and restored it.
+        let mut slot = self.allocate_slot(workspace);
+        slot.linked_startup_source = Some(source);
+        slot.starts_with_work = true;
+        slot.resume_target = Some(target_path.clone());
+        self.launch_slot(
+            slot,
+            config,
+            SessionStart::ResumeWithCommand {
+                path: target_path,
+                command,
+            },
+            false,
+            cx,
+        );
+    }
+
+    /// Return whether a live/starting slot settled the route, including rejections.
+    fn try_route_open_target(
+        &mut self,
+        source: SlotId,
+        path: &Path,
+        command: &TurnCommand,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(slot) = self.slots.iter().find(|slot| slot.matches_transcript(path)) else {
+            return false;
+        };
+        let id = slot.id;
+        let expected = command.mode();
+        let reason = match slot.phase {
+            Phase::Starting => {
+                Some("Target session is busy; finish its current work before switching.".into())
+            }
+            Phase::Live
+                if slot.has_active_work()
+                    || slot.model.root.workflow.dialog().is_some()
+                    || slot.model.controls.models.is_open() =>
+            {
+                Some("Target session is busy; finish its current work before switching.".into())
+            }
+            Phase::Live if slot.model.root.next_mode() != expected => Some(format!(
+                "Target session ({}) is in {:?} mode; switch it to {expected:?} mode before routing this command.",
+                slot.model.session_id,
+                slot.model.root.next_mode()
+            )),
+            Phase::Live => None,
+            _ => {
+                self.retire_slot(id, cx);
+                return false;
+            }
+        };
+        if let Some(reason) = reason {
+            self.linked_route_rejected(source, reason, cx);
+            return true;
+        }
+        let slot = self.slot_mut(id).expect("live route target");
+        if !slot.model.root.begin_routed_implementation_turn(command) {
+            self.linked_route_rejected(
+                source,
+                "Target session is busy or has a Ready Plan awaiting a decision.".into(),
+                cx,
+            );
+            return true;
+        }
+        if !slot.send_command(SessionCommand::Turn(command.clone())) {
+            let reduction = slot.model.root.disconnected();
+            slot.apply_reduction(reduction);
+            self.linked_route_rejected(
+                source,
+                "Target session stopped before accepting the command.".into(),
+                cx,
+            );
+            return true;
+        }
+        if self.active_slot == Some(source) && self.can_switch() {
+            self.activate_slot(id, cx);
+        }
+        self.ensure_tick(cx);
+        cx.notify();
+        true
+    }
+
+    fn linked_route_rejected(&mut self, source: SlotId, reason: String, cx: &mut Context<Self>) {
+        let background = self.active_slot != Some(source);
+        if let Some(slot) = self.slot_mut(source) {
+            slot.model.root.conversation.push_error(reason);
+            if background {
+                slot.attention = SessionAttention::Failed;
+            }
+            cx.notify();
+        }
+    }
+
     fn open_slot(
         &mut self,
         request: SessionRequest,
@@ -123,7 +336,7 @@ impl SessionController {
         cx: &mut Context<Self>,
     ) -> Option<SlotId> {
         let config = self.config.clone()?;
-        if let SessionStart::Resume(path) = &request.start
+        if let Some(path) = request.start.resume_path()
             && let Some(existing) = self.slots.iter().find(|slot| slot.matches_transcript(path))
         {
             let id = existing.id;
@@ -137,11 +350,11 @@ impl SessionController {
         }
         let mut slot = self.allocate_slot(request.workspace);
         slot.handoff_source = handoff_source;
-        slot.starts_with_work = matches!(request.start, SessionStart::FromPlan { .. });
-        slot.resume_target = match &request.start {
-            SessionStart::Resume(path) => Some(path.clone()),
-            _ => None,
-        };
+        slot.starts_with_work = matches!(
+            request.start,
+            SessionStart::FromPlan { .. } | SessionStart::ResumeWithCommand { .. }
+        );
+        slot.resume_target = request.start.resume_path().map(Path::to_path_buf);
         slot.initial_title = initial_title;
         Some(self.launch_slot(slot, config, request.start, activate, cx))
     }
@@ -215,6 +428,7 @@ impl SessionController {
                     return;
                 };
                 let old_workspace = slot.workspace.clone();
+                let linked_source = slot.linked_startup_source.take();
                 slot.looking_up_latest = false;
                 match result {
                     Ok(()) => {
@@ -229,6 +443,15 @@ impl SessionController {
                         slot.phase = Phase::Live;
                         this.attach(id, cx);
                     }
+                    Err(error) if let Some(source) = linked_source => {
+                        this.retire_slot(id, cx);
+                        this.linked_route_rejected(
+                            source,
+                            format!("Could not open the linked session: {error}"),
+                            cx,
+                        );
+                        return;
+                    }
                     Err(error) => {
                         slot.phase = Phase::Failed(error);
                         if background {
@@ -238,6 +461,12 @@ impl SessionController {
                             this.handoff_launch_failed(source, cx);
                         }
                     }
+                }
+                if let Some(source) = linked_source
+                    && this.active_slot == Some(source)
+                    && this.activate_slot(id, cx)
+                {
+                    return;
                 }
                 if !background {
                     this.update_workspace_catalog(Some(&old_workspace), cx);
@@ -308,7 +537,11 @@ impl SessionController {
     }
 
     pub fn activate_slot(&mut self, id: SlotId, cx: &mut Context<Self>) -> bool {
-        if !self.can_switch() || self.slot(id).is_none() {
+        if !self.can_switch()
+            || self
+                .slot(id)
+                .is_none_or(|slot| slot.linked_startup_source.is_some())
+        {
             return false;
         }
         if self.active_slot != Some(id) {

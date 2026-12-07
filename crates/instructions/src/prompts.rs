@@ -22,12 +22,6 @@ pub const BUILD_MODE_INSTRUCTIONS: &str = concat!(
     "\n",
     include_str!("../../../docs/instructions/implementation-style.md")
 );
-/// Private Build context for authorized implementation findings.
-pub const IMPLEMENTATION_FIX_INSTRUCTIONS: &str = concat!(
-    include_str!("../../../docs/instructions/implementation-fix.md"),
-    "\n",
-    include_str!("../../../docs/instructions/implementation-style.md")
-);
 /// Approval-ready planning workflow.
 pub const PLAN_MODE_INSTRUCTIONS: &str = include_str!("../../../docs/instructions/plan-mode.md");
 /// Independent investigation role.

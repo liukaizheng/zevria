@@ -110,6 +110,8 @@ pub struct RestoredChild {
 pub struct WorkspaceReduction {
     pub root: Option<Reduction>,
     pub fresh: Option<PlanHandoff>,
+    pub review_request: Option<zevria_session_api::ImplementationReviewRequest>,
+    pub fix_request: Option<zevria_session_api::ImplementationFixRequest>,
 }
 pub enum InputRoute {
     /// Authored turn input, eligible for draft recovery before acceptance.
@@ -157,26 +159,34 @@ pub fn admit_work(
         ClassifiedInput::Orchestrate(text) => root.submit(text, RequestBehavior::Orchestrate),
         ClassifiedInput::Skill { name, args } => root.invoke_skill(name, args),
         ClassifiedInput::Ensemble { workflow, prompt } => root.run_ensemble(workflow, prompt),
-        ClassifiedInput::ReviewImplementation(_) | ClassifiedInput::FixImplementation(_)
-            if root.next_mode() != SessionMode::Plan =>
-        {
-            return InputRoute::Notice("Return to the original Plan session and select Plan mode to review or fix an implementation.".into());
-        }
-        ClassifiedInput::ReviewImplementation(_) | ClassifiedInput::FixImplementation(_)
-            if !root.admits_work() =>
-        {
-            return InputRoute::Notice("Finish the current turn or decide the Ready Plan before reviewing or fixing an implementation.".into());
-        }
         ClassifiedInput::ReviewImplementation(target) => {
+            if root.next_mode() != SessionMode::Build || !root.is_linked_build() {
+                return InputRoute::Notice(
+                    "Run /review-implementation from the linked Build session in Build mode."
+                        .into(),
+                );
+            }
+            if !root.admits_work() {
+                return InputRoute::Notice("Finish the current turn or decide the Ready Plan before reviewing an implementation.".into());
+            }
             return root
-                .implementation_work(TurnCommand::ReviewImplementation { target })
+                .request_implementation_review(target)
                 .map_or(InputRoute::Retained, |command| {
                     InputRoute::Control(Box::new(SessionCommand::Turn(command)))
                 });
         }
         ClassifiedInput::FixImplementation(scope) => {
+            if root.next_mode() != SessionMode::Plan {
+                return InputRoute::Notice("Return to the original Plan session in Plan mode to authorize /fix-implementation.".into());
+            }
+            if !root.admits_work() {
+                return InputRoute::Notice("Finish the current turn or decide the Ready Plan before fixing an implementation.".into());
+            }
+            if !root.has_implementation_approval() {
+                return InputRoute::Notice("This Plan session has not approved an implementation. Run /fix-implementation in the Plan session that approved the linked Build.".into());
+            }
             return root
-                .implementation_work(TurnCommand::FixImplementation { scope })
+                .request_implementation_fix(scope)
                 .map_or(InputRoute::Retained, |command| {
                     InputRoute::Control(Box::new(SessionCommand::Turn(command)))
                 });
@@ -312,6 +322,10 @@ impl WorkspaceModel {
             })
             .collect::<Vec<_>>();
         workspace.root.restore(restored.session);
+        workspace
+            .controls
+            .registry
+            .set_context(workspace.root.command_context());
         for notice in restored.notices {
             workspace.root.conversation.push_error(notice);
         }
@@ -403,7 +417,10 @@ impl WorkspaceModel {
                         side.model.apply_stream(stream);
                     }
                 }
-                WorkspaceReduction { root, fresh: None }
+                WorkspaceReduction {
+                    root,
+                    ..WorkspaceReduction::default()
+                }
             }
             SessionUpdate::Lifecycle(SessionEvent::SideChat(event)) => {
                 match &event {
@@ -505,10 +522,10 @@ impl WorkspaceModel {
                     self.select_default_job();
                     return WorkspaceReduction {
                         root: Some(root),
-                        fresh: None,
+                        ..WorkspaceReduction::default()
                     };
                 }
-                let mut fresh = None;
+                let mut reduction = WorkspaceReduction::default();
                 match &mut event {
                     SessionEvent::Subtask(SubtaskEvent::Launched { descriptor, .. }) => {
                         let child = self.child(&descriptor.id);
@@ -540,7 +557,13 @@ impl WorkspaceModel {
                         }
                     }
                     SessionEvent::Plan(PlanEvent::FreshHandoffRequested { handoff }) => {
-                        fresh = Some(handoff.as_ref().clone())
+                        reduction.fresh = Some(handoff.as_ref().clone());
+                    }
+                    SessionEvent::Plan(PlanEvent::ImplementationReviewRequested { request }) => {
+                        reduction.review_request = Some(request.as_ref().clone());
+                    }
+                    SessionEvent::Plan(PlanEvent::ImplementationFixRequested { request }) => {
+                        reduction.fix_request = Some(request.as_ref().clone());
                     }
                     _ => {}
                 }
@@ -555,16 +578,17 @@ impl WorkspaceModel {
                 }
                 self.root.retain_unsaved_partial(&event);
                 let root = self.root.reduce(event);
+                self.controls
+                    .registry
+                    .set_context(self.root.command_context());
                 if terminal.is_some() {
                     self.cancel_unfinished_children();
                 }
                 if root.plan_ready || self.root.workflow.dialog().is_some() {
                     self.close_side_chat();
                 }
-                WorkspaceReduction {
-                    root: Some(root),
-                    fresh,
-                }
+                reduction.root = Some(root);
+                reduction
             }
         }
     }

@@ -909,6 +909,8 @@ impl<P: ModelProvider> SessionEngine<P> {
         records.extend(prepared.records);
         records.extend(plan_transition.map(|record| TranscriptItem::Plan(Box::new(record))));
         let previous = self.plan_state()?.clone();
+        let replacing = matches!(prepared.anchor, TurnAnchor::ReplaceFrom(_));
+        let had_approval = replacing && self.has_implementation_approval()?;
         let committed = {
             let _phase = timings.phase(PromptPhase::Commit);
             self.commit(RecordChange::anchored(
@@ -931,7 +933,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                 return Err(self.acceptance_failed(operation, error, events).await);
             }
         };
-        if matches!(prepared.anchor, TurnAnchor::ReplaceFrom(_)) {
+        if replacing {
             self.capabilities.job_follow.raise_floor(turn.id);
         }
         if let (Some((tokens, source)), Some(identity)) = (measurement.exact, measurement.identity)
@@ -960,6 +962,10 @@ impl<P: ModelProvider> SessionEngine<P> {
             }))
             .await;
         self.emit_plan_state_if_changed(previous, events).await?;
+        if replacing {
+            self.emit_implementation_approval_if_changed(had_approval, events)
+                .await?;
+        }
         Ok(AcceptedTurn {
             kind: AcceptedKind::Prompt { mode: context.mode },
             request: prepared.request,

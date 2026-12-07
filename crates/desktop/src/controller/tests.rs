@@ -1,4 +1,7 @@
 use super::*;
+
+#[path = "implementation_routing_tests.rs"]
+mod implementation_routing_tests;
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 pub(crate) fn config(workspace: &std::path::Path, address: &str) -> Config {
     let source = format!(
@@ -48,10 +51,13 @@ use zevria_foundation::SessionMode;
 use zevria_model::models::SessionModels;
 use zevria_transcript::transcript::{TranscriptItem, TranscriptWriter, sessions_dir};
 
+// A test can release the provider with default prose or specific wire output.
+type OutputSender = oneshot::Sender<Option<Vec<serde_json::Value>>>;
+
 struct LocalHost {
     runtime: EngineRuntime,
     address: std::net::SocketAddr,
-    requests: std::sync::mpsc::Receiver<oneshot::Sender<()>>,
+    requests: std::sync::mpsc::Receiver<OutputSender>,
 }
 
 impl LocalHost {
@@ -62,7 +68,7 @@ impl LocalHost {
             .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
             .unwrap();
         let address = listener.local_addr().unwrap();
-        let (accepted, requests) = std::sync::mpsc::channel();
+        let (accepted, requests) = std::sync::mpsc::channel::<OutputSender>();
         runtime.spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let accepted = accepted.clone();
@@ -80,15 +86,18 @@ impl LocalHost {
                     let mut request = tokio::io::AsyncReadExt::take(&mut stream, length);
                     tokio::io::copy(&mut request, &mut tokio::io::sink()).await.unwrap();
                     let (finish, release) = oneshot::channel();
-                    if accepted.send(finish).is_err() || release.await.is_err() { return; }
+                    if accepted.send(finish).is_err() { return; }
+                    let Ok(output) = release.await else { return };
+                    let output = output.unwrap_or_else(|| vec![serde_json::json!({
+                        "type": "message", "id": "answer", "role": "assistant", "status": "completed",
+                        "content": [{"type": "output_text", "text": "Work finished independently."}]
+                    })]);
                     let response = serde_json::json!({
                         "type": "response.completed", "sequence_number": 2,
                         "response": {"id": "finished", "object": "response", "created_at": 0,
                         "status": "completed", "error": null, "incomplete_details": null,
                         "instructions": null, "model": "fixture", "max_output_tokens": null,
-                        "usage": null, "tools": [], "output": [{"type": "message", "id": "answer",
-                            "role": "assistant", "status": "completed", "content": [
-                            {"type": "output_text", "text": "Work finished independently."}]}]}
+                        "usage": null, "tools": [], "output": output}
                     });
                     let body = format!("data: {response}\n\n");
                     let _ = stream.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
@@ -116,7 +125,7 @@ impl LocalHost {
         controller: &Entity<SessionController>,
         prompt: &str,
         cx: &mut TestAppContext,
-    ) -> oneshot::Sender<()> {
+    ) -> OutputSender {
         controller.update(cx, |this, cx| {
             this.edit_draft(prompt.into(), cx);
             this.submit(cx);
@@ -208,7 +217,7 @@ fn switching_from_running_session_keeps_it_alive_and_retires_when_left_idle(
         this.slot(a).is_some_and(SessionSlot::has_active_work)
     }));
     let _finish_b = host.start_turn(&controller, "Second working session", cx);
-    finish_a.send(()).unwrap();
+    finish_a.send(None).unwrap();
     until(cx, |cx| {
         controller.read_with(cx, |this, _| {
             this.slot(a)
@@ -464,6 +473,51 @@ fn failed_plan_handoff_keeps_retry_available_without_an_active_badge(cx: &mut Te
             );
             assert_eq!(slot.attention, attention);
         }
+    });
+}
+
+#[gpui_kit::test]
+fn implementation_route_reuses_live_slot_and_rejects_busy_or_wrong_mode(cx: &mut TestAppContext) {
+    use zevria_foundation::ModelRole;
+    use zevria_presentation::{conversation::HistoryEntry, session::OperationKind};
+    use zevria_session_api::{ImplementationReviewRequest, TurnCommand};
+    use zevria_workflow::{PlanId, PlanImplementationId, PlanVersion};
+
+    let (build_tx, _build_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (plan_tx, mut plan_rx) = tokio::sync::mpsc::unbounded_channel();
+    let controller = cx.update(|cx| cx.new(|cx| SessionController::fixture(build_tx, cx)));
+    controller.update(cx, |this, cx| {
+        let build = this.active_slot.unwrap();
+        let target_path: PathBuf = "/tmp/plan.jsonl".into();
+        let plan = this.fixture_add_slot("/tmp".into(), plan_tx, cx);
+        let request = ImplementationReviewRequest {
+            plan_session_id: "plan".into(), plan_transcript_path: target_path.clone(),
+            implementation_id: PlanImplementationId::new(), plan_version: PlanVersion { id: PlanId::new(), revision: 1 },
+            build_session_id: "build".into(),
+        };
+        this.slot_mut(plan).unwrap().model.transcript_path = target_path;
+        this.route_implementation_review(build, request.clone(), cx);
+        assert_eq!(this.active_slot, Some(build));
+        assert!(plan_rx.try_recv().is_err());
+        let target = &mut this.slot_mut(plan).unwrap().model.root;
+        assert_eq!(target.next_mode(), SessionMode::Build);
+        target.apply_selected_mode(SessionMode::Plan);
+        assert!(target.begin_operation(OperationKind::Submit, SessionMode::Plan, ModelRole::Plan));
+        this.route_implementation_review(build, request.clone(), cx);
+        assert_eq!(this.active_slot, Some(build));
+        assert!(plan_rx.try_recv().is_err());
+        let notices = this.slot(build).unwrap().model.root.conversation.history();
+        assert!(notices.iter().any(|entry| matches!(entry, HistoryEntry::Error(error) if error.contains("is in Build mode"))));
+        assert!(notices.iter().any(|entry| matches!(entry, HistoryEntry::Error(error) if error.contains("busy"))));
+
+        this.slot_mut(plan).unwrap().model.root.disconnected();
+        this.route_implementation_review(build, request.clone(), cx);
+        assert_eq!(this.active_slot, Some(plan));
+        assert_eq!(this.model().root.session.operation_kind(), Some(OperationKind::AuthoritativeImplementationReview));
+        assert_eq!(plan_rx.try_recv().unwrap(), SessionCommand::Turn(TurnCommand::ReviewImplementation {
+            target: Some(request.implementation_id.to_string()),
+        }));
+        assert_eq!(this.slots.iter().filter(|slot| slot.matches_transcript(&request.plan_transcript_path)).count(), 1);
     });
 }
 

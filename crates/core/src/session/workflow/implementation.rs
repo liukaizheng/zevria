@@ -7,12 +7,14 @@ use std::{
 use rig_core::message::{AssistantContent, Message, ToolResultContent, UserContent};
 use zevria_foundation::{FileChange, SessionMode, ToolCallOutcome};
 use zevria_session_api::{
-    LoadedImplementation, ModelProvider, PlanImplementationService, SessionEventSender, TurnContext,
+    ImplementationReviewRequest, LoadedImplementation, ModelProvider, PlanEvent,
+    PlanImplementationService, SessionEvent, SessionEventSender, TurnContext, TurnEvent,
 };
 use zevria_transcript::TranscriptItem;
 use zevria_workflow::{
     ExecutedCommandEvidence, ImplementationResult, ImplementationStatus, PlanHandoff,
     PlanImplementationRecord, PlanResolution, PlanWorkflowState, evidence_excerpt,
+    matches_implementation_target,
 };
 
 use crate::session::{
@@ -91,7 +93,7 @@ impl<P: ModelProvider> SessionEngine<P> {
             || self.side_chat.is_some()
             || self.conversation.is_read_only()
         {
-            return Err(Rejection::Rejected("implementation review and fix commands require the original, writable root Plan session in Plan mode".into()));
+            return Err(Rejection::Rejected("Implementation reviews and fix authorization require the original, writable root Plan session in Plan mode.".into()));
         }
         if matches!(self.plan_state()?, PlanWorkflowState::Ready { .. }) {
             return Err(Rejection::Rejected(
@@ -104,6 +106,186 @@ impl<P: ModelProvider> SessionEngine<P> {
             .ok_or_else(|| {
                 Rejection::Rejected("implementation tracking is unavailable in this session".into())
             })
+    }
+
+    pub(super) async fn admit_linked_build_workflow(
+        &mut self,
+        events: &SessionEventSender,
+        turn: &TurnContext,
+    ) -> Result<(), Rejection> {
+        self.gate_persistence(events).await?;
+        if turn.is_cancelled() {
+            return Err(Rejection::Cancelled);
+        }
+        if self.selected_mode() != SessionMode::Build
+            || self.side_chat.is_some()
+            || self.conversation.is_read_only()
+        {
+            return Err(
+                "This operation requires the writable linked Build session in Build mode."
+                    .to_owned()
+                    .into(),
+            );
+        }
+        if matches!(self.plan_state()?, PlanWorkflowState::Ready { .. }) {
+            return Err(
+                "Decide the Ready Plan before reviewing or fixing an implementation."
+                    .to_owned()
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn load_linked_build_implementation(
+        &self,
+    ) -> Result<
+        (
+            std::sync::Arc<dyn PlanImplementationService>,
+            PlanHandoff,
+            LoadedImplementation,
+        ),
+        Rejection,
+    > {
+        let handoff = self
+            .conversation
+            .replay()?
+            .plan_ledger
+            .active_handoff
+            .clone()
+            .ok_or_else(|| {
+                Rejection::Rejected(
+                    "This Build session is not linked to an approved Plan implementation.".into(),
+                )
+            })?;
+        let service = self
+            .capabilities
+            .implementation_service
+            .clone()
+            .ok_or_else(|| {
+                Rejection::Rejected(
+                    "Implementation tracking is unavailable in this session.".into(),
+                )
+            })?;
+        let entry = service
+            .load_for_plan_session(&handoff.source_session_id)?
+            .into_iter()
+            .find(|entry| {
+                entry.record.matches_handoff(&handoff)
+                    && entry.record.build_session_id.as_deref()
+                        == Some(self.conversation.session_id())
+            })
+            .ok_or_else(|| {
+                Rejection::Rejected(format!(
+                    "This Build session does not match the saved link for implementation {}.",
+                    handoff.implementation_id
+                ))
+            })?;
+        Ok((service, handoff, entry))
+    }
+
+    async fn linked_review_request(
+        &mut self,
+        target: Option<&str>,
+        events: &SessionEventSender,
+        turn: &TurnContext,
+    ) -> Result<ImplementationReviewRequest, Rejection> {
+        self.admit_linked_build_workflow(events, turn).await?;
+        let (service, handoff, entry) = self.load_linked_build_implementation()?;
+        let build_session_id = self.conversation.session_id();
+        if let Some(target) = target
+            && !matches_implementation_target(
+                handoff.implementation_id,
+                handoff.artifact.version,
+                build_session_id,
+                target,
+            )
+        {
+            return Err(Rejection::Rejected(format!(
+                "Target {target:?} does not match implementation {} (plan {}, Build session {}). This Build cannot route a review for a different Build session.",
+                handoff.implementation_id, handoff.artifact.version, build_session_id
+            )));
+        }
+        if !matches!(entry.record.status, ImplementationStatus::Completed { .. })
+            || !entry
+                .record
+                .result
+                .as_ref()
+                .is_some_and(|result| result.build_session_id == build_session_id)
+        {
+            return Err(Rejection::Rejected(format!(
+                "Build has no verified completed result ({}). Finish the implementation before requesting review.",
+                implementation_status_label(&entry)
+            )));
+        }
+        let plan_transcript_path = service
+            .session_transcript_path(&handoff.source_session_id)?
+            .ok_or_else(|| {
+                Rejection::Rejected(format!(
+                    "The original Plan session ({}) could not be found.",
+                    handoff.source_session_id
+                ))
+            })?;
+        if turn.is_cancelled() {
+            return Err(Rejection::Cancelled);
+        }
+        Ok(ImplementationReviewRequest {
+            plan_session_id: handoff.source_session_id,
+            plan_transcript_path,
+            implementation_id: handoff.implementation_id,
+            plan_version: handoff.artifact.version,
+            build_session_id: build_session_id.to_owned(),
+        })
+    }
+
+    pub(in crate::session) async fn request_implementation_review(
+        &mut self,
+        target: Option<String>,
+        events: &SessionEventSender,
+        turn: &TurnContext,
+    ) -> Result<(), zevria_transcript::SessionReplayError> {
+        let request = match self
+            .linked_review_request(target.as_deref(), events, turn)
+            .await
+        {
+            Ok(request) => request,
+            Err(rejection) => return self.finish_rejected(turn, events, rejection).await,
+        };
+        let _ = events
+            .send(SessionEvent::Plan(
+                PlanEvent::ImplementationReviewRequested {
+                    request: Box::new(request),
+                },
+            ))
+            .await;
+        let _ = events
+            .send(SessionEvent::Turn(TurnEvent::Recovered {
+                turn_id: turn.id,
+            }))
+            .await;
+        Ok(())
+    }
+
+    pub(in crate::session) fn has_implementation_approval(
+        &self,
+    ) -> Result<bool, zevria_transcript::SessionReplayError> {
+        Ok(!self.conversation.replay()?.plan_ledger.approved.is_empty())
+    }
+
+    pub(in crate::session) async fn emit_implementation_approval_if_changed(
+        &mut self,
+        previous: bool,
+        events: &SessionEventSender,
+    ) -> Result<(), zevria_transcript::SessionReplayError> {
+        let has_approval = self.has_implementation_approval()?;
+        if has_approval != previous {
+            let _ = events
+                .send(SessionEvent::Plan(
+                    PlanEvent::ImplementationApprovalChanged { has_approval },
+                ))
+                .await;
+        }
+        Ok(())
     }
 
     /// Intersect host storage with approvals in the effective (possibly edited)
@@ -256,7 +438,9 @@ fn assistant_summary(message: &Message) -> String {
     )
 }
 
-fn transcript_evidence(items: &[TranscriptItem]) -> (Vec<String>, Vec<ExecutedCommandEvidence>) {
+pub(in crate::session) fn transcript_evidence(
+    items: &[TranscriptItem],
+) -> (Vec<String>, Vec<ExecutedCommandEvidence>) {
     let mut files = BTreeSet::new();
     let mut commands = Vec::new();
     let mut pending = HashMap::new();

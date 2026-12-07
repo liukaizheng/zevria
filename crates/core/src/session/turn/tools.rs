@@ -751,6 +751,34 @@ fn implementation_gate_decision(
             Some("submit_fix_result is private to an authorized implementation fix")
         }
         EngineTool::Command
+            if gate.fix.is_some()
+                && call
+                    .function
+                    .arguments
+                    .get("background")
+                    .is_some_and(|value| !value.is_null() && value.as_bool() != Some(false)) =>
+        {
+            Some("implementation fix permits foreground commands only")
+        }
+        _ if gate.fix.is_some()
+            && !matches!(
+                call.function.name.as_str(),
+                "command"
+                    | "task"
+                    | "edit"
+                    | "write"
+                    | "delete"
+                    | "read_image"
+                    | "web_search"
+                    | "skill_read"
+                    | zevria_foundation::SUBMIT_FIX_RESULT_TOOL_NAME
+            ) =>
+        {
+            Some(
+                "implementation fix only permits direct workspace edits, foreground commands, and submitting the fix result",
+            )
+        }
+        EngineTool::Command
             if gate.review.is_some()
                 && call
                     .function

@@ -283,6 +283,115 @@ fn review_guards_tool_additions_until_completion_and_does_not_leak_through_compa
 }
 
 #[test]
+fn typed_fix_owns_a_non_editable_prompt_and_only_a_live_fix_reprojects_its_directive() {
+    use zevria_workflow::{
+        ImplementationFixRecord, ImplementationFixStatus, PlanArtifact, PlanFixId, PlanHandoff,
+        PlanId, PlanImplementationId, PlanRecord, PlanReviewId, PlanVersion,
+    };
+    let implementation_id = PlanImplementationId::new();
+    let plan_version = PlanVersion {
+        id: PlanId::new(),
+        revision: 1,
+    };
+    let fix_id = PlanFixId::new();
+    let review_id = PlanReviewId::new();
+    let handoff = PlanHandoff::new(
+        implementation_id,
+        PlanArtifact {
+            version: plan_version,
+            title: "Plan".into(),
+            markdown: "# Plan".into(),
+            source_turn_id: zevria_foundation::TurnId::new(1),
+        },
+        "plan",
+    );
+    let metadata = RequestMetadata::new(RequestBehavior::FixImplementation);
+    let start = TranscriptItem::Plan(Box::new(PlanRecord::ImplementationFixStarted {
+        fix_id,
+        review_id,
+        implementation_id,
+        plan_version,
+        build_session_id: "build".into(),
+        authorized_finding_ids: vec!["F1".into()],
+        authorized_scope: String::new(),
+        request: metadata.clone(),
+        prompt: Message::user("Fix F1"),
+    }));
+    assert!(!crate::is_prompt_item(&start));
+    assert!(crate::is_compaction_prompt_item(&start));
+    assert!(
+        validate_session_replay(&request(RequestBehavior::FixImplementation))
+            .unwrap_err()
+            .to_string()
+            .contains("typed fix start")
+    );
+    let mut items = vec![
+        TranscriptItem::Plan(Box::new(PlanRecord::Handoff { handoff })),
+        start,
+    ];
+    assert!(
+        validate_session_replay(&items)
+            .unwrap_err()
+            .to_string()
+            .contains("missing")
+    );
+    items.push(TranscriptItem::RequestDirective(Box::new(
+        RequestDirective::boundary(metadata),
+    )));
+    let checkpoint = TranscriptItem::Compaction(Box::new(
+        CompactionCheckpoint::new(
+            CompactionTrigger::AutomaticMidTurn,
+            CompactionBackend::LocalSummary,
+            vec![OwnedModelRequestItem::message(Message::user("summary"))],
+            vec![],
+        )
+        .unwrap(),
+    ));
+    items.push(checkpoint.clone());
+    assert!(
+        validate_session_replay(&items)
+            .unwrap()
+            .instructions
+            .is_implementation_fix()
+    );
+    assert!(
+        matches!(model_input(&items).last(), Some(ModelRequestItem::RequestInstruction(d)) if d.request.behavior == RequestBehavior::FixImplementation)
+    );
+    items.push(TranscriptItem::Plan(Box::new(
+        PlanRecord::ImplementationFixCompleted {
+            fix: ImplementationFixRecord {
+                fix_id,
+                review_id,
+                implementation_id,
+                plan_version,
+                plan_session_id: "plan".into(),
+                build_session_id: "build".into(),
+                authorized_finding_ids: vec!["F1".into()],
+                authorized_scope: String::new(),
+                status: ImplementationFixStatus::Applied,
+                summary: "Fixed".into(),
+                addressed_finding_ids: vec!["F1".into()],
+                stale_finding_ids: vec![],
+                changed_files: vec![],
+                commands_run: vec![],
+                post_fix_workspace: Default::default(),
+                completed_at_unix_ms: 1,
+            },
+        },
+    )));
+    items.push(checkpoint);
+    assert!(
+        !validate_session_replay(&items)
+            .unwrap()
+            .instructions
+            .is_implementation_fix()
+    );
+    assert!(!model_input(&items).iter().any(|item| matches!(item, ModelRequestItem::RequestInstruction(d) if d.request.behavior == RequestBehavior::FixImplementation)));
+    items.extend(request(RequestBehavior::Standard));
+    assert!(validate_session_replay(&items).is_ok());
+}
+
+#[test]
 fn malformed_request_fields_and_unknown_mode_are_rejected_without_rewriting() {
     let items = request(RequestBehavior::Orchestrate);
     let encoded = serde_json::to_value(&items[0]).unwrap();

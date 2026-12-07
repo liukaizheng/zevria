@@ -93,10 +93,23 @@ pub enum SessionStart {
         inherited_models: Option<zevria_model::models::SessionModels>,
     },
     Resume(PathBuf),
+    ResumeWithCommand {
+        path: PathBuf,
+        command: zevria_session_api::TurnCommand,
+    },
     FromPlan {
         handoff: PlanHandoff,
         inherited_models: Option<zevria_model::models::SessionModels>,
     },
+}
+
+impl SessionStart {
+    pub fn resume_path(&self) -> Option<&Path> {
+        match self {
+            Self::Resume(path) | Self::ResumeWithCommand { path, .. } => Some(path),
+            _ => None,
+        }
+    }
 }
 
 pub async fn start_session_with_profile(
@@ -176,6 +189,7 @@ pub struct SessionIdentity {
 /// One-time, host-loaded frontend restoration payload. Frontends never reopen
 /// transcript files; the runtime retains paths and lease metadata for shutdown.
 pub struct RestoredSession {
+    pub implementation_fixes: Vec<zevria_workflow::ImplementationFixRecord>,
     pub side_chats: Vec<crate::RestoredSideChat>,
     pub model_contexts: [zevria_foundation::ModelContextPolicy; ModelRole::COUNT],
     pub reasoning_levels: [zevria_foundation::ReasoningLevel; ModelRole::COUNT],

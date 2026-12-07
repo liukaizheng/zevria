@@ -210,9 +210,14 @@ fn draining_engine_shutdown_settles_unacknowledged_selection_but_keeps_an_accept
         drop(events);
         let mut engine_done = false;
         assert!(
-            drain_update_burst(&mut views, &mut updates, &mut engine_done)
-                .unwrap()
-                .is_none()
+            drain_update_burst(
+                &mut views,
+                &crate::runtime::UiContext::test_no_routing(),
+                &mut updates,
+                &mut engine_done
+            )
+            .unwrap()
+            .is_none()
         );
         assert!(engine_done);
         assert!(!views.workspace.root.is_busy());

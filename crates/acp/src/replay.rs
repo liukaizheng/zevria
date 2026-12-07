@@ -16,6 +16,7 @@ use crate::project::{
 pub(crate) fn replay_transcript(
     items: &[TranscriptItem],
     workspace: &Path,
+    implementation_fixes: &[zevria_workflow::ImplementationFixRecord],
 ) -> Vec<AcpSessionUpdate> {
     let mut updates = Vec::new();
     let mut tools = KnownTools::new();
@@ -107,13 +108,33 @@ pub(crate) fn replay_transcript(
                 }
                 PlanRecord::ImplementationReviewCompleted { review } => {
                     updates.push(implementation_review_result(review));
+                    updates.extend(
+                        implementation_fixes
+                            .iter()
+                            .filter(|fix| {
+                                fix.review_id == review.review_id
+                                    && fix.implementation_id == review.implementation_id
+                                    && fix.plan_session_id == review.plan_session_id
+                                    && fix.build_session_id == review.build_session_id
+                                    && fix.plan_version == review.plan_version
+                            })
+                            .map(implementation_fix_result),
+                    );
                 }
                 PlanRecord::ImplementationFixStarted {
                     fix_id,
                     plan_version,
+                    build_session_id,
+                    prompt,
                     ..
                 } => {
-                    updates.push(implementation_fix_started(None, *fix_id, *plan_version));
+                    updates.push(implementation_fix_started(
+                        None,
+                        *fix_id,
+                        *plan_version,
+                        build_session_id,
+                    ));
+                    updates.extend(project_completed_message(prompt, &prefix));
                 }
                 PlanRecord::ImplementationFixCompleted { fix } => {
                     updates.push(implementation_fix_result(fix));
@@ -188,7 +209,7 @@ mod tests {
             .iter()
             .map(|item| serde_json::from_str(&serde_json::to_string(item).unwrap()).unwrap())
             .collect::<Vec<_>>();
-        let updates = replay_transcript(&items, Path::new("."));
+        let updates = replay_transcript(&items, Path::new("."), &[]);
         assert_eq!(updates.len(), 2);
         let initial = serde_json::to_value(&updates[0]).unwrap();
         let result = serde_json::to_value(&updates[1]).unwrap();
@@ -257,7 +278,7 @@ mod tests {
                 "passed",
             )],
             post_fix_workspace: Default::default(),
-            fix_transcript_path: None,
+            build_session_id: "build".into(),
             completed_at_unix_ms: 2,
         };
         let records = [
@@ -277,23 +298,35 @@ mod tests {
                 review_id,
                 implementation_id,
                 plan_version,
+                build_session_id: "build".into(),
                 authorized_finding_ids: fix.authorized_finding_ids.clone(),
                 authorized_scope: String::new(),
+                request: zevria_foundation::RequestMetadata::new(
+                    zevria_foundation::RequestBehavior::FixImplementation,
+                ),
+                prompt: rig_core::message::Message::user("Fix F1"),
             },
-            PlanRecord::ImplementationFixCompleted { fix },
+            PlanRecord::ImplementationFixCompleted { fix: fix.clone() },
         ]
         .map(|record| TranscriptItem::Plan(Box::new(record)));
-        let updates = replay_transcript(&records, Path::new("."));
-        assert_eq!(updates.len(), 4);
+        let updates = replay_transcript(&records[..2], Path::new("."), std::slice::from_ref(&fix));
+        assert_eq!(updates.len(), 3);
         assert!(matches!(updates[0], AcpSessionUpdate::AgentThoughtChunk(_)));
-        assert!(matches!(updates[2], AcpSessionUpdate::AgentThoughtChunk(_)));
+        let build = replay_transcript(&records[2..], Path::new("."), &[]);
+        assert_eq!(build.len(), 3);
+        assert!(matches!(build[0], AcpSessionUpdate::AgentThoughtChunk(_)));
+        assert!(matches!(build[1], AcpSessionUpdate::UserMessageChunk(_)));
+        assert_eq!(
+            serde_json::to_value(&build[2]).unwrap(),
+            serde_json::to_value(&updates[2]).unwrap()
+        );
         for (update, expected) in [
             (
                 &updates[1],
                 &["Needs fixes", "One test missing", "F1: Test the error"][..],
             ),
             (
-                &updates[3],
+                &updates[2],
                 &[
                     "Applied",
                     "Addressed findings: F1",
@@ -354,7 +387,7 @@ mod tests {
                 .unwrap(),
             )),
         ];
-        assert!(replay_transcript(&hidden, Path::new(".")).is_empty());
+        assert!(replay_transcript(&hidden, Path::new("."), &[]).is_empty());
         assert!(
             hidden
                 .iter()

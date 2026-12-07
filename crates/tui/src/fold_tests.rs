@@ -678,10 +678,10 @@ fn bulk_folds_keep_structured_implementation_results_as_final_outputs() {
             fix_id: PlanFixId::new(),
             plan_version,
             authorized_scope: String::new(),
+            build_session_id: "build".into(),
             status: ImplementationActivity::Interrupted,
-            detail: None,
             result: None,
-            header: NativeHeader::Prompt(DisplayTurn(1)),
+            header: Some(NativeHeader::Prompt(DisplayTurn(1))),
         }));
         chord(&mut app, suffix);
         rendered_text(&mut app, 100, 35);

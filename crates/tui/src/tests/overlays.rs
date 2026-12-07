@@ -2377,6 +2377,39 @@ fn command_menu_uses_the_caret_and_preserves_trailing_draft() {
 }
 
 #[test]
+fn implementation_completion_follows_linkage_and_mode() {
+    use zevria_workflow::{PlanHandoff, PlanImplementationId, PlanRecord};
+    let mut app = App::new();
+    let matches = |app: &mut App, name: &str| {
+        enter_insert(app);
+        app.set_input_for_test("/", 1);
+        app.command_match_position(name).is_some()
+    };
+    assert!(!matches(&mut app, "review-implementation"));
+    assert!(!matches(&mut app, "fix-implementation"));
+    app.apply_selected_mode(SessionMode::Plan);
+    assert!(!matches(&mut app, "review-implementation"));
+    assert!(!matches(&mut app, "fix-implementation"));
+    let handoff = PlanHandoff::new(PlanImplementationId::new(), test_plan_artifact(), "plan");
+    app.restore(vec![TranscriptItem::Plan(Box::new(PlanRecord::Handoff {
+        handoff,
+    }))]);
+    app.apply_selected_mode(SessionMode::Build);
+    assert!(matches(&mut app, "review-implementation"));
+    assert!(!matches(&mut app, "fix-implementation"));
+    app.apply_selected_mode(SessionMode::Plan);
+    assert!(!matches(&mut app, "review-implementation"));
+    assert!(!matches(&mut app, "fix-implementation"));
+    for has_approval in [true, false] {
+        app.reduce_without_effects(SessionEvent::Plan(
+            PlanEvent::ImplementationApprovalChanged { has_approval },
+        ));
+        assert_eq!(matches(&mut app, "fix-implementation"), has_approval);
+        assert!(!matches(&mut app, "review-implementation"));
+    }
+}
+
+#[test]
 fn completion_acceptance_reuses_whitespace_and_unicode_suffixes() {
     let mut whitespace = App::new();
     enter_insert(&mut whitespace);
@@ -2448,6 +2481,23 @@ fn tab_and_ctrl_i_accept_every_palette_row_without_submitting() {
     for acceptance in [key(KeyCode::Tab), ctrl('i')] {
         for spec in COMMANDS {
             let mut app = App::new();
+            match spec.command {
+                SlashCommand::ReviewImplementation => {
+                    use zevria_workflow::{PlanHandoff, PlanImplementationId, PlanRecord};
+                    let handoff =
+                        PlanHandoff::new(PlanImplementationId::new(), test_plan_artifact(), "plan");
+                    app.restore(vec![TranscriptItem::Plan(Box::new(PlanRecord::Handoff {
+                        handoff,
+                    }))]);
+                }
+                SlashCommand::FixImplementation => {
+                    app.apply_selected_mode(SessionMode::Plan);
+                    app.reduce_without_effects(SessionEvent::Plan(
+                        PlanEvent::ImplementationApprovalChanged { has_approval: true },
+                    ));
+                }
+                _ => {}
+            }
             enter_insert(&mut app);
             for character in format!("/{}", spec.name).chars() {
                 assert_eq!(app.handle_event(key(KeyCode::Char(character))), None);
@@ -3008,9 +3058,8 @@ fn broad_palette_selection_accepts_ensemble_plan_and_empty_filters_are_inert() {
     let mut app = App::new();
     enter_insert(&mut app);
     assert_eq!(app.handle_event(key(KeyCode::Char('/'))), None);
-    let ensemble_index = COMMANDS
-        .iter()
-        .position(|spec| spec.name == "ensemble-plan")
+    let ensemble_index = app
+        .command_match_position("ensemble-plan")
         .expect("ensemble-plan command");
     for _ in 0..ensemble_index {
         assert_eq!(app.handle_event(key(KeyCode::Down)), None);

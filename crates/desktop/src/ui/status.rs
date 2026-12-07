@@ -464,7 +464,7 @@ fn activity(
 pub fn working_activity(model: &SessionModel, cancelling: bool) -> String {
     use zevria_presentation::{
         blocks::{PresentationBlockKind, PresentedToolStatus, subtask_icon},
-        conversation::{HistoryEntry, ImplementationActivity},
+        conversation::HistoryEntry,
     };
     let operation = model.session.operation_kind();
     match operation {
@@ -474,25 +474,6 @@ pub fn working_activity(model: &SessionModel, cancelling: bool) -> String {
     }
     if cancelling {
         return "Stopping".into();
-    }
-    if operation == Some(OperationKind::ImplementationFix) {
-        let fix = model
-            .conversation
-            .history()
-            .iter()
-            .rev()
-            .find_map(|entry| match entry {
-                HistoryEntry::ImplementationFix(fix) => Some(fix),
-                _ => None,
-            });
-        let detail = fix
-            .filter(|fix| fix.status == ImplementationActivity::Running)
-            .and_then(|fix| fix.detail.as_deref())
-            .map(str::trim);
-        return match detail {
-            Some(detail) if !detail.is_empty() => format!("Fixing implementation: {detail}"),
-            _ => "Fixing implementation".into(),
-        };
     }
     let streamed = match model.tail(Instant::now()) {
         ConversationTail::Compacting { .. } => return "Compacting context".into(),
@@ -601,10 +582,12 @@ pub fn working_activity(model: &SessionModel, cancelling: bool) -> String {
             }
         }
     }
-    let waiting = if operation == Some(OperationKind::ImplementationReview) {
-        "Reviewing implementation"
-    } else {
-        "Waiting for the model"
+    let waiting = match operation {
+        Some(OperationKind::AuthoritativeImplementationReview) => "Reviewing implementation",
+        Some(OperationKind::AuthoritativeImplementationFix) => "Fixing implementation",
+        Some(OperationKind::ImplementationReviewRequest) => "Checking linked Plan session",
+        Some(OperationKind::ImplementationFixRequest) => "Checking fix authorization",
+        _ => "Waiting for the model",
     };
     streamed.unwrap_or(waiting).into()
 }
@@ -1262,7 +1245,7 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn working_activity_tracks_review_waiting_and_latest_fix_progress() {
+    fn working_activity_tracks_review_and_fix_in_their_execution_sessions() {
         use zevria_session_api::PlanEvent;
         use zevria_workflow::{PlanFixId, PlanId, PlanImplementationId, PlanReviewId, PlanVersion};
 
@@ -1295,20 +1278,15 @@ mod tests {
             review_id,
             implementation_id,
             plan_version,
+            build_session_id: "build-session".into(),
             authorized_scope: String::new(),
         }));
         assert_eq!(working_activity(&fix, false), "Fixing implementation");
-        for detail in ["Build round 1", "command: Success"] {
-            fix.reduce(E::Plan(PlanEvent::ImplementationFixProgress {
-                turn_id: TURN,
-                fix_id,
-                detail: detail.into(),
-            }));
-            assert_eq!(
-                working_activity(&fix, false),
-                format!("Fixing implementation: {detail}")
-            );
-        }
+        fix.reduce(E::Turn(TurnEvent::ModelCallStarted {
+            turn_id: TURN,
+            call: 1,
+        }));
+        assert_eq!(working_activity(&fix, false), "Fixing implementation");
         assert_eq!(working_activity(&fix, true), "Stopping");
     }
 

@@ -567,6 +567,7 @@ impl<P: ModelProvider> SessionEngine<P> {
             )));
         }
         let previous = self.plan_state()?.clone();
+        let had_approval = self.has_implementation_approval()?;
         let (record, handoff) = match decision {
             PlanDecision::Revise => (PlanRecord::RevisionRequested { artifact }, None),
             PlanDecision::Implement => {
@@ -596,6 +597,8 @@ impl<P: ModelProvider> SessionEngine<P> {
         self.emit_plan_state_if_changed(previous, events).await?;
         self.emit_selected_mode(events).await;
         if let Some(handoff) = handoff {
+            self.emit_implementation_approval_if_changed(had_approval, events)
+                .await?;
             self.persist_handoff_approval(&handoff)?;
             let _ = events
                 .send(SessionEvent::Plan(PlanEvent::FreshHandoffRequested {
@@ -621,7 +624,7 @@ impl<P: ModelProvider> SessionEngine<P> {
             );
             anyhow::ensure!(
                 matches!(saved.record.status, ImplementationStatus::Approved { .. }),
-                "this implementation has already started ({}); use /review-implementation to see its status",
+                "this implementation has already started ({}); run /review-implementation from the linked Build session once it completes",
                 super::implementation::implementation_status_label(saved)
             );
             return Ok(());

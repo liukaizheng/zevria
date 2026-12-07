@@ -75,6 +75,8 @@ pub struct SessionSlot {
     pub(super) startup_handle: Option<tokio::task::JoinHandle<()>>,
     pub(super) starts_with_work: bool,
     pub(super) handoff_source: Option<SlotId>,
+    /// Keep a linked target provisional until its runtime is installed.
+    pub(super) linked_startup_source: Option<SlotId>,
     pub(super) looking_up_latest: bool,
     pub(super) resume_target: Option<PathBuf>,
     pub(super) initial_title: Option<String>,
@@ -108,6 +110,7 @@ impl SessionSlot {
             startup_handle: None,
             starts_with_work: false,
             handoff_source: None,
+            linked_startup_source: None,
             looking_up_latest: false,
             resume_target: None,
             initial_title: None,

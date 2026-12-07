@@ -496,8 +496,16 @@ pub struct ImplementationFixRecord {
     pub changed_files: Vec<String>,
     pub commands_run: Vec<ExecutedCommandEvidence>,
     pub post_fix_workspace: WorkspaceSnapshot,
-    pub fix_transcript_path: Option<std::path::PathBuf>,
+    pub build_session_id: String,
     pub completed_at_unix_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingImplementationFix {
+    pub fix_id: PlanFixId,
+    pub review_id: PlanReviewId,
+    pub build_session_id: String,
+    pub started_at_unix_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -514,6 +522,8 @@ pub struct PlanImplementationRecord {
     pub result: Option<ImplementationResult>,
     pub reviews: Vec<ImplementationReviewRecord>,
     pub fixes: Vec<ImplementationFixRecord>,
+    #[serde(default)]
+    pub pending_fixes: Vec<PendingImplementationFix>,
 }
 
 impl PlanImplementationRecord {
@@ -535,7 +545,21 @@ impl PlanImplementationRecord {
             result: None,
             reviews: Vec::new(),
             fixes: Vec::new(),
+            pending_fixes: Vec::new(),
         }
+    }
+
+    pub fn has_fix_for_review(&self, review_id: PlanReviewId) -> bool {
+        self.fixes.iter().any(|fix| fix.review_id == review_id)
+            || self
+                .pending_fixes
+                .iter()
+                .any(|fix| fix.review_id == review_id)
+    }
+
+    pub fn has_fix_id(&self, fix_id: PlanFixId) -> bool {
+        self.fixes.iter().any(|fix| fix.fix_id == fix_id)
+            || self.pending_fixes.iter().any(|fix| fix.fix_id == fix_id)
     }
 
     pub fn matches_handoff(&self, handoff: &PlanHandoff) -> bool {
@@ -565,7 +589,7 @@ pub struct PlanImplementationLedger {
     started_fix_ids: BTreeSet<PlanFixId>,
     started_fix_reviews: BTreeSet<PlanReviewId>,
     pending_review: Option<(PlanReviewId, PlanImplementationId, PlanVersion, String)>,
-    pending_fix: Option<(PlanFixId, PlanReviewId, Vec<String>, String)>,
+    pending_fix: Option<(PlanFixId, PlanReviewId, String, Vec<String>, String)>,
 }
 
 impl PlanImplementationLedger {
@@ -649,20 +673,22 @@ impl PlanImplementationLedger {
                 review_id,
                 implementation_id,
                 plan_version,
+                build_session_id,
                 authorized_finding_ids,
                 authorized_scope,
+                ..
             } => {
                 anyhow::ensure!(
-                    self.reviews
-                        .iter()
-                        .any(|review| review.review_id == *review_id
-                            && review.implementation_id == *implementation_id
-                            && review.plan_version == *plan_version
-                            && !authorized_finding_ids.is_empty()
-                            && authorized_finding_ids
-                                .iter()
-                                .all(|id| review.findings.iter().any(|finding| &finding.id == id))),
-                    "fix does not reference authorized review findings"
+                    self.active_handoff
+                        .as_ref()
+                        .is_some_and(|handoff| handoff.implementation_id == *implementation_id
+                            && handoff.artifact.version == *plan_version)
+                        && !build_session_id.is_empty()
+                        && !authorized_finding_ids.is_empty()
+                        && authorized_finding_ids
+                            .iter()
+                            .all(|id| !id.trim().is_empty()),
+                    "fix does not reference this Build handoff and authorized findings"
                 );
                 anyhow::ensure!(
                     authorized_finding_ids.iter().collect::<BTreeSet<_>>().len()
@@ -678,25 +704,24 @@ impl PlanImplementationLedger {
                 self.pending_fix = Some((
                     *fix_id,
                     *review_id,
+                    build_session_id.clone(),
                     authorized_finding_ids.clone(),
                     authorized_scope.clone(),
                 ));
             }
             PlanRecord::ImplementationFixCompleted { fix } => {
                 anyhow::ensure!(
-                    self.pending_fix
-                        .as_ref()
-                        .is_some_and(|(id, review, findings, scope)| *id == fix.fix_id
+                    self.pending_fix.as_ref().is_some_and(
+                        |(id, review, build, findings, scope)| *id == fix.fix_id
                             && *review == fix.review_id
+                            && *build == fix.build_session_id
                             && *findings == fix.authorized_finding_ids
-                            && *scope == fix.authorized_scope)
-                        && self
-                            .reviews
-                            .iter()
-                            .any(|review| review.review_id == fix.review_id
-                                && review.implementation_id == fix.implementation_id
-                                && review.plan_version == fix.plan_version
-                                && review.plan_session_id == fix.plan_session_id),
+                            && *scope == fix.authorized_scope
+                    ) && self.active_handoff.as_ref().is_some_and(|handoff| handoff
+                        .implementation_id
+                        == fix.implementation_id
+                        && handoff.artifact.version == fix.plan_version
+                        && handoff.source_session_id == fix.plan_session_id),
                     "fix result does not match its start record"
                 );
                 validate_fix_payload(
@@ -721,6 +746,18 @@ impl PlanImplementationLedger {
     pub fn fix_was_started(&self, review_id: PlanReviewId) -> bool {
         self.started_fix_reviews.contains(&review_id)
     }
+}
+
+pub fn matches_implementation_target(
+    implementation_id: PlanImplementationId,
+    plan_version: PlanVersion,
+    build_session_id: &str,
+    target: &str,
+) -> bool {
+    !target.is_empty()
+        && (implementation_id.to_string().starts_with(target)
+            || plan_version.to_string() == target
+            || build_session_id.starts_with(target))
 }
 
 pub fn plan_markdown_digest(markdown: &str) -> String {

@@ -65,6 +65,7 @@ impl LiveSession {
         failure: Option<(&str, String)>,
     ) -> Result<(), AcpError> {
         let mut start_decision = None;
+        let mut linked_route = None;
         let mut updates = Vec::new();
         let outcome = 'terminal: {
             let mut state = self.state.lock().expect("ACP session state poisoned");
@@ -98,7 +99,10 @@ impl LiveSession {
                 break 'terminal None;
             };
             if pending.turn_id.is_some_and(|id| id != turn_id)
-                || (pending.turn_id.is_none() && failure.is_none() && !cancelled)
+                || (pending.turn_id.is_none()
+                    && failure.is_none()
+                    && !cancelled
+                    && !matches!(pending.phase, PromptPhase::QueuedImplementationRoute(_)))
             {
                 break 'terminal None;
             }
@@ -106,6 +110,9 @@ impl LiveSession {
                 Some(Ok(StopReason::Cancelled))
             } else if let Some((_, error)) = failure {
                 Some(Err(AcpError::internal_error().data(error)))
+            } else if let PromptPhase::QueuedImplementationRoute(route) = &pending.phase {
+                linked_route = Some((**route).clone());
+                None
             } else if pending.mode == SessionMode::Plan
                 && (pending.successful_plan_submit
                     || (self.profile.is_worker() && ready_artifact.is_some()))
@@ -135,6 +142,9 @@ impl LiveSession {
         }
         if let Some(artifact) = start_decision {
             self.start_plan_decision(artifact)?;
+        }
+        if let Some(route) = linked_route {
+            self.start_implementation_route(route);
         }
         Ok(())
     }
@@ -370,7 +380,7 @@ impl LiveSession {
         let outcome = outcome?;
         shutdown?;
         if outcome == StopReason::EndTurn && !cancellation.is_cancelled() {
-            let _ = self.send_update(diagnostic_update(None, "implementation-session", format!("Build session: {session_id}. Review from the original Plan session with /review-implementation.")));
+            let _ = self.send_update(diagnostic_update(None, "implementation-session", format!("Build session: {session_id}. Load or resume Build session {session_id} and run /review-implementation to review against the approved plan.")));
         }
         Ok(outcome)
     }

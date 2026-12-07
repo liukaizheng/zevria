@@ -981,5 +981,52 @@
         }
       }
     }
+  },
+  {
+    "name": "submit_fix_result",
+    "description": "Record the outcome of the authorized implementation fix and identify which findings were addressed or are stale.",
+    "parameters": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/SubmittedFixStatus"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "addressed_finding_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "stale_finding_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "status",
+        "summary",
+        "addressed_finding_ids",
+        "stale_finding_ids"
+      ],
+      "title": "ImplementationFixSubmission",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$defs": {
+        "SubmittedFixStatus": {
+          "type": "string",
+          "enum": [
+            "applied",
+            "stale_needs_rereview",
+            "blocked"
+          ],
+          "description": "Only the engine may report a failed or cancelled execution."
+        }
+      }
+    }
   }
 ]

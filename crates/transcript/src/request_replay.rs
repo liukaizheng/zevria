@@ -21,7 +21,11 @@ pub(crate) fn is_request_owner(item: &TranscriptItem) -> bool {
         || matches!(item, TranscriptItem::CommandJobNotice(notice) if notice.kind() == zevria_foundation::CommandJobNoticeKind::Continuation)
         || matches!(
             item.plan_record(),
-            Some(PlanRecord::Handoff { .. } | PlanRecord::ImplementationReviewStarted { .. })
+            Some(
+                PlanRecord::Handoff { .. }
+                    | PlanRecord::ImplementationReviewStarted { .. }
+                    | PlanRecord::ImplementationFixStarted { .. }
+            )
         )
         || matches!(
             item.ensemble_record(),
@@ -33,13 +37,22 @@ fn ends_request(item: &TranscriptItem) -> bool {
     matches!(item, TranscriptItem::Error { .. })
         || matches!(
             item.plan_record(),
-            Some(PlanRecord::ImplementationReviewCompleted { .. })
+            Some(
+                PlanRecord::ImplementationReviewCompleted { .. }
+                    | PlanRecord::ImplementationFixCompleted { .. }
+            )
         )
 }
 
 impl RequestReplayState {
     pub(crate) fn has_boundaries(&self) -> bool {
         !self.seen.is_empty()
+    }
+
+    pub(crate) fn is_implementation_fix(&self) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|request| request.behavior == RequestBehavior::FixImplementation)
     }
 
     pub(crate) fn is_complete(&self) -> bool {
@@ -61,15 +74,20 @@ impl RequestReplayState {
         decoded: bool,
     ) -> anyhow::Result<()> {
         if let TranscriptItem::ToolDeclarations(declarations) = item {
-            let in_review = self
-                .expected
-                .as_ref()
-                .or(self.current.as_ref())
-                .is_some_and(|request| request.behavior == RequestBehavior::ReviewImplementation);
-            anyhow::ensure!(
-                !in_review || declarations.placement != crate::ToolDeclarationPlacement::Additional,
-                "implementation review cannot introduce additional tools"
-            );
+            if declarations.placement == crate::ToolDeclarationPlacement::Additional {
+                let behavior = self
+                    .expected
+                    .as_ref()
+                    .or(self.current.as_ref())
+                    .map(|request| request.behavior);
+                anyhow::ensure!(
+                    behavior != Some(RequestBehavior::ReviewImplementation),
+                    "implementation review cannot introduce additional tools"
+                );
+                anyhow::ensure!(behavior != Some(RequestBehavior::FixImplementation)
+                    || declarations.tools.iter().all(|tool| tool.name == zevria_foundation::SUBMIT_FIX_RESULT_TOOL_NAME),
+                    "implementation fix can append only its result submission tool");
+            }
             return Ok(());
         }
         if self.expected.is_some() {
@@ -151,6 +169,10 @@ impl RequestReplayState {
                             request.behavior != RequestBehavior::ReviewImplementation,
                             "implementation review intent belongs to a typed review start"
                         );
+                        anyhow::ensure!(
+                            request.behavior != RequestBehavior::FixImplementation,
+                            "implementation fix intent belongs to a typed fix start"
+                        );
                         self.expected = Some(request.clone());
                     } else if let Some(PlanRecord::ImplementationReviewStarted {
                         request,
@@ -163,6 +185,19 @@ impl RequestReplayState {
                         anyhow::ensure!(
                             request.behavior == RequestBehavior::ReviewImplementation,
                             "review start requires implementation review intent"
+                        );
+                        self.expected = Some(request.clone());
+                    } else if let Some(PlanRecord::ImplementationFixStarted {
+                        request,
+                        prompt,
+                        ..
+                    }) = item.plan_record()
+                    {
+                        request.validate()?;
+                        zevria_content::UserPrompt::from_message(prompt)?;
+                        anyhow::ensure!(
+                            request.behavior == RequestBehavior::FixImplementation,
+                            "fix start requires implementation fix intent"
                         );
                         self.expected = Some(request.clone());
                     }

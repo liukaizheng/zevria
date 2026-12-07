@@ -672,18 +672,30 @@ impl ComposerState {
     pub fn worker_commands(&mut self) {
         self.commands = CommandRegistry::worker();
     }
+    pub fn set_command_context(&mut self, context: crate::command::CommandContext) {
+        if self.completion_kind() != Some(CompletionKind::Command) {
+            self.commands.set_context(context);
+            return;
+        }
+        self.refresh_registry_selection(|commands| commands.set_context(context));
+    }
+
     pub fn with_skills(&mut self, skills: Vec<SkillMeta>) {
         if self.completion_kind() == Some(CompletionKind::File) {
             self.commands.set_skills(skills);
             return;
         }
+        self.refresh_registry_selection(|commands| commands.set_skills(skills));
+    }
+
+    fn refresh_registry_selection(&mut self, update: impl FnOnce(&mut CommandRegistry)) {
         let cursor = clamp_cursor(&self.text, self.cursor);
         let selected = self
             .commands
             .matches(&self.text, cursor)
             .get(self.menu.selected)
             .map(|entry| (entry.sigil(), entry.name().to_owned()));
-        self.commands.set_skills(skills);
+        update(&mut self.commands);
         let matches = self.commands.matches(&self.text, cursor);
         self.menu.selected = selected
             .and_then(|(sigil, name)| {

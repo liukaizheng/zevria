@@ -100,7 +100,6 @@ impl LiveSession {
                 | PlanEvent::ImplementationReviewStarted { turn_id, .. }
                 | PlanEvent::ImplementationReviewCompleted { turn_id, .. }
                 | PlanEvent::ImplementationFixStarted { turn_id, .. }
-                | PlanEvent::ImplementationFixProgress { turn_id, .. }
                 | PlanEvent::ImplementationFixCompleted { turn_id, .. },
             )
             | SessionEvent::Question(QuestionEvent::Asked { turn_id, .. })
@@ -120,6 +119,21 @@ impl LiveSession {
                 .turn_is_terminal(id)
         }) {
             return Ok(());
+        }
+        let relay = turn.and_then(|turn_id| {
+            let state = self.state.lock().expect("ACP session state poisoned");
+            let pending = state.admission.pending.as_ref()?;
+            match &pending.phase {
+                PromptPhase::RoutedImplementation { relay, .. }
+                    if pending.turn_id == Some(turn_id) =>
+                {
+                    Some(relay.clone())
+                }
+                _ => None,
+            }
+        });
+        if let Some(relay) = relay {
+            relay.observe(&event);
         }
         match event {
             SessionEvent::SideChat(_)
@@ -455,6 +469,12 @@ impl LiveSession {
             SessionEvent::Plan(PlanEvent::StateChanged { state }) => {
                 self.handle_plan_state(*state)?;
             }
+            SessionEvent::Plan(PlanEvent::ImplementationApprovalChanged { has_approval }) => {
+                self.state
+                    .lock()
+                    .expect("ACP session state poisoned")
+                    .has_implementation_approval = has_approval;
+            }
             SessionEvent::Plan(PlanEvent::HandoffStarted { turn_id, handoff }) => {
                 if self.profile.is_worker() {
                     return Err(invalid_params(
@@ -463,6 +483,7 @@ impl LiveSession {
                 }
                 {
                     let mut state = self.state.lock().expect("ACP session state poisoned");
+                    state.is_linked_build = true;
                     if let Some(pending) = &mut state.admission.pending {
                         pending.turn_id = Some(turn_id);
                         pending.mode = SessionMode::Build;
@@ -481,6 +502,16 @@ impl LiveSession {
             }
             SessionEvent::Plan(PlanEvent::FreshHandoffRequested { handoff }) => {
                 self.start_fresh_implementation(handoff)
+            }
+            SessionEvent::Plan(PlanEvent::ImplementationReviewRequested { request }) => {
+                self.queue_implementation_route(
+                    super::implementation::ImplementationRoute::Review(request),
+                );
+            }
+            SessionEvent::Plan(PlanEvent::ImplementationFixRequested { request }) => {
+                self.queue_implementation_route(super::implementation::ImplementationRoute::Fix(
+                    request,
+                ));
             }
             SessionEvent::Plan(PlanEvent::ImplementationReviewStarted {
                 turn_id,
@@ -504,6 +535,7 @@ impl LiveSession {
                 turn_id,
                 fix_id,
                 plan_version,
+                build_session_id,
                 ..
             }) => {
                 self.accept_implementation_turn(turn_id);
@@ -511,15 +543,7 @@ impl LiveSession {
                     Some(turn_id),
                     fix_id,
                     plan_version,
-                ))?;
-            }
-            SessionEvent::Plan(PlanEvent::ImplementationFixProgress {
-                turn_id, detail, ..
-            }) => {
-                self.send_update(diagnostic_update(
-                    Some(turn_id),
-                    "implementation-fix-progress",
-                    detail,
+                    &build_session_id,
                 ))?;
             }
             SessionEvent::Plan(PlanEvent::ImplementationFixCompleted { fix, .. }) => {

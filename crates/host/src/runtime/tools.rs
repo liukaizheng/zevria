@@ -8,7 +8,7 @@ use std::{
 use rig_agent::tool::server::{ToolServer, ToolServerHandle};
 use zevria_foundation::{
     CREATE_PLAN_TOOL_NAME, FileMutationScope, LAUNCH_SUBTASKS_TOOL_NAME, ModelRole,
-    QUESTION_TOOL_NAME, READ_IMAGE_TOOL_NAME, READ_PLAN_TOOL_NAME,
+    QUESTION_TOOL_NAME, READ_IMAGE_TOOL_NAME, READ_PLAN_TOOL_NAME, SUBMIT_FIX_RESULT_TOOL_NAME,
     SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME, SUBMIT_PLAN_TOOL_NAME, SessionMode, SessionPolicies,
     TASK_TOOL_NAME, TurnPolicy, UPDATE_PLAN_TOOL_NAME, WEB_SEARCH_TOOL_NAME, WorkspaceContract,
 };
@@ -84,6 +84,7 @@ pub(crate) fn build_tools(
         .tool(ReadImageTool::new(workspace));
     Ok(append_web_search(server, web_search)
         .tool(SubmitImplementationReviewTool)
+        .tool(SubmitFixResultTool)
         .run())
 }
 
@@ -155,32 +156,6 @@ pub(crate) fn build_isolated_build_tools(
     Ok(append_web_search(server, web_search).run())
 }
 
-pub(crate) fn build_implementation_fix_tools(
-    workspace: &Path,
-    command_config: CommandConfig,
-    web_search: Option<Arc<dyn WebSearchExecutor>>,
-) -> anyhow::Result<ToolServerHandle> {
-    let workspace = workspace.to_path_buf();
-    let server = ToolServer::new()
-        .tool(command_tool(workspace.clone(), command_config)?)
-        .tool(TaskTool)
-        .tool(
-            EditTool::new(workspace.clone())
-                .with_file_mutation_scope(FileMutationScope::ProcessFilesystem),
-        )
-        .tool(
-            WriteTool::new(workspace.clone())
-                .with_file_mutation_scope(FileMutationScope::ProcessFilesystem),
-        )
-        .tool(
-            DeleteTool::new(workspace.clone())
-                .with_file_mutation_scope(FileMutationScope::ProcessFilesystem),
-        )
-        .tool(ReadImageTool::new(workspace))
-        .tool(SubmitFixResultTool);
-    Ok(append_web_search(server, web_search).run())
-}
-
 pub(crate) fn command_job_limits(config: CommandConfig) -> CommandJobLimits {
     CommandJobLimits {
         max_running_background: config.max_background_jobs,
@@ -239,6 +214,7 @@ pub(crate) fn build_session_policies(
             zevria_foundation::COMMAND_JOB_TOOL_NAMES.map(str::to_string),
         );
     }
+    build_tools.push(SUBMIT_FIX_RESULT_TOOL_NAME.to_string());
     if plan.allow_subtasks {
         plan_tools.push(LAUNCH_SUBTASKS_TOOL_NAME.to_string());
     }

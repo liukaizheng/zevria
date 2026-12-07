@@ -252,6 +252,7 @@ impl SessionRuntimeFactory for WorkerFactory {
                 session_id: "worker".into(),
                 workspace: request.workspace,
                 transcript_items: vec![],
+                implementation_fixes: Vec::new(),
                 selected_mode: self.selected_mode,
                 plan_state: self.initial_plan.clone(),
                 startup_notices: vec![],

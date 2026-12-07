@@ -1,5 +1,7 @@
 #[path = "command_job_tests.rs"]
 mod command_job_tests;
+#[path = "implementation_routing_tests.rs"]
+mod implementation_routing_tests;
 #[path = "mode_protocol_tests.rs"]
 mod mode_protocol_tests;
 #[path = "skill_tests.rs"]
@@ -1192,8 +1194,10 @@ impl SessionRuntimeFactory for FakeFactory {
                             }
                         }
                         SessionCommand::Turn(
-                            zevria_session_api::TurnCommand::ReviewImplementation { .. }
-                            | zevria_session_api::TurnCommand::FixImplementation { .. },
+                            zevria_session_api::TurnCommand::RequestImplementationReview { .. }
+                            | zevria_session_api::TurnCommand::ReviewImplementation { .. }
+                            | zevria_session_api::TurnCommand::FixImplementation { .. }
+                            | zevria_session_api::TurnCommand::ExecuteImplementationFix { .. },
                         ) => {
                             let turn_id = TurnId::new(next_turn);
                             next_turn += 1;
@@ -1266,6 +1270,7 @@ impl SessionRuntimeFactory for FakeFactory {
                 session_id,
                 workspace: request.workspace,
                 transcript_items,
+                implementation_fixes: Vec::new(),
                 selected_mode: self.selected_mode,
                 plan_state,
                 startup_notices: Vec::new(),
@@ -2010,7 +2015,7 @@ async fn plan_without_elicitation_waits_for_exact_implement_command_and_handles_
                     .any(|notification| matches!(
                         &notification.update,
                         AcpSessionUpdate::AgentThoughtChunk(chunk)
-                            if matches!(&chunk.content, ContentBlock::Text(text) if text.text.contains("Review from the original Plan session"))
+                            if matches!(&chunk.content, ContentBlock::Text(text) if text.text.contains("and run /review-implementation to review against the approved plan"))
                     )));
 
                 let implemented = connection
@@ -2045,7 +2050,7 @@ async fn plan_without_elicitation_waits_for_exact_implement_command_and_handles_
         .any(|notification| matches!(
             &notification.update,
             AcpSessionUpdate::AgentThoughtChunk(chunk)
-                if matches!(&chunk.content, ContentBlock::Text(text) if text.text.contains("Review from the original Plan session"))
+                if matches!(&chunk.content, ContentBlock::Text(text) if text.text.contains("and run /review-implementation to review against the approved plan"))
         )));
     let mcp_requests = mcp_requests.lock().unwrap();
     assert_eq!(mcp_requests.len(), 2);

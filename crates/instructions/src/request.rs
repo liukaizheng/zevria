@@ -93,7 +93,7 @@ impl RequestDirective {
                 "This is the single engine correction. Call submit_implementation_review with the verified findings before giving the final review. A second response without a valid submission fails the turn."
             }
             (RequestDirectiveKind::Boundary, RequestBehavior::FixImplementation) => {
-                "This Build context is isolated from the Plan conversation. Only the listed findings and user scope authorize work. Check current sources for drift before editing, validate the changes, and call submit_fix_result before your final response."
+                "Implement only the authorized findings within the user's stated scope and against the exact approved plan version. Inspect current sources and diff before editing. If relevant code shifted or a finding no longer applies, stop without speculative edits and report stale_needs_rereview via submit_fix_result. Leave plan documents and unrelated code untouched, run targeted validation, and call submit_fix_result before your final response."
             }
             (RequestDirectiveKind::Correction, RequestBehavior::FixImplementation) => {
                 "This is the single engine correction. Call submit_fix_result with the fix and verification outcome before ending the turn."

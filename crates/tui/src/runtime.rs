@@ -9,13 +9,15 @@ use crate::{
 use ratatui::crossterm::event::{Event, KeyCode, KeyModifiers};
 use std::{
     collections::VecDeque,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 use tokio::sync::mpsc::{UnboundedSender, error::TryRecvError};
 use zevria_model::models::{ModelSelectionScope, SessionModels};
 use zevria_session_api::PlanEvent;
-use zevria_session_api::{SessionCommand, SessionEvent, SessionEventReceiver, SessionUpdate};
+use zevria_session_api::{
+    SessionCommand, SessionEvent, SessionEventReceiver, SessionUpdate, TurnCommand,
+};
 use zevria_transcript::transcript::SessionSummary;
 use zevria_workflow::PlanHandoff;
 
@@ -112,8 +114,11 @@ fn send_turn_action(
         TurnCommand::Compact { .. } => "compaction",
         TurnCommand::RunEnsemble { .. } => "the ensemble command",
         TurnCommand::ResolvePlan { .. } => "the Plan decision",
-        TurnCommand::ReviewImplementation { .. } => "the implementation review",
-        TurnCommand::FixImplementation { .. } => "the implementation fix",
+        TurnCommand::RequestImplementationReview { .. }
+        | TurnCommand::ReviewImplementation { .. } => "the implementation review",
+        TurnCommand::FixImplementation { .. } | TurnCommand::ExecuteImplementationFix { .. } => {
+            "the implementation fix"
+        }
         _ => "the turn command",
     };
     commands
@@ -144,6 +149,9 @@ pub(crate) fn dispatch_turn_action(
     }
 }
 
+type TargetPreflight =
+    dyn Fn(&Path, zevria_foundation::SessionMode) -> Result<(), String> + Send + Sync;
+
 /// Workspace facts the runtime needs to execute slash commands.
 pub struct UiContext {
     /// `{workspace}/.zevria/sessions`, listed by `/resume`.
@@ -152,6 +160,19 @@ pub struct UiContext {
     pub current_session_id: String,
     /// Host-owned discovery; presentation never knows the host implementation.
     pub session_catalog: Box<dyn Fn() -> anyhow::Result<Vec<SessionSummary>> + Send + Sync>,
+    pub preflight_target: Box<TargetPreflight>,
+}
+
+#[cfg(test)]
+impl UiContext {
+    pub(crate) fn test_no_routing() -> Self {
+        Self {
+            sessions_dir: PathBuf::new(),
+            current_session_id: String::new(),
+            session_catalog: Box::new(|| panic!("unexpected session discovery")),
+            preflight_target: Box::new(|_, _| panic!("unexpected implementation routing")),
+        }
+    }
 }
 
 /// Why the UI loop ended.
@@ -162,6 +183,10 @@ pub enum UiOutcome {
     Quit,
     /// Rebuild the whole session stack on the transcript at this path.
     Resume(PathBuf),
+    ResumeWithCommand {
+        path: PathBuf,
+        command: TurnCommand,
+    },
     /// Rebuild an empty root session, retaining both committed mode selections.
     New {
         models: SessionModels,
@@ -174,11 +199,12 @@ pub enum UiOutcome {
     },
 }
 
-/// Run the terminal event loop until the user quits or switches sessions.
+/// Run until the user quits or requests a switch. The caller keeps the views
+/// so a rejected linked startup can return to the same session and draft.
 pub async fn run_ui(
     terminal: &mut ratatui::DefaultTerminal,
     events: &mut TerminalEvents,
-    mut views: SessionViews,
+    views: &mut SessionViews,
     commands: &UnboundedSender<SessionCommand>,
     updates_rx: &mut SessionEventReceiver,
     context: &UiContext,
@@ -236,7 +262,7 @@ pub async fn run_ui(
                 .map_err(|_| anyhow::anyhow!("session engine stopped before MCP management"))?;
         }
         if !engine_done && let Some(action) = views.dispatch_queued_root_work() {
-            dispatch_turn_action(&mut views, commands, &mut engine_done, action)?;
+            dispatch_turn_action(views, commands, &mut engine_done, action)?;
             dirty = true;
         }
         while !engine_done && let Some(command) = views.take_side_command() {
@@ -292,11 +318,11 @@ pub async fn run_ui(
             maybe_update = updates_rx.recv(), if !engine_done => match maybe_update {
                 Some(update) => {
                     dirty = true;
-                    if let Some(outcome) = apply_session_update(&mut views, update)? {
+                    if let Some(outcome) = apply_session_update(views, context, update)? {
                         return Ok(outcome);
                     }
                     if let Some(outcome) =
-                        drain_update_burst(&mut views, updates_rx, &mut engine_done)?
+                        drain_update_burst(views, context, updates_rx, &mut engine_done)?
                     {
                         return Ok(outcome);
                     }
@@ -337,7 +363,7 @@ pub async fn run_ui(
                                     views.send_mode_selection(commands, request_id, mode);
                                 }
                                 command @ SessionCommand::Turn(_) => {
-                                    dispatch_turn_action(&mut views, commands, &mut engine_done, UiAction::Session(command))?;
+                                    dispatch_turn_action(views, commands, &mut engine_done, UiAction::Session(command))?;
                                 }
                                 command @ SessionCommand::Control(ControlCommand::CancelTurn { .. }) => {
                                     if commands.send(command).is_err() {
@@ -353,7 +379,7 @@ pub async fn run_ui(
                         }
                         Some(UiAction::Copy { text }) => copy_to_clipboard(&text)?,
                         Some(UiAction::RunCommand(command)) => {
-                            if let Some(outcome) = run_ui_command(&mut views, context, command)? {
+                            if let Some(outcome) = run_ui_command(views, context, command)? {
                                 return Ok(outcome);
                             }
                         }
@@ -434,6 +460,7 @@ fn new_session_outcome(root: &crate::App) -> anyhow::Result<UiOutcome> {
 
 fn apply_session_update(
     views: &mut SessionViews,
+    context: &UiContext,
     update: SessionUpdate,
 ) -> anyhow::Result<Option<UiOutcome>> {
     match update {
@@ -443,6 +470,24 @@ fn apply_session_update(
             handoff: *handoff,
             models: views.workspace.root.session_models()?,
         })),
+        SessionUpdate::Lifecycle(SessionEvent::Plan(
+            PlanEvent::ImplementationReviewRequested { request },
+        )) => Ok(route_linked_work(
+            views,
+            context,
+            request.plan_transcript_path,
+            TurnCommand::ReviewImplementation {
+                target: Some(request.implementation_id.to_string()),
+            },
+        )),
+        SessionUpdate::Lifecycle(SessionEvent::Plan(PlanEvent::ImplementationFixRequested {
+            request,
+        })) => Ok(route_linked_work(
+            views,
+            context,
+            request.build_transcript_path.clone(),
+            TurnCommand::ExecuteImplementationFix { request },
+        )),
         SessionUpdate::Lifecycle(event) => {
             views.apply(event);
             Ok(None)
@@ -454,15 +499,29 @@ fn apply_session_update(
     }
 }
 
+fn route_linked_work(
+    views: &mut SessionViews,
+    context: &UiContext,
+    path: PathBuf,
+    command: TurnCommand,
+) -> Option<UiOutcome> {
+    if let Err(reason) = (context.preflight_target)(&path, command.mode()) {
+        views.show_root_error(reason);
+        return None;
+    }
+    Some(UiOutcome::ResumeWithCommand { path, command })
+}
+
 pub(crate) fn drain_update_burst(
     views: &mut SessionViews,
+    context: &UiContext,
     updates_rx: &mut SessionEventReceiver,
     engine_done: &mut bool,
 ) -> anyhow::Result<Option<UiOutcome>> {
     for _ in 0..MAX_EVENT_BURST {
         match updates_rx.try_recv() {
             Ok(update) => {
-                if let Some(outcome) = apply_session_update(views, update)? {
+                if let Some(outcome) = apply_session_update(views, context, update)? {
                     return Ok(Some(outcome));
                 }
             }
@@ -511,6 +570,7 @@ mod shortcuts_tests {
             sessions_dir: PathBuf::new(),
             current_session_id: String::new(),
             session_catalog: Box::new(|| panic!("help must not look up sessions")),
+            preflight_target: Box::new(|_, _| panic!("help must not route sessions")),
         };
         for busy in [false, true] {
             let mut views = SessionViews::new(crate::App::new(), ".".into());

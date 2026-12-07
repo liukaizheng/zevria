@@ -11,6 +11,7 @@ use zevria_workflow::{PlanDecision, PlanRecord, PlanWorkflowState};
 fn tui_models(restoration: &runtime::RestoredSession) -> SessionModels {
     let mut root = App::new();
     root.restore_session(RestorationInput {
+        implementation_fixes: Vec::new(),
         fresh_handoff_pending: false,
         items: restoration.transcript_items.clone(),
         workflow: restoration.plan_state.clone(),
@@ -466,6 +467,88 @@ async fn repeated_new_replacements_inherit_configured_and_overridden_pairs_after
         assert_config_unchanged();
         assert!(server.requests.try_recv().is_err());
     }
+}
+
+#[tokio::test]
+async fn linked_resume_that_loses_the_lease_race_leaves_the_origin_live() {
+    use zevria_host::test_support::RootSessionLease;
+
+    let mut server = Server::new().await;
+    let fixture = Fixture::new(&server.url);
+    let config = load(&fixture.path).unwrap();
+    let expected = SessionModels::new(
+        ModelSelection::new(ModelProfileRef::new("q", "old"), Level::High),
+        ModelSelection::new(ModelProfileRef::new("p", "new/with:separators"), Level::Low),
+    )
+    .unwrap();
+    let seed = |directory: &std::path::Path, id: &str, mode| {
+        let mut writer = TranscriptWriter::create_with_id(directory, id).unwrap();
+        writer
+            .rewrite(&[
+                TranscriptItem::SessionModels(Box::new(expected.clone())),
+                TranscriptItem::SessionMode(mode),
+                TranscriptItem::Message(rig_core::message::Message::user("retained history")),
+            ])
+            .unwrap();
+        writer.path().to_path_buf()
+    };
+    let origin_path = seed(
+        &transcript::sessions_dir(fixture.directory.path()),
+        "origin-build",
+        SessionMode::Build,
+    );
+    let mut origin = fixture
+        .start(runtime::SessionStart::Resume(origin_path.clone()))
+        .await;
+    let target = seed(
+        &origin.restored.sessions_dir,
+        "target-plan",
+        SessionMode::Plan,
+    );
+    let target_history = std::fs::read(&target).unwrap();
+    assert!(
+        zevria_host::implementations::preflight_session_target(
+            fixture.directory.path(),
+            &target,
+            SessionMode::Plan
+        )
+        .is_ok()
+    );
+
+    // Acquire the very lease the startup needs, after the UI's successful probe.
+    let competing = RootSessionLease::acquire(&target).unwrap();
+    let mut notice = None;
+    let replacement = crate::open_linked_replacement(
+        &config,
+        fixture.directory.path(),
+        runtime::SessionStart::ResumeWithCommand {
+            path: target.clone(),
+            command: TurnCommand::ReviewImplementation {
+                target: Some(zevria_workflow::PlanImplementationId::new().to_string()),
+            },
+        },
+        |message| notice = Some(message),
+    )
+    .await;
+    assert!(replacement.is_none());
+    let notice = notice.expect("show rejection on the original pane");
+    assert!(
+        notice.contains("target-plan") && notice.contains("stayed in the original session"),
+        "{notice}"
+    );
+    assert!(notice.contains("held by another runtime"), "{notice}");
+    assert_eq!(std::fs::read(&target).unwrap(), target_history);
+    assert_eq!(origin.running.identity().session_id, "origin-build");
+    assert!(
+        RootSessionLease::acquire(&origin_path).is_err(),
+        "the original lease must stay held"
+    );
+    let mut events = origin.running.take_event_receiver().unwrap();
+    set_mode(&origin, &mut events, SessionMode::Plan).await;
+    assert!(server.requests.try_recv().is_err());
+    drop(competing);
+    drop(events);
+    origin.running.shutdown().await.unwrap();
 }
 
 #[tokio::test]

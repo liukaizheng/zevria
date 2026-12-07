@@ -362,10 +362,15 @@ Declining or cancelling the decision leaves the Ready artifact unchanged and end
 
 If form elicitation is unavailable, Zevria publishes fallback instructions, leaves the artifact Ready, and ends the Plan prompt. A later text-only prompt containing exactly `/implement` approves implementation in a new Build session without recording that slash command as model input. Image-bearing implementation controls are rejected. Any other complete prompt while Ready first selects Revise, waits for the Planning state, and submits the same ordered text/image input in Plan mode.
 
-The original ACP session accepts text-only `/review-implementation [target]`
-and `/fix-implementation [scope]`. The review is read-only against the approved
-version. A fix runs outside the Plan conversation and is refused if reviewed
-code drifted. Review and fix results are delivered as agent messages and are replayed on `session/load`. Use `/review-implementation` again to verify the resulting changes.
+Load or resume the persisted Build session to send text-only
+`/review-implementation [target]`. It runs a read-only review in the source
+Plan session. Send `/fix-implementation [scope]` in that Plan session to
+append a restricted fix turn to the same Build session. The caller receives
+progress and results with the explicit target session ID. ACP reuses an idle
+open target or opens and releases it temporarily. Busy, missing, or wrong-mode
+targets reject without starting work; drift in reviewed code requires a new
+review from the linked Build. Results replay when the client loads the target
+session, and the Plan history also displays the fix linked to its review.
 
 Loading or resuming an ordinary Ready artifact forces Plan and publishes the artifact and fallback instructions, but never starts unsolicited implementation work. A restored ensemble `Published` artifact is displayed without an approval form or Ready fallback instructions and does not override an explicit mode selection. An explicit `/implement` may authorize its exact version later in a separate Build session. The Ready approval behavior above applies to ordinary Plan, not worker proposals or canonical ensemble publication.
 

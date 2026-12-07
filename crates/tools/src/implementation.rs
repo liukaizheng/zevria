@@ -61,7 +61,7 @@ impl Tool for SubmitFixResultTool {
     type Error = ToolExecutionError;
 
     fn description(&self) -> String {
-        "Record the outcome of the isolated fix and identify which authorized findings were addressed or are stale.".into()
+        "Record the outcome of the authorized implementation fix and identify which findings were addressed or are stale.".into()
     }
 
     fn parameters(&self) -> serde_json::Value {
