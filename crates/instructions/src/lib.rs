@@ -6,7 +6,7 @@ pub mod guidance;
 mod instruction_set;
 pub mod prompts;
 pub mod request;
-pub use request::{RequestDirective, RequestDirectiveKind};
+pub use request::{ImplementationReviewKind, RequestDirective, RequestDirectiveKind};
 pub mod skill;
 pub use directive::{
     DirectiveContent, DirectivePayload, DirectivePolicy, DirectiveSnapshot, DirectiveState,

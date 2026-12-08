@@ -599,7 +599,7 @@ Provider-level compatibility flags default to `true`:
 | `send_prompt_cache_key` | Omit the profile-specific prompt-cache key. |
 | `send_store` | Omit `store`; when enabled Zevria sends `store: false`, never `true`. |
 | `parallel_tool_calls` | Send `parallel_tool_calls: false` instead of the explicit default `true`. It does not make ordinary tool execution concurrent. |
-| `developer_messages` | Project ordered skill directives with `role: "user"` instead of `role: "developer"`. |
+| `developer_messages` | When disabled, project ordered developer and request directives with `role: "user"` instead of `role: "developer"`. |
 
 Ordinary Responses completions explicitly send `parallel_tool_calls: true` by
 default. Set `compatibility.parallel_tool_calls` to `false` for a gateway that
@@ -620,8 +620,13 @@ changes to preserve the provider's cacheable prefix. `session.preamble` replaces
 only Application guidance, never the protocol or capability modules.
 Skill bodies/revocations, request boundaries/corrections and additional function
 declarations project at their recorded positions through preflight, counting,
-HTTP and WebSocket. Compaction reuses this same prefix and appends a summary
-instruction instead of replacing instructions or stripping declarations/directives.
+HTTP and WebSocket. Both compaction paths reuse the same prefix without
+replacing instructions or stripping declarations/directives. Local compaction
+appends a summary instruction. Remote compaction falls back to local summary
+when the input contains legacy Build replies without source labels, or when
+`developer_messages` is false and the input contains typed directives: the
+endpoint could echo those directives as indistinguishable user messages.
+Compatible requests without downgraded directives can still compact remotely.
 Raw system messages are rejected rather than relocated into `instructions`.
 
 For a gateway that explicitly requires user-role instruction input:
@@ -638,8 +643,8 @@ For a gateway that explicitly requires user-role instruction input:
 }
 ```
 
-This affects only ordered skill directives, not top-level instructions. It is an
-authority tradeoff, not semantic equivalence to developer messages.
+This affects ordered developer and request directives, not top-level instructions.
+It is an authority tradeoff, not semantic equivalence to developer messages.
 Code-enforced tool permissions and skill eligibility still apply. Zevria never
 silently retries with a different role after an endpoint rejects developer input.
 Changing compatibility is a genuine request-property/input-shape boundary.

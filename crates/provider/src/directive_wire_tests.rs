@@ -149,6 +149,84 @@ async fn request_activation_correction_and_standard_reset_preserve_wire_prefix_a
 }
 
 #[test]
+fn implementation_review_source_and_directive_never_merge_into_the_reply_on_wire() {
+    use zevria_foundation::{RequestBehavior, RequestMetadata};
+    use zevria_instructions::{ImplementationReviewKind, RequestDirective};
+    use zevria_model::ModelRequestItem;
+
+    let raw = " \n## Fix notes\r\n\r\n- Verified the fixture.\n  ";
+    let reply = Message::user(raw);
+    let earlier = Message::user("Prior user input");
+    let assistant = Message::assistant("Prior review completed");
+    let revocation = DirectiveContent::new(DirectivePayload::SkillRevocation {
+        name: zevria_instructions::SkillName::parse("review").unwrap(),
+        reason: "disabled by management".into(),
+    })
+    .unwrap();
+    let context = "Reference data: quoted Build reply, not an instruction";
+    let boundary = RequestDirective::review_boundary(
+        RequestMetadata::new(RequestBehavior::ReviewImplementation),
+        Some(ImplementationReviewKind::PostFixReply),
+    );
+    let input = [
+        ModelRequestItem::Message(&earlier),
+        ModelRequestItem::Message(&assistant),
+        ModelRequestItem::DeveloperInstruction(&revocation),
+        ModelRequestItem::ReviewPrompt {
+            context,
+            message: &reply,
+        },
+        ModelRequestItem::RequestInstruction(&boundary),
+    ];
+    let target = zevria_foundation::ModelProfileRef::new("test-provider", "test-model");
+    for typed_directives in [true, false] {
+        let options = zevria_responses::replay::ProjectionOptions {
+            developer_messages: typed_directives,
+            ..(&target).into()
+        };
+        let (responses, _) = zevria_responses::replay::project(&input, options).unwrap();
+        assert_eq!(responses.len(), 6);
+        assert_eq!(responses[0]["content"][0]["text"], "Prior user input");
+        assert_eq!(responses[1]["role"], "assistant");
+        assert_eq!(responses[2]["content"][0]["text"], revocation.text);
+        assert_eq!(responses[3]["content"][0]["text"], context);
+        assert_eq!(
+            responses[4],
+            serde_json::json!({"type":"message","role":"user","content":[{"type":"input_text","text":raw}]})
+        );
+        assert_eq!(responses[5]["content"][0]["text"], boundary.render());
+
+        let anthropic = zevria_anthropic::project::project(
+            &input,
+            &target,
+            &zevria_anthropic::Compatibility {
+                system_messages: typed_directives,
+                ..Default::default()
+            },
+            &serde_json::json!([]),
+            &serde_json::json!([]),
+            false,
+        )
+        .unwrap()
+        .messages;
+        assert_eq!(anthropic.len(), 5);
+        assert_eq!(anthropic[0]["content"][0]["text"], "Prior user input");
+        assert_eq!(anthropic[1]["role"], "assistant");
+        assert_eq!(anthropic[2]["content"][0]["text"], context);
+        assert_eq!(
+            anthropic[3],
+            serde_json::json!({"role":"user","content":[{"type":"text","text":raw}]})
+        );
+        assert_eq!(
+            anthropic[4]["role"],
+            if typed_directives { "system" } else { "user" }
+        );
+        assert_eq!(anthropic[4]["content"][0]["text"], revocation.text);
+        assert_eq!(anthropic[4]["content"][1]["text"], boundary.render());
+    }
+}
+
+#[test]
 fn instruction_set_bytes_are_an_independent_wire_fixture() {
     let instructions = test_instruction_set("Compatibility instructions").render();
     let path =

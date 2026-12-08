@@ -775,13 +775,24 @@ the draft and show an explicit not-yet-available notice. Input while busy is not
 queued as another turn.
 
 Run `/review-implementation` without arguments from an idle linked Build session,
-even if Build did not finish. The source Plan session reviews the workspace
-read-only using the plan already in its conversation. To act on the review, run
+even if Build did not finish. The first review of the implementation sends
+`Review the current implementation against your plan` to the source Plan
+session, which inspects the workspace read-only. To act on the review, run
 `/fix-implementation` without arguments in that Plan session. The linked Build
 session gets the entire review reply verbatim as a normal Build prompt. The fix
-is explicit and repeatable. Each prompt appears collapsed only in the session
-that receives it. Click to expand the Markdown, or use **Copy** for the exact
-original text.
+is explicit and repeatable.
+
+If a fix for the latest review completed, the next review forwards Build's
+latest completed reply since that fix verbatim. The read-only `PostFixReply`
+directive tells Plan to treat Build's claims as unverified notes and to
+re-inspect the workspace directly. If no settled non-blank reply exists, Plan
+gets a fixed post-fix re-review prompt. If the fix failed or was cancelled before
+completion, Plan gets an incomplete-fix prompt to inspect for partial changes
+without forwarding partial output. Reviews without a new fix for the latest
+review get a neutral prompt to re-inspect against the plan and previous review.
+
+Each prompt appears collapsed only in the session that receives it. Click to
+expand the Markdown, or use **Copy** for the exact original text.
 
 Submitting an authored prompt clears the composer immediately, including for
 Plan feedback, skills, and MCP prompts. A rejection or failure before acceptance

@@ -410,7 +410,11 @@ pub enum PlanRecord {
         review_id: PlanReviewId,
         implementation_id: PlanImplementationId,
         build_session_id: String,
+        /// Exact task shown and copied by frontends.
         prompt: Message,
+        /// Bounded model-only reference data, separate from the task body.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        review_context: Option<String>,
     },
     ImplementationReviewCompleted {
         review: Box<ImplementationReviewRecord>,

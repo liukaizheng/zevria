@@ -69,16 +69,23 @@ fn views() -> SessionViews {
 
 #[test]
 fn implementation_routes_preflight_both_targets_before_replacing_the_tui() {
-    use zevria_session_api::{ImplementationFixRequest, ImplementationReviewRequest};
+    use zevria_session_api::{
+        ImplementationFixRequest, ImplementationReviewFixState, ImplementationReviewRequest,
+    };
     let handoff = handoff();
     let plan_path = PathBuf::from("plan.jsonl");
     let build_path = PathBuf::from("build.jsonl");
+    let latest_fix = Some(ImplementationReviewFixState::Completed {
+        review_id: zevria_workflow::PlanReviewId::new(),
+        reply: Some("\n## Build reply\n\n- Fixed the finding.\n  ".into()),
+    });
     let review = PlanEvent::ImplementationReviewRequested {
         request: Box::new(ImplementationReviewRequest {
             plan_session_id: handoff.source_session_id.clone(),
             plan_transcript_path: plan_path.clone(),
             implementation_id: handoff.implementation_id,
             build_session_id: "build".into(),
+            latest_fix: latest_fix.clone(),
         }),
     };
     let fix = Box::new(ImplementationFixRequest {
@@ -96,6 +103,7 @@ fn implementation_routes_preflight_both_targets_before_replacing_the_tui() {
             TurnCommand::ReviewImplementation {
                 implementation_id: handoff.implementation_id,
                 build_session_id: "build".into(),
+                latest_fix,
             },
         ),
         (

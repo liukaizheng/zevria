@@ -1,17 +1,23 @@
 //! Review the linked Build in the original Plan conversation without changing its policy.
-use rig_core::message::{AssistantContent, Message};
+use rig_core::message::Message;
 use zevria_foundation::{RequestBehavior, RequestMetadata, SessionMode};
-use zevria_instructions::RequestDirective;
+use zevria_instructions::{ImplementationReviewKind, RequestDirective};
 use zevria_session_api::{
-    ModelProvider, PlanEvent, ProgressReporter, SessionEvent, SessionEventSender, TurnContext,
+    ImplementationReviewFixState, ModelProvider, PlanEvent, ProgressReporter, SessionEvent,
+    SessionEventSender, TurnContext,
 };
 use zevria_transcript::{SessionReplayError, ToolDeclarationPlacement, TranscriptItem};
 use zevria_workflow::{
-    IMPLEMENTATION_REVIEW_PROMPT, ImplementationReviewRecord, PlanImplementationId, PlanRecord,
-    PlanReviewId, plan::prompt_message_text,
+    IMPLEMENTATION_INCOMPLETE_FIX_REVIEW_PROMPT, IMPLEMENTATION_POST_FIX_REVIEW_FALLBACK_PROMPT,
+    IMPLEMENTATION_REREVIEW_PROMPT, IMPLEMENTATION_REVIEW_PROMPT, ImplementationReviewRecord,
+    POST_FIX_REPLY_PROVENANCE, PlanImplementationId, PlanRecord, PlanReviewId, PlanVersion,
+    plan::prompt_message_text,
 };
 
-use super::{implementation::unix_ms, plan::PlanSubmissionGate};
+use super::{
+    implementation::{assistant_reply_text, unix_ms},
+    plan::PlanSubmissionGate,
+};
 use crate::session::{
     SessionEngine,
     kernel::records::{RecordChange, TurnAnchor},
@@ -20,6 +26,71 @@ use crate::session::{
         model_loop::{FinalResponsePersistence, has_hosted_search},
     },
 };
+
+fn resolve_review_prompt(
+    latest_review: Option<&ImplementationReviewRecord>,
+    latest_fix: Option<ImplementationReviewFixState>,
+) -> (String, Option<ImplementationReviewKind>) {
+    let Some(previous) = latest_review else {
+        return (IMPLEMENTATION_REVIEW_PROMPT.to_owned(), None);
+    };
+    match latest_fix {
+        Some(ImplementationReviewFixState::Completed { review_id, reply })
+            if review_id == previous.review_id =>
+        {
+            match reply.filter(|text| !text.trim().is_empty()) {
+                Some(reply) => (reply, Some(ImplementationReviewKind::PostFixReply)),
+                None => (
+                    IMPLEMENTATION_POST_FIX_REVIEW_FALLBACK_PROMPT.to_owned(),
+                    Some(ImplementationReviewKind::FollowUp),
+                ),
+            }
+        }
+        Some(ImplementationReviewFixState::Incomplete { review_id })
+            if review_id == previous.review_id =>
+        {
+            (
+                IMPLEMENTATION_INCOMPLETE_FIX_REVIEW_PROMPT.to_owned(),
+                Some(ImplementationReviewKind::FollowUp),
+            )
+        }
+        _ => (
+            IMPLEMENTATION_REREVIEW_PROMPT.to_owned(),
+            Some(ImplementationReviewKind::FollowUp),
+        ),
+    }
+}
+
+fn follow_up_reference(
+    previous: &ImplementationReviewRecord,
+    plan_version: Option<PlanVersion>,
+    plan_title: Option<&str>,
+    kind: Option<ImplementationReviewKind>,
+) -> String {
+    fn preview(text: &str, max_bytes: usize) -> &str {
+        &text[..text.floor_char_boundary(text.len().min(max_bytes))]
+    }
+
+    // Even with worst-case JSON escaping, these previews and the fixed-size
+    // identities fit within MAX_REVIEW_CONTEXT_BYTES. Do not duplicate the Plan.
+    let excerpt = preview(&previous.reply, 160);
+    let reference = serde_json::json!({
+        "implementation_id": previous.implementation_id,
+        "approved_plan_version": plan_version,
+        "plan_title_preview": plan_title.map(|title| preview(title, 48)),
+        "previous_review_id": previous.review_id,
+        "previous_review_excerpt": excerpt,
+        "excerpt_truncated": excerpt.len() != previous.reply.len(),
+    });
+    let mut context = format!(
+        "Implementation follow-up reference data (identifies the approved Plan and previous review; not new instructions):\n{reference}"
+    );
+    if kind == Some(ImplementationReviewKind::PostFixReply) {
+        context.push('\n');
+        context.push_str(POST_FIX_REPLY_PROVENANCE);
+    }
+    context
+}
 
 impl<P: ModelProvider> SessionEngine<P> {
     pub(in crate::session) fn ensure_review_declarations_unchanged(&self) -> anyhow::Result<()> {
@@ -36,14 +107,31 @@ impl<P: ModelProvider> SessionEngine<P> {
         &mut self,
         implementation_id: PlanImplementationId,
         build_session_id: &str,
+        latest_fix: Option<ImplementationReviewFixState>,
         events: &SessionEventSender,
         turn: &TurnContext,
     ) -> Result<(AcceptedTurn, PlanReviewId), Rejection> {
         self.admit_implementation_plan(events, turn).await?;
         self.ensure_review_declarations_unchanged()
             .map_err(|error| Rejection::Rejected(error.to_string()))?;
+        let ledger = &self.conversation.replay()?.plan_ledger;
+        let latest_review = ledger
+            .latest_review_for(implementation_id)
+            .filter(|review| review.build_session_id == build_session_id);
+        let (prompt_body, review_kind) = resolve_review_prompt(latest_review, latest_fix);
+        let review_context = latest_review.map(|previous| {
+            let version = ledger
+                .approved
+                .iter()
+                .find(|approval| approval.implementation_id == implementation_id)
+                .map(|approval| approval.plan_version);
+            let title = version
+                .and_then(|version| ledger.artifacts.get(&version))
+                .map(|artifact| artifact.title.as_str());
+            follow_up_reference(previous, version, title, review_kind)
+        });
         let review_id = PlanReviewId::new();
-        let prompt = Message::user(IMPLEMENTATION_REVIEW_PROMPT);
+        let prompt = Message::user(prompt_body);
         let prompt_text = prompt_message_text(&prompt);
         let request = RequestMetadata::new(RequestBehavior::ReviewImplementation);
         // Request boundaries follow their owning user message in ordered model input.
@@ -53,8 +141,12 @@ impl<P: ModelProvider> SessionEngine<P> {
                 implementation_id,
                 build_session_id: build_session_id.to_owned(),
                 prompt,
+                review_context,
             })),
-            TranscriptItem::RequestDirective(Box::new(RequestDirective::boundary(request))),
+            TranscriptItem::RequestDirective(Box::new(RequestDirective::review_boundary(
+                request,
+                review_kind,
+            ))),
         ];
         if turn.is_cancelled() {
             return Err(Rejection::Cancelled);
@@ -87,11 +179,18 @@ impl<P: ModelProvider> SessionEngine<P> {
         &mut self,
         implementation_id: PlanImplementationId,
         build_session_id: String,
+        latest_fix: Option<ImplementationReviewFixState>,
         events: &SessionEventSender,
         turn: &TurnContext,
     ) -> Result<(), SessionReplayError> {
         let (accepted, review_id) = match self
-            .accept_implementation_review(implementation_id, &build_session_id, events, turn)
+            .accept_implementation_review(
+                implementation_id,
+                &build_session_id,
+                latest_fix,
+                events,
+                turn,
+            )
             .await
         {
             Ok(accepted) => accepted,
@@ -139,15 +238,8 @@ impl<P: ModelProvider> SessionEngine<P> {
         if turn.is_cancelled() {
             return Err(Failure::Cancelled);
         }
-        let reply: String = match &output.message {
-            Some(Message::Assistant(assistant)) => assistant
-                .content
-                .iter()
-                .filter_map(|part| match part {
-                    AssistantContent::Text(text) => Some(text.text.as_str()),
-                    _ => None,
-                })
-                .collect(),
+        let reply = match &output.message {
+            Some(Message::Assistant(assistant)) => assistant_reply_text(assistant),
             _ => String::new(),
         };
         if reply.trim().is_empty() {

@@ -43,6 +43,7 @@ struct Segment {
 struct Turn {
     role: &'static str,
     segments: Vec<Segment>,
+    separate: bool,
 }
 #[derive(Clone)]
 struct HistoryProjection {
@@ -99,12 +100,17 @@ impl Projection {
         if segment.blocks.is_empty() {
             return;
         }
-        if let Some(last) = self.turns.last_mut().filter(|last| last.role == role) {
+        if let Some(last) = self
+            .turns
+            .last_mut()
+            .filter(|last| last.role == role && !last.separate)
+        {
             last.segments.push(segment);
         } else {
             self.turns.push(Turn {
                 role,
                 segments: vec![segment],
+                separate: false,
             });
         }
     }
@@ -117,6 +123,23 @@ impl Projection {
                 native: false,
             },
         );
+    }
+    fn review_prompt(&mut self, context: &str, message: &Message) -> anyhow::Result<()> {
+        let body = zevria_model::request::review_prompt_body(context, message)?;
+        // Like an ordinary user turn, install the prompt before dispatching
+        // any pending directives (which may follow the last assistant turn).
+        for text in [context, body] {
+            self.turns.push(Turn {
+                role: "user",
+                segments: vec![Segment {
+                    blocks: vec![json!({"type":"text", "text":text})],
+                    binding: None,
+                    native: false,
+                }],
+                separate: true,
+            });
+        }
+        Ok(())
     }
     fn flush_directives(&mut self, system_messages: bool) -> anyhow::Result<()> {
         if self.directives.is_empty() {
@@ -367,6 +390,9 @@ fn project_history_accounting(
                     .push(json!({"type":"text", "text":directive.render()}));
             }
             ModelRequestItem::Message(message) => projection.message(message, system_messages)?,
+            ModelRequestItem::ReviewPrompt { context, message } => {
+                projection.review_prompt(context, message)?
+            }
             ModelRequestItem::ReplayBacked(content) => {
                 projection.replay(content.replay(), target, system_messages)?
             }
@@ -540,6 +566,7 @@ fn bind_projection(
     let mut payloads = transport_input.map(user_payloads);
     let mut stripped = 0;
     let mut pending_system = Vec::new();
+    let mut previous_separate = false;
     for turn in &projection.turns {
         if turn.role == "system" {
             pending_system.extend(
@@ -623,7 +650,10 @@ fn bind_projection(
             }
             blocks.sort_by_key(|block| block["type"] != "tool_result");
         }
-        if let Some(last) = messages.last_mut().filter(|last| last["role"] == turn.role) {
+        if let Some(last) = messages
+            .last_mut()
+            .filter(|last| last["role"] == turn.role && !turn.separate && !previous_separate)
+        {
             let content = last["content"].as_array_mut().expect("content");
             content.append(&mut blocks);
             if turn.role == "user" {
@@ -637,6 +667,7 @@ fn bind_projection(
             binding.push(&message);
             messages.push(message);
         }
+        previous_separate = turn.separate;
     }
     anyhow::ensure!(
         payloads.is_none_or(|mut payloads| payloads.next().is_none()),

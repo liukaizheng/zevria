@@ -664,6 +664,7 @@ let check = true;
                         implementation_id,
                         build_session_id,
                         prompt: Message::user(prompt),
+                        review_context: None,
                     }
                 };
                 app.restore(vec![TranscriptItem::Plan(Box::new(record))]);

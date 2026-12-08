@@ -525,6 +525,7 @@ async fn linked_resume_that_loses_the_lease_race_leaves_the_origin_live() {
             command: TurnCommand::ReviewImplementation {
                 implementation_id: zevria_workflow::PlanImplementationId::new(),
                 build_session_id: "origin-build".into(),
+                latest_fix: None,
             },
         },
         |message| notice = Some(message),

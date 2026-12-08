@@ -176,6 +176,9 @@ pub(in crate::session) fn terminal_records(
         Failure::Cancelled => "turn cancelled by the user".to_string(),
         Failure::Fatal(_) => return Vec::new(),
     };
+    if matches!(kind, AcceptedKind::ManualCompaction { .. }) {
+        return vec![TranscriptItem::CompactionError { error }];
+    }
     let mut records = Vec::new();
     if let Some(run_id) = ensemble {
         records.push(TranscriptItem::Ensemble(match failure {
@@ -431,9 +434,16 @@ impl<P: ModelProvider> SessionEngine<P> {
             TurnCommand::ReviewImplementation {
                 implementation_id,
                 build_session_id,
+                latest_fix,
             } => {
-                self.review_implementation(implementation_id, build_session_id, events, turn)
-                    .await
+                self.review_implementation(
+                    implementation_id,
+                    build_session_id,
+                    latest_fix,
+                    events,
+                    turn,
+                )
+                .await
             }
             TurnCommand::FixImplementation => self.request_implementation_fix(events, turn).await,
             TurnCommand::ExecuteImplementationFix { request } => {

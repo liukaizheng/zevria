@@ -3530,12 +3530,37 @@ tool transcript.
 
 In an idle linked Build session, `/review-implementation` takes no arguments.
 It uses the handoff to route the request to the original Plan session, even
-when Build has no completed result. The Plan session gets exactly the user
-message `Review the current implementation against your plan` and uses its
-existing conversation context. The review's request directive and runtime
-allow-list permit workspace inspection, not Plan tools, file edits, or
-background work. MCP access is limited to read-only Plan-scoped tools. The
-original static instructions and tool declarations stay pinned. A historical
+when Build has no completed result. The first review for each implementation
+sends `Review the current implementation against your plan` as the user message.
+On later reviews, the source Plan session matches the latest completed review
+for that implementation and linked Build session against the latest fix start
+reported by Build:
+
+- A completed fix for that review forwards the latest settled non-blank reply
+  from a turn executed in Build mode since the fix, verbatim. Switching modes
+  does not turn Plan replies into Build replies. Manual compaction, including
+  its typed failure or cancellation records, is maintenance rather than a Build
+  turn. A blank or interrupted latest Build turn gets a fixed post-fix re-review
+  prompt instead.
+- A fix for that review with no matching completion record gets an
+  incomplete-fix prompt to inspect partial edits. Partial output is not forwarded.
+- With no fix for that review (including an older fix already reviewed), Plan
+  gets a neutral prompt to re-inspect the workspace against the plan and the
+  previous review. All fixed follow-up prompts use the `FollowUp` directive.
+
+Follow-ups send the approved Plan version, the corresponding completed review
+ID, and a bounded excerpt as a separate reference message, not as part of the
+user task. They do not inject a full Plan or review snapshot. For `PostFixReply`,
+that reference also labels the verbatim Build reply as unverified data. Local
+compaction retains or summarizes the reference and the exact user message
+as one unit. The read-only directive is scoped to the active review, and when
+reprojected after a checkpoint it refers to the reply forwarded at the start
+of that review, not to the preceding model item.
+
+The review's request directive and runtime allow-list permit workspace
+inspection, not Plan tools, file edits, or background work. MCP access is limited to read-only Plan-scoped tools. The
+original static instructions and tool declarations stay pinned, and appending
+another review leaves earlier prompts and their directives unchanged. A historical
 root declaration window can retain a retired submission tool name in its
 rendered policy for prefix reuse; this does not make the tool executable. The model
 replies in prose or Markdown, and a non-blank successful final reply is saved

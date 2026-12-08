@@ -107,7 +107,7 @@ pub(crate) fn replay_transcript(
                 }
                 _ => {}
             },
-            TranscriptItem::Error { error } => {
+            TranscriptItem::CompactionError { error } | TranscriptItem::Error { error } => {
                 updates.push(diagnostic_update(
                     None,
                     &format!("replay-error-{index}"),
@@ -212,6 +212,7 @@ mod tests {
                 implementation_id,
                 build_session_id: "build".into(),
                 prompt: Message::user(IMPLEMENTATION_REVIEW_PROMPT),
+                review_context: None,
             })),
             TranscriptItem::Plan(Box::new(PlanRecord::ImplementationFixStarted {
                 fix_id: PlanFixId::new(),

@@ -1,6 +1,23 @@
 use crate::{ModelRole, ProviderReplay, TokenUsage};
-use rig_core::message::Message;
+use rig_core::message::{Message, UserContent};
 use std::fmt;
+
+pub const MAX_REVIEW_CONTEXT_BYTES: usize = 2048;
+
+/// Validate an implementation-review pair and return the unmodified text body.
+pub fn review_prompt_body<'a>(context: &str, message: &'a Message) -> anyhow::Result<&'a str> {
+    anyhow::ensure!(
+        !context.trim().is_empty() && context.len() <= MAX_REVIEW_CONTEXT_BYTES,
+        "implementation review context is blank or exceeds {MAX_REVIEW_CONTEXT_BYTES} bytes"
+    );
+    if let Message::User { content } = message
+        && let [UserContent::Text(body)] = content.as_slice()
+        && !body.text.trim().is_empty()
+    {
+        return Ok(&body.text);
+    }
+    anyhow::bail!("implementation review prompt must be a single verbatim user text message")
+}
 
 /// One item in an ordered model request.
 ///
@@ -10,6 +27,12 @@ use std::fmt;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ModelRequestItem<'session> {
     Message(&'session Message),
+    /// The context is separate reference data, not part of the task or an
+    /// instruction. Compact the two together, but emit separate wire messages.
+    ReviewPrompt {
+        context: &'session str,
+        message: &'session Message,
+    },
     DeveloperInstruction(&'session crate::DirectiveContent),
     RequestInstruction(&'session zevria_instructions::RequestDirective),
     ReplayBacked(&'session crate::ReplayMessage),
@@ -32,7 +55,7 @@ impl<'session> ModelRequestItem<'session> {
 
     pub fn message_ref(self) -> Option<&'session Message> {
         match self {
-            Self::Message(message) => Some(message),
+            Self::Message(message) | Self::ReviewPrompt { message, .. } => Some(message),
             Self::ReplayBacked(content) => Some(content.message()),
             Self::ReplayOnly(_)
             | Self::DeveloperInstruction(_)
@@ -46,6 +69,7 @@ impl<'session> ModelRequestItem<'session> {
             Self::ReplayBacked(content) => Some(content.replay()),
             Self::ReplayOnly(replay) => Some(replay),
             Self::Message(_)
+            | Self::ReviewPrompt { .. }
             | Self::DeveloperInstruction(_)
             | Self::RequestInstruction(_)
             | Self::AdditionalTools(_) => None,
@@ -80,6 +104,13 @@ impl<'session> ModelRequestItem<'session> {
                 );
                 Ok(OwnedModelRequestItem::message(message.clone()))
             }
+            Self::ReviewPrompt { context, message } => {
+                review_prompt_body(context, message)?;
+                Ok(OwnedModelRequestItem::ReviewPrompt {
+                    context: context.to_owned(),
+                    message: message.clone(),
+                })
+            }
             Self::ReplayBacked(content) => Ok(OwnedModelRequestItem::ReplayBacked(content.clone())),
             Self::ReplayOnly(replay) => OwnedModelRequestItem::replay_only(replay.clone()),
         }
@@ -91,6 +122,7 @@ impl<'session> ModelRequestItem<'session> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum OwnedModelRequestItem {
     Message(Message),
+    ReviewPrompt { context: String, message: Message },
     DeveloperInstruction(crate::DirectiveContent),
     RequestInstruction(zevria_instructions::RequestDirective),
     ReplayBacked(crate::ReplayMessage),
@@ -121,6 +153,9 @@ impl OwnedModelRequestItem {
         match self {
             Self::AdditionalTools(tools) => ModelRequestItem::AdditionalTools(tools),
             Self::Message(message) => ModelRequestItem::Message(message),
+            Self::ReviewPrompt { context, message } => {
+                ModelRequestItem::ReviewPrompt { context, message }
+            }
             Self::DeveloperInstruction(text) => ModelRequestItem::DeveloperInstruction(text),
             Self::RequestInstruction(text) => ModelRequestItem::RequestInstruction(text),
             Self::ReplayBacked(item) => ModelRequestItem::ReplayBacked(item),
@@ -150,6 +185,11 @@ pub(super) enum OwnedModelRequestItemRecord {
         text: crate::DirectiveContent,
     },
     Message {
+        #[serde(deserialize_with = "deserialize_checkpoint_message")]
+        message: Message,
+    },
+    ReviewPrompt {
+        context: String,
         #[serde(deserialize_with = "deserialize_checkpoint_message")]
         message: Message,
     },
@@ -213,6 +253,10 @@ impl serde::Serialize for ModelRequestItem<'_> {
             Message {
                 message: &'a Message,
             },
+            ReviewPrompt {
+                context: &'a str,
+                message: &'a Message,
+            },
             ReplayBacked {
                 replay: &'a ProviderReplay,
             },
@@ -244,6 +288,10 @@ impl serde::Serialize for ModelRequestItem<'_> {
                 ));
             }
             Self::Message(message) => BorrowedRecord::Message { message },
+            Self::ReviewPrompt { context, message } => {
+                review_prompt_body(context, message).map_err(S::Error::custom)?;
+                BorrowedRecord::ReviewPrompt { context, message }
+            }
             Self::ReplayBacked(item) => BorrowedRecord::ReplayBacked {
                 replay: item.replay(),
             },
@@ -274,6 +322,10 @@ impl<'de> serde::Deserialize<'de> for OwnedModelRequestItem {
                 Ok(Self::RequestInstruction(directive))
             }
             OwnedModelRequestItemRecord::Message { message } => Ok(Self::Message(message)),
+            OwnedModelRequestItemRecord::ReviewPrompt { context, message } => {
+                review_prompt_body(&context, &message).map_err(D::Error::custom)?;
+                Ok(Self::ReviewPrompt { context, message })
+            }
             OwnedModelRequestItemRecord::DeveloperInstruction { text } => {
                 text.validate().map_err(D::Error::custom)?;
                 Ok(Self::DeveloperInstruction(text))

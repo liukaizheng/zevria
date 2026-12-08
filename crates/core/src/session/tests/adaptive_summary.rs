@@ -194,6 +194,7 @@ fn captured_source(input: &[OwnedModelRequestItem]) -> CompactionSource {
         },
         history,
         positions,
+        requires_local_summary: false,
         retained_user_candidates: vec![],
         task_snapshot: None,
         plan_context: None,

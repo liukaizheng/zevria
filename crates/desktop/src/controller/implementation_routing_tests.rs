@@ -84,6 +84,7 @@ fn linked_startup_that_loses_its_lease_race_keeps_the_source_live(cx: &mut TestA
             TurnCommand::ReviewImplementation {
                 implementation_id: PlanImplementationId::new(),
                 build_session_id: "source".into(),
+                latest_fix: None,
             },
             probe,
             cx,
@@ -312,13 +313,8 @@ verified fixture
 "}),
         )],
     );
-    reply(
-        &host,
-        vec![wire_reply(
-            "fix_summary",
-            "The invariant fixture is in place.",
-        )],
-    );
+    const FIX_REPLY: &str = "\n## Fix summary\r\n\r\n- The invariant fixture is in place.\n  ";
+    reply(&host, vec![wire_reply("fix_summary", FIX_REPLY)]);
     until(cx, |cx| {
         controller.read_with(cx, |this, _| {
             !this.slot(reopened_build).unwrap().has_active_work()
@@ -384,7 +380,31 @@ verified fixture
     );
 
     controller.update(cx, |this, cx| {
-        assert!(this.close_background_slot(reopened_plan, cx))
+        this.slot_mut(reopened_build).unwrap().attention = SessionAttention::Completed;
+        this.edit_draft("/review-implementation".into(), cx);
+        this.submit(cx);
+    });
+    until(cx, |cx| {
+        controller.read_with(cx, |this, _| this.active_slot_id() == Some(reopened_plan))
+    });
+    reply(
+        &host,
+        vec![wire_reply(
+            "review_follow_up",
+            "The fixture matches the plan.",
+        )],
+    );
+    until(cx, |cx| {
+        controller.read_with(cx, |this, _| !this.active().unwrap().has_active_work())
+    });
+    controller.update(cx, |this, cx| {
+        assert!(this.model().root.conversation.history().iter().any(|entry| matches!(entry,
+            HistoryEntry::ImplementationReviewStart(review) if review.review_id != review_id
+                && review.prompt == FIX_REPLY && review.status == ImplementationActivity::Completed
+        )));
+        this.slot_mut(reopened_plan).unwrap().attention = SessionAttention::Completed;
+        assert!(this.activate_slot(reopened_build, cx));
+        assert!(this.close_background_slot(reopened_plan, cx));
     });
     let restored_plan = open_plan(cx);
     assert_ne!(restored_plan, reopened_plan);
@@ -392,6 +412,7 @@ verified fixture
     controller.read_with(cx, |this, _| {
         let history = this.model().root.conversation.history();
         assert!(history.iter().any(|entry| matches!(entry, HistoryEntry::ImplementationReviewStart(review) if review.review_id == review_id && review.prompt == IMPLEMENTATION_REVIEW_PROMPT && review.status == ImplementationActivity::Completed)));
+        assert!(history.iter().any(|entry| matches!(entry, HistoryEntry::ImplementationReviewStart(review) if review.review_id != review_id && review.prompt == FIX_REPLY && review.status == ImplementationActivity::Completed)));
         assert!(fix_card(history).is_none(), "Fix belongs only to Build");
         assert_eq!(this.slots.iter().filter(|slot| slot.matches_transcript(&plan_path)).count(), 1);
     });

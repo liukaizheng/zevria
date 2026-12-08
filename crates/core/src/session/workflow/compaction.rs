@@ -8,9 +8,10 @@ use crate::session::turn::execution::{
 };
 use futures_util::FutureExt as _;
 use rig_core::message::Message;
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 use zevria_foundation::policy::{SessionMode, TurnPolicy};
 use zevria_foundation::task::TaskList;
+use zevria_instructions::ImplementationReviewKind;
 use zevria_model::ToolDeclarations;
 use zevria_model::compaction::{
     CompactionBackend, CompactionCheckpoint, CompactionTrigger, select_recent_user_messages,
@@ -24,7 +25,7 @@ use zevria_transcript::SessionReplayError;
 use zevria_transcript::transcript::{
     TranscriptItem, is_compaction_prompt_item, latest_successful_task_snapshot,
 };
-use zevria_workflow::plan::replay_plan_state;
+use zevria_workflow::{POST_FIX_REPLY_PROVENANCE, PlanRecord, plan::replay_plan_state};
 
 pub(in crate::session) fn snapshot_model_input(
     input: Vec<ModelRequestItem<'_>>,
@@ -51,6 +52,30 @@ pub(in crate::session) fn snapshot_conversation_input(
         })
         .map(|(position, item)| (item.clone(), position))
         .unzip()
+}
+
+fn legacy_post_fix_reply<'a>(
+    start: &'a TranscriptItem,
+    following: Option<&TranscriptItem>,
+) -> Option<&'a Message> {
+    let Some(PlanRecord::ImplementationReviewStarted {
+        prompt,
+        review_context: None,
+        ..
+    }) = start.plan_record()
+    else {
+        return None;
+    };
+    matches!(following, Some(TranscriptItem::RequestDirective(boundary))
+        if boundary.implementation_review == Some(ImplementationReviewKind::PostFixReply))
+    .then_some(prompt)
+}
+
+fn attributed_review_reply(message: &Message) -> ModelRequestItem<'_> {
+    ModelRequestItem::ReviewPrompt {
+        context: POST_FIX_REPLY_PROVENANCE,
+        message,
+    }
 }
 
 pub(in crate::session) fn append_task_snapshot_context(
@@ -109,6 +134,7 @@ pub(in crate::session) struct CompactionSource {
     pub(in crate::session) request: CompactionRequest,
     pub(in crate::session) history: Vec<OwnedModelRequestItem>,
     pub(in crate::session) positions: Vec<usize>,
+    pub(in crate::session) requires_local_summary: bool,
     pub(in crate::session) retained_user_candidates: Vec<String>,
     pub(in crate::session) task_snapshot: Option<TaskList>,
     pub(in crate::session) plan_context: Option<String>,
@@ -129,8 +155,30 @@ impl<P: ModelProvider> SessionEngine<P> {
         items: &[TranscriptItem],
         policy: &TurnPolicy,
     ) -> anyhow::Result<CompactionSource> {
-        let input = snapshot_model_input(zevria_transcript::transcript::model_input(items))?;
-        let (history, positions) = snapshot_conversation_input(&input);
+        let projected = zevria_transcript::transcript::model_input(items);
+        let input = snapshot_model_input(projected.clone())?;
+        let (mut history, positions) = snapshot_conversation_input(&input);
+        // Only a raw review start owns legacy provenance. Compare the borrowed
+        // message's identity, not its text or its neighbors in model input:
+        // checkpoint snapshots can precede a reprojected review directive.
+        let legacy_replies = items
+            .windows(2)
+            .filter_map(|pair| legacy_post_fix_reply(&pair[0], Some(&pair[1])))
+            .map(std::ptr::from_ref)
+            .collect::<HashSet<_>>();
+        let mut requires_local_summary = false;
+        if !legacy_replies.is_empty() {
+            for (item, &position) in history.iter_mut().zip(&positions) {
+                if let ModelRequestItem::Message(message) = projected[position]
+                    && legacy_replies.contains(&std::ptr::from_ref(message))
+                {
+                    *item = attributed_review_reply(message).to_owned_item()?;
+                    // Remote compaction sees the unmodified request, without
+                    // the source label that our local tail will retain.
+                    requires_local_summary = true;
+                }
+            }
+        }
         Ok(CompactionSource {
             request: CompactionRequest {
                 instructions: self.rendered_instructions(policy),
@@ -139,6 +187,7 @@ impl<P: ModelProvider> SessionEngine<P> {
             },
             history,
             positions,
+            requires_local_summary,
             retained_user_candidates: zevria_transcript::transcript::retained_user_candidates(
                 items,
             ),
@@ -246,7 +295,7 @@ impl<P: ModelProvider> SessionEngine<P> {
         events: &SessionEventSender,
         turn: &TurnContext,
         source: &CompactionSource,
-        pending_prompt: Option<Message>,
+        pending_prompt: Option<OwnedModelRequestItem>,
     ) -> anyhow::Result<CompactionCheckpoint> {
         let _ = events
             .send(SessionEvent::Turn(TurnEvent::CompactionStarted {
@@ -261,7 +310,9 @@ impl<P: ModelProvider> SessionEngine<P> {
             context.retained_user_tokens,
         );
 
-        let remote = {
+        let remote = if source.requires_local_summary {
+            Some(Ok(CompactResult::Unsupported))
+        } else {
             let input = source
                 .request
                 .input
@@ -328,7 +379,7 @@ impl<P: ModelProvider> SessionEngine<P> {
         if let Some(prompt) = pending_prompt {
             // Only older history reached the compactor. Keep the durable task
             // verbatim, after restored context; its boundary replays separately.
-            replacement_history.push(OwnedModelRequestItem::message(prompt));
+            replacement_history.push(prompt);
         }
 
         if turn.is_cancelled() {
@@ -398,12 +449,19 @@ impl<P: ModelProvider> SessionEngine<P> {
         let items = self.conversation.items();
         let source =
             self.compaction_source(&items[..pending_prompt.unwrap_or(items.len())], policy)?;
-        let pending_prompt = pending_prompt.map(|index| {
-            items[index]
-                .message()
-                .expect("accepted implementation prompt")
-                .clone()
-        });
+        let pending_prompt = pending_prompt
+            .map(|index| {
+                let start = &items[index];
+                let item = if let Some(reply) = legacy_post_fix_reply(start, items.get(index + 1)) {
+                    attributed_review_reply(reply)
+                } else {
+                    start
+                        .model_request_item()
+                        .expect("accepted implementation prompt")
+                };
+                item.to_owned_item()
+            })
+            .transpose()?;
         let checkpoint = self
             .prepare_compaction(trigger, policy, events, turn, &source, pending_prompt)
             .await?;

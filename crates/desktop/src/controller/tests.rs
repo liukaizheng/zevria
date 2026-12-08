@@ -480,8 +480,10 @@ fn failed_plan_handoff_keeps_retry_available_without_an_active_badge(cx: &mut Te
 fn implementation_route_reuses_live_slot_and_rejects_busy_or_wrong_mode(cx: &mut TestAppContext) {
     use zevria_foundation::ModelRole;
     use zevria_presentation::{conversation::HistoryEntry, session::OperationKind};
-    use zevria_session_api::{ImplementationReviewRequest, TurnCommand};
-    use zevria_workflow::PlanImplementationId;
+    use zevria_session_api::{
+        ImplementationReviewFixState, ImplementationReviewRequest, TurnCommand,
+    };
+    use zevria_workflow::{PlanImplementationId, PlanReviewId};
 
     let (build_tx, _build_rx) = tokio::sync::mpsc::unbounded_channel();
     let (plan_tx, mut plan_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -494,6 +496,7 @@ fn implementation_route_reuses_live_slot_and_rejects_busy_or_wrong_mode(cx: &mut
             plan_session_id: "plan".into(), plan_transcript_path: target_path.clone(),
             implementation_id: PlanImplementationId::new(),
             build_session_id: "build".into(),
+            latest_fix: Some(ImplementationReviewFixState::Incomplete { review_id: PlanReviewId::new() }),
         };
         this.slot_mut(plan).unwrap().model.transcript_path = target_path;
         this.route_implementation_review(build, request.clone(), cx);
@@ -517,6 +520,7 @@ fn implementation_route_reuses_live_slot_and_rejects_busy_or_wrong_mode(cx: &mut
         assert_eq!(plan_rx.try_recv().unwrap(), SessionCommand::Turn(TurnCommand::ReviewImplementation {
             implementation_id: request.implementation_id,
             build_session_id: request.build_session_id.clone(),
+            latest_fix: request.latest_fix.clone(),
         }));
         assert_eq!(this.slots.iter().filter(|slot| slot.matches_transcript(&request.plan_transcript_path)).count(), 1);
     });

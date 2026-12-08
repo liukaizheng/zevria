@@ -4,16 +4,20 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use rig_core::message::{AssistantContent, Message, ToolResultContent, UserContent};
-use zevria_foundation::{FileChange, SessionMode, ToolCallOutcome};
-use zevria_session_api::{
-    ImplementationReviewRequest, LoadedImplementation, ModelProvider, PlanEvent,
-    PlanImplementationService, SessionEvent, SessionEventSender, TurnContext, TurnEvent,
+use rig_core::message::{
+    AssistantContent, AssistantMessage, Message, ToolResultContent, UserContent,
 };
-use zevria_transcript::TranscriptItem;
+use zevria_foundation::{FileChange, SessionMode, ToolCallOutcome};
+use zevria_instructions::RequestDirectiveKind;
+use zevria_session_api::{
+    ImplementationReviewFixState, ImplementationReviewRequest, LoadedImplementation, ModelProvider,
+    PlanEvent, PlanImplementationService, SessionEvent, SessionEventSender, TurnContext, TurnEvent,
+};
+use zevria_transcript::{TranscriptItem, is_prompt_item};
 use zevria_workflow::{
-    ExecutedCommandEvidence, ImplementationResult, ImplementationStatus, PlanHandoff,
-    PlanImplementationRecord, PlanResolution, PlanWorkflowState, evidence_excerpt,
+    EnsembleRecord, ExecutedCommandEvidence, ImplementationResult, ImplementationStatus,
+    PlanHandoff, PlanImplementationId, PlanImplementationRecord, PlanRecord, PlanResolution,
+    PlanWorkflowState, evidence_excerpt,
 };
 
 use crate::session::{
@@ -170,6 +174,7 @@ impl<P: ModelProvider> SessionEngine<P> {
             plan_transcript_path,
             implementation_id,
             build_session_id: self.conversation.session_id().to_owned(),
+            latest_fix: latest_build_fix_state(self.conversation.items(), implementation_id),
         })
     }
 
@@ -299,6 +304,111 @@ impl<P: ModelProvider> SessionEngine<P> {
     pub fn implementation_evidence(&self) -> (Vec<String>, Vec<ExecutedCommandEvidence>) {
         transcript_evidence(self.conversation.items())
     }
+}
+
+pub(in crate::session) fn latest_build_fix_state(
+    items: &[TranscriptItem],
+    implementation_id: PlanImplementationId,
+) -> Option<ImplementationReviewFixState> {
+    let (start, fix_id, review_id) =
+        items
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, item)| match item.plan_record() {
+                Some(PlanRecord::ImplementationFixStarted {
+                    fix_id,
+                    review_id,
+                    implementation_id: started_impl,
+                    ..
+                }) if *started_impl == implementation_id => Some((index, *fix_id, *review_id)),
+                _ => None,
+            })?;
+
+    let mut fix_completed = false;
+    let mut in_fix_reply = None;
+    let mut latest_reply = None;
+    // Fix starts under Build. Ordinary turn acceptance records its execution
+    // mode before its prompt; idle selections do not themselves start a turn.
+    let mut mode = SessionMode::Build;
+    for item in &items[start + 1..] {
+        if let TranscriptItem::SessionMode(selected) = item {
+            mode = *selected;
+            continue;
+        }
+        if mode != SessionMode::Build {
+            continue;
+        }
+        if matches!(item.plan_record(), Some(PlanRecord::ImplementationFixCompleted {
+            fix_id: completed_fix,
+            review_id: completed_review,
+            implementation_id: completed_impl,
+        }) if (*completed_fix, *completed_review, *completed_impl) == (fix_id, review_id, implementation_id))
+        {
+            fix_completed = true;
+            latest_reply = in_fix_reply.take();
+            continue;
+        }
+
+        // Reset on new work or interruption rather than falling back to a stale
+        // reply. Maintenance records, including failed compaction, do not
+        // affect the candidate.
+        let reply = match item {
+            TranscriptItem::Error { .. }
+            | TranscriptItem::IncompleteResponse(_)
+            | TranscriptItem::ToolResults { .. }
+            | TranscriptItem::CommandJobNotice(_) => None,
+            TranscriptItem::RequestDirective(d) if d.kind == RequestDirectiveKind::Correction => {
+                None
+            }
+            TranscriptItem::Ensemble(record)
+                if matches!(record.as_ref(), EnsembleRecord::Failed { .. })
+                    || (fix_completed
+                        && matches!(
+                            record.as_ref(),
+                            EnsembleRecord::Started { .. } | EnsembleRecord::ReportsReady { .. }
+                        )) =>
+            {
+                None
+            }
+            _ if fix_completed && is_prompt_item(item) => None,
+            _ => match item.message() {
+                Some(Message::Assistant(assistant)) => (!assistant
+                    .content
+                    .iter()
+                    .any(|part| matches!(part, AssistantContent::ToolCall(_))))
+                .then_some(assistant),
+                _ => continue,
+            },
+        };
+        if fix_completed {
+            latest_reply = reply;
+        } else {
+            in_fix_reply = reply;
+        }
+    }
+
+    Some(if fix_completed {
+        ImplementationReviewFixState::Completed {
+            review_id,
+            reply: latest_reply
+                .map(assistant_reply_text)
+                .filter(|text| !text.trim().is_empty()),
+        }
+    } else {
+        ImplementationReviewFixState::Incomplete { review_id }
+    })
+}
+
+pub(super) fn assistant_reply_text(assistant: &AssistantMessage) -> String {
+    assistant
+        .content
+        .iter()
+        .filter_map(|part| match part {
+            AssistantContent::Text(text) => Some(text.text.as_str()),
+            _ => None,
+        })
+        .collect()
 }
 
 fn assistant_summary(message: &Message) -> String {

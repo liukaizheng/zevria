@@ -8,6 +8,11 @@ pub fn estimate_model_request_item(item: ModelRequestItem<'_>) -> ContextTokenEs
             ContextTokenEstimate::new(tokens, tokens.saturating_add(16))
         }
         ModelRequestItem::Message(message) => estimate_message_tokens(message),
+        ModelRequestItem::ReviewPrompt { context, message } => {
+            let tokens = crate::compaction::approximate_tokens(context);
+            estimate_message_tokens(message)
+                .saturating_add(ContextTokenEstimate::new(tokens, tokens.saturating_add(16)))
+        }
         ModelRequestItem::ReplayBacked(content) => estimate_message_tokens(content.message()),
         ModelRequestItem::ReplayOnly(replay) => replay.replay_only_token_estimate(),
         ModelRequestItem::RequestInstruction(directive) => {
@@ -96,6 +101,10 @@ pub fn estimate_model_request_item_with_policy(
             Ok(crate::compaction::estimate_message_tokens_with_policy(
                 message, policy,
             ))
+        }
+        ModelRequestItem::ReviewPrompt { context, message } => {
+            crate::request::review_prompt_body(context, message)?;
+            Ok(estimate_model_request_item(item))
         }
         ModelRequestItem::RequestInstruction(directive) => {
             directive.validate()?;

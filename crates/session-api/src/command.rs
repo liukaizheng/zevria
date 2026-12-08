@@ -131,6 +131,7 @@ pub enum TurnCommand {
     ReviewImplementation {
         implementation_id: PlanImplementationId,
         build_session_id: String,
+        latest_fix: Option<crate::ImplementationReviewFixState>,
     },
     /// Route the latest completed review reply to its linked Build session.
     FixImplementation,

@@ -415,6 +415,88 @@ async fn non_success_terminal_size_body_does_not_start_core_compaction_or_replay
 }
 
 #[tokio::test]
+async fn compatibility_compaction_falls_back_with_the_ordinary_wire_prefix_intact() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1/responses", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let mut requests = Vec::new();
+        for (response, message, text) in [
+            ("ordinary", "answer", "Ordinary answer"),
+            ("compaction", "summary", "Summary of the ordinary request"),
+        ] {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request = receive_http_json(&mut stream).await;
+            assert_eq!(
+                request.body["stream"], true,
+                "expected completion, not /compact"
+            );
+            send_http_response(
+                &mut stream,
+                "200 OK",
+                "text/event-stream",
+                sse_data(completed_event(response, message, text).to_string()),
+            )
+            .await;
+            requests.push(request.body);
+        }
+        requests
+    });
+    let mut provider = connect_http_test_provider(url.clone()).await;
+    provider.compatibility.developer_messages = false;
+    provider.compaction_url = Some(format!("{url}/compact").parse().unwrap());
+    provider.input_token_count_url = None;
+    let directory = tempfile::tempdir().unwrap();
+    let mut policies = test_policies();
+    policies.policy_mut(SessionMode::Build).file_mutation_scope =
+        zevria_foundation::FileMutationScope::ProcessFilesystem;
+    let mut engine = SessionEngine::new(
+        provider,
+        ToolServer::new().run(),
+        policies,
+        TranscriptWriter::create(directory.path()).unwrap(),
+        Arc::new(SkillCatalog::default()),
+    )
+    .unwrap();
+    let (events, _receiver) = session_event_channel(128);
+    for command in [
+        zevria_session_api::TurnCommand::Submit {
+            behavior: zevria_foundation::RequestBehavior::Standard,
+            text: "An ordinary task".into(),
+            mode: SessionMode::Build,
+            references: vec![],
+        },
+        zevria_session_api::TurnCommand::Compact {
+            mode: SessionMode::Build,
+        },
+    ] {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            engine.handle_command(SessionCommand::Turn(command), &events),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    }
+    assert!(
+        matches!(engine.conversation().items().last(), Some(zevria_transcript::TranscriptItem::Compaction(checkpoint))
+        if checkpoint.backend == zevria_model::compaction::CompactionBackend::LocalSummary)
+    );
+    let requests = server.await.unwrap();
+    let ordinary = requests[0]["input"].as_array().unwrap();
+    let summary = requests[1]["input"].as_array().unwrap();
+    assert!(ordinary.iter().any(|item| {
+        item["role"] == "user"
+            && item["content"][0]["text"]
+                .as_str()
+                .is_some_and(|text| text.starts_with("Request directive:\nStandard request."))
+    }));
+    assert_eq!(&summary[..ordinary.len()], ordinary);
+    assert_eq!(summary[ordinary.len()]["role"], "assistant");
+    assert_eq!(requests[0]["instructions"], requests[1]["instructions"]);
+    assert_eq!(requests[0]["tools"], requests[1]["tools"]);
+}
+
+#[tokio::test]
 async fn count_endpoint_size_failures_are_not_completion_retry_signals() {
     for status in ["413 Payload Too Large", "400 Bad Request"] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

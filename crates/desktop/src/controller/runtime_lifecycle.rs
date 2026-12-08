@@ -129,6 +129,7 @@ impl SessionController {
             TurnCommand::ReviewImplementation {
                 implementation_id: request.implementation_id,
                 build_session_id: request.build_session_id,
+                latest_fix: request.latest_fix,
             },
             cx,
         );

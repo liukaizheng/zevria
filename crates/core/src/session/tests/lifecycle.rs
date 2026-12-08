@@ -1871,6 +1871,9 @@ async fn opaque_replay_regression_uses_usage_delta_instead_of_legacy_wire_maximu
         .map(|item| {
             let bytes = match item {
                 ModelRequestItem::Message(message) => serde_json::to_vec(message),
+                ModelRequestItem::ReviewPrompt { context, message } => {
+                    serde_json::to_vec(&(context, message))
+                }
                 ModelRequestItem::RequestInstruction(directive) => {
                     serde_json::to_vec(&directive.render())
                 }

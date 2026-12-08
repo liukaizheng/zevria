@@ -45,6 +45,7 @@ pub(super) enum RecordType {
     Plan,
     Ensemble,
     Compaction,
+    CompactionError,
     IncompleteResponse,
     Error,
 }
@@ -183,6 +184,10 @@ pub enum TranscriptItem {
     Ensemble(Box<EnsembleRecord>),
     /// A durable context checkpoint used only by model projection.
     Compaction(Box<CompactionCheckpoint>),
+    /// A manual maintenance failure; it does not terminate a conversation turn.
+    CompactionError {
+        error: String,
+    },
     Error {
         error: String,
     },
@@ -226,6 +231,9 @@ impl Clone for TranscriptItem {
             Self::Plan(record) => Self::Plan(record.clone()),
             Self::Ensemble(record) => Self::Ensemble(record.clone()),
             Self::Compaction(record) => Self::Compaction(record.clone()),
+            Self::CompactionError { error } => Self::CompactionError {
+                error: error.clone(),
+            },
             Self::Error { error } => Self::Error {
                 error: error.clone(),
             },
@@ -384,6 +392,9 @@ impl Serialize for TranscriptItem {
                     record,
                 )
             }
+            Self::CompactionError { error } => {
+                single(serializer, RecordType::CompactionError, "error", error)
+            }
             Self::Error { error } => single(serializer, RecordType::Error, "error", error),
         }
     }
@@ -519,6 +530,9 @@ impl TranscriptItem {
             RecordType::IncompleteResponse => Self::IncompleteResponse(
                 field!(attempt: Box<crate::IncompleteResponse>, "read_incomplete_response"),
             ),
+            RecordType::CompactionError => Self::CompactionError {
+                error: field!(error: String),
+            },
             RecordType::Error => Self::Error {
                 error: field!(error: String),
             },
@@ -664,6 +678,7 @@ impl TranscriptItem {
             | Self::ToolDeclarations(_)
             | Self::Compaction(_)
             | Self::IncompleteResponse(_)
+            | Self::CompactionError { .. }
             | Self::Error { .. } => None,
         }
     }
@@ -708,6 +723,7 @@ impl TranscriptItem {
             | Self::Ensemble(_)
             | Self::Compaction(_)
             | Self::IncompleteResponse(_)
+            | Self::CompactionError { .. }
             | Self::Error { .. } => None,
         }
     }
@@ -747,7 +763,17 @@ impl TranscriptItem {
             Self::CommandJobNotice(notice) => {
                 Some(ModelRequestItem::message(notice.model_message()))
             }
-            Self::Plan(record) => record.model_message().map(ModelRequestItem::message),
+            Self::Plan(record) => match record.as_ref() {
+                PlanRecord::ImplementationReviewStarted {
+                    prompt,
+                    review_context: Some(context),
+                    ..
+                } => Some(ModelRequestItem::ReviewPrompt {
+                    context,
+                    message: prompt,
+                }),
+                _ => record.model_message().map(ModelRequestItem::message),
+            },
             Self::Ensemble(record) => record.model_message().map(ModelRequestItem::message),
             Self::SessionModels(_)
             | Self::SessionMode(_)
@@ -755,6 +781,7 @@ impl TranscriptItem {
             | Self::SideChatForkBoundary
             | Self::Compaction(_)
             | Self::IncompleteResponse(_)
+            | Self::CompactionError { .. }
             | Self::Error { .. } => None,
         }
     }

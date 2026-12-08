@@ -480,6 +480,7 @@ fn apply_session_update(
             TurnCommand::ReviewImplementation {
                 implementation_id: request.implementation_id,
                 build_session_id: request.build_session_id,
+                latest_fix: request.latest_fix,
             },
         )),
         SessionUpdate::Lifecycle(SessionEvent::Plan(PlanEvent::ImplementationFixRequested {

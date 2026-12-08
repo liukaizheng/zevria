@@ -1427,6 +1427,7 @@ mod tests {
                     review_id,
                     build_session_id: "build".into(),
                     prompt: Message::user(IMPLEMENTATION_REVIEW_PROMPT),
+                    review_context: None,
                 },
                 IMPLEMENTATION_REVIEW_PROMPT,
             ),

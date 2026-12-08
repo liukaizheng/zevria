@@ -1,14 +1,15 @@
 use super::*;
 use std::collections::HashSet;
 use zevria_session_api::{
-    ControlCommand, ImplementationFixRequest, ImplementationReviewRequest, ManagementCommand,
-    ModeSelectionResult, TurnCommand,
+    ControlCommand, ImplementationFixRequest, ImplementationReviewFixState,
+    ImplementationReviewRequest, ManagementCommand, ModeSelectionResult, TurnCommand,
 };
 use zevria_workflow::{PlanFixId, PlanImplementationId, PlanRecord, PlanReviewId};
 
 #[derive(Clone)]
 struct PairFactory {
     handoff: PlanHandoff,
+    expected_fix: ImplementationReviewFixState,
     active: Arc<Mutex<HashSet<String>>>,
     starts: Arc<Mutex<Vec<String>>>,
     turns: Arc<Mutex<Vec<(String, TurnCommand)>>>,
@@ -96,6 +97,7 @@ impl SessionRuntimeFactory for PairFactory {
             let (tx, events) = session_event_channel(32);
             let (commands, mut inbox) = mpsc::unbounded_channel();
             let handoff = self.handoff.clone();
+            let expected_fix = self.expected_fix.clone();
             let turns = self.turns.clone();
             let workspace = request.workspace.clone();
             let id = session_id.clone();
@@ -143,6 +145,7 @@ impl SessionRuntimeFactory for PairFactory {
                                         plan_transcript_path: workspace.join("plan.jsonl"),
                                         implementation_id: handoff.implementation_id,
                                         build_session_id: id.clone(),
+                                        latest_fix: Some(expected_fix.clone()),
                                     }),
                                 },
                             ))
@@ -172,10 +175,12 @@ impl SessionRuntimeFactory for PairFactory {
                         TurnCommand::ReviewImplementation {
                             implementation_id,
                             build_session_id,
+                            latest_fix,
                         } => {
                             assert_eq!(id, "plan");
                             assert_eq!(implementation_id, handoff.implementation_id);
                             assert_eq!(build_session_id, "build");
+                            assert_eq!(latest_fix.as_ref(), Some(&expected_fix));
                             let _ =
                                 send(SessionEvent::Plan(PlanEvent::ImplementationReviewStarted {
                                     turn_id,
@@ -273,6 +278,10 @@ async fn acp_routes_both_directions_to_exact_transient_and_open_roots() {
             },
             "plan",
         ),
+        expected_fix: ImplementationReviewFixState::Completed {
+            review_id: PlanReviewId::new(),
+            reply: Some("\n## Build follow-up\r\n\r\n- Kept the original behavior.\n  ".into()),
+        },
         active: Arc::default(),
         starts: Arc::default(),
         turns: Arc::default(),

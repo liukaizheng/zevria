@@ -7893,6 +7893,149 @@ async fn single_profile_router_forwards_configured_remote_compaction() {
 }
 
 #[tokio::test]
+async fn remote_compaction_preserves_safe_prefixes_and_defers_ambiguous_echoes() {
+    use zevria_foundation::{RequestBehavior, RequestMetadata};
+    use zevria_instructions::{
+        DirectiveContent, DirectivePayload, ImplementationReviewKind, RequestDirective,
+    };
+    use zevria_model::ModelRequestItem;
+
+    for developer_messages in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request = receive_http_json(&mut stream).await;
+            let echoed = request.body["input"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|item| item["role"] == "user")
+                .cloned()
+                .collect::<Vec<_>>();
+            send_http_response(
+                &mut stream,
+                "200 OK",
+                "application/json",
+                json!({ "output": echoed }).to_string(),
+            )
+            .await;
+            request.body
+        });
+        let profile = resolved_profile(
+            "compat",
+            "model",
+            format!("http://{address}/v1/responses"),
+            "key",
+            false,
+            ReasoningSummaryLevel::Detailed,
+            ResponsesCompatibilityConfig {
+                developer_messages,
+                ..Default::default()
+            },
+            BTreeMap::new(),
+            RemoteCompactionConfig {
+                url: Some(format!("http://{address}/v1/responses/compact")),
+                request_timeout_seconds: 5,
+            },
+            100_000,
+        );
+        let mut router = ProviderRouter::from_routes(
+            [ModelRole::Build, ModelRole::Plan, ModelRole::Review].map(|role| {
+                (
+                    role,
+                    profile.clone(),
+                    zevria_foundation::ReasoningLevel::Medium,
+                    None,
+                )
+            }),
+            "preamble",
+            "root",
+        )
+        .unwrap();
+        let review = RequestDirective::review_boundary(
+            RequestMetadata::new(RequestBehavior::ReviewImplementation),
+            Some(ImplementationReviewKind::PostFixReply),
+        );
+        let revocation = DirectiveContent::new(DirectivePayload::SkillRevocation {
+            name: zevria_instructions::SkillName::parse("review").unwrap(),
+            reason: "disabled by management".into(),
+        })
+        .unwrap();
+        let standard = RequestDirective::boundary(RequestMetadata::new(RequestBehavior::Standard));
+        let prompt = Message::user("An ordinary request");
+        let answer = Message::assistant("An ordinary answer");
+        // Real Build text can look exactly like the engine directive.
+        let body = review.render();
+        let reply = Message::user(&body);
+        let forwarded = ModelRequestItem::ReviewPrompt {
+            context: "Source: unverified Build reply",
+            message: &reply,
+        };
+        let tools = zevria_model::ToolDeclarations::default();
+        let request = |input| ModelRequest {
+            input_identity: None,
+            instructions: "Plan",
+            tools: &tools,
+            input,
+            forbid_tool_calls: false,
+            model_role: ModelRole::Plan,
+            allowed_tool_names: None,
+        };
+        if !developer_messages {
+            for input in [
+                vec![
+                    ModelRequestItem::Message(&prompt),
+                    ModelRequestItem::RequestInstruction(&standard),
+                    ModelRequestItem::Message(&answer),
+                ],
+                vec![
+                    ModelRequestItem::Message(&prompt),
+                    ModelRequestItem::DeveloperInstruction(&revocation),
+                    ModelRequestItem::Message(&answer),
+                ],
+                vec![forwarded, ModelRequestItem::RequestInstruction(&review)],
+            ] {
+                assert_eq!(
+                    router.compact(request(input)).await.unwrap(),
+                    CompactResult::Unsupported
+                );
+            }
+        }
+        let mut input = vec![ModelRequestItem::Message(&prompt)];
+        if developer_messages {
+            input.push(ModelRequestItem::RequestInstruction(&standard));
+            input.push(ModelRequestItem::DeveloperInstruction(&revocation));
+        }
+        input.extend([ModelRequestItem::Message(&answer), forwarded]);
+        if developer_messages {
+            input.push(ModelRequestItem::RequestInstruction(&review));
+        }
+        let target = zevria_foundation::ModelProfileRef::new("compat", "model");
+        let (normal_input, _) = zevria_responses::replay::project(
+            &input,
+            zevria_responses::replay::ProjectionOptions {
+                developer_messages,
+                ..(&target).into()
+            },
+        )
+        .unwrap();
+        let CompactResult::Replacement(items) = router.compact(request(input)).await.unwrap()
+        else {
+            panic!("unambiguous input should compact remotely");
+        };
+        assert_eq!(server.await.unwrap()["input"], json!(normal_input));
+        let expected: Vec<_> = normal_input
+            .into_iter()
+            .filter(|item| item["role"] == "user")
+            .collect();
+        let replay = items[0].replay_ref().unwrap();
+        assert_eq!(replay.items, expected);
+        assert_eq!(replay.items.last().unwrap()["content"][0]["text"], body);
+    }
+}
+
+#[tokio::test]
 async fn failed_profile_does_not_poison_another_router_slot() {
     let failing = TcpListener::bind("127.0.0.1:0")
         .await

@@ -605,13 +605,23 @@ reference labels in the same place.
 Build and Plan keep independent provider, model, reasoning, and optional tier selections through
 mode switches, `/new`, and `/implement` (including the approval-dialog action).
 Run `/review-implementation` from an idle linked Build session, even if the Build
-never completed successfully. The original Plan session receives only
-`Review the current implementation against your plan` as the task body and
-reviews the workspace read-only using its existing conversation. Review never starts a fix
-on its own. In that Plan session, run `/fix-implementation` to send the latest
-completed review reply verbatim to the linked Build session as a normal Build
-turn. Both commands take no arguments, and you can run the fix again whenever
-the linked Build is idle.
+never completed successfully. The first review of an implementation sends
+`Review the current implementation against your plan` to the original Plan
+session. Plan reviews the workspace read-only and never starts a fix on its own.
+In that Plan session, run `/fix-implementation` to send the latest completed
+review reply verbatim to the linked Build session as a normal Build turn. Both
+commands take no arguments, and you can repeat the fix whenever Build is idle.
+
+When you re-review after a completed fix for the latest review, Plan receives
+Build's latest completed reply since that fix verbatim, including a reply from
+a later Build turn. The read-only `PostFixReply` directive tells Plan to treat
+Build's claims as unverified notes and re-inspect the workspace directly. If
+there's no settled non-blank reply, Plan gets a fixed post-fix re-review prompt.
+If the fix failed or was cancelled before completion, Plan gets an
+incomplete-fix prompt to check for partial edits, not any partial Build output.
+Without a new fix for the latest review (for example, after manual edits), a
+neutral re-review prompt asks Plan to re-inspect the workspace against the plan
+and its previous review.
 
 Each prompt appears only in the session that receives it, collapsed by default.
 Select it in the terminal and press `z` or `Enter` to toggle it, or `y` to copy

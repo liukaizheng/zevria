@@ -2,8 +2,8 @@
 use crate::http::bounded_http_error_body;
 use zevria_model::CompactResult;
 use zevria_model::InputTokenCount;
-use zevria_model::ModelRequest;
 use zevria_model::ProviderReplay;
+use zevria_model::{ModelRequest, ModelRequestItem};
 
 use crate::{
     connection::OpenAiProvider,
@@ -96,6 +96,19 @@ pub(super) async fn run_remote_compaction(
     let Some(url) = openai.compaction_url.clone() else {
         return Ok(CompactResult::Unsupported);
     };
+    if !openai.compatibility.developer_messages
+        && model_request.input.iter().any(|item| {
+            matches!(
+                item,
+                ModelRequestItem::DeveloperInstruction(_) | ModelRequestItem::RequestInstruction(_)
+            )
+        })
+    {
+        // An endpoint can echo downgraded directives as user text, where
+        // they are indistinguishable from genuine messages. Summarize locally
+        // from the intact prefix rather than stripping or guessing on the wire.
+        return Ok(CompactResult::Unsupported);
+    }
     let prepared = prepare_turn_request(model_request, openai).await?;
     let body = Bytes::from(serde_json::to_vec(&RequestBody::compact(&prepared)?)?);
 

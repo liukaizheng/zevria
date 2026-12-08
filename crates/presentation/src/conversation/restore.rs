@@ -381,6 +381,7 @@ impl ConversationState {
                 TranscriptItem::Compaction(_) => {
                     self.push_entry(HistoryEntry::CompactionDivider);
                 }
+                TranscriptItem::CompactionError { error } => self.push_error(error),
                 TranscriptItem::Error { error } => {
                     if error == crate::blocks::TURN_CANCELLED {
                         self.discard_inferred_turn_answer();

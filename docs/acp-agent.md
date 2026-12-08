@@ -364,10 +364,18 @@ If form elicitation is unavailable, Zevria publishes fallback instructions, leav
 
 From an idle linked Build session in Build mode, send the text-only command
 `/review-implementation` without arguments. It works even if the previous Build
-turn failed or was cancelled. The source Plan session gets the single task body
-`Review the current implementation against your plan` and reviews the workspace
-read-only against the plan in its existing conversation. Review does not start
-a fix automatically.
+turn failed or was cancelled. For the implementation's first review, the source
+Plan session gets `Review the current implementation against your plan` and
+reviews the workspace read-only. Review does not start a fix automatically.
+
+If a fix for the latest review completed, a follow-up review forwards Build's
+latest completed reply since that fix verbatim. The read-only `PostFixReply`
+directive treats Build's claims as unverified notes and requires Plan to
+re-inspect the workspace directly. Without a settled non-blank reply, Plan gets
+a fixed post-fix re-review prompt. If the fix failed or was cancelled before
+completion, Plan gets an incomplete-fix prompt instead of partial output.
+Without a new fix for the latest review, a neutral re-review prompt asks Plan
+to re-inspect the current workspace against the plan and previous review.
 
 Send `/fix-implementation` without arguments in that Plan session to submit the
 latest completed review's full reply verbatim to the linked Build session as a

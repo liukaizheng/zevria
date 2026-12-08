@@ -172,10 +172,16 @@ impl RequestReplayState {
                             "implementation review intent belongs to a typed review start"
                         );
                         self.expected = Some(ExpectedBoundary::Exact(request.clone()));
-                    } else if let Some(PlanRecord::ImplementationReviewStarted { prompt, .. }) =
-                        item.plan_record()
+                    } else if let Some(PlanRecord::ImplementationReviewStarted {
+                        prompt,
+                        review_context,
+                        ..
+                    }) = item.plan_record()
                     {
                         zevria_content::UserPrompt::from_message(prompt)?;
+                        if let Some(context) = review_context {
+                            zevria_model::request::review_prompt_body(context, prompt)?;
+                        }
                         self.expected = Some(ExpectedBoundary::Review);
                     } else if let Some(PlanRecord::ImplementationFixStarted { prompt, .. }) =
                         item.plan_record()

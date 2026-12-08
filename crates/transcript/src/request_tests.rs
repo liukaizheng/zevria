@@ -1,7 +1,7 @@
 use crate::*;
 use rig_core::message::Message;
 use zevria_foundation::{FileMutationScope, RequestBehavior, RequestMetadata};
-use zevria_instructions::{RequestDirective, RequestDirectiveKind};
+use zevria_instructions::{ImplementationReviewKind, RequestDirective, RequestDirectiveKind};
 
 fn request(behavior: RequestBehavior) -> Vec<TranscriptItem> {
     let request = RequestMetadata::new(behavior);
@@ -185,10 +185,20 @@ fn compaction_reprojects_typed_contract_not_summary_claims_or_skills() {
 
 #[test]
 fn review_guards_tool_additions_until_completion_and_does_not_leak_through_compaction() {
+    for kind in [
+        None,
+        Some(ImplementationReviewKind::FollowUp),
+        Some(ImplementationReviewKind::PostFixReply),
+    ] {
+        assert_review_replay(kind);
+    }
+}
+
+fn assert_review_replay(kind: Option<ImplementationReviewKind>) {
     use crate::request_replay::RequestReplayState;
     use zevria_workflow::{
-        IMPLEMENTATION_REVIEW_PROMPT, ImplementationReviewRecord, PlanImplementationId, PlanRecord,
-        PlanReviewId,
+        IMPLEMENTATION_REREVIEW_PROMPT, IMPLEMENTATION_REVIEW_PROMPT, ImplementationReviewRecord,
+        PlanImplementationId, PlanRecord, PlanReviewId,
     };
 
     let request = RequestMetadata::new(RequestBehavior::ReviewImplementation);
@@ -198,10 +208,19 @@ fn review_guards_tool_additions_until_completion_and_does_not_leak_through_compa
         review_id,
         implementation_id,
         build_session_id: "build".into(),
-        prompt: Message::user(IMPLEMENTATION_REVIEW_PROMPT),
+        prompt: Message::user(match kind {
+            None => IMPLEMENTATION_REVIEW_PROMPT,
+            Some(ImplementationReviewKind::FollowUp) => IMPLEMENTATION_REREVIEW_PROMPT,
+            Some(ImplementationReviewKind::PostFixReply) => "\n## Build reply\r\n\n- Follow-up\n  ",
+        }),
+        review_context: None,
     }));
-    let boundary =
-        TranscriptItem::RequestDirective(Box::new(RequestDirective::boundary(request.clone())));
+    let directive = RequestDirective::review_boundary(request.clone(), kind);
+    let expected = directive.render();
+    let boundary = TranscriptItem::RequestDirective(Box::new(directive));
+    let serialized = serde_json::to_string(&boundary).unwrap();
+    let decoded: TranscriptItem = serde_json::from_str(&serialized).unwrap();
+    assert_eq!(decoded, boundary);
     let addition = TranscriptItem::ToolDeclarations(Box::new(
         ToolDeclarationRecord::new(
             ToolDeclarationPlacement::Additional,
@@ -218,7 +237,7 @@ fn review_guards_tool_additions_until_completion_and_does_not_leak_through_compa
     let mut replay = RequestReplayState::default();
     replay.apply(&start, true, false).unwrap();
     assert!(replay.apply(&addition, true, false).is_err());
-    replay.apply(&boundary, true, false).unwrap();
+    replay.apply(&decoded, true, false).unwrap();
     assert!(replay.apply(&addition, true, false).is_err());
     assert!(RequestDirective::correction(request).validate().is_err());
     let completed = TranscriptItem::Plan(Box::new(PlanRecord::ImplementationReviewCompleted {
@@ -231,8 +250,6 @@ fn review_guards_tool_additions_until_completion_and_does_not_leak_through_compa
             completed_at_unix_ms: 1,
         }),
     }));
-    replay.apply(&completed, true, false).unwrap();
-    replay.apply(&addition, true, false).unwrap();
     let checkpoint = TranscriptItem::Compaction(Box::new(
         CompactionCheckpoint::new(
             CompactionTrigger::Manual,
@@ -242,19 +259,24 @@ fn review_guards_tool_additions_until_completion_and_does_not_leak_through_compa
         )
         .unwrap(),
     ));
-    let mut items = vec![start, boundary];
-    items.extend([checkpoint.clone()]);
+    replay.apply(&checkpoint, true, false).unwrap();
+    assert!(replay.apply(&addition, true, false).is_err());
+    let mut items = vec![start, decoded, checkpoint.clone()];
     assert_eq!(
         model_input(&items)
             .iter()
-            .filter(|item| matches!(item, ModelRequestItem::RequestInstruction(_)))
-            .count(),
-        1
+            .filter_map(|item| match item {
+                ModelRequestItem::RequestInstruction(directive) => Some(directive.render()),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        [expected]
     );
-    items.pop();
+    replay.apply(&completed, true, false).unwrap();
+    replay.apply(&addition, true, false).unwrap();
     items.extend([
-        completed,
         TranscriptItem::Message(Message::assistant("Review complete")),
+        completed,
         checkpoint,
     ]);
     assert!(

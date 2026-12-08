@@ -599,6 +599,11 @@ impl InputProjection {
                     self.replay(replay, target)?;
                 }
                 ModelRequestItem::ReplayBacked(content) => self.replay(content.replay(), target)?,
+                ModelRequestItem::ReviewPrompt { context, message } => {
+                    zevria_model::request::review_prompt_body(context, message)?;
+                    self.input.push(serde_json::json!({"type":"message", "role":"user", "content":[{"type":"input_text", "text":context}]}));
+                    self.message(message)?;
+                }
                 ModelRequestItem::Message(message) => self.message(message)?,
             }
         }
