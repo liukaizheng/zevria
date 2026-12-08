@@ -1,7 +1,7 @@
 //! Correlated selection tests exercise the live state gate without a provider.
 
 use super::*;
-use agent_client_protocol::schema::v1::{ContentBlock, SessionNotification};
+use agent_client_protocol::v1::schema::{ContentBlock, SessionNotification};
 use agent_client_protocol::{Agent, Channel, Client};
 use rig_core::message::Message;
 use std::{future::Future, time::Duration};
@@ -78,7 +78,7 @@ where
     let done = Arc::new(Mutex::new(Some((client_done, server_done))));
     let updates = Arc::new(Mutex::new(Vec::new()));
     let log = updates.clone();
-    let client = Client.builder().on_receive_notification(
+    let client = Client.v1().on_receive_notification(
         async move |notification: SessionNotification, _| {
             let completed = matches!(&notification.update,
                 AcpSessionUpdate::AgentThoughtChunk(chunk)
@@ -97,7 +97,7 @@ where
         Ok(())
     });
     let server = Agent
-        .builder()
+        .v1()
         .connect_with(server_transport, async move |connection| {
             let (commands, receiver) = mpsc::unbounded_channel();
             let permit = Arc::new(tokio::sync::Semaphore::new(1))

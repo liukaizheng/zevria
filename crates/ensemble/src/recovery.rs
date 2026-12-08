@@ -14,13 +14,14 @@ use super::logging::RunLog;
 use super::prompt::{live_continuation_prompt, semantic_repair_prompt};
 use super::wire::stop_reason_name;
 use crate::config::PlanHandoffTransport;
-use agent_client_protocol::schema::v1::{
-    AgentCapabilities, CancelNotification, Error as AcpError, Meta, PromptRequest,
-    SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
-    SessionConfigSelectOptions, SessionId, SessionModeState, SetSessionConfigOptionRequest,
-    SetSessionModeRequest,
+use agent_client_protocol::Agent;
+use agent_client_protocol::Error as AcpError;
+use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::v1::schema::{
+    AgentCapabilities, CancelNotification, Meta, PromptRequest, SessionConfigKind,
+    SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOptions, SessionId,
+    SessionModeState, SetSessionConfigOptionRequest, SetSessionModeRequest,
 };
-use agent_client_protocol::{Agent, ConnectionTo};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Mutex;

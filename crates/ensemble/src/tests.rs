@@ -4,7 +4,7 @@ use std::{
 };
 use zevria_session_api::{EnsembleEvent, QuestionEvent};
 
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     PermissionOption, SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption,
 };
 use tokio_util::sync::CancellationToken;
@@ -3700,58 +3700,47 @@ fn ordinary_plan_workers_keep_generic_mutation_reports_as_evidence() {
 
 #[test]
 fn only_nonempty_inline_markdown_survives_as_plan_completion_proof() {
-    let exact = " \r\n# Exact ACP plan\n\n- Keep trailing spaces.  \n";
-    let markdown = acp_update(serde_json::json!({
-        "sessionUpdate": "plan_update",
-        "plan": {
-            "type": "markdown",
-            "planId": "inline",
-            "content": exact
-        }
-    }));
-    let file = acp_update(serde_json::json!({
+    use agent_client_protocol::v1::schema::{PlanMarkdown, PlanUpdate, PlanUpdateContent};
+
+    let legacy_file = serde_json::json!({
         "sessionUpdate": "plan_update",
         "plan": {
             "type": "file",
             "planId": "file-backed",
             "uri": "file:///tmp/never-read.md"
         }
-    }));
+    });
+    assert!(serde_json::from_value::<AcpSessionUpdate>(legacy_file).is_err());
+
     let checklist = acp_update(serde_json::json!({
-        "sessionUpdate": "plan",
-        "entries": [{
-            "content": "Inspect",
-            "priority": "high",
-            "status": "pending"
-        }]
-    }));
-    let empty = acp_update(serde_json::json!({
         "sessionUpdate": "plan_update",
         "plan": {
-            "type": "markdown",
-            "planId": "empty",
-            "content": "  \n"
+            "type": "items",
+            "planId": "checklist",
+            "entries": [{
+                "content": "Inspect",
+                "priority": "high",
+                "status": "pending"
+            }]
         }
     }));
-
     let mut state = AgentRunProjection::default();
+    let apply_update = |state: &mut AgentRunProjection, update| {
+        for event in normalize_update(update) {
+            state.apply(&AgentRunTranscriptRecord::Event { event });
+        }
+    };
     let has_proof = |state: &AgentRunProjection| {
         state
             .plan
             .as_ref()
             .is_some_and(AgentStructuredPlan::has_markdown_proof)
     };
-    for event in normalize_update(checklist) {
-        state.apply(&AgentRunTranscriptRecord::Event { event });
-    }
-    assert!(!has_proof(&state));
-    for event in normalize_update(file) {
-        state.apply(&AgentRunTranscriptRecord::Event { event });
-    }
-    assert!(!has_proof(&state));
-    for event in normalize_update(empty) {
-        state.apply(&AgentRunTranscriptRecord::Event { event });
-    }
+    apply_update(&mut state, checklist);
+    let plan = state.plan.as_ref().expect("itemized plan");
+    assert_eq!(plan.plan_id.as_deref(), Some("checklist"));
+    assert_eq!(plan.entries.len(), 1);
+    assert_eq!(plan.entries[0].content, "Inspect");
     assert!(!has_proof(&state));
     state.apply(&AgentRunTranscriptRecord::Event {
         event: AgentRunEvent::AgentMessage {
@@ -3760,17 +3749,30 @@ fn only_nonempty_inline_markdown_survives_as_plan_completion_proof() {
         },
     });
     assert!(!has_proof(&state));
-    for event in normalize_update(markdown) {
-        state.apply(&AgentRunTranscriptRecord::Event { event });
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("plan.md");
+    std::fs::write(&path, "# Not the inline plan\n").unwrap();
+    let exact = " \r\n# Exact ACP plan\n\n- Keep trailing spaces.  \n";
+    for path in [None, Some(path)] {
+        for (content, expected_proof) in [("", false), ("  \n", false), (exact, true)] {
+            let update = PlanUpdateContent::Markdown(
+                PlanMarkdown::new("inline", content).path(path.clone()),
+            );
+            apply_update(
+                &mut state,
+                AcpSessionUpdate::PlanUpdate(PlanUpdate::new(update)),
+            );
+            assert_eq!(has_proof(&state), expected_proof, "path = {path:?}");
+            assert_eq!(
+                state
+                    .plan
+                    .as_ref()
+                    .and_then(|plan| plan.markdown.as_deref()),
+                Some(content)
+            );
+        }
     }
-    assert!(has_proof(&state));
-    assert_eq!(
-        state
-            .plan
-            .as_ref()
-            .and_then(|plan| plan.markdown.as_deref()),
-        Some(exact)
-    );
     state.apply(&AgentRunTranscriptRecord::Event {
         event: AgentRunEvent::PlanRemoved {
             plan_id: "other".to_string(),
@@ -3816,7 +3818,7 @@ fn claude_review_metadata_is_attached_to_new_and_recovery_requests() {
 
 #[test]
 fn unexpected_process_termination_classifier_is_structural_and_narrow() {
-    let incoming_close = AcpError::internal_error().data(serde_json::json!({
+    let spoofed_incoming_close = AcpError::internal_error().data(serde_json::json!({
         "reason": "incoming_transport_closed",
         "method": "session/prompt"
     }));
@@ -3825,19 +3827,19 @@ fn unexpected_process_termination_classifier_is_structural_and_narrow() {
         "spawned_at": "src/jsonrpc.rs:1:1",
         "data": "Process exited with exit status: 18"
     }));
-    let wrapped_incoming_close = AcpError::internal_error().data(serde_json::json!({
+    let wrapped_spoofed_incoming_close = AcpError::internal_error().data(serde_json::json!({
         "spawned_at": "src/jsonrpc.rs:1:1",
         "data": {
             "reason": "incoming_transport_closed",
             "method": "session/prompt"
         }
     }));
-    assert!(is_unexpected_process_termination(&incoming_close));
     assert!(is_unexpected_process_termination(&process_exit));
     assert!(is_unexpected_process_termination(&wrapped_process_exit));
-    assert!(is_unexpected_process_termination(&wrapped_incoming_close));
 
     let rejected = [
+        spoofed_incoming_close,
+        wrapped_spoofed_incoming_close,
         AcpError::new(-32000, "Authentication required"),
         AcpError::internal_error().data("ordinary internal failure"),
         AcpError::invalid_request().data("protocol failure"),
@@ -3854,6 +3856,50 @@ fn unexpected_process_termination_classifier_is_structural_and_narrow() {
             "unexpectedly classified {error:?} as a process termination"
         );
     }
+}
+
+#[tokio::test]
+async fn unexpected_process_termination_classifier_accepts_sdk_incoming_eof() {
+    use agent_client_protocol::v1::schema::PromptRequest;
+    use agent_client_protocol::{Channel, Client, RawJsonRpcMessage, TransportFrame};
+    use futures_util::StreamExt as _;
+
+    let (transport, mut peer) = Channel::duplex();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        Client
+            .v1()
+            .connect_with(transport, async move |connection| {
+                let request = connection.send_request(PromptRequest::new(
+                    "session",
+                    vec![ContentBlock::from("inspect the workspace")],
+                ));
+                // Close only after the peer has received the in-flight request.
+                assert!(matches!(
+                    peer.rx.next().await,
+                    Some(TransportFrame::Single(RawJsonRpcMessage::Request(_)))
+                ));
+                drop(peer);
+                let error = request
+                    .block_task()
+                    .await
+                    .expect_err("EOF fails the prompt");
+                assert!(is_unexpected_process_termination(&error), "{error:?}");
+
+                let mut data = error.data.clone().expect("SDK EOF includes error data");
+                data["errorKind"] = serde_json::json!("server_error");
+                let wrapped = error.data(serde_json::json!({
+                    "spawned_at": "src/jsonrpc.rs:1:1",
+                    "data": data
+                }));
+                assert!(is_unexpected_process_termination(&wrapped), "{wrapped:?}");
+                assert_eq!(transient_prompt_error_kind(&wrapped), None);
+                Ok(())
+            }),
+    )
+    .await
+    .expect("waiting for the SDK to detect peer EOF timed out")
+    .expect("client foreground completed");
 }
 
 #[test]

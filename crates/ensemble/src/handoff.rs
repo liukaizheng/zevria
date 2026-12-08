@@ -5,10 +5,10 @@ use super::failure::acp_error;
 use super::logging::RunLog;
 use super::permission::artifact_mutation_permission_option;
 use crate::config::{EnsembleAgentConfig, PlanHandoffTransport};
-use agent_client_protocol::schema::v1::{
-    ContentBlock, Error as AcpError, Meta, RequestPermissionRequest,
-    SessionUpdate as AcpSessionUpdate, ToolCall, ToolCallContent, ToolCallStatus, ToolCallUpdate,
-    ToolKind,
+use agent_client_protocol::Error as AcpError;
+use agent_client_protocol::v1::schema::{
+    ContentBlock, Meta, RequestPermissionRequest, SessionUpdate as AcpSessionUpdate, ToolCall,
+    ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolKind,
 };
 use anyhow::Context as _;
 use std::collections::{HashMap, VecDeque};
@@ -1453,7 +1453,7 @@ impl ClaudePlanHandoffState {
         kind: Option<ToolKind>,
         status: Option<ToolCallStatus>,
         raw_input: Option<&serde_json::Value>,
-        locations: &[agent_client_protocol::schema::v1::ToolCallLocation],
+        locations: &[agent_client_protocol::v1::schema::ToolCallLocation],
         content: &[ToolCallContent],
         initial: bool,
     ) -> Result<(), String> {
@@ -1916,7 +1916,7 @@ impl ClaudePlanHandoffState {
     pub(super) fn artifact_mutation_target(
         &self,
         raw_input: Option<&serde_json::Value>,
-        locations: &[agent_client_protocol::schema::v1::ToolCallLocation],
+        locations: &[agent_client_protocol::v1::schema::ToolCallLocation],
         content: &[ToolCallContent],
     ) -> Result<Option<PathBuf>, String> {
         resolve_artifact_paths(
@@ -2008,7 +2008,7 @@ fn artifact_request_paths(request: &RequestPermissionRequest) -> Result<Vec<Path
 
 fn artifact_target_paths(
     raw_input: Option<&serde_json::Value>,
-    locations: &[agent_client_protocol::schema::v1::ToolCallLocation],
+    locations: &[agent_client_protocol::v1::schema::ToolCallLocation],
     content: &[ToolCallContent],
 ) -> Result<Vec<PathBuf>, String> {
     let mut paths = Vec::new();

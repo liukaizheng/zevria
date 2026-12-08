@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     ContentBlock, ContentChunk, Diff, MessageId, Plan, PlanEntry, PlanEntryPriority,
     PlanEntryStatus, PlanUpdate, PlanUpdateContent, SessionUpdate as AcpSessionUpdate, TextContent,
     ToolCall as AcpToolCall, ToolCallContent, ToolCallLocation, ToolCallStatus, ToolCallUpdate,
@@ -273,7 +273,7 @@ pub(crate) fn project_completed_message(
                         match zevria_content::PromptImage::from_user_content(item) {
                             Ok(image) => updates.push(AcpSessionUpdate::UserMessageChunk(
                                 ContentChunk::new(ContentBlock::Image(
-                                    agent_client_protocol::schema::v1::ImageContent::new(
+                                    agent_client_protocol::v1::schema::ImageContent::new(
                                         image.base64(),
                                         image.mime_type(),
                                     ),

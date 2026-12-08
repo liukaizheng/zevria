@@ -16,13 +16,6 @@ pub enum WorkerObservation {
 }
 
 impl WorkerEventObserver {
-    pub fn new(replay: bool) -> Self {
-        Self {
-            replay,
-            ..Self::default()
-        }
-    }
-
     pub fn observe_review(&mut self, event: &WorkerReviewEvent) {
         match event {
             WorkerReviewEvent::Dispatched { generation, .. } => {
@@ -84,6 +77,17 @@ impl WorkerEventObserver {
                     plan: plan.clone(),
                     replay: self.replay,
                 })
+            }
+            AgentRunEvent::Plan { plan }
+                if has_inputs && !self.replay && !plan.has_markdown_proof() =>
+            {
+                // Outside a publication window, a keyed non-proof update can
+                // still invalidate a retained proposal.
+                plan.plan_id
+                    .as_ref()
+                    .map(|plan_id| WorkerReviewEvent::Removed {
+                        plan_id: plan_id.clone(),
+                    })
             }
             AgentRunEvent::Elicitation {
                 outcome: AgentElicitationOutcome::Accepted,

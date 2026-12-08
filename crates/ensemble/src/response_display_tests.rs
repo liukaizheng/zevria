@@ -79,7 +79,7 @@ fn notification_metadata_is_typed_persistable_and_not_a_workflow_or_report_event
     let notification = SessionNotification::new(
         SessionId::new("session"),
         AcpSessionUpdate::SessionInfoUpdate(
-            agent_client_protocol::schema::v1::SessionInfoUpdate::new(),
+            agent_client_protocol::v1::schema::SessionInfoUpdate::new(),
         ),
     )
     .meta(metadata());
@@ -236,9 +236,9 @@ fn malformed_and_unsupported_metadata_preserve_ordinary_updates() {
         serde_json::Value::String("not metadata".into()),
     ] {
         let update = AcpSessionUpdate::AgentMessageChunk(
-            agent_client_protocol::schema::v1::ContentChunk::new(
-                agent_client_protocol::schema::v1::ContentBlock::Text(
-                    agent_client_protocol::schema::v1::TextContent::new("ordinary answer"),
+            agent_client_protocol::v1::schema::ContentChunk::new(
+                agent_client_protocol::v1::schema::ContentBlock::Text(
+                    agent_client_protocol::v1::schema::TextContent::new("ordinary answer"),
                 ),
             ),
         );
@@ -257,9 +257,9 @@ fn malformed_and_unsupported_metadata_preserve_ordinary_updates() {
 #[test]
 fn valid_metadata_does_not_remove_unrelated_titles_text_or_tools() {
     let update =
-        AcpSessionUpdate::AgentMessageChunk(agent_client_protocol::schema::v1::ContentChunk::new(
-            agent_client_protocol::schema::v1::ContentBlock::Text(
-                agent_client_protocol::schema::v1::TextContent::new("ordinary answer"),
+        AcpSessionUpdate::AgentMessageChunk(agent_client_protocol::v1::schema::ContentChunk::new(
+            agent_client_protocol::v1::schema::ContentBlock::Text(
+                agent_client_protocol::v1::schema::TextContent::new("ordinary answer"),
             ),
         ));
     let expected = normalize_update(update.clone());

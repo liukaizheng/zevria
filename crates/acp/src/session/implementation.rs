@@ -86,7 +86,7 @@ impl ImplementationRelay {
                 if text.is_empty() {
                     return;
                 }
-                agent_client_protocol::schema::v1::SessionUpdate::AgentMessageChunk(
+                agent_client_protocol::v1::schema::SessionUpdate::AgentMessageChunk(
                     project::content_chunk(
                         text,
                         format!("implementation-{}-{}", self.target_id, turn_id.get()),

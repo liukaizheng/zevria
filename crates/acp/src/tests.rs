@@ -21,17 +21,15 @@ use std::{
 };
 use zevria_session_api::{ManagementEvent, PlanEvent, QuestionEvent, TurnEvent};
 
-use agent_client_protocol::schema::{
-    ProtocolVersion,
-    v1::{
-        CancelNotification, ClientCapabilities, CloseSessionRequest, ContentBlock,
-        CreateElicitationRequest, CreateElicitationResponse, ElicitationAcceptAction,
-        ElicitationAction, ElicitationCapabilities, ElicitationContentValue,
-        ElicitationFormCapabilities, ImageContent, InitializeRequest, ListSessionsRequest,
-        LoadSessionRequest, NewSessionRequest, PromptRequest, RequestPermissionRequest,
-        ResumeSessionRequest, SessionNotification, SessionUpdate as AcpSessionUpdate,
-        SetSessionModeRequest, StopReason,
-    },
+use agent_client_protocol::schema::ProtocolVersion;
+use agent_client_protocol::v1::schema::{
+    CancelNotification, ClientCapabilities, CloseSessionRequest, ContentBlock,
+    CreateElicitationRequest, CreateElicitationResponse, ElicitationAcceptAction,
+    ElicitationAction, ElicitationCapabilities, ElicitationContentValue,
+    ElicitationFormCapabilities, ImageContent, InitializeRequest, ListSessionsRequest,
+    LoadSessionRequest, NewSessionRequest, PromptRequest, RequestPermissionRequest,
+    ResumeSessionRequest, SessionNotification, SessionUpdate as AcpSessionUpdate,
+    SetSessionModeRequest, StopReason,
 };
 use agent_client_protocol::{Channel, Client};
 use rig_core::message::{AssistantContent, CallId, Message, ToolCall, ToolFunction};
@@ -219,7 +217,7 @@ fn question_forms_round_trip_optional_text_multi_select_and_other_values() {
         dismissible: true,
     };
     let form = question_form(
-        &agent_client_protocol::schema::v1::SessionId::new("session"),
+        &agent_client_protocol::v1::schema::SessionId::new("session"),
         &request,
     )
     .expect("question form");
@@ -257,7 +255,7 @@ fn question_forms_round_trip_optional_text_multi_select_and_other_values() {
 #[test]
 fn tool_results_omit_titles_and_preserve_correlated_payloads_for_every_outcome() {
     use crate::project::{KnownTools, project_tool_calls, project_tool_results};
-    use agent_client_protocol::schema::v1::{ToolCallStatus, ToolKind};
+    use agent_client_protocol::v1::schema::{ToolCallStatus, ToolKind};
 
     let workspace = std::path::Path::new("workspace");
     for (name, arguments, kind) in [
@@ -1358,7 +1356,7 @@ async fn fatal_runtime_exit_resolves_pending_work_prioritizes_diagnostic_and_shu
         )
         .await
     });
-    let client = Client.builder()
+    let client = Client.v1()
         .on_receive_notification(async move |notification: SessionNotification, _connection| { log.lock().unwrap().push(notification); Ok(()) }, agent_client_protocol::on_receive_notification!())
         .connect_with(client_transport, {
             let workspace = workspace.path().to_path_buf();
@@ -1415,7 +1413,7 @@ async fn in_process_v1_lifecycle_streams_replays_elicits_cancels_and_closes() {
     let notification_log = Arc::clone(&notifications);
     let permission_flag = Arc::clone(&permission_requested);
     let client = Client
-        .builder()
+        .v1()
         .on_receive_notification(
             async move |notification: SessionNotification, _connection| {
                 notification_log
@@ -1430,7 +1428,7 @@ async fn in_process_v1_lifecycle_streams_replays_elicits_cancels_and_closes() {
             async move |_request: RequestPermissionRequest, responder, _connection| {
                 permission_flag.store(true, Ordering::Release);
                 responder.respond_with_error(
-                    agent_client_protocol::schema::v1::Error::internal_error()
+                    agent_client_protocol::Error::internal_error()
                         .data("Zevria must not request ACP permission"),
                 )
             },
@@ -1681,7 +1679,7 @@ async fn root_load_and_resume_seed_plan_mode_and_ready_content_without_startup_e
         });
         let command_log = commands.clone();
         let expected = artifact.clone();
-        let client = Client.builder()
+        let client = Client.v1()
             .on_receive_notification(async move |notification: SessionNotification, _| { log.lock().unwrap().push(notification); Ok(()) }, agent_client_protocol::on_receive_notification!())
             .connect_with(client_transport, {
                 let workspace = workspace.path().to_path_buf();
@@ -1747,7 +1745,7 @@ async fn session_limit_text_validation_and_concurrent_prompt_guards_are_enforced
     });
 
     let client = Client
-        .builder()
+        .v1()
         .on_receive_notification(
             async move |_notification: SessionNotification, _connection| Ok(()),
             agent_client_protocol::on_receive_notification!(),
@@ -1858,7 +1856,7 @@ async fn plan_form_implementation_keeps_the_original_prompt_pending_through_buil
 
     let notification_log = Arc::clone(&notifications);
     let client = Client
-        .builder()
+        .v1()
         .on_receive_notification(
             async move |notification: SessionNotification, _connection| {
                 notification_log
@@ -1946,7 +1944,7 @@ async fn plan_form_implementation_keeps_the_original_prompt_pending_through_buil
 
 #[tokio::test]
 async fn plan_without_elicitation_waits_for_exact_implement_command_and_handles_recovered_build() {
-    use agent_client_protocol::schema::v1::{McpServer, McpServerStdio};
+    use agent_client_protocol::v1::schema::{McpServer, McpServerStdio};
 
     let workspace = tempfile::tempdir().expect("workspace");
     let mut factory = FakeFactory::new();
@@ -1969,7 +1967,7 @@ async fn plan_without_elicitation_waits_for_exact_implement_command_and_handles_
 
     let notification_log = Arc::clone(&notifications);
     let client = Client
-        .builder()
+        .v1()
         .on_receive_notification(
             async move |notification: SessionNotification, _connection| {
                 notification_log
@@ -2081,7 +2079,7 @@ async fn closing_plan_cancels_fresh_startup_and_waits_for_an_active_build_to_shu
             )
             .await
         });
-        let client = Client.builder().connect_with(client_transport, async move |connection| {
+        let client = Client.v1().connect_with(client_transport, async move |connection| {
             connection.send_request(InitializeRequest::new(ProtocolVersion::V1)).block_task().await?;
             let id = connection.send_request(NewSessionRequest::new(cwd)).block_task().await?.session_id;
             connection.send_request(SetSessionModeRequest::new(id.clone(), "plan")).block_task().await?;
@@ -2129,7 +2127,7 @@ async fn closing_plan_cancels_fresh_startup_and_waits_for_an_active_build_to_shu
 
 #[tokio::test]
 async fn new_load_and_resume_forward_mcp_servers_without_persisting_them() {
-    use agent_client_protocol::schema::v1::{
+    use agent_client_protocol::v1::schema::{
         McpServer, McpServerHttp, McpServerSse, McpServerStdio,
     };
     let workspace = tempfile::tempdir().unwrap();
@@ -2142,7 +2140,7 @@ async fn new_load_and_resume_forward_mcp_servers_without_persisting_them() {
         serve_on(AcpConfig::default(), root, factory, server_transport).await
     });
     let client = Client
-        .builder()
+        .v1()
         .connect_with(client_transport, async move |connection| {
             let init = connection
                 .send_request(InitializeRequest::new(ProtocolVersion::V1))

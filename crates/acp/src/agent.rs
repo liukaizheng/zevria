@@ -7,20 +7,18 @@ use std::{
     },
 };
 
-use agent_client_protocol::schema::{
-    ProtocolVersion,
-    v1::{
-        AgentCapabilities, CancelNotification, CloseSessionRequest, CloseSessionResponse,
-        Error as AcpError, Implementation, InitializeRequest, InitializeResponse,
-        ListSessionsRequest, ListSessionsResponse, LoadSessionRequest, LoadSessionResponse,
-        McpCapabilities, McpServer, NewSessionRequest, NewSessionResponse, PromptCapabilities,
-        PromptRequest, PromptResponse, ResumeSessionRequest, ResumeSessionResponse,
-        SessionCapabilities, SessionCloseCapabilities, SessionInfo, SessionListCapabilities,
-        SessionMode as AcpSessionMode, SessionModeId, SessionModeState, SessionResumeCapabilities,
-        SetSessionModeRequest, SetSessionModeResponse,
-    },
+use agent_client_protocol::schema::ProtocolVersion;
+use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::v1::schema::{
+    AgentCapabilities, CancelNotification, CloseSessionRequest, CloseSessionResponse,
+    Implementation, InitializeRequest, InitializeResponse, ListSessionsRequest,
+    ListSessionsResponse, LoadSessionRequest, LoadSessionResponse, McpCapabilities, McpServer,
+    NewSessionRequest, NewSessionResponse, PromptCapabilities, PromptRequest, PromptResponse,
+    ResumeSessionRequest, ResumeSessionResponse, SessionCapabilities, SessionCloseCapabilities,
+    SessionInfo, SessionListCapabilities, SessionMode as AcpSessionMode, SessionModeId,
+    SessionModeState, SessionResumeCapabilities, SetSessionModeRequest, SetSessionModeResponse,
 };
-use agent_client_protocol::{Agent, ConnectTo, ConnectionTo, Stdio};
+use agent_client_protocol::{Agent, ConnectTo, Error as AcpError, ErrorCode, Stdio};
 use tokio::sync::Semaphore;
 use zevria_foundation::{AcpMcpServerSpec, McpServerName, SessionMode};
 use zevria_transcript::transcript::TranscriptItem;
@@ -36,7 +34,7 @@ use crate::{
 const SESSION_PAGE_SIZE: usize = 32;
 
 async fn prepare_content(
-    blocks: Vec<agent_client_protocol::schema::v1::ContentBlock>,
+    blocks: Vec<agent_client_protocol::v1::schema::ContentBlock>,
     reservation: &crate::session::InputPreparation,
     cancellation: &agent_client_protocol::RequestCancellation,
 ) -> Result<zevria_content::UserPrompt, AcpError> {
@@ -46,7 +44,7 @@ async fn prepare_content(
     if blocks.iter().all(|block| {
         matches!(
             block,
-            agent_client_protocol::schema::v1::ContentBlock::Text(_)
+            agent_client_protocol::v1::schema::ContentBlock::Text(_)
         )
     }) {
         return crate::prompt::from_content(&blocks);
@@ -69,7 +67,7 @@ async fn prepare_content(
 /// cancellation fence before and after engine admission.
 async fn run_input(
     live: &LiveSession,
-    blocks: Vec<agent_client_protocol::schema::v1::ContentBlock>,
+    blocks: Vec<agent_client_protocol::v1::schema::ContentBlock>,
     reservation: crate::session::InputPreparation,
     cancellation: &agent_client_protocol::RequestCancellation,
     operation: &str,
@@ -77,12 +75,12 @@ async fn run_input(
         crate::session::InputPreparation,
         zevria_content::UserPrompt,
     ) -> Result<crate::session::PromptWait, AcpError>,
-) -> Result<agent_client_protocol::schema::v1::StopReason, AcpError> {
-    use agent_client_protocol::schema::v1::{ErrorCode, StopReason};
+) -> Result<agent_client_protocol::v1::schema::StopReason, AcpError> {
+    use agent_client_protocol::v1::schema::StopReason;
     let prepared = prepare_content(blocks, &reservation, cancellation).await;
     let mut response = match prepared.and_then(|content| begin(reservation, content)) {
         Ok(wait) => wait.response,
-        Err(error) if error.code == ErrorCode::RequestCancelled => {
+        Err(error) if error.code == ErrorCode::REQUEST_CANCELLED => {
             return Ok(StopReason::Cancelled);
         }
         Err(error) => return Err(error),
@@ -142,7 +140,7 @@ pub(crate) async fn serve_on(
     let skills_invoke_state = Arc::clone(&state);
 
     Agent
-        .builder()
+        .v1()
         .name("zevria-acp")
         .on_receive_request(
             async move |request: InitializeRequest, responder, _connection| {
@@ -608,7 +606,7 @@ impl ServerState {
 
     fn session(
         &self,
-        id: &agent_client_protocol::schema::v1::SessionId,
+        id: &agent_client_protocol::v1::schema::SessionId,
     ) -> Result<Arc<LiveSession>, AcpError> {
         let mut sessions = self.sessions.lock().expect("ACP session registry poisoned");
         sessions.retain(|_, session| !session.is_closed());
@@ -622,7 +620,7 @@ impl ServerState {
 
     async fn close(
         &self,
-        id: &agent_client_protocol::schema::v1::SessionId,
+        id: &agent_client_protocol::v1::schema::SessionId,
     ) -> Result<(), AcpError> {
         let active = self
             .sessions

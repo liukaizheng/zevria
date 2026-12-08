@@ -16,8 +16,10 @@ use super::prompt::{worker_attempt_prompt, worker_prompt};
 use super::recovery::{PromptRunContext, TransientRecoveryState, run_prompt_sequence};
 use super::run::MAX_LIVE_PROCESS_RECOVERY_ATTEMPTS;
 use crate::config::{EnsembleAgentConfig, PlanHandoffTransport};
-use agent_client_protocol::schema::v1::{Error as AcpError, SessionId};
-use agent_client_protocol::{Agent, ConnectionTo};
+use agent_client_protocol::Agent;
+use agent_client_protocol::Error as AcpError;
+use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::v1::schema::SessionId;
 use anyhow::Context as _;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
@@ -604,6 +606,22 @@ impl EnsembleSupervisor {
             turn.clone(),
         )
         .await?;
+        // Reopening by itself does not begin replay. Start at the journal's
+        // boundary and attach before applying any recovery transitions.
+        let publication = ReviewPublication {
+            worker_id: descriptor.id.clone(),
+            updates,
+            observer: Arc::new(Mutex::new(
+                previous
+                    .review
+                    .as_ref()
+                    .map(|journal| journal.event_observer())
+                    .unwrap_or_default(),
+            )),
+        };
+        *log.review_publication
+            .lock()
+            .expect("review publication poisoned") = Some(publication.clone());
         let (queue_tx, queue_rx) = mpsc::unbounded_channel();
         if let Some(input) = previous
             .review
@@ -630,14 +648,6 @@ impl EnsembleSupervisor {
             .await?;
             queue_tx.send(input.clone())?;
         }
-        let publication = ReviewPublication {
-            worker_id: descriptor.id.clone(),
-            updates,
-            observer: Arc::new(Mutex::new(WorkerEventObserver::new(resume))),
-        };
-        *log.review_publication
-            .lock()
-            .expect("review publication poisoned") = Some(publication.clone());
         let agent = self
             .inner
             .config

@@ -8,12 +8,13 @@ use super::handoff::{
 };
 use super::logging::RunLog;
 use super::wire::{permission_name, tool_kind_name};
-use agent_client_protocol::schema::v1::{
-    CancelNotification, Error as AcpError, PermissionOption, PermissionOptionKind,
-    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    SelectedPermissionOutcome, ToolKind,
+use agent_client_protocol::Agent;
+use agent_client_protocol::Error as AcpError;
+use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::v1::schema::{
+    CancelNotification, PermissionOption, PermissionOptionKind, RequestPermissionOutcome,
+    RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome, ToolKind,
 };
-use agent_client_protocol::{Agent, ConnectionTo};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use zevria_workflow::{AgentRunEvent, EnsembleWorkflow};
@@ -313,7 +314,7 @@ async fn handle_artifact_permission<R: PermissionResponder>(
     connection: &ConnectionTo<Agent>,
     context: ArtifactPermissionContext,
     ticket: ClaudePlanPermissionTicket,
-    option_id: agent_client_protocol::schema::v1::PermissionOptionId,
+    option_id: agent_client_protocol::v1::schema::PermissionOptionId,
 ) -> Result<(), AcpError> {
     // Subscribe BEFORE checking state. watch retains a change between that
     // check and changed().await, including a terminal sent immediately after
@@ -397,7 +398,7 @@ pub(super) fn deliver_artifact_permission<'a, R: PermissionResponder>(
     responder: R,
     log: &'a RunLog,
     ticket: &'a ClaudePlanPermissionTicket,
-    option_id: agent_client_protocol::schema::v1::PermissionOptionId,
+    option_id: agent_client_protocol::v1::schema::PermissionOptionId,
 ) -> Result<impl Future<Output = Result<(), AcpError>> + Send + 'a, AcpError> {
     // Deliberately not an async fn: queue the response synchronously, before
     // returning the transcript future to the caller.
@@ -536,7 +537,7 @@ pub(super) trait PermissionResponder {
     fn respond_permission(self, response: RequestPermissionResponse) -> Result<(), AcpError>;
 }
 
-impl PermissionResponder for agent_client_protocol::Responder<RequestPermissionResponse> {
+impl PermissionResponder for agent_client_protocol::v1::Responder<RequestPermissionResponse> {
     fn respond_permission(self, response: RequestPermissionResponse) -> Result<(), AcpError> {
         self.respond(response)
     }

@@ -53,7 +53,7 @@ fn antigravity_1_5_14_ask_question_round_trips_without_folding_unmarked_fields()
             "q2_other": {"type": "string", "title": "Other targets"}
         }}
     });
-    let request: agent_client_protocol_schema::v1::CreateElicitationRequest =
+    let request: agent_client_protocol::v1::schema::CreateElicitationRequest =
         serde_json::from_value(raw).unwrap();
     assert_eq!(elicitation_field_count(&request), 4);
     let converted = convert_elicitation(

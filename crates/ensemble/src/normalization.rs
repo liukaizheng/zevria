@@ -5,12 +5,14 @@ use super::bootstrap::{SafeModeExpectation, SessionConfigurationExpectation};
 use super::failure::{acp_error, set_violation};
 use super::recovery::{config_option_current, config_option_supports};
 use super::wire::{plan_priority_name, plan_status_name, tool_kind_name, tool_status_name};
-use agent_client_protocol::schema::v1::{
-    CancelNotification, ConfigOptionUpdate, ContentBlock, ContentChunk, CurrentModeUpdate,
-    Error as AcpError, Plan, PlanUpdateContent, SessionConfigOptionCategory, SessionNotification,
+use agent_client_protocol::Agent;
+use agent_client_protocol::Error as AcpError;
+use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::v1::schema::{
+    CancelNotification, ConfigOptionUpdate, ContentBlock, ContentChunk, CurrentModeUpdate, Plan,
+    PlanUpdateContent, SessionConfigOptionCategory, SessionNotification,
     SessionUpdate as AcpSessionUpdate, ToolCall, ToolCallContent, ToolCallUpdate,
 };
-use agent_client_protocol::{Agent, ConnectionTo};
 use zevria_workflow::{
     AgentPlanEntry, AgentRunEvent, AgentRunLocation, AgentStructuredPlan, AgentUsage,
 };
@@ -337,11 +339,6 @@ pub(super) fn normalize_plan_update(plan: PlanUpdateContent) -> AgentRunEvent {
             markdown: Some(markdown.content),
             entries: Vec::new(),
         },
-        PlanUpdateContent::File(file) => AgentStructuredPlan {
-            plan_id: Some(file.plan_id.to_string()),
-            markdown: None,
-            entries: Vec::new(),
-        },
         _ => AgentStructuredPlan {
             plan_id: None,
             markdown: None,
@@ -352,7 +349,7 @@ pub(super) fn normalize_plan_update(plan: PlanUpdateContent) -> AgentRunEvent {
 }
 
 pub(super) fn normalize_plan_entries(
-    entries: Vec<agent_client_protocol::schema::v1::PlanEntry>,
+    entries: Vec<agent_client_protocol::v1::schema::PlanEntry>,
 ) -> Vec<AgentPlanEntry> {
     entries
         .into_iter()

@@ -62,7 +62,7 @@ async fn acp_ignores_offers_and_projects_live_and_replayed_notices_as_thought_ch
         .await
     });
     Client
-        .builder()
+        .v1()
         .on_receive_notification(
             async move |notification: SessionNotification, _| {
                 updates.lock().unwrap().push(notification);

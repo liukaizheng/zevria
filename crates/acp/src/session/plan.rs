@@ -358,7 +358,7 @@ impl LiveSession {
                                     rig_core::message::AssistantContent::Text(text) => Some(text.text.as_str()),
                                     _ => None,
                                 }).collect::<Vec<_>>().join("\n");
-                                let _ = self.send_update(agent_client_protocol::schema::v1::SessionUpdate::AgentMessageChunk(crate::project::content_chunk(text, format!("implementation-{session_id}"))));
+                                let _ = self.send_update(agent_client_protocol::v1::schema::SessionUpdate::AgentMessageChunk(crate::project::content_chunk(text, format!("implementation-{session_id}"))));
                             }
                             break Ok(StopReason::EndTurn);
                         }

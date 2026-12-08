@@ -43,6 +43,11 @@ impl WorkerReviewJournal {
         }
     }
 
+    /// Start live observation at the journal's durable replay and input boundary.
+    pub const fn event_observer(&self) -> WorkerEventObserver {
+        self.observer
+    }
+
     pub(crate) fn validator(header: &AgentRunTranscriptHeader) -> Self {
         let mut journal = Self::new(header);
         journal.collect_events = false;

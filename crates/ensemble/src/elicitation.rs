@@ -1,6 +1,6 @@
 //! Deterministic ACP form normalization.
 
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     CreateElicitationRequest, ElicitationContentValue, ElicitationMode, ElicitationPropertySchema,
     ElicitationScope, Meta, MultiSelectItems,
 };
@@ -86,7 +86,7 @@ pub(super) enum ElicitationFieldKind {
     },
 }
 
-use agent_client_protocol::schema::v1::EnumOption;
+use agent_client_protocol::v1::schema::EnumOption;
 use zevria_acp::elicitation_meta::ZevriaElicitationMeta;
 
 const CODEX_OTHER_OPTION: &str = "None of the above";
@@ -647,7 +647,7 @@ pub(super) fn convert_string_field(
     name: &str,
     header: String,
     question: String,
-    schema: &agent_client_protocol::schema::v1::StringPropertySchema,
+    schema: &agent_client_protocol::v1::schema::StringPropertySchema,
     required: bool,
     companion: Option<CustomAnswerCompanion>,
     field_count: usize,
@@ -772,7 +772,7 @@ pub(super) fn convert_multi_field(
     name: &str,
     header: String,
     question: String,
-    schema: &agent_client_protocol::schema::v1::MultiSelectPropertySchema,
+    schema: &agent_client_protocol::v1::schema::MultiSelectPropertySchema,
     required: bool,
     companion: Option<CustomAnswerCompanion>,
     field_count: usize,

@@ -1,7 +1,7 @@
 //! Exercise the live retry consumer, including stream boundaries, over ACP.
 
 use super::*;
-use agent_client_protocol::schema::v1::{ContentBlock, SessionNotification};
+use agent_client_protocol::v1::schema::{ContentBlock, SessionNotification};
 use agent_client_protocol::{Agent, Channel, Client};
 use rig_core::message::Message;
 use std::time::Duration;
@@ -34,7 +34,7 @@ async fn live_network_diagnostics_are_quiet_until_stall_or_retry_and_preserve_st
     let updates = Arc::new(Mutex::new(Vec::new()));
     let log = updates.clone();
     let client = Client
-        .builder()
+        .v1()
         .on_receive_notification(
             async move |notification: SessionNotification, _connection| {
                 let mut updates = log.lock().unwrap();
@@ -53,7 +53,7 @@ async fn live_network_diagnostics_are_quiet_until_stall_or_retry_and_preserve_st
             Ok(())
         });
     let server = Agent
-        .builder()
+        .v1()
         .connect_with(server_transport, async move |connection| {
             let (commands, _receiver) = mpsc::unbounded_channel();
             let permit = Arc::new(tokio::sync::Semaphore::new(1))

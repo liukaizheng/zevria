@@ -1,4 +1,4 @@
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     ContentBlock, ContentChunk, MessageId, SessionUpdate, TextContent,
 };
 use rig_core::message::{AssistantContent, Message};
@@ -572,9 +572,9 @@ pub(crate) fn display_message(attempt: &zevria_content::ResponseAttempt) -> Opti
 /// Carried internally on an otherwise empty update; `send_update` lifts this
 /// extension to notification-level `_meta` before sending it over the SDK.
 pub(crate) fn session_notification(
-    id: agent_client_protocol::schema::v1::SessionId,
+    id: agent_client_protocol::v1::schema::SessionId,
     mut update: SessionUpdate,
-) -> agent_client_protocol::schema::v1::SessionNotification {
+) -> agent_client_protocol::v1::schema::SessionNotification {
     let meta = match &mut update {
         SessionUpdate::SessionInfoUpdate(info)
             if info.meta.as_ref().is_some_and(|meta| {
@@ -585,7 +585,7 @@ pub(crate) fn session_notification(
         }
         _ => None,
     };
-    agent_client_protocol::schema::v1::SessionNotification::new(id, update).meta(meta)
+    agent_client_protocol::v1::schema::SessionNotification::new(id, update).meta(meta)
 }
 
 fn text_part(content: &Content) -> Option<(Kind, &str)> {
@@ -702,7 +702,7 @@ pub(crate) fn display_carrier(
         serde_json::to_value(display).ok()?,
     );
     Some(SessionUpdate::SessionInfoUpdate(
-        agent_client_protocol::schema::v1::SessionInfoUpdate::new().meta(meta),
+        agent_client_protocol::v1::schema::SessionInfoUpdate::new().meta(meta),
     ))
 }
 

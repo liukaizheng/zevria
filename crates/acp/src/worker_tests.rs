@@ -1,7 +1,8 @@
 //! Scripted proposal publication and real same-session feedback continuation.
 use super::*;
-use agent_client_protocol::schema::v1::{Error as AcpError, PlanCapabilities};
-use agent_client_protocol::{Agent, ConnectionTo};
+use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::v1::schema::PlanCapabilities;
+use agent_client_protocol::{Agent, Error as AcpError};
 use zevria_session_api::{PlanEvent, QuestionEvent, TurnEvent};
 
 fn artifact() -> PlanArtifact {
@@ -301,7 +302,7 @@ where
     let forms_seen = Arc::new(AtomicUsize::new(0));
     let count = forms_seen.clone();
     let client = Client
-        .builder()
+        .v1()
         .on_receive_notification(
             async move |notification: SessionNotification, _| {
                 log.lock().unwrap().push(notification);

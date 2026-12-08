@@ -19,7 +19,7 @@ async fn prompt_metadata_opts_in_without_parsing_text_or_changing_mode() {
         .await
     });
     Client
-        .builder()
+        .v1()
         .connect_with(client_transport, {
             let workspace = workspace.path().to_path_buf();
             async move |connection| {
@@ -160,7 +160,7 @@ async fn set_mode_replies_after_ack_and_keeps_terminal_mode_commands_literal() {
         )
         .await
     });
-    let client = Client.builder().on_receive_notification(
+    let client = Client.v1().on_receive_notification(
         async move |notification: SessionNotification, _| {
             if let AcpSessionUpdate::CurrentModeUpdate(update) = &notification.update {
                 selections.send(update.current_mode_id.to_string()).unwrap();
@@ -365,7 +365,7 @@ async fn new_load_and_resume_use_composed_selection_except_ready_lock() {
             .await
         });
         let client = Client
-            .builder()
+            .v1()
             .on_receive_notification(
                 async move |notification: SessionNotification, _| {
                     log.lock().unwrap().push(notification);

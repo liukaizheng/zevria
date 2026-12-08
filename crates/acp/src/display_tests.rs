@@ -1,5 +1,5 @@
 use crate::stream::{StreamSegments, display_message, session_notification};
-use agent_client_protocol::schema::v1::{SessionId, SessionNotification, SessionUpdate};
+use agent_client_protocol::v1::schema::{SessionId, SessionNotification, SessionUpdate};
 use serde_json::json;
 use zevria_content::AssistantPartIdentity;
 use zevria_content::AssistantPresentationContent;

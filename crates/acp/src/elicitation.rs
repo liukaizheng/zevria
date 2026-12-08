@@ -1,7 +1,7 @@
 use crate::elicitation_meta::{CustomAnswer, OptionDetail, ZevriaElicitationMeta};
 use std::collections::BTreeMap;
 
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     CreateElicitationRequest, CreateElicitationResponse, ElicitationAction,
     ElicitationContentValue, ElicitationFormMode, ElicitationSchema, ElicitationSessionScope,
     EnumOption, MultiSelectPropertySchema, SessionId, StringPropertySchema,
@@ -194,7 +194,7 @@ fn question_property(
     index: usize,
 ) -> Result<
     (
-        agent_client_protocol::schema::v1::ElicitationPropertySchema,
+        agent_client_protocol::v1::schema::ElicitationPropertySchema,
         BindingKind,
         Option<String>,
     ),

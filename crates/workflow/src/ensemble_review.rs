@@ -524,6 +524,28 @@ impl WorkerReviewState {
         self.proposals.baseline = None;
     }
 
+    fn invalidate_proposal_for_plan(&mut self, plan_id: &str) {
+        if self
+            .proposals
+            .candidate
+            .as_ref()
+            .and_then(|snapshot| snapshot.plan.plan_id.as_deref())
+            == Some(plan_id)
+        {
+            self.proposals.candidate = None;
+        }
+        if self
+            .proposals
+            .retained
+            .as_ref()
+            .and_then(|snapshot| snapshot.plan.plan_id.as_deref())
+            == Some(plan_id)
+        {
+            self.proposals.retained_removed = true;
+            self.invalidate_confirmation();
+        }
+    }
+
     fn validate_receipt(&self, receipt: &WorkerConfirmationReceipt) -> Result<(), String> {
         let snapshot = self
             .eligible_snapshot()
@@ -714,45 +736,31 @@ impl WorkerReviewState {
                 if *replay {
                     return;
                 }
-                if let Some(markdown) = plan
+                let Some(markdown) = plan
                     .markdown
                     .as_ref()
                     .filter(|text| !text.trim().is_empty())
-                {
-                    self.proposals.candidate =
-                        Some(WorkerPlanSnapshot(std::sync::Arc::new(WorkerPlanData {
-                            revision: WorkerPlanRevision {
-                                worker_id: self.descriptor.id.clone(),
-                                generation: *generation,
-                                revision: self.proposals.next_revision,
-                                digest: crate::ensemble::sha256_hex(markdown.as_bytes()),
-                            },
-                            plan: plan.clone(),
-                        })));
-                    self.proposals.next_revision += 1;
-                }
+                else {
+                    // A keyed replacement supersedes the old draft even when
+                    // it does not qualify as a new publication.
+                    if let Some(plan_id) = plan.plan_id.as_deref() {
+                        self.invalidate_proposal_for_plan(plan_id);
+                    }
+                    return;
+                };
+                self.proposals.candidate =
+                    Some(WorkerPlanSnapshot(std::sync::Arc::new(WorkerPlanData {
+                        revision: WorkerPlanRevision {
+                            worker_id: self.descriptor.id.clone(),
+                            generation: *generation,
+                            revision: self.proposals.next_revision,
+                            digest: crate::ensemble::sha256_hex(markdown.as_bytes()),
+                        },
+                        plan: plan.clone(),
+                    })));
+                self.proposals.next_revision += 1;
             }
-            WorkerReviewEvent::Removed { plan_id } => {
-                if self
-                    .proposals
-                    .candidate
-                    .as_ref()
-                    .and_then(|snapshot| snapshot.plan.plan_id.as_ref())
-                    == Some(plan_id)
-                {
-                    self.proposals.candidate = None;
-                }
-                if self
-                    .proposals
-                    .retained
-                    .as_ref()
-                    .and_then(|snapshot| snapshot.plan.plan_id.as_ref())
-                    == Some(plan_id)
-                {
-                    self.proposals.retained_removed = true;
-                    self.invalidate_confirmation();
-                }
-            }
+            WorkerReviewEvent::Removed { plan_id } => self.invalidate_proposal_for_plan(plan_id),
             WorkerReviewEvent::Settled {
                 generation,
                 failure,

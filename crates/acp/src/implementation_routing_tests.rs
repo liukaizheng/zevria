@@ -300,7 +300,7 @@ async fn acp_routes_both_directions_to_exact_transient_and_open_roots() {
     let updates = Arc::new(Mutex::new(Vec::new()));
     let log = updates.clone();
     let client = Client
-        .builder()
+        .v1()
         .on_receive_notification(
             async move |notification: SessionNotification, _| {
                 log.lock().unwrap().push(notification);
@@ -363,7 +363,7 @@ async fn acp_routes_both_directions_to_exact_transient_and_open_roots() {
                     let error = prompt(origin, verb).await.unwrap_err();
                     assert!(error.data.unwrap().to_string().contains("busy"));
                     connection.send_notification(CancelNotification::new(busy))?;
-                    Ok::<_, agent_client_protocol::schema::v1::Error>(())
+                    Ok::<_, agent_client_protocol::Error>(())
                 };
                 let (cancelled, checked) = tokio::join!(pending.block_task(), check);
                 checked?;

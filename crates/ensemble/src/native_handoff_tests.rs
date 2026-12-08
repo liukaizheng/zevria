@@ -718,7 +718,7 @@ async fn native_write_display_diffs_do_not_override_whole_file_input() {
 #[cfg(unix)]
 #[test]
 fn artifact_validation_checks_each_raw_spelling_of_the_same_path() {
-    use agent_client_protocol::schema::v1::ToolCallLocation;
+    use agent_client_protocol::v1::schema::ToolCallLocation;
     let directory = tempfile::tempdir().unwrap();
     let (_, plans, handoff) = claude_handoff_fixture(&directory);
     let path = plans.join("plan.md");

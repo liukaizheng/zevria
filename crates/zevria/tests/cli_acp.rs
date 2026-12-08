@@ -41,7 +41,7 @@ builder = { provider = "test", model = "test-model", reasoning_level = "medium" 
 }
 
 #[test]
-fn acp_stdio_initialize_keeps_stdout_json_rpc_only() {
+fn acp_stdio_rejects_batches_and_keeps_stdout_json_rpc_only() {
     let home = tempfile::tempdir().expect("temporary home");
     write_test_config(home.path());
     let workspace = tempfile::tempdir().expect("temporary workspace");
@@ -59,10 +59,11 @@ fn acp_stdio_initialize_keeps_stdout_json_rpc_only() {
         .take()
         .expect("piped stdin")
         .write_all(
-            br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}
+            br#"[{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}]
+{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}
 "#,
         )
-        .expect("write initialize request");
+        .expect("write batched and standalone initialize requests");
     let output = child.wait_with_output().expect("wait for ACP process");
     assert!(
         output.status.success(),
@@ -70,13 +71,23 @@ fn acp_stdio_initialize_keeps_stdout_json_rpc_only() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8(output.stdout).expect("stdout must be UTF-8 JSON lines");
-    let lines = stdout.lines().collect::<Vec<_>>();
-    assert_eq!(lines.len(), 1, "unexpected stdout: {stdout:?}");
-    let response: serde_json::Value =
-        serde_json::from_str(lines[0]).expect("stdout line must be valid JSON-RPC");
-    assert_eq!(response["jsonrpc"], "2.0");
-    assert_eq!(response["id"], 1);
-    assert_eq!(response["result"]["protocolVersion"], 1);
+    let responses: Vec<serde_json::Value> = stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("stdout line must be valid JSON-RPC"))
+        .collect();
+    assert_eq!(responses.len(), 2, "unexpected stdout: {stdout:?}");
+    let batch_error = responses
+        .iter()
+        .find(|response| response.get("id") == Some(&serde_json::Value::Null))
+        .expect("batch must be rejected without a member response");
+    assert_eq!(batch_error["jsonrpc"], "2.0");
+    assert_eq!(batch_error["error"]["code"], -32600);
+    let initialized = responses
+        .iter()
+        .find(|response| response["id"] == 2)
+        .expect("standalone initialize must be dispatched");
+    assert_eq!(initialized["jsonrpc"], "2.0");
+    assert_eq!(initialized["result"]["protocolVersion"], 1);
     assert!(!stdout.contains('\u{1b}'));
     assert!(!stdout.contains("starting zevria"));
 }

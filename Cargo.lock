@@ -111,11 +111,13 @@ dependencies = [
 
 [[package]]
 name = "agent-client-protocol"
-version = "2.0.0"
-source = "git+https://github.com/agentclientprotocol/rust-sdk?rev=40058b71d47d85d7d6818aa21a4181585cc2af9f#40058b71d47d85d7d6818aa21a4181585cc2af9f"
+version = "5.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2c4dfa7e2d3e5f1fe28b43dcf5f14c2df1d8117aab9cf126e477d5a66459b04c"
 dependencies = [
  "agent-client-protocol-derive",
  "agent-client-protocol-schema",
+ "anyhow",
  "async-io",
  "async-process",
  "blocking",
@@ -123,19 +125,19 @@ dependencies = [
  "futures-concurrency",
  "rustc-hash 2.1.2",
  "rustix",
- "schemars 1.2.1",
  "serde",
  "serde_json",
  "shell-words",
  "tracing",
  "uuid",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
 name = "agent-client-protocol-derive"
-version = "2.0.0"
-source = "git+https://github.com/agentclientprotocol/rust-sdk?rev=40058b71d47d85d7d6818aa21a4181585cc2af9f#40058b71d47d85d7d6818aa21a4181585cc2af9f"
+version = "5.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e94c1b11750453da20741440877511fb4e12d1e6c6102b0542d27ba2eca86949"
 dependencies = [
  "quote",
  "syn 3.0.4",
@@ -143,18 +145,17 @@ dependencies = [
 
 [[package]]
 name = "agent-client-protocol-schema"
-version = "1.7.0"
+version = "1.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca98360c7bb8cc97d7acd49e2a8a851c3f7bee6b2f0535036d8ab86b5fcd223d"
+checksum = "9f90c5b37a9e377e57dc1b4c1a0186186f939d2ed4e46617b193242d047f75c6"
 dependencies = [
  "anyhow",
  "derive_more",
- "schemars 1.2.1",
+ "indexmap 2.14.0",
  "serde",
  "serde_json",
  "serde_with",
  "strum",
- "tracing",
 ]
 
 [[package]]
@@ -10345,6 +10346,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
 
 [[package]]
+name = "windows-link"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
+
+[[package]]
 name = "windows-numerics"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10493,6 +10500,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "windows-sys"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
+dependencies = [
+ "windows-link 0.101.0",
 ]
 
 [[package]]
@@ -11201,8 +11217,6 @@ dependencies = [
 name = "zevria"
 version = "0.7.0"
 dependencies = [
- "agent-client-protocol",
- "agent-client-protocol-schema",
  "anyhow",
  "crossterm",
  "ratatui",
@@ -11233,7 +11247,6 @@ name = "zevria-acp"
 version = "0.7.0"
 dependencies = [
  "agent-client-protocol",
- "agent-client-protocol-schema",
  "anyhow",
  "rig-core",
  "serde",
@@ -11355,7 +11368,6 @@ name = "zevria-ensemble"
 version = "0.7.0"
 dependencies = [
  "agent-client-protocol",
- "agent-client-protocol-schema",
  "anyhow",
  "futures-util",
  "rig-core",

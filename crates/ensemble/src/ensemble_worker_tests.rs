@@ -121,6 +121,150 @@ for line in sys.stdin:
 }
 
 #[tokio::test]
+async fn nonproof_plan_updates_invalidate_only_matching_proposals_over_stdio() {
+    use super::response_display_tests::display_with_terminal_evidence;
+    use serde_json::json;
+    use zevria_content::response::RESPONSE_DISPLAY_META_KEY;
+
+    let directory = tempfile::tempdir().unwrap();
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let script = directory.path().join("plan-replacement.py");
+    std::fs::write(
+        &script,
+        r##"import json, os, sys
+
+def send(value):
+    print(json.dumps(value), flush=True)
+
+def notify(params):
+    send({'jsonrpc':'2.0','method':'session/update','params':params})
+
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request['method']
+    if method == 'initialize':
+        result = {'protocolVersion':1,'agentCapabilities':{}}
+    elif method == 'session/new':
+        result = {'sessionId':'plan-session','modes':{
+            'currentModeId':'read-only','availableModes':[{'id':'read-only','name':'Read only'}],
+        }}
+    elif method == 'session/prompt':
+        notify({'sessionId':'plan-session','update':{'sessionUpdate':'plan_update',
+            'plan':{'type':'markdown','planId':'draft','content':'# Inline draft\n'}}})
+        notify(json.loads(os.environ['PLAN_REPLACEMENT']))
+        result = {'stopReason':'end_turn'}
+    else:
+        continue
+    send({'jsonrpc':'2.0','id':request['id'],'result':result})
+"##,
+    )
+    .unwrap();
+
+    const DRAFT: &str = "# Inline draft\n";
+    const BLANK: &str = " \t\r\n";
+    let path = directory.path().join("not-inline.md");
+    std::fs::write(&path, "# Not inline proof\n").unwrap();
+    let display = display_with_terminal_evidence();
+    for replacement in [
+        json!({"type":"markdown", "content":BLANK, "path":path}),
+        json!({"type":"items", "entries":[{"content":"Inspect", "priority":"high", "status":"pending"}]}),
+        json!({"type":"file", "uri":"file:///unused/plan.md"}),
+    ] {
+        let kind = replacement["type"].as_str().unwrap();
+        for (plan_id, expected_status, eligible_markdown) in [
+            ("draft", AgentRunStatus::AwaitingFeedback, None),
+            ("other", AgentRunStatus::AwaitingConfirmation, Some(DRAFT)),
+        ] {
+            let scenario = format!("{kind}-{plan_id}");
+            let logs = directory.path().join(&scenario);
+            let mut plan = replacement.clone();
+            plan["planId"] = json!(plan_id);
+            let mut params = json!({
+                "sessionId": "plan-session",
+                "update": {"sessionUpdate": "plan_update", "plan": plan},
+            });
+            if kind == "file" {
+                params["_meta"] = json!({(RESPONSE_DISPLAY_META_KEY): &display});
+            }
+            let agent = fake_stdio_agent(
+                &script,
+                BTreeMap::from([("PLAN_REPLACEMENT".into(), params.to_string())]),
+            );
+            let supervisor = EnsembleSupervisor::new(
+                named_single_agent_config("fake", agent),
+                &workspace,
+                logs.clone(),
+                test_questions(),
+            )
+            .unwrap();
+            let (start, outcome, records) =
+                launch_fake_worker(&supervisor, &logs, EnsembleWorkflow::Plan, "make a plan").await;
+            assert!(outcome.failure.is_none(), "{scenario}: {outcome:?}");
+            assert_eq!(outcome.status, expected_status, "{scenario}: {outcome:?}");
+            if plan_id == "draft" {
+                assert!(!outcome.has_plan_proof(), "{scenario}: {outcome:?}");
+            }
+
+            let projection = load_agent_run_projection(&agent_run_path(
+                &logs,
+                &start.run_id,
+                &outcome.descriptor.id,
+            ))
+            .unwrap();
+            let journal = projection.review.expect("durable worker review");
+            assert_eq!(
+                journal
+                    .state
+                    .eligible_snapshot()
+                    .and_then(|snapshot| snapshot.plan.markdown.as_deref()),
+                eligible_markdown,
+                "{scenario}"
+            );
+
+            let plans = records
+                .iter()
+                .filter_map(|record| match record {
+                    AgentRunTranscriptRecord::Event {
+                        event: event @ (AgentRunEvent::Plan { .. } | AgentRunEvent::PlanRemoved { .. }),
+                    } => Some(event),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let [AgentRunEvent::Plan { plan: draft }, replacement_event] = plans.as_slice() else {
+                panic!("{scenario}: expected publication followed by replacement: {plans:?}");
+            };
+            assert_eq!(draft.plan_id.as_deref(), Some("draft"));
+            assert_eq!(draft.markdown.as_deref(), Some(DRAFT));
+            match (kind, replacement_event) {
+                ("file", AgentRunEvent::PlanRemoved { plan_id: removed }) => {
+                    assert_eq!(removed, plan_id);
+                    assert!(
+                        records.iter().any(|record| matches!(
+                            record,
+                            AgentRunTranscriptRecord::Event {
+                                event: AgentRunEvent::ResponseDisplay { display: received },
+                            } if received.as_ref() == &display
+                        )),
+                        "{scenario}: legacy replacement lost response-display metadata"
+                    );
+                }
+                ("markdown" | "items", AgentRunEvent::Plan { plan }) => {
+                    assert_eq!(plan.plan_id.as_deref(), Some(plan_id));
+                    assert!(!plan.has_markdown_proof());
+                    if kind == "markdown" {
+                        assert_eq!(plan.markdown.as_deref(), Some(BLANK));
+                    } else {
+                        assert_eq!(plan.entries[0].content, "Inspect");
+                    }
+                }
+                _ => panic!("{scenario}: unexpected replacement: {replacement_event:?}"),
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn real_parent_recovers_a_ready_native_zevria_child_from_public_transcript_records() {
     use zevria_foundation::ModelProfileRef;
     use zevria_transcript::transcript;

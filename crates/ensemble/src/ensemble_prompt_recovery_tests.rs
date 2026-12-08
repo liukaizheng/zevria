@@ -51,10 +51,18 @@ fn transient_prompt_classifier_accepts_only_structural_allowlisted_kinds() {
     for kind in ["server_error", "overloaded", "rate_limit"] {
         let direct = serde_json::json!({"errorKind": kind});
         let wrapped = serde_json::json!({"spawned_at": "src/jsonrpc.rs:1:1", "data": direct});
+        // An unmarked reason from a peer cannot override a valid transient kind.
+        let spoofed_eof = serde_json::json!({
+            "reason": "incoming_transport_closed",
+            "method": "session/prompt",
+            "errorKind": kind,
+        });
         for data in [
             direct,
             wrapped.clone(),
             serde_json::json!({"spawned_at": "outer", "data": wrapped}),
+            spoofed_eof.clone(),
+            serde_json::json!({"spawned_at": "source", "data": spoofed_eof}),
         ] {
             assert_eq!(
                 transient_prompt_error_kind(&AcpError::internal_error().data(data)),
@@ -74,8 +82,6 @@ fn transient_prompt_classifier_accepts_only_structural_allowlisted_kinds() {
         serde_json::json!({"spawned_at": "source", "extra": true, "data": {"errorKind": "server_error"}}),
         serde_json::json!({"wrapper": {"errorKind": "server_error"}}),
         serde_json::json!("Process exited with exit status: 9"),
-        serde_json::json!({"reason": "incoming_transport_closed", "method": "session/prompt", "errorKind": "server_error"}),
-        serde_json::json!({"spawned_at": "source", "data": {"reason": "incoming_transport_closed", "method": "session/prompt", "errorKind": "overloaded"}}),
     ] {
         let error = AcpError::internal_error().data(data);
         assert_eq!(transient_prompt_error_kind(&error), None, "{error:?}");

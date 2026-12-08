@@ -19,12 +19,13 @@ use super::recovery::{
     PromptRunContext, TransientRecoveryState, apply_workflow_config_options, enforce_safe_mode,
     recover_session, run_prompt_sequence,
 };
+use super::wire::WorkerSessionNotification;
 use super::{EnsembleSupervisor, interactive};
 use crate::config::{EnsembleAgentConfig, ReviewSystemPromptTransport};
+use agent_client_protocol::Error as AcpError;
 use agent_client_protocol::schema::ProtocolVersion;
-use agent_client_protocol::schema::v1::{
-    CreateElicitationRequest, Error as AcpError, Implementation, InitializeRequest,
-    RequestPermissionRequest, SessionNotification,
+use agent_client_protocol::v1::schema::{
+    CreateElicitationRequest, Implementation, InitializeRequest, RequestPermissionRequest,
 };
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Client};
 use futures_util::future::BoxFuture;
@@ -268,7 +269,7 @@ impl EnsembleSupervisor {
         let process_config = AcpAgentConfig::new(&agent_config.command)
             .args(agent_config.args.clone())
             .envs(agent_config.env.clone());
-        // The pinned SDK owns only its direct Windows child. Killing this helper
+        // The SDK owns only its direct Windows child. Killing this helper
         // closes its non-inherited Job handle and kills the complete agent tree.
         #[cfg(windows)]
         let process_config = AcpAgentConfig::new(&self.inner.acp_helper)
@@ -289,11 +290,11 @@ impl EnsembleSupervisor {
         let permission_grace = Duration::from_secs(self.inner.config.cancel_grace_seconds);
         let supervisor = self.inner.clone();
         let builder = Client
-            .builder()
+            .v1()
             .name(format!("zevria-{}", descriptor.agent))
             .on_receive_notification(
-                async move |notification: SessionNotification, connection| {
-                    handle_notification(notification, &connection, &notification_shared).await
+                async move |notification: WorkerSessionNotification, connection| {
+                    handle_notification(notification.0, &connection, &notification_shared).await
                 },
                 agent_client_protocol::on_receive_notification!(),
             )

@@ -1,8 +1,55 @@
-//! Names for the ACP v1 enums stored in worker transcripts.
+//! ACP v1 worker notification decoding and enum names for transcripts.
 
-use agent_client_protocol::schema::v1::{
-    PermissionOptionKind, PlanEntryPriority, PlanEntryStatus, StopReason, ToolCallStatus, ToolKind,
+use agent_client_protocol::v1::schema::{
+    PermissionOptionKind, PlanEntryPriority, PlanEntryStatus, PlanId, PlanRemoved, SessionId,
+    SessionNotification, SessionUpdate, StopReason, ToolCallStatus, ToolKind,
 };
+use agent_client_protocol::{
+    Error as AcpError, JsonRpcMessage, JsonRpcNotification, UntypedMessage,
+};
+use serde_json::Value;
+
+#[derive(Debug, Clone)]
+pub(super) struct WorkerSessionNotification(pub(super) SessionNotification);
+
+impl JsonRpcNotification for WorkerSessionNotification {}
+
+impl JsonRpcMessage for WorkerSessionNotification {
+    fn matches_method(method: &str) -> bool {
+        SessionNotification::matches_method(method)
+    }
+
+    fn method(&self) -> &str {
+        self.0.method()
+    }
+
+    fn to_untyped_message(&self) -> Result<UntypedMessage, AcpError> {
+        self.0.to_untyped_message()
+    }
+
+    fn parse_message(method: &str, params: &Value) -> Result<Self, AcpError> {
+        let update = &params["update"];
+        let plan = &update["plan"];
+        // A legacy file replacement invalidates the matching plan, but the
+        // file itself is not supported. Preserve the removal in wire order
+        // without reading its URI or recording it as new plan evidence.
+        if Self::matches_method(method)
+            && update["sessionUpdate"] == "plan_update"
+            && plan["type"] == "file"
+            && let (Some(session_id), Some(plan_id)) =
+                (params["sessionId"].as_str(), plan["planId"].as_str())
+        {
+            return Ok(Self(
+                SessionNotification::new(
+                    SessionId::new(session_id),
+                    SessionUpdate::PlanRemoved(PlanRemoved::new(PlanId::new(plan_id))),
+                )
+                .meta(params["_meta"].as_object().cloned()),
+            ));
+        }
+        SessionNotification::parse_message(method, params).map(Self)
+    }
+}
 
 pub(super) const fn permission_name(value: &PermissionOptionKind) -> &'static str {
     match value {

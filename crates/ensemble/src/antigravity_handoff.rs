@@ -6,9 +6,10 @@ use super::{RunLog, acp_error, mutating_tool_report};
 use crate::config::EnsembleAgentConfig;
 use crate::supervisor::attempt::WorkerEnd;
 use crate::supervisor::permission::artifact_mutation_permission_option;
-use agent_client_protocol::schema::v1::{
-    Error as AcpError, RequestPermissionRequest, SessionUpdate, ToolCallContent, ToolCallId,
-    ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolKind,
+use agent_client_protocol::Error as AcpError;
+use agent_client_protocol::v1::schema::{
+    RequestPermissionRequest, SessionUpdate, ToolCallContent, ToolCallId, ToolCallLocation,
+    ToolCallStatus, ToolCallUpdate, ToolKind,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};

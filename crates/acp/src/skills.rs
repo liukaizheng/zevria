@@ -1,7 +1,7 @@
-//! Version 1 Zevria-specific ACP extensions (ordered text/image arguments). Exact typed SDK dispatch avoids
-//! the pinned stable-v1 generic extension parser's underscore stripping.
-use agent_client_protocol::schema::v1::{SessionId, StopReason};
-use agent_client_protocol::{JsonRpcNotification, JsonRpcRequest, JsonRpcResponse};
+//! Version 1 Zevria-specific ACP extensions (ordered text/image arguments).
+//! Use typed SDK dispatch for the exact `_zevria/skills/*` methods.
+use agent_client_protocol::v1::schema::{ContentBlock, SessionId, StopReason};
+use agent_client_protocol::{Error, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse};
 use serde::{Deserialize, Serialize};
 use zevria_instructions::skill::SkillCatalogCounts;
 use zevria_instructions::skill::SkillManagementResult;
@@ -64,7 +64,7 @@ pub struct SkillInvokeRequest {
     pub session_id: SessionId,
     pub name: SkillName,
     #[serde(default)]
-    pub args: Vec<agent_client_protocol::schema::v1::ContentBlock>,
+    pub args: Vec<ContentBlock>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonRpcNotification)]
 #[notification(method = "_zevria/skills/changed")]
@@ -76,14 +76,12 @@ pub struct SkillsChangedNotification {
     pub counts: SkillCatalogCounts,
 }
 
-pub(crate) fn check_version(version: u32) -> Result<(), agent_client_protocol::schema::v1::Error> {
+pub(crate) fn check_version(version: u32) -> Result<(), Error> {
     if version == SKILLS_EXTENSION_VERSION {
         Ok(())
     } else {
-        Err(
-            agent_client_protocol::schema::v1::Error::invalid_params().data(format!(
-                "unsupported Zevria skills extension version; expected {SKILLS_EXTENSION_VERSION}"
-            )),
-        )
+        Err(Error::invalid_params().data(format!(
+            "unsupported Zevria skills extension version; expected {SKILLS_EXTENSION_VERSION}"
+        )))
     }
 }

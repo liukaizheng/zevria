@@ -13,10 +13,7 @@ zevria-transcript = { workspace = true }
 zevria-workflow = { workspace = true }
 
 anyhow = { workspace = true }
-agent-client-protocol = { workspace = true, features = ["unstable_plan_operations"] }
-# Direct activation keeps package-local and workspace builds on the same
-# plan-operation wire schema.
-agent-client-protocol-schema = { workspace = true, features = ["unstable_plan_operations"] }
+agent-client-protocol = { workspace = true, features = ["stdio"] }
 rig-core = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

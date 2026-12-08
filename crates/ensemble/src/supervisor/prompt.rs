@@ -2,7 +2,7 @@
 
 use super::attempt::WorkerAttemptMode;
 use crate::config::{PlanHandoffTransport, ReviewSystemPromptTransport};
-use agent_client_protocol::schema::v1::Meta;
+use agent_client_protocol::v1::schema::Meta;
 use zevria_workflow::{AgentRunRepair, EnsembleWorkflow};
 
 pub(super) const REVIEW_WORKER_INSTRUCTION: &str = "Act as an independent review worker. Perform a source-read-only review of the requested changes and return actionable findings directly, prioritized by severity with precise locations. Inspect relevant repository evidence independently. Protect non-scratch files: leave the original workspace and other non-scratch state unchanged. Task-relevant external reads, downloads, and private OS-temp scratch-contained execution are allowed only if your own active policy permits them; this envelope grants no additional capabilities or ACP mutation permissions. Your own policies and sandboxes remain authoritative. Scratch findings are not completed implementation, publication, confirmation, or approval.";

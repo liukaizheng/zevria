@@ -6,7 +6,9 @@ Zevria can run as a headless [Agent Client Protocol (ACP)] agent over standard i
 zevria --acp
 ```
 
-An editor or other ACP client should launch that command with the desired workspace as the process working directory. Zevria serves stable ACP protocol V1 as newline-delimited JSON-RPC on stdin/stdout. This is the opposite direction from Zevria's ensemble support: `--acp` lets a client launch Zevria, while `/ensemble-plan` and `/ensemble-review` make Zevria act as an ACP client that launches external workers.
+An editor or other ACP client should launch that command with the desired workspace as the process working directory. Zevria serves stable ACP protocol V1 on stdin/stdout, with one JSON-RPC object per line. Send requests and notifications on separate lines. JSON-RPC batch arrays are not supported: Zevria returns `-32600` (`Invalid Request`) without dispatching any member of the batch.
+
+This is the opposite direction from Zevria's ensemble support: `--acp` lets a client launch Zevria, while `/ensemble-plan` and `/ensemble-review` make Zevria act as an ACP client that launches external workers.
 
 ## Windows setup
 

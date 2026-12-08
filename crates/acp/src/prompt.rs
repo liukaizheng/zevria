@@ -1,5 +1,6 @@
 //! Shared ordered embedded-content adapter. No URL or resource resolution.
-use agent_client_protocol::schema::v1::{ContentBlock, Error, ImageContent, TextContent};
+use agent_client_protocol::Error;
+use agent_client_protocol::v1::schema::{ContentBlock, ImageContent, TextContent};
 use zevria_content::PromptBlock;
 #[cfg(test)]
 use zevria_content::PromptImage;
@@ -169,7 +170,7 @@ mod tests {
         let updates = crate::project::project_completed_message(&prompt.to_message(), "images");
         assert_eq!(updates.len(), 3);
         assert!(
-            matches!(&updates[1], agent_client_protocol::schema::v1::SessionUpdate::UserMessageChunk(chunk) if matches!(&chunk.content, ContentBlock::Image(value) if value.data == image.base64()))
+            matches!(&updates[1], agent_client_protocol::v1::schema::SessionUpdate::UserMessageChunk(chunk) if matches!(&chunk.content, ContentBlock::Image(value) if value.data == image.base64()))
         );
     }
 }

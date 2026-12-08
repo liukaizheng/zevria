@@ -1,5 +1,5 @@
 use super::*;
-use agent_client_protocol::schema::v1::ToolCallUpdateFields;
+use agent_client_protocol::v1::schema::ToolCallUpdateFields;
 use zevria_foundation::{TOOL_RESULT_META_KEY, ToolCallOutcome, ToolResultMetadata};
 
 #[test]

@@ -1,4 +1,138 @@
 #[tokio::test]
+async fn recovered_live_and_journal_review_agree_on_plan_replacement_during_startup() {
+    let directory = tempfile::tempdir().unwrap();
+    let script = directory.path().join("startup-plan-acp.py");
+    std::fs::write(
+        &script,
+        r##"import json, os, sys
+
+recovery = os.environ['RECOVERY_METHOD']
+sid = 'retained-session'
+
+def send(value):
+    print(json.dumps(value), flush=True)
+
+def reply(request, result):
+    send({'jsonrpc':'2.0','id':request['id'],'result':result})
+
+def modes(current):
+    return {'currentModeId':current,'availableModes':[
+        {'id':'read-only','name':'Read only'},{'id':'build','name':'Build'},
+    ]}
+
+def plan_update(plan):
+    send({'jsonrpc':'2.0','method':'session/update','params':{
+        'sessionId':sid,'update':{'sessionUpdate':'plan_update','plan':plan},
+    }})
+
+replacement = {'type':'items','planId':'draft','entries':[]}
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request['method']
+    if method == 'initialize':
+        caps = {'sessionCapabilities':{'resume':{}}} if recovery == 'session/resume' else {'loadSession':True}
+        reply(request, {'protocolVersion':1,'agentCapabilities':caps})
+    elif method == 'session/new':
+        reply(request, {'sessionId':sid,'modes':modes('read-only')})
+    elif method == 'session/prompt':
+        plan_update({'type':'markdown','planId':'draft','content':'# Retained draft\n'})
+        reply(request, {'stopReason':'end_turn'})
+    elif method == recovery:
+        assert request['params']['sessionId'] == sid
+        if method == 'session/load':
+            plan_update(replacement)
+        # The host must finish session/set_mode before establishing the session.
+        reply(request, {'modes':modes('build')})
+        if method == 'session/resume':
+            plan_update(replacement)
+    elif method == 'session/set_mode':
+        assert request['params']['modeId'] == 'read-only'
+        reply(request, {})
+"##,
+    )
+    .unwrap();
+
+    for (method, eligible_markdown) in [
+        ("session/resume", None),
+        ("session/load", Some("# Retained draft\n")),
+    ] {
+        let workspace = tempfile::tempdir().unwrap();
+        let logs = workspace.path().join("logs");
+        let supervisor = EnsembleSupervisor::new(
+            single_agent_config(fake_stdio_agent(
+                &script,
+                BTreeMap::from([("RECOVERY_METHOD".into(), method.into())]),
+            )),
+            workspace.path(),
+            logs.clone(),
+            test_questions(),
+        )
+        .unwrap();
+        let (start, outcome, _) =
+            launch_fake_worker(&supervisor, &logs, EnsembleWorkflow::Plan, "make a draft").await;
+        let path = agent_run_path(&logs, &start.run_id, &outcome.descriptor.id);
+        let mut live = load_agent_run_projection(&path)
+            .unwrap()
+            .review
+            .unwrap()
+            .state
+            .clone();
+        assert!(
+            live.eligible_snapshot().is_some(),
+            "{method}: missing initial proof"
+        );
+
+        let (events, _receiver) = session_event_channel(256);
+        let turn = TurnContext::new(TurnId::new(2), SessionMode::Plan, CancellationToken::new());
+        let mut execution = supervisor
+            .start_review(
+                EnsembleLaunchRequest { start, resume: true },
+                vec![live.clone()],
+                events,
+                turn,
+            )
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let update = execution.updates.recv().await.expect("startup update");
+                live.apply(&update.event).unwrap();
+                if matches!(
+                    update.event,
+                    WorkerReviewEvent::Connection { connected: true, .. }
+                ) {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{method}: recovery did not establish the session"));
+
+        let records = load_agent_run(&path).unwrap();
+        let startup_events = records.iter().filter_map(|record| match record {
+            AgentRunTranscriptRecord::Event { event: AgentRunEvent::Plan { plan } }
+                if plan.plan_id.as_deref() == Some("draft") && !plan.has_markdown_proof() => Some("replacement"),
+            AgentRunTranscriptRecord::Event {
+                event: AgentRunEvent::SessionEstablished { recovered: true, .. },
+            } => Some("established"),
+            _ => None,
+        }).collect::<Vec<_>>();
+        assert_eq!(startup_events, ["replacement", "established"], "{method}");
+
+        let journal = load_agent_run_projection(&path).unwrap().review.unwrap();
+        assert_eq!(
+            live.eligible_snapshot(),
+            journal.state.eligible_snapshot(),
+            "{method}: live and durable eligibility disagree"
+        );
+        assert_eq!(
+            live.eligible_snapshot().and_then(|snapshot| snapshot.plan.markdown.as_deref()),
+            eligible_markdown,
+            "{method}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn ensemble_restored_cancellation_settles_queued_feedback_without_starting_a_provider() {
     fn persist(
         writer: &mut AgentRunTranscriptWriter,

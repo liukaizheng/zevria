@@ -4,8 +4,8 @@ use zevria_instructions::skill::SkillManagementResult;
 use zevria_instructions::skill::SkillManagementView;
 
 async fn list(
-    connection: &agent_client_protocol::ConnectionTo<agent_client_protocol::Agent>,
-    id: &agent_client_protocol::schema::v1::SessionId,
+    connection: &agent_client_protocol::v1::ConnectionTo<agent_client_protocol::Agent>,
+    id: &agent_client_protocol::v1::schema::SessionId,
 ) -> SkillManagementView {
     let response = connection
         .send_request(SkillsListRequest {
@@ -42,7 +42,7 @@ async fn skills_extensions_dispatch_exact_underscore_methods_and_track_name_invo
     });
     let change_log = changes.clone();
     let update_log = updates.clone();
-    let client = Client.builder()
+    let client = Client.v1()
         .on_receive_notification(async move |notification: SkillsChangedNotification, _connection| { change_log.lock().unwrap().push(notification); Ok(()) }, agent_client_protocol::on_receive_notification!())
         .on_receive_notification(async move |notification: SessionNotification, _connection| { update_log.lock().unwrap().push(notification); Ok(()) }, agent_client_protocol::on_receive_notification!())
         .connect_with(client_transport, {
@@ -141,7 +141,7 @@ async fn skill_invocation_uses_actual_plan_mode_ready_revision_and_cancellation(
         .await
     });
     let client = Client
-        .builder()
+        .v1()
         .on_receive_notification(
             async |_notification: SessionNotification, _connection| Ok(()),
             agent_client_protocol::on_receive_notification!(),
@@ -253,7 +253,7 @@ async fn skill_invocation_uses_actual_plan_mode_ready_revision_and_cancellation(
 struct RootOverrideRequest {
     version: u32,
     #[serde(rename = "sessionId")]
-    session_id: agent_client_protocol::schema::v1::SessionId,
+    session_id: agent_client_protocol::v1::schema::SessionId,
     roots: Vec<String>,
 }
 
@@ -271,7 +271,7 @@ async fn sdk_underscore_dispatch_rejects_unknown_root_parameters() {
         )
         .await
     });
-    let client = Client.builder().connect_with(client_transport, {
+    let client = Client.v1().connect_with(client_transport, {
         let workspace = workspace.path().to_path_buf();
         async move |connection| {
             connection

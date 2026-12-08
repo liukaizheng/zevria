@@ -28,11 +28,12 @@ use zevria_session_api::{
     EnsembleEvent, JobEvent, ManagementEvent, PlanEvent, QuestionEvent, SubtaskEvent, TurnEvent,
 };
 
-use agent_client_protocol::schema::v1::{
-    CreateElicitationResponse, CurrentModeUpdate, Error as AcpError, SessionId,
-    SessionUpdate as AcpSessionUpdate, StopReason,
+use agent_client_protocol::Error as AcpError;
+use agent_client_protocol::v1::schema::{
+    CreateElicitationResponse, CurrentModeUpdate, SessionId, SessionUpdate as AcpSessionUpdate,
+    StopReason,
 };
-use agent_client_protocol::{ConnectionTo, SentRequest};
+use agent_client_protocol::v1::{ConnectionTo, SentRequest};
 use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot, watch};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use zevria_foundation::QuestionResponse;

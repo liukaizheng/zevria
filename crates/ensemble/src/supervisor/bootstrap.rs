@@ -1,6 +1,6 @@
 //! ACP session identity and startup configuration expectations.
 
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     ClientCapabilities, ClientSessionCapabilities, ElicitationCapabilities,
     ElicitationFormCapabilities, LoadSessionRequest, Meta, NewSessionRequest, PlanCapabilities,
     ResumeSessionRequest, SessionConfigOption, SessionConfigOptionsCapabilities, SessionId,

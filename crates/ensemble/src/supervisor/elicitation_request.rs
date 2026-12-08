@@ -7,9 +7,10 @@ use super::elicitation::{
 };
 use super::failure::{acp_error, set_violation};
 use super::logging::RunLog;
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::Error as AcpError;
+use agent_client_protocol::v1::schema::{
     CreateElicitationRequest, CreateElicitationResponse, ElicitationAcceptAction,
-    ElicitationAction, ElicitationContentValue, Error as AcpError,
+    ElicitationAction, ElicitationContentValue,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -50,7 +51,7 @@ pub(super) struct ElicitationHandlerContext {
 
 pub(super) async fn handle_elicitation_request(
     request: CreateElicitationRequest,
-    responder: agent_client_protocol::Responder<CreateElicitationResponse>,
+    responder: agent_client_protocol::v1::Responder<CreateElicitationResponse>,
     context: ElicitationHandlerContext,
 ) -> Result<(), AcpError> {
     let peer_cancellation = responder.cancellation();
@@ -196,7 +197,7 @@ async fn request_elicitation<'a>(
 }
 
 async fn resolve_elicitation(
-    responder: agent_client_protocol::Responder<CreateElicitationResponse>,
+    responder: agent_client_protocol::v1::Responder<CreateElicitationResponse>,
     log: &RunLog,
     field_count: usize,
     resolution: ElicitationResolution,

@@ -204,6 +204,22 @@ fn ensemble_cross_log_dispatched_but_unsettled_feedback_uses_failed_fallback() {
 }
 
 #[test]
+fn ensemble_nonproof_replacement_after_settlement_revokes_the_durable_proposal() {
+    let mut journal = journal();
+    prompt(&mut journal, &input(1));
+    publish(&mut journal, "# Settled proposal");
+    settle(&mut journal, None);
+    assert!(journal.state.eligible_snapshot().is_some());
+
+    publish(&mut journal, " \t\n");
+    assert!(journal.state.eligible_snapshot().is_none());
+    assert!(matches!(
+        journal.events.last(),
+        Some(WorkerReviewEvent::Removed { plan_id }) if plan_id == "same-provider-id"
+    ));
+}
+
+#[test]
 fn ensemble_late_removal_cannot_rewrite_a_root_sealed_snapshot() {
     let mut journal = journal();
     prompt(&mut journal, &input(1));

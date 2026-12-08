@@ -369,12 +369,14 @@ pub use history::preflight_existing_logs;
 #[cfg(test)]
 use crate::config::{PlanHandoffTransport, ReviewSystemPromptTransport};
 #[cfg(test)]
+use agent_client_protocol::Error as AcpError;
+#[cfg(test)]
 use agent_client_protocol::LineDirection;
 #[cfg(test)]
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     ConfigOptionUpdate, ContentBlock, CreateElicitationRequest, ElicitationContentValue,
-    Error as AcpError, PermissionOptionKind, RequestPermissionRequest, RequestPermissionResponse,
-    SessionId, SessionNotification, SessionUpdate as AcpSessionUpdate, ToolKind,
+    PermissionOptionKind, RequestPermissionRequest, RequestPermissionResponse, SessionId,
+    SessionNotification, SessionUpdate as AcpSessionUpdate, ToolKind,
 };
 #[cfg(test)]
 use attempt::{WorkerAttemptMode, WorkerAttemptResult, WorkerEnd};

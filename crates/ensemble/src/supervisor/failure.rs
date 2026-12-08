@@ -1,7 +1,6 @@
 //! ACP error classification and worker failure diagnostics.
 
-use agent_client_protocol::is_incoming_transport_closed;
-use agent_client_protocol::schema::v1::{Error as AcpError, ErrorCode};
+use agent_client_protocol::{Error as AcpError, ErrorCode, is_incoming_transport_closed};
 use std::fmt::Display;
 use std::sync::Mutex;
 
@@ -24,7 +23,7 @@ pub(super) fn error_with_login_hint(error: &AcpError, login_hint: &str) -> Strin
         }
     }
     let lower = rendered.to_ascii_lowercase();
-    if error.code == ErrorCode::AuthRequired
+    if error.code == ErrorCode::AUTH_REQUIRED
         || ["auth", "login", "unauthorized", "401"]
             .iter()
             .any(|needle| lower.contains(needle))
@@ -50,9 +49,6 @@ pub(super) fn is_unexpected_process_termination(error: &AcpError) -> bool {
         let Some(inner) = spawned_task_error_data(value) else {
             return false;
         };
-        if is_incoming_transport_closed(&error.clone().data(inner.clone())) {
-            return true;
-        }
         data = Some(inner);
     }
     false

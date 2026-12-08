@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use agent_client_protocol::schema::v1::SessionUpdate as AcpSessionUpdate;
+use agent_client_protocol::v1::schema::SessionUpdate as AcpSessionUpdate;
 use zevria_transcript::transcript::TranscriptItem;
 use zevria_workflow::PlanRecord;
 
@@ -232,7 +232,7 @@ mod tests {
                 panic!("expected user task");
             };
             assert!(
-                matches!(chunk.content, agent_client_protocol::schema::v1::ContentBlock::Text(text) if text.text == expected)
+                matches!(chunk.content, agent_client_protocol::v1::schema::ContentBlock::Text(text) if text.text == expected)
             );
         }
     }
