@@ -175,18 +175,18 @@ pub fn admit_work(
                     InputRoute::Control(Box::new(SessionCommand::Turn(command)))
                 });
         }
-        ClassifiedInput::FixImplementation(scope) => {
+        ClassifiedInput::Builtin(SlashCommand::FixImplementation) => {
             if root.next_mode() != SessionMode::Plan {
-                return InputRoute::Notice("Return to the original Plan session in Plan mode to authorize /fix-implementation.".into());
+                return InputRoute::Notice(
+                    "Return to the original Plan session in Plan mode to run /fix-implementation."
+                        .into(),
+                );
             }
             if !root.admits_work() {
                 return InputRoute::Notice("Finish the current turn or decide the Ready Plan before fixing an implementation.".into());
             }
-            if !root.has_implementation_approval() {
-                return InputRoute::Notice("This Plan session has not approved an implementation. Run /fix-implementation in the Plan session that approved the linked Build.".into());
-            }
             return root
-                .request_implementation_fix(scope)
+                .request_implementation_fix()
                 .map_or(InputRoute::Retained, |command| {
                     InputRoute::Control(Box::new(SessionCommand::Turn(command)))
                 });
@@ -794,7 +794,6 @@ impl WorkspaceModel {
             Ok(
                 ClassifiedInput::Builtin(_)
                 | ClassifiedInput::SideChat(_)
-                | ClassifiedInput::FixImplementation(_)
                 | ClassifiedInput::McpPrompt { .. },
             ) => {
                 return InputRoute::Notice(
@@ -844,9 +843,10 @@ impl WorkspaceModel {
             | ClassifiedInput::Orchestrate(_)
             | ClassifiedInput::Skill { .. }
             | ClassifiedInput::McpPrompt { .. }
-            | ClassifiedInput::FixImplementation(_)
             | ClassifiedInput::Builtin(
-                SlashCommand::Compact | SlashCommand::ReviewImplementation,
+                SlashCommand::Compact
+                | SlashCommand::ReviewImplementation
+                | SlashCommand::FixImplementation,
             )) => {
                 let mode = self.root.next_mode();
                 let behavior = if orchestrate && mode == SessionMode::Build {

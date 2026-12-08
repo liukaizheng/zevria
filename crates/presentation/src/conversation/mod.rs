@@ -169,7 +169,6 @@ pub enum HistoryEntry {
     PlanArtifact(PlanArtifact),
     PlanHandoff(PlanHandoff, Option<NativeHeader>),
     ImplementationReviewStart(ImplementationReviewStart),
-    ImplementationReviewReport(Box<zevria_workflow::ImplementationReviewRecord>),
     ImplementationFix(ImplementationFixHistory),
     JobNotice(zevria_foundation::CommandJobNotice, Option<NativeHeader>),
     Ensemble(EnsembleHistory),
@@ -302,7 +301,7 @@ impl HistoryEntry {
             Self::Ensemble(entry) => entry.header,
             Self::PlanHandoff(_, header) | Self::JobNotice(_, header) => *header,
             Self::ImplementationReviewStart(start) => Some(start.header),
-            Self::ImplementationFix(fix) => fix.header,
+            Self::ImplementationFix(fix) => Some(fix.header),
             _ => None,
         };
         matches!(header, Some(NativeHeader::Prompt(_)))
@@ -314,10 +313,7 @@ impl HistoryEntry {
             Self::PlanArtifact(_) | Self::PlanHandoff(..) | Self::JobNotice(..) => 1,
             Self::Ensemble(ensemble) => ensemble.workers.len().saturating_add(1),
             Self::CompactionDivider => 0,
-            Self::Error(_)
-            | Self::ImplementationReviewStart(_)
-            | Self::ImplementationReviewReport(_)
-            | Self::ImplementationFix(_) => 1,
+            Self::Error(_) | Self::ImplementationReviewStart(_) | Self::ImplementationFix(_) => 1,
         }
     }
 
@@ -401,7 +397,6 @@ impl HistoryEntry {
 pub enum FinalOutput {
     Answer(Vec<PresentationBlockId>),
     PlanArtifact,
-    ImplementationResult,
 }
 
 fn assistant_answer(block: &PresentationBlock) -> bool {
@@ -431,8 +426,8 @@ pub fn without_tool_calls(message: Message) -> Option<Message> {
 }
 
 fn selected_plain_text(entry: &HistoryEntry, content_index: usize) -> Option<String> {
-    if let Some((title, body)) = entry.implementation_card() {
-        return (content_index == 0).then(|| format!("{title}\n\n{body}"));
+    if let Some((_, prompt)) = entry.implementation_prompt() {
+        return (content_index == 0).then(|| prompt.to_owned());
     }
     match entry {
         HistoryEntry::Conversation(entry) => entry
@@ -458,7 +453,6 @@ fn selected_plain_text(entry: &HistoryEntry, content_index: usize) -> Option<Str
         | HistoryEntry::CompactionDivider
         | HistoryEntry::Error(_)
         | HistoryEntry::ImplementationReviewStart(_)
-        | HistoryEntry::ImplementationReviewReport(_)
         | HistoryEntry::ImplementationFix(_) => None,
     }
 }
@@ -703,16 +697,12 @@ impl ConversationState {
         diagnostics_visible: bool,
     ) -> Option<(usize, FinalOutput)> {
         let visible = |block: &PresentationBlock| block.visible(diagnostics_visible);
-        // A published Plan or structured implementation result takes
-        // precedence over accompanying assistant prose.
+        // A published Plan takes precedence over accompanying assistant prose.
         if let Some(result) = group
             .clone()
             .rev()
             .find_map(|index| match &self.history[index] {
                 HistoryEntry::PlanArtifact(_) => Some((index, FinalOutput::PlanArtifact)),
-                entry if entry.is_implementation_result() => {
-                    Some((index, FinalOutput::ImplementationResult))
-                }
                 _ => None,
             })
         {

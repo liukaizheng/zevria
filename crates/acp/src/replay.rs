@@ -5,8 +5,7 @@ use zevria_transcript::transcript::TranscriptItem;
 use zevria_workflow::PlanRecord;
 
 use crate::project::{
-    KnownTools, complete_tool_results, diagnostic_update, implementation_fix_result,
-    implementation_fix_started, implementation_review_result, implementation_review_started,
+    KnownTools, complete_tool_results, diagnostic_update, implementation_prompt_update,
     project_completed_message, project_tool_calls,
 };
 
@@ -16,7 +15,6 @@ use crate::project::{
 pub(crate) fn replay_transcript(
     items: &[TranscriptItem],
     workspace: &Path,
-    implementation_fixes: &[zevria_workflow::ImplementationFixRecord],
 ) -> Vec<AcpSessionUpdate> {
     let mut updates = Vec::new();
     let mut tools = KnownTools::new();
@@ -94,50 +92,18 @@ pub(crate) fn replay_transcript(
                     updates.extend(project_completed_message(&handoff.prompt, &prefix));
                 }
                 PlanRecord::ImplementationReviewStarted {
-                    review_id,
-                    plan_version,
-                    build_session_id,
-                    ..
+                    review_id, prompt, ..
                 } => {
-                    updates.push(implementation_review_started(
-                        None,
-                        *review_id,
-                        *plan_version,
-                        build_session_id,
+                    updates.push(implementation_prompt_update(
+                        &zevria_workflow::plan::prompt_message_text(prompt),
+                        review_id,
                     ));
                 }
-                PlanRecord::ImplementationReviewCompleted { review } => {
-                    updates.push(implementation_review_result(review));
-                    updates.extend(
-                        implementation_fixes
-                            .iter()
-                            .filter(|fix| {
-                                fix.review_id == review.review_id
-                                    && fix.implementation_id == review.implementation_id
-                                    && fix.plan_session_id == review.plan_session_id
-                                    && fix.build_session_id == review.build_session_id
-                                    && fix.plan_version == review.plan_version
-                            })
-                            .map(implementation_fix_result),
-                    );
-                }
-                PlanRecord::ImplementationFixStarted {
-                    fix_id,
-                    plan_version,
-                    build_session_id,
-                    prompt,
-                    ..
-                } => {
-                    updates.push(implementation_fix_started(
-                        None,
-                        *fix_id,
-                        *plan_version,
-                        build_session_id,
+                PlanRecord::ImplementationFixStarted { fix_id, prompt, .. } => {
+                    updates.push(implementation_prompt_update(
+                        &zevria_workflow::plan::prompt_message_text(prompt),
+                        fix_id,
                     ));
-                    updates.extend(project_completed_message(prompt, &prefix));
-                }
-                PlanRecord::ImplementationFixCompleted { fix } => {
-                    updates.push(implementation_fix_result(fix));
                 }
                 _ => {}
             },
@@ -209,7 +175,7 @@ mod tests {
             .iter()
             .map(|item| serde_json::from_str(&serde_json::to_string(item).unwrap()).unwrap())
             .collect::<Vec<_>>();
-        let updates = replay_transcript(&items, Path::new("."), &[]);
+        let updates = replay_transcript(&items, Path::new("."));
         assert_eq!(updates.len(), 2);
         let initial = serde_json::to_value(&updates[0]).unwrap();
         let result = serde_json::to_value(&updates[1]).unwrap();
@@ -227,127 +193,46 @@ mod tests {
     }
 
     #[test]
-    fn implementation_lifecycle_replays_results_as_agent_messages_with_evidence() {
-        use zevria_workflow::*;
+    fn implementation_lifecycle_replays_only_exact_task_messages() {
+        use rig_core::message::Message;
+        use zevria_workflow::{
+            IMPLEMENTATION_REVIEW_PROMPT, PlanFixId, PlanImplementationId, PlanReviewId,
+        };
         let review_id = PlanReviewId::new();
-        let fix_id = PlanFixId::new();
         let implementation_id = PlanImplementationId::new();
-        let plan_version = PlanVersion {
-            id: PlanId::new(),
-            revision: 1,
-        };
-        let review = ImplementationReviewRecord {
-            review_id,
-            implementation_id,
-            plan_version,
-            plan_session_id: "plan".into(),
-            build_session_id: "build".into(),
-            verdict: ImplementationReviewVerdict::NeedsFixes,
-            summary: "One test missing".into(),
-            findings: vec![ImplementationFinding {
-                id: "F1".into(),
-                category: ImplementationFindingCategory::ValidationGap,
-                title: "Test the error".into(),
-                details: "Test the negative case".into(),
-                plan_reference: "Tests".into(),
-                files: vec![],
-                evidence: "Only success cases are tested".into(),
-            }],
-            inspected_files: vec![],
-            validation_evidence: vec![],
-            completed_at_unix_ms: 1,
-        };
-        let fix = ImplementationFixRecord {
-            fix_id,
-            review_id,
-            implementation_id,
-            plan_version,
-            plan_session_id: "plan".into(),
-            status: ImplementationFixStatus::Applied,
-            summary: "Added test".into(),
-            addressed_finding_ids: vec!["F1".into()],
-            stale_finding_ids: vec!["F2".into()],
-            authorized_finding_ids: vec!["F1".into(), "F2".into()],
-            authorized_scope: String::new(),
-            changed_files: vec!["src/lib.rs".into()],
-            commands_run: vec![ExecutedCommandEvidence::new(
-                "cargo test",
-                "success",
-                "passed",
-            )],
-            post_fix_workspace: Default::default(),
-            build_session_id: "build".into(),
-            completed_at_unix_ms: 2,
-        };
-        let records = [
-            PlanRecord::ImplementationReviewStarted {
+        let reply = "
+# Review
+
+- Repair test
+  continuation
+";
+        let items = vec![
+            TranscriptItem::Plan(Box::new(PlanRecord::ImplementationReviewStarted {
                 review_id,
                 implementation_id,
-                plan_version,
                 build_session_id: "build".into(),
-                request: zevria_foundation::RequestMetadata::new(
-                    zevria_foundation::RequestBehavior::ReviewImplementation,
-                ),
-                prompt: rig_core::message::Message::user("Review"),
-            },
-            PlanRecord::ImplementationReviewCompleted { review },
-            PlanRecord::ImplementationFixStarted {
-                fix_id,
+                prompt: Message::user(IMPLEMENTATION_REVIEW_PROMPT),
+            })),
+            TranscriptItem::Plan(Box::new(PlanRecord::ImplementationFixStarted {
+                fix_id: PlanFixId::new(),
                 review_id,
                 implementation_id,
-                plan_version,
                 build_session_id: "build".into(),
-                authorized_finding_ids: fix.authorized_finding_ids.clone(),
-                authorized_scope: String::new(),
-                request: zevria_foundation::RequestMetadata::new(
-                    zevria_foundation::RequestBehavior::FixImplementation,
-                ),
-                prompt: rig_core::message::Message::user("Fix F1"),
-            },
-            PlanRecord::ImplementationFixCompleted { fix: fix.clone() },
-        ]
-        .map(|record| TranscriptItem::Plan(Box::new(record)));
-        let updates = replay_transcript(&records[..2], Path::new("."), std::slice::from_ref(&fix));
-        assert_eq!(updates.len(), 3);
-        assert!(matches!(updates[0], AcpSessionUpdate::AgentThoughtChunk(_)));
-        let build = replay_transcript(&records[2..], Path::new("."), &[]);
-        assert_eq!(build.len(), 3);
-        assert!(matches!(build[0], AcpSessionUpdate::AgentThoughtChunk(_)));
-        assert!(matches!(build[1], AcpSessionUpdate::UserMessageChunk(_)));
-        assert_eq!(
-            serde_json::to_value(&build[2]).unwrap(),
-            serde_json::to_value(&updates[2]).unwrap()
-        );
-        for (update, expected) in [
-            (
-                &updates[1],
-                &["Needs fixes", "One test missing", "F1: Test the error"][..],
-            ),
-            (
-                &updates[2],
-                &[
-                    "Applied",
-                    "Addressed findings: F1",
-                    "Stale findings: F2",
-                    "Changed files: src/lib.rs",
-                    "success: cargo test",
-                ],
-            ),
-        ] {
-            use agent_client_protocol::schema::v1::ContentBlock;
-            let AcpSessionUpdate::AgentMessageChunk(chunk) = update else {
-                panic!("result must be visible as an agent message")
+                prompt: Message::user(reply),
+            })),
+        ];
+        let updates = replay_transcript(&items, Path::new("."));
+        assert_eq!(updates.len(), 2);
+        for (update, expected) in updates
+            .into_iter()
+            .zip([IMPLEMENTATION_REVIEW_PROMPT, reply])
+        {
+            let AcpSessionUpdate::UserMessageChunk(chunk) = update else {
+                panic!("expected user task");
             };
-            let ContentBlock::Text(text) = &chunk.content else {
-                panic!("result must contain text")
-            };
-            for text_fragment in expected {
-                assert!(
-                    text.text.contains(text_fragment),
-                    "missing {text_fragment} in {}",
-                    text.text
-                );
-            }
+            assert!(
+                matches!(chunk.content, agent_client_protocol::schema::v1::ContentBlock::Text(text) if text.text == expected)
+            );
         }
     }
 
@@ -385,7 +270,7 @@ mod tests {
                 .unwrap(),
             )),
         ];
-        assert!(replay_transcript(&hidden, Path::new("."), &[]).is_empty());
+        assert!(replay_transcript(&hidden, Path::new(".")).is_empty());
         assert!(
             hidden
                 .iter()

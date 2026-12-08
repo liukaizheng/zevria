@@ -87,6 +87,7 @@ struct ToolBatchRound<'a> {
     turn: &'a TurnContext,
     submission_gate: &'a mut PlanSubmissionGate,
     gate: &'a mut crate::session::turn::orchestration::OrchestrationGate,
+    implementation_review_mode: bool,
 }
 
 /// Legacy/gateway output can contain hosted search evidence. Its reported
@@ -130,13 +131,18 @@ impl<P: ModelProvider> SessionEngine<P> {
         policy: &TurnPolicy,
         progress: &ProgressReporter,
         state: &mut DispatchState,
+        preserve_tool_declarations: bool,
     ) -> Result<(), Failure> {
         let _timing = LifecycleTiming::new("prepare_dispatch", self.conversation.items().len());
         loop {
             if progress.turn().is_cancelled() {
                 return Err(anyhow::anyhow!("turn cancelled").into());
             }
-            self.reconcile_before_dispatch(policy)?;
+            if preserve_tool_declarations {
+                self.reconcile_preserving_tool_declarations(policy)?;
+            } else {
+                self.reconcile_before_dispatch(policy)?;
+            }
             let snapshot = self
                 .assess_current_request(policy, progress, true, state.force_exact_recheck)
                 .await
@@ -147,8 +153,8 @@ impl<P: ModelProvider> SessionEngine<P> {
                     )
                 })?;
             state.force_exact_recheck = false;
-            let compaction_available =
-                self.side_chat.is_none() && self.conversation.has_compaction_prompt();
+            let pending_prompt = state.pending_implementation_prompt();
+            let compaction_available = self.can_compact_context(pending_prompt);
             let over_limit = snapshot
                 .projected_input_tokens
                 .is_some_and(|tokens| tokens > snapshot.input_token_limit);
@@ -160,11 +166,12 @@ impl<P: ModelProvider> SessionEngine<P> {
                 } else {
                     CompactionTrigger::AutomaticPreTurn
                 };
-                self.compact_context(
+                self.compact_context_for_dispatch(
                     trigger,
                     policy,
                     progress.events(),
                     progress.turn(),
+                    pending_prompt,
                 )
                 .await
                 .map_err(|error| {
@@ -483,6 +490,7 @@ impl<P: ModelProvider> SessionEngine<P> {
             turn,
             submission_gate,
             gate,
+            implementation_review_mode,
         } = round;
         // Every call in the batch — subtask runs included — finishes
         // inside `execute_tool_calls`, so one continuation prompt always
@@ -496,8 +504,9 @@ impl<P: ModelProvider> SessionEngine<P> {
         } else {
             Default::default()
         };
-        let scope = ToolExecutionScope::new(self, mode, policy, turn, submission_gate)
+        let mut scope = ToolExecutionScope::new(self, mode, policy, turn, submission_gate)
             .with_events(progress.events());
+        scope.implementation_review_mode = implementation_review_mode;
         let mut batch = execute_planned_tool_calls(&scope, &plan, active, submission_gate).await;
         timings.advance(crate::session::kernel::timing::RoundPhase::CommitResults);
         let previous_plan = self.plan_state()?.clone();
@@ -565,8 +574,26 @@ impl<P: ModelProvider> SessionEngine<P> {
         mut submission_gate: PlanSubmissionGate,
         final_persistence: FinalResponsePersistence,
     ) -> Result<ModelTurnOutput, Failure> {
+        let implementation_review_mode =
+            matches!(accepted.kind, AcceptedKind::ImplementationReview);
+        let implementation_fix = matches!(accepted.kind, AcceptedKind::ImplementationFix);
         let mut state = DispatchState {
             compaction_attempted: accepted.compaction_attempted_for_first_dispatch,
+            implementation_prompt: (implementation_review_mode || implementation_fix).then(|| {
+                self.conversation
+                    .items()
+                    .iter()
+                    .rposition(|item| {
+                        matches!(
+                            item.plan_record(),
+                            Some(
+                                PlanRecord::ImplementationReviewStarted { .. }
+                                    | PlanRecord::ImplementationFixStarted { .. }
+                            )
+                        )
+                    })
+                    .expect("implementation turn has a committed prompt")
+            }),
             ..DispatchState::default()
         };
         let mut gate = crate::session::turn::orchestration::OrchestrationGate::new(accepted);
@@ -584,58 +611,43 @@ impl<P: ModelProvider> SessionEngine<P> {
                 call + 1,
                 self.conversation.items().len(),
             );
-            if !matches!(
-                accepted.kind,
-                AcceptedKind::Ensemble { .. }
-                    | AcceptedKind::ManualCompaction { .. }
-                    | AcceptedKind::ImplementationReview
-                    | AcceptedKind::ImplementationFix
-            ) {
+            // The first Fix request must end in the verbatim review reply.
+            // Later rounds deliver job completions just like ordinary Build.
+            if (!implementation_fix || call > 0)
+                && !matches!(
+                    accepted.kind,
+                    AcceptedKind::Ensemble { .. }
+                        | AcceptedKind::ManualCompaction { .. }
+                        | AcceptedKind::ImplementationReview
+                )
+            {
                 self.deliver_job_notices(policy, &submission_gate, &progress)
                     .await?;
             }
-            // Once the review report is submitted, hold previews of the
-            // concluding response until the report has been committed.
-            let review_progress = submission_gate
-                .review
-                .as_ref()
-                .is_some_and(|review| review.submission.is_some())
-                .then(|| progress.clone().with_deferred_response_previews())
-                .or_else(|| {
-                    submission_gate
-                        .fix
-                        .as_ref()
-                        .filter(|fix| fix.submission.is_some())
-                        .map(|_| progress.clone().with_deferred_response_previews())
-                });
-            let response_progress = review_progress.as_ref().unwrap_or(&progress);
             let response = loop {
-                if submission_gate.review.is_some() {
+                if implementation_review_mode {
                     self.ensure_review_declarations_unchanged()?;
                 }
-                self.prepare_dispatch(policy, &progress, &mut state).await?;
+                self.prepare_dispatch(policy, &progress, &mut state, implementation_fix)
+                    .await?;
                 call += 1;
                 let dispatched = self
-                    .dispatch_model(policy, response_progress, call, &mut timings)
+                    .dispatch_model(policy, &progress, call, &mut timings)
                     .await?;
                 // Always settle/durably retain attempt evidence before considering
                 // a retry. No failed response ever reaches executable tool calls.
-                match self
-                    .settle_attempts(policy, response_progress, dispatched)
-                    .await
-                {
+                match self.settle_attempts(policy, &progress, dispatched).await {
                     Ok(response) => break response,
                     Err(Failure::Failed {
                         error,
                         retained,
                         usage,
-                    }) if self.side_chat.is_none()
-                        && zevria_model::ModelInputTooLarge::safe_to_replay(&error)
+                    }) if zevria_model::ModelInputTooLarge::safe_to_replay(&error)
                         && retained.is_empty()
                         && usage.is_none()
                         && !state.compaction_attempted
                         && self.context.is_armed(policy.model_role)
-                        && self.conversation.has_compaction_prompt() =>
+                        && self.can_compact_context(state.pending_implementation_prompt()) =>
                     {
                         if progress.turn().is_cancelled() {
                             return Err(Failure::Cancelled);
@@ -661,7 +673,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                             normal_completion_invocations = call,
                             "confirmed pre-execution token-window rejection; spending remaining compaction/retry budget"
                         );
-                        self.compact_context(
+                        self.compact_context_for_dispatch(
                             if state.dispatched_once {
                                 CompactionTrigger::AutomaticMidTurn
                             } else {
@@ -670,6 +682,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                             policy,
                             progress.events(),
                             progress.turn(),
+                            state.pending_implementation_prompt(),
                         )
                         .await?;
                         // Normal checkpoint installation resets continuation and measurements.
@@ -709,16 +722,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                 .clone();
             let calls = assistant_tool_calls(&assistant);
             timings.tool_calls(calls.len());
-            let missing_review = submission_gate
-                .review
-                .as_ref()
-                .is_some_and(|state| state.submission.is_none());
-            let missing_fix = submission_gate
-                .fix
-                .as_ref()
-                .is_some_and(|state| state.submission.is_none());
-            let premature =
-                calls.is_empty() && (!gate.satisfied() || missing_review || missing_fix);
+            let premature = calls.is_empty() && !gate.satisfied();
             let disposition = if premature || !calls.is_empty() {
                 ResponseDisposition::Intermediate
             } else {
@@ -731,43 +735,14 @@ impl<P: ModelProvider> SessionEngine<P> {
                 }
             };
             let committed = self
-                .commit_response(policy, response_progress, response, assistant, disposition)
+                .commit_response(policy, &progress, response, assistant, disposition)
                 .await?;
             if premature {
                 if progress.turn().is_cancelled() {
                     return Err(Failure::Cancelled);
                 }
-                let correction = if missing_review || missing_fix {
-                    let (corrected, tool) = if let Some(state) = &mut submission_gate.review {
-                        (
-                            &mut state.corrected,
-                            zevria_foundation::SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME,
-                        )
-                    } else {
-                        (
-                            &mut submission_gate.fix.as_mut().expect("missing fix").corrected,
-                            zevria_foundation::SUBMIT_FIX_RESULT_TOOL_NAME,
-                        )
-                    };
-                    if std::mem::replace(corrected, true) {
-                        return Err(anyhow::anyhow!(
-                            "{tool} was not accepted after the single corrective directive"
-                        )
-                        .into());
-                    }
-                    TranscriptItem::RequestDirective(Box::new(
-                        zevria_instructions::RequestDirective::correction(
-                            accepted
-                                .request
-                                .clone()
-                                .expect("typed implementation request"),
-                        ),
-                    ))
-                } else {
-                    let Some(correction) = gate.correction() else {
-                        return Err(anyhow::anyhow!("concurrent delegation was not fulfilled: orchestration requires at least two distinct accepted children in one launch_subtasks batch; the single corrective directive has already been issued").into());
-                    };
-                    correction
+                let Some(correction) = gate.correction() else {
+                    return Err(anyhow::anyhow!("concurrent delegation was not fulfilled: orchestration requires at least two distinct accepted children in one launch_subtasks batch; the single corrective directive has already been issued").into());
                 };
                 self.commit(correction)?;
                 state.dispatched_once = true;
@@ -794,6 +769,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                         turn: &effective_turn,
                         submission_gate: &mut submission_gate,
                         gate: &mut gate,
+                        implementation_review_mode,
                     },
                     &mut timings,
                 )
@@ -809,6 +785,15 @@ pub(in crate::session) struct DispatchState {
     compaction_attempted: bool,
     dispatched_once: bool,
     force_exact_recheck: bool,
+    implementation_prompt: Option<usize>,
+}
+
+impl DispatchState {
+    fn pending_implementation_prompt(&self) -> Option<usize> {
+        // A safe-to-replay rejection has not executed the request. Preserve
+        // its task through retry as well as before the first dispatch.
+        self.implementation_prompt.filter(|_| !self.dispatched_once)
+    }
 }
 
 impl<P: ModelProvider> SessionEngine<P> {

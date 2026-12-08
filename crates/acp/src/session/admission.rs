@@ -582,8 +582,7 @@ impl LiveSession {
                     "implementation controls accept text only, without orchestration",
                 ));
             }
-            if control && matches!(verb, "/implement" | "/review-implementation") && args.is_some()
-            {
+            if control && args.is_some() {
                 return Err(invalid_params(format!("{verb} takes no arguments")));
             }
             let input_mode = if matches!(state.plan.state, PlanWorkflowState::Ready { .. }) {
@@ -641,15 +640,10 @@ impl LiveSession {
                             "Implementation fix requires the original Plan session in Plan mode without a pending approval",
                         ));
                     }
-                    if !state.has_implementation_approval {
-                        return Err(invalid_params(
-                            "This Plan session has not approved an implementation. Run /fix-implementation in the Plan session that approved the linked Build.",
-                        ));
-                    }
                     (
                         PromptPhase::AwaitingImplementationFix,
                         SessionMode::Plan,
-                        zevria_session_api::TurnCommand::FixImplementation { scope: args },
+                        zevria_session_api::TurnCommand::FixImplementation,
                     )
                 }
                 PlanWorkflowState::Ready { artifact }

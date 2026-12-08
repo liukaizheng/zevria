@@ -380,7 +380,7 @@ impl LiveSession {
         let outcome = outcome?;
         shutdown?;
         if outcome == StopReason::EndTurn && !cancellation.is_cancelled() {
-            let _ = self.send_update(diagnostic_update(None, "implementation-session", format!("Build session: {session_id}. Load or resume Build session {session_id} and run /review-implementation to review against the approved plan.")));
+            let _ = self.send_update(diagnostic_update(None, "implementation-session", format!("Build session: {session_id}. Load or resume it and run /review-implementation when Build is idle. The review runs in the original Plan conversation.")));
         }
         Ok(outcome)
     }

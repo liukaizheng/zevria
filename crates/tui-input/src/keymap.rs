@@ -8,6 +8,7 @@ pub enum KeyContext {
     Completion,
     Transcript,
     BlockNav,
+    PromptDisclosure,
     SideBlockNav,
     TextNav,
     SideChatsList,
@@ -31,7 +32,7 @@ impl KeyContext {
             Self::Composer => "Composer",
             Self::Completion => "Completion",
             Self::Transcript => "Normal",
-            Self::BlockNav | Self::SideBlockNav => "Selection",
+            Self::BlockNav | Self::PromptDisclosure | Self::SideBlockNav => "Selection",
             Self::TextNav => "Text selection",
             Self::SideChatsList => "Side chats",
             Self::OverlayList => "Sessions",
@@ -680,6 +681,14 @@ const SELECTION: &[Binding] = &[
     b!(FoldClose, "close fold", 0, "Folds", chord('z', 'c')),
     b!(FoldOpen, "open fold", 0, "Folds", chord('z', 'o')),
 ];
+const PROMPT_DISCLOSURE: &[Binding] = &[b!(
+    FoldToggle,
+    "toggle prompt",
+    2,
+    "Selection",
+    key(Char('z')),
+    key(Enter)
+)];
 const PLAN: &[Binding] = &[
     b!(Copy, "copy", 2, "Plan", key(Char('y')), ctrl(Char('y'))),
     b!(
@@ -732,6 +741,11 @@ const HELP_CLOSE: &[Binding] = &[b!(Help, "close", 5, "Help", key(Char('?')))];
 pub fn bindings(context: KeyContext) -> impl Iterator<Item = &'static Binding> {
     use KeyContext::*;
     let selection = [
+        if context == PromptDisclosure {
+            PROMPT_DISCLOSURE
+        } else {
+            &[]
+        },
         if context == SideBlockNav {
             SIDE_PANE
         } else {
@@ -761,7 +775,7 @@ pub fn bindings(context: KeyContext) -> impl Iterator<Item = &'static Binding> {
         Transcript => &[
             NORMAL, TRANSCRIPT, PAGES, MODE, MODELS, OPEN_LISTS, PANES, SIDE_PANE, GLOBAL, HELP,
         ],
-        BlockNav | SideBlockNav => &selection,
+        BlockNav | PromptDisclosure | SideBlockNav => &selection,
         TextNav => &[TEXT_NAV, PANES, OPEN_LISTS, SIDE_PANE, GLOBAL, HELP],
         SideChatsList => &[SIDE_LIST, CONFIRM, LIST, PAGES, GLOBAL, HELP],
         OverlayList | SubtasksList => &[CONFIRM, LIST, PAGES, GLOBAL, HELP],
@@ -781,6 +795,13 @@ pub fn bindings(context: KeyContext) -> impl Iterator<Item = &'static Binding> {
     groups
         .iter()
         .flat_map(|group| group.iter())
+        .filter(|binding| {
+            // A focused prompt owns z and Enter immediately; other selection
+            // contexts still expose the full transcript fold chords.
+            context != PromptDisclosure
+                || (binding.action != Action::Confirm
+                    && binding.keys.iter().all(|key| key.prefix != Some('z')))
+        })
         .collect::<Vec<_>>()
         .into_iter()
 }
@@ -862,8 +883,10 @@ impl ChordState {
             });
         // A first y is immediately useful; the second is an output-copy intent.
         // The selected entity still owns the timed, same-row admission check.
-        if matches!(context, KeyContext::BlockNav | KeyContext::SideBlockNav)
-            && action == Some(Action::Copy)
+        if matches!(
+            context,
+            KeyContext::BlockNav | KeyContext::PromptDisclosure | KeyContext::SideBlockNav
+        ) && action == Some(Action::Copy)
         {
             self.prefix = Some('y');
         }
@@ -1016,6 +1039,26 @@ mod tests {
         map.resolve(KeyContext::Transcript, event('j'));
         assert_eq!(map.resolve(KeyContext::Transcript, event('R')), None);
     }
+    #[test]
+    fn selected_prompt_toggles_without_starting_a_chord() {
+        let mut map = ChordState::default();
+        let z = KeyEvent::new(Char('z'), KeyModifiers::NONE);
+        assert_eq!(map.resolve(KeyContext::BlockNav, z), None);
+        assert!(map.pending('z'));
+        for code in [Char('z'), Enter] {
+            assert_eq!(
+                map.resolve(
+                    KeyContext::PromptDisclosure,
+                    KeyEvent::new(code, KeyModifiers::NONE)
+                ),
+                Some(Action::FoldToggle)
+            );
+            assert!(!map.pending('z'));
+        }
+        assert_eq!(map.resolve(KeyContext::BlockNav, z), None);
+        assert!(map.pending('z'));
+    }
+
     #[test]
     fn overlays_share_keys_but_text_entry_keeps_printable_characters() {
         for context in [

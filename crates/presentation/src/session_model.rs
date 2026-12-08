@@ -119,7 +119,6 @@ pub struct SessionModel {
 }
 pub struct RestorationInput {
     pub items: Vec<TranscriptItem>,
-    pub implementation_fixes: Vec<zevria_workflow::ImplementationFixRecord>,
     pub workflow: zevria_workflow::PlanWorkflowState,
     pub fresh_handoff_pending: bool,
     pub selected_mode: SessionMode,
@@ -342,29 +341,29 @@ impl SessionModel {
                 self.conversation.push_plan_handoff(*handoff, turn);
                 self.session.set_next_mode(SessionMode::Build);
             }
-            SessionEvent::Plan(PlanEvent::ImplementationReviewStarted { turn_id, review_id, plan_version, build_session_id, .. }) => {
+            SessionEvent::Plan(PlanEvent::ImplementationReviewStarted { turn_id, review_id, build_session_id, prompt, .. }) => {
                 let Some(transition) = self.session.start_implementation_work(turn_id, OperationKind::AuthoritativeImplementationReview) else { return effects; };
                 effects.accepted = Some(transition.operation());
                 let turn = self.conversation.allocate_turn();
                 self.session.bind_display_turn(turn);
                 self.conversation.push_entry(crate::conversation::HistoryEntry::ImplementationReviewStart(crate::conversation::ImplementationReviewStart {
-                    review_id, plan_version, build_session_id, status: crate::conversation::ImplementationActivity::Running, header: NativeHeader::Prompt(turn),
+                    review_id, build_session_id, prompt, status: crate::conversation::ImplementationActivity::Running, header: NativeHeader::Prompt(turn),
                 }));
             }
             SessionEvent::Plan(PlanEvent::ImplementationReviewCompleted { turn_id, review }) => {
-                if self.session.accepts_active(turn_id) { self.conversation.finish_implementation_review(*review); }
+                if self.session.accepts_active(turn_id) { self.conversation.finish_implementation_review(review.review_id); }
             }
-            SessionEvent::Plan(PlanEvent::ImplementationFixStarted { turn_id, fix_id, plan_version, build_session_id, authorized_scope, .. }) => {
+            SessionEvent::Plan(PlanEvent::ImplementationFixStarted { turn_id, fix_id, review_id, build_session_id, prompt, .. }) => {
                 let Some(transition) = self.session.start_implementation_work(turn_id, OperationKind::AuthoritativeImplementationFix) else { return effects; };
                 effects.accepted = Some(transition.operation());
                 let turn = self.conversation.allocate_turn();
                 self.session.bind_display_turn(turn);
                 self.conversation.push_entry(crate::conversation::HistoryEntry::ImplementationFix(crate::conversation::ImplementationFixHistory {
-                    fix_id, plan_version, build_session_id, authorized_scope, status: crate::conversation::ImplementationActivity::Running, result: None, header: Some(NativeHeader::Prompt(turn)),
+                    fix_id, review_id, build_session_id, prompt, status: crate::conversation::ImplementationActivity::Running, header: NativeHeader::Prompt(turn),
                 }));
             }
-            SessionEvent::Plan(PlanEvent::ImplementationFixCompleted { turn_id, fix }) => {
-                if self.session.accepts_active(turn_id) { self.conversation.finish_implementation_fix(fix); }
+            SessionEvent::Plan(PlanEvent::ImplementationFixCompleted { turn_id, fix_id, .. }) => {
+                if self.session.accepts_active(turn_id) { self.conversation.finish_implementation_fix(fix_id); }
             }
             SessionEvent::Plan(PlanEvent::StateChanged { state }) => effects.plan_ready = self.apply_plan_snapshot(*state),
             SessionEvent::Plan(PlanEvent::ImplementationApprovalChanged { has_approval }) => self.has_implementation_approval = has_approval,
@@ -765,14 +764,6 @@ impl SessionModel {
     }
 
     pub fn restore_transcript(&mut self, items: Vec<TranscriptItem>) {
-        self.restore_history(items, Vec::new());
-    }
-
-    fn restore_history(
-        &mut self,
-        items: Vec<TranscriptItem>,
-        fixes: Vec<zevria_workflow::ImplementationFixRecord>,
-    ) {
         self.session.reset_for_restore();
         self.is_linked_build = items.iter().any(|item| {
             matches!(
@@ -791,14 +782,13 @@ impl SessionModel {
         self.pending_prompt = None;
         self.accepted_prompt_paint = None;
         self.continuation_offer = None;
-        self.conversation
-            .restore_with_implementation_fixes(items, fixes);
+        self.conversation.restore(items);
         for job in self.jobs.all_jobs() {
             self.conversation.update_command_job(job);
         }
     }
     pub fn restore(&mut self, input: RestorationInput) {
-        self.restore_history(input.items, input.implementation_fixes);
+        self.restore_transcript(input.items);
         self.model_profiles = Arc::new(ConfiguredModelProfiles::from_iter(input.model_profiles));
         for role in ModelRole::ALL {
             self.session
@@ -1014,16 +1004,15 @@ impl SessionModel {
         .then_some(TurnCommand::RequestImplementationReview)
     }
 
-    pub fn request_implementation_fix(&mut self, scope: Option<String>) -> Option<TurnCommand> {
+    pub fn request_implementation_fix(&mut self) -> Option<TurnCommand> {
         (self.admits_work()
             && self.next_mode() == SessionMode::Plan
-            && self.has_implementation_approval()
             && self.begin_operation(
                 OperationKind::ImplementationFixRequest,
                 SessionMode::Plan,
                 ModelRole::Plan,
             ))
-        .then_some(TurnCommand::FixImplementation { scope })
+        .then_some(TurnCommand::FixImplementation)
     }
 
     pub fn begin_routed_implementation_turn(&mut self, command: &TurnCommand) -> bool {

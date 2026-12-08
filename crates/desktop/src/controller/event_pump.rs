@@ -9,8 +9,8 @@ use zevria_presentation::{
     Reduction, Settlement, session::OperationKind, workspace::WorkspaceReduction,
 };
 use zevria_session_api::{
-    JobEvent, ModeSelectionResult, PlanEvent, SessionCommand, SessionEvent, SessionUpdate,
-    SideChatEvent, TurnEvent,
+    JobEvent, ModeSelectionResult, SessionCommand, SessionEvent, SessionUpdate, SideChatEvent,
+    TurnEvent,
 };
 
 fn is_prompt_submission(kind: OperationKind) -> bool {
@@ -102,7 +102,6 @@ impl SessionController {
         let mut fresh = None;
         let mut review_request = None;
         let mut fix_request = None;
-        let mut completed_fixes = Vec::new();
         let mut launch_failed = None;
         for update in batch {
             match &update {
@@ -117,11 +116,6 @@ impl SessionController {
                     | TurnEvent::Cancelled { .. },
                 )) => {
                     launch_failed = launch_failed.or_else(|| slot.handoff_source.take());
-                }
-                SessionUpdate::Lifecycle(SessionEvent::Plan(
-                    PlanEvent::ImplementationFixCompleted { turn_id, fix },
-                )) if slot.model.root.session.accepts_active(*turn_id) => {
-                    completed_fixes.push(fix.as_ref().clone());
                 }
                 _ => {}
             }
@@ -165,26 +159,7 @@ impl SessionController {
                 }
             }
         }
-        let mut notify = before.is_none_or(|before| before != slot.sidebar_fingerprint());
-        if !completed_fixes.is_empty() {
-            let workspace = slot.workspace.clone();
-            for fix in completed_fixes {
-                let active = self.active_slot;
-                if let Some(plan) = self.slots.iter_mut().find(|slot| {
-                    slot.workspace == workspace && slot.model.session_id == fix.plan_session_id
-                }) && plan
-                    .model
-                    .root
-                    .conversation
-                    .record_external_implementation_fix(fix)
-                {
-                    if active != Some(plan.id) && plan.attention != SessionAttention::Failed {
-                        plan.attention = SessionAttention::Completed;
-                    }
-                    notify = true;
-                }
-            }
-        }
+        let notify = before.is_none_or(|before| before != slot.sidebar_fingerprint());
         if review_request.is_some() || fix_request.is_some() {
             let weak = cx.weak_entity();
             cx.defer(move |cx| {

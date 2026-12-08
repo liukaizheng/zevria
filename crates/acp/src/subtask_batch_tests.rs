@@ -200,7 +200,7 @@ fn duplicate_children_have_distinct_lifecycles_and_parent_finishes_only_at_batch
     ];
     let items: Vec<TranscriptItem> =
         serde_json::from_str(&serde_json::to_string(&items).unwrap()).unwrap();
-    let replay = crate::replay::replay_transcript(&items, workspace, &[]);
+    let replay = crate::replay::replay_transcript(&items, workspace);
     assert_eq!(
         display(&replay),
         final_display,

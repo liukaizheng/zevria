@@ -85,8 +85,6 @@ use zevria_foundation::QuestionRequest;
 use zevria_foundation::QuestionRequestId;
 use zevria_foundation::QuestionResponse;
 use zevria_foundation::RECONCILE_REPORTS_TOOL_NAME;
-use zevria_foundation::SUBMIT_FIX_RESULT_TOOL_NAME;
-use zevria_foundation::SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME;
 use zevria_foundation::SUBMIT_PLAN_TOOL_NAME;
 use zevria_foundation::TASK_TOOL_NAME;
 use zevria_foundation::ToolCallOutcome;
@@ -878,36 +876,6 @@ fn test_reconciliation() -> ReportReconciliation {
             },
         ],
     }
-}
-
-fn test_implementation_review_arguments() -> serde_json::Value {
-    json!({
-        "verdict": "needs_fixes",
-        "summary": "Review summary\nFull second line of review summary.",
-        "inspected_files": ["src/lib.rs", "tests/restore.rs"],
-        "validation_evidence": ["cargo fmt --check", "cargo test --release"],
-        "findings": [
-            {
-                "id": "F1", "category": "plan_deviation", "title": "恢复会改变历史提示词前缀",
-                "details": "Restored input differs from the original.", "plan_reference": "Prefix invariant",
-                "evidence": "The restored request has an extra field.", "files": ["src/lib.rs"]
-            },
-            {
-                "id": "F2", "category": "validation_gap", "title": "缺少手工往返验收",
-                "details": "No validation for the restored transcript.", "plan_reference": "Verification step 2",
-                "evidence": "No smoke test output.", "files": ["tests/restore.rs"]
-            }
-        ],
-    })
-}
-
-fn test_implementation_fix_arguments() -> serde_json::Value {
-    json!({
-        "status": "stale_needs_rereview",
-        "summary": "Fix summary\nF2 needs to be reviewed again.",
-        "addressed_finding_ids": ["F1"],
-        "stale_finding_ids": ["F2"],
-    })
 }
 
 fn test_tool_result(id: &str, name: &str, output: &str) -> ToolResult {

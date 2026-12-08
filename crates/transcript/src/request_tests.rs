@@ -187,24 +187,18 @@ fn compaction_reprojects_typed_contract_not_summary_claims_or_skills() {
 fn review_guards_tool_additions_until_completion_and_does_not_leak_through_compaction() {
     use crate::request_replay::RequestReplayState;
     use zevria_workflow::{
-        ImplementationReviewRecord, ImplementationReviewVerdict, PlanId, PlanImplementationId,
-        PlanRecord, PlanReviewId, PlanVersion,
+        IMPLEMENTATION_REVIEW_PROMPT, ImplementationReviewRecord, PlanImplementationId, PlanRecord,
+        PlanReviewId,
     };
 
     let request = RequestMetadata::new(RequestBehavior::ReviewImplementation);
     let review_id = PlanReviewId::new();
     let implementation_id = PlanImplementationId::new();
-    let plan_version = PlanVersion {
-        id: PlanId::new(),
-        revision: 1,
-    };
     let start = TranscriptItem::Plan(Box::new(PlanRecord::ImplementationReviewStarted {
         review_id,
         implementation_id,
-        plan_version,
         build_session_id: "build".into(),
-        request: request.clone(),
-        prompt: Message::user("Review the implementation"),
+        prompt: Message::user(IMPLEMENTATION_REVIEW_PROMPT),
     }));
     let boundary =
         TranscriptItem::RequestDirective(Box::new(RequestDirective::boundary(request.clone())));
@@ -226,26 +220,16 @@ fn review_guards_tool_additions_until_completion_and_does_not_leak_through_compa
     assert!(replay.apply(&addition, true, false).is_err());
     replay.apply(&boundary, true, false).unwrap();
     assert!(replay.apply(&addition, true, false).is_err());
-    let premature = TranscriptItem::Message(Message::assistant("premature"));
-    let correction =
-        TranscriptItem::RequestDirective(Box::new(RequestDirective::correction(request)));
-    replay.apply(&premature, true, false).unwrap();
-    replay.apply(&correction, true, false).unwrap();
-    assert!(replay.apply(&addition, true, false).is_err());
+    assert!(RequestDirective::correction(request).validate().is_err());
     let completed = TranscriptItem::Plan(Box::new(PlanRecord::ImplementationReviewCompleted {
-        review: ImplementationReviewRecord {
+        review: Box::new(ImplementationReviewRecord {
             review_id,
             implementation_id,
-            plan_version,
             plan_session_id: "plan".into(),
             build_session_id: "build".into(),
-            verdict: ImplementationReviewVerdict::Aligned,
-            summary: "Aligned".into(),
-            inspected_files: vec![],
-            validation_evidence: vec![],
-            findings: vec![],
+            reply: "Aligned".into(),
             completed_at_unix_ms: 1,
-        },
+        }),
     }));
     replay.apply(&completed, true, false).unwrap();
     replay.apply(&addition, true, false).unwrap();
@@ -258,14 +242,14 @@ fn review_guards_tool_additions_until_completion_and_does_not_leak_through_compa
         )
         .unwrap(),
     ));
-    let mut items = vec![start, boundary, premature, correction];
+    let mut items = vec![start, boundary];
     items.extend([checkpoint.clone()]);
     assert_eq!(
         model_input(&items)
             .iter()
             .filter(|item| matches!(item, ModelRequestItem::RequestInstruction(_)))
             .count(),
-        2
+        1
     );
     items.pop();
     items.extend([
@@ -281,112 +265,41 @@ fn review_guards_tool_additions_until_completion_and_does_not_leak_through_compa
 }
 
 #[test]
-fn typed_fix_owns_a_non_editable_prompt_and_only_a_live_fix_reprojects_its_directive() {
-    use zevria_workflow::{
-        ImplementationFixRecord, ImplementationFixStatus, PlanArtifact, PlanFixId, PlanHandoff,
-        PlanId, PlanImplementationId, PlanRecord, PlanReviewId, PlanVersion,
-    };
-    let implementation_id = PlanImplementationId::new();
-    let plan_version = PlanVersion {
-        id: PlanId::new(),
-        revision: 1,
-    };
+fn fix_prompt_projects_verbatim_as_a_non_editable_standard_request() {
+    use zevria_workflow::{PlanFixId, PlanImplementationId, PlanRecord, PlanReviewId};
+    let prompt = Message::user(
+        "
+# Fix
+First line
+Second line
+
+```rust
+let x = 1;
+```
+  ",
+    );
     let fix_id = PlanFixId::new();
     let review_id = PlanReviewId::new();
-    let handoff = PlanHandoff::new(
-        implementation_id,
-        PlanArtifact {
-            version: plan_version,
-            title: "Plan".into(),
-            markdown: "# Plan".into(),
-            source_turn_id: zevria_foundation::TurnId::new(1),
-        },
-        "plan",
-    );
-    let metadata = RequestMetadata::new(RequestBehavior::FixImplementation);
-    let start = TranscriptItem::Plan(Box::new(PlanRecord::ImplementationFixStarted {
-        fix_id,
-        review_id,
-        implementation_id,
-        plan_version,
-        build_session_id: "build".into(),
-        authorized_finding_ids: vec!["F1".into()],
-        authorized_scope: String::new(),
-        request: metadata.clone(),
-        prompt: Message::user("Fix F1"),
-    }));
-    assert!(!crate::is_prompt_item(&start));
-    assert!(crate::is_compaction_prompt_item(&start));
-    assert!(
-        validate_session_replay(&request(RequestBehavior::FixImplementation))
-            .unwrap_err()
-            .to_string()
-            .contains("typed fix start")
-    );
-    let mut items = vec![
-        TranscriptItem::Plan(Box::new(PlanRecord::Handoff { handoff })),
-        start,
+    let implementation_id = PlanImplementationId::new();
+    let items = vec![
+        TranscriptItem::Plan(Box::new(PlanRecord::ImplementationFixStarted {
+            fix_id,
+            review_id,
+            implementation_id,
+            build_session_id: "build".into(),
+            prompt: prompt.clone(),
+        })),
+        TranscriptItem::RequestDirective(Box::new(RequestDirective::boundary(
+            RequestMetadata::new(RequestBehavior::Standard),
+        ))),
     ];
-    assert!(
-        validate_session_replay(&items)
-            .unwrap_err()
-            .to_string()
-            .contains("missing")
-    );
-    items.push(TranscriptItem::RequestDirective(Box::new(
-        RequestDirective::boundary(metadata),
-    )));
-    let checkpoint = TranscriptItem::Compaction(Box::new(
-        CompactionCheckpoint::new(
-            CompactionTrigger::AutomaticMidTurn,
-            CompactionBackend::LocalSummary,
-            vec![OwnedModelRequestItem::message(Message::user("summary"))],
-            vec![],
-        )
-        .unwrap(),
-    ));
-    items.push(checkpoint.clone());
-    assert!(
-        validate_session_replay(&items)
-            .unwrap()
-            .instructions
-            .is_implementation_fix()
-    );
-    assert!(
-        matches!(model_input(&items).last(), Some(ModelRequestItem::RequestInstruction(d)) if d.request.behavior == RequestBehavior::FixImplementation)
-    );
-    items.push(TranscriptItem::Plan(Box::new(
-        PlanRecord::ImplementationFixCompleted {
-            fix: ImplementationFixRecord {
-                fix_id,
-                review_id,
-                implementation_id,
-                plan_version,
-                plan_session_id: "plan".into(),
-                build_session_id: "build".into(),
-                authorized_finding_ids: vec!["F1".into()],
-                authorized_scope: String::new(),
-                status: ImplementationFixStatus::Applied,
-                summary: "Fixed".into(),
-                addressed_finding_ids: vec!["F1".into()],
-                stale_finding_ids: vec![],
-                changed_files: vec![],
-                commands_run: vec![],
-                post_fix_workspace: Default::default(),
-                completed_at_unix_ms: 1,
-            },
-        },
-    )));
-    items.push(checkpoint);
-    assert!(
-        !validate_session_replay(&items)
-            .unwrap()
-            .instructions
-            .is_implementation_fix()
-    );
-    assert!(!model_input(&items).iter().any(|item| matches!(item, ModelRequestItem::RequestInstruction(d) if d.request.behavior == RequestBehavior::FixImplementation)));
-    items.extend(request(RequestBehavior::Standard));
     assert!(validate_session_replay(&items).is_ok());
+    assert!(!crate::is_prompt_item(&items[0]));
+    let input = model_input(&items);
+    assert!(matches!(&input[0], ModelRequestItem::Message(message) if *message == &prompt));
+    assert!(
+        matches!(&input[1], ModelRequestItem::RequestInstruction(d) if d.request.behavior == RequestBehavior::Standard)
+    );
 }
 
 #[test]

@@ -1,20 +1,20 @@
 use super::*;
-
-#[path = "implementation_outcome_tests.rs"]
-mod implementation_outcome_tests;
-use zevria_foundation::SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME;
-use zevria_session_api::{LoadedImplementation, PlanEvent, PlanImplementationService};
+use std::{collections::BTreeMap, future::Future, pin::Pin};
+use zevria_foundation::{
+    McpManagementRequest, McpManagementResult, McpPromptInfo, McpServerInstruction, McpServerName,
+    McpToolAccess,
+};
+use zevria_session_api::{
+    LoadedImplementation, PlanEvent, PlanImplementationService,
+    mcp::{McpEnsureOutcome, McpSessionService, McpSyncSummary},
+};
 use zevria_workflow::{
-    ImplementationFinding, ImplementationFixRecord, ImplementationReviewScope,
-    ImplementationReviewSubmission, ImplementationStatus, PendingImplementationFix,
-    PlanImplementationId, PlanImplementationRecord, WorkspaceCodeState, WorkspaceSnapshot,
-    plan_markdown_digest,
+    IMPLEMENTATION_REVIEW_PROMPT, ImplementationStatus, PlanImplementationRecord,
 };
 
 #[derive(Default)]
 struct ImplementationStore {
     records: Mutex<Vec<PlanImplementationRecord>>,
-    fail_next_review_save: AtomicBool,
     transcripts: Mutex<std::collections::HashMap<String, std::path::PathBuf>>,
 }
 
@@ -23,9 +23,6 @@ impl PlanImplementationService for ImplementationStore {
         self.save_implementation(record)
     }
     fn save_implementation(&self, record: PlanImplementationRecord) -> anyhow::Result<()> {
-        if !record.reviews.is_empty() && self.fail_next_review_save.swap(false, Ordering::SeqCst) {
-            anyhow::bail!("fixture failed to save the review");
-        }
         let mut records = self.records.lock().unwrap();
         records.retain(|old| old.implementation_id != record.implementation_id);
         records.push(record);
@@ -44,635 +41,953 @@ impl PlanImplementationService for ImplementationStore {
             })
             .collect())
     }
-    fn workspace_evidence(
-        &self,
-        observed_paths: &[String],
-        _: Option<&str>,
-    ) -> anyhow::Result<(WorkspaceSnapshot, Vec<String>)> {
-        Ok((WorkspaceSnapshot::default(), observed_paths.to_vec()))
-    }
-    fn capture_workspace_state(
-        &self,
-        _: &[String],
-        _: Option<&str>,
-    ) -> anyhow::Result<(WorkspaceSnapshot, WorkspaceCodeState)> {
-        Ok(Default::default())
-    }
     fn session_transcript_path(&self, id: &str) -> anyhow::Result<Option<std::path::PathBuf>> {
         Ok(self.transcripts.lock().unwrap().get(id).cloned())
     }
-    fn claim_fix(
-        &self,
-        plan_session_id: &str,
-        implementation_id: PlanImplementationId,
-        pending: PendingImplementationFix,
-    ) -> anyhow::Result<()> {
-        let mut records = self.records.lock().unwrap();
-        let record = records
-            .iter_mut()
-            .find(|record| {
-                record.plan_session_id == plan_session_id
-                    && record.implementation_id == implementation_id
-            })
-            .unwrap();
-        anyhow::ensure!(
-            !record.has_fix_for_review(pending.review_id) && !record.has_fix_id(pending.fix_id),
-            "already claimed"
-        );
-        anyhow::ensure!(
-            record
-                .reviews
-                .last()
-                .is_some_and(|review| review.review_id == pending.review_id),
-            "this is no longer the latest completed review"
-        );
-        record.pending_fixes.push(pending);
-        Ok(())
-    }
-    fn finish_fix(&self, fix: ImplementationFixRecord) -> anyhow::Result<()> {
-        let mut records = self.records.lock().unwrap();
-        let record = records
-            .iter_mut()
-            .find(|record| record.implementation_id == fix.implementation_id)
-            .unwrap();
-        let index = record
-            .pending_fixes
-            .iter()
-            .position(|pending| pending.fix_id == fix.fix_id)
-            .expect("claimed fix");
-        record.pending_fixes.remove(index);
-        record.fixes.push(fix);
-        Ok(())
-    }
-    fn changed_paths(
-        &self,
-        edits: &[String],
-        _: &WorkspaceCodeState,
-        _: &WorkspaceCodeState,
-    ) -> Vec<String> {
-        edits.to_vec()
-    }
 }
 
-struct ReviewSubmissionFixture;
-impl Tool for ReviewSubmissionFixture {
-    const NAME: &'static str = SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME;
-    type Args = ImplementationReviewSubmission;
-    type Output = String;
-    type Error = std::io::Error;
+// Register both inspection and mutating tools so successful inspection and
+// denied mutations are distinguishable from a missing-tool error.
+const TOOLS: [&str; 15] = [
+    "command",
+    "read_image",
+    "web_search",
+    "skill_read",
+    "create_plan",
+    "update_plan",
+    "read_plan",
+    "submit_plan",
+    "edit",
+    "write",
+    "delete",
+    "task",
+    "question",
+    "launch_subtasks",
+    "reconcile_reports",
+];
 
+const MCP_INSPECT: &str = "mcp__fixture__inspect";
+const MCP_MUTATE: &str = "mcp__fixture__mutate";
+
+struct InspectionTool<const INDEX: usize>;
+impl<const INDEX: usize> Tool for InspectionTool<INDEX> {
+    const NAME: &'static str = match INDEX {
+        15 => MCP_INSPECT,
+        16 => MCP_MUTATE,
+        _ => TOOLS[INDEX],
+    };
+    type Args = serde_json::Value;
+    type Output = String;
+    type Error = std::convert::Infallible;
     fn description(&self) -> String {
-        "Review submission fixture".into()
+        "Fixture tool".into()
     }
     fn parameters(&self) -> serde_json::Value {
         json!({"type":"object"})
     }
-    async fn call(
+    async fn call(&self, context: &mut ToolContext, _: Self::Args) -> Result<String, Self::Error> {
+        if zevria_foundation::is_mcp_tool_name(Self::NAME) {
+            let access = context
+                .scope::<McpToolAccess>()
+                .expect("MCP tool received its runtime scope");
+            Ok(format!("fixture MCP dispatch under {access:?}"))
+        } else {
+            Ok("fixture inspection".into())
+        }
+    }
+}
+
+fn fixture_tools() -> ToolServerHandle {
+    ToolServer::new()
+        .tool(InspectionTool::<0>)
+        .tool(InspectionTool::<1>)
+        .tool(InspectionTool::<2>)
+        .tool(InspectionTool::<3>)
+        .tool(InspectionTool::<4>)
+        .tool(InspectionTool::<5>)
+        .tool(InspectionTool::<6>)
+        .tool(InspectionTool::<7>)
+        .tool(InspectionTool::<8>)
+        .tool(InspectionTool::<9>)
+        .tool(InspectionTool::<10>)
+        .tool(InspectionTool::<11>)
+        .tool(InspectionTool::<12>)
+        .tool(InspectionTool::<13>)
+        .tool(InspectionTool::<14>)
+        .tool(InspectionTool::<15>)
+        .tool(InspectionTool::<16>)
+        .tool(SkillStubTool {
+            calls: Arc::default(),
+        })
+        .run()
+}
+
+type McpFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+struct ReviewFixMcp {
+    connected: AtomicBool,
+    checks: Mutex<Vec<(McpToolAccess, String)>>,
+    connections: AtomicUsize,
+    changes: tokio::sync::watch::Sender<u64>,
+}
+
+impl ReviewFixMcp {
+    fn connected() -> Arc<Self> {
+        Arc::new(Self {
+            connected: AtomicBool::new(true),
+            checks: Mutex::default(),
+            connections: AtomicUsize::new(0),
+            changes: tokio::sync::watch::channel(0).0,
+        })
+    }
+}
+
+impl McpSessionService for ReviewFixMcp {
+    fn tool_allowed(&self, access: McpToolAccess, name: &str) -> bool {
+        self.checks.lock().unwrap().push((access, name.into()));
+        self.connected.load(Ordering::SeqCst)
+            && match access {
+                McpToolAccess::ReadOnlyPlanScoped => name == MCP_INSPECT,
+                // The Plan-scoped connection alone does not make a call read-only.
+                McpToolAccess::PlanScoped | McpToolAccess::AllEnabled => {
+                    matches!(name, MCP_INSPECT | MCP_MUTATE)
+                }
+                _ => false,
+            }
+    }
+    fn active_instructions(&self, _: McpToolAccess) -> Vec<McpServerInstruction> {
+        Vec::new()
+    }
+    fn prompt_catalog(&self) -> Vec<(McpServerName, McpPromptInfo)> {
+        Vec::new()
+    }
+    fn query_view(&self, _: &McpManagementRequest) -> McpManagementResult {
+        unreachable!("test only exercises tool dispatch")
+    }
+    fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+    fn pending_server_count(&self) -> usize {
+        usize::from(!self.connected.load(Ordering::SeqCst))
+    }
+    fn ensure_connected(
         &self,
-        context: &mut ToolContext,
-        submission: Self::Args,
-    ) -> Result<String, Self::Error> {
-        assert!(context.scope::<ImplementationReviewScope>().is_some());
-        let validated = submission
-            .validate()
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-        context.insert_result(validated).unwrap();
-        Ok("accepted".into())
+        _: CancellationToken,
+        mark_synced: bool,
+    ) -> McpFuture<'_, anyhow::Result<McpEnsureOutcome>> {
+        assert!(mark_synced, "root turn must use the normal root warmup");
+        self.connected.store(true, Ordering::SeqCst);
+        self.connections.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(McpEnsureOutcome::default()) })
+    }
+    fn sync_pending_updates(&self) -> McpFuture<'_, Option<McpSyncSummary>> {
+        Box::pin(async { None })
+    }
+    fn manage(&self, _: McpManagementRequest) -> McpFuture<'_, McpManagementResult> {
+        unreachable!("test only exercises tool dispatch")
+    }
+    fn get_prompt(
+        &self,
+        _: McpToolAccess,
+        _: McpServerName,
+        _: String,
+        _: BTreeMap<String, String>,
+        _: CancellationToken,
+    ) -> McpFuture<'_, anyhow::Result<zevria_content::UserPrompt>> {
+        unreachable!("test only exercises tool dispatch")
     }
 }
 
-fn renamed_plan_fixture() -> (PlanArtifact, Vec<TranscriptItem>) {
-    let id = PlanId::new();
-    let initial_title = "Initial plan title";
-    let initial = PlanArtifact {
-        version: PlanVersion { id, revision: 1 },
-        title: initial_title.into(),
-        markdown: valid_plan_markdown(initial_title, "Check the invariant."),
-        source_turn_id: TurnId::new(1),
-    };
-    let revised_title = "Renamed approved title";
-    let revised = PlanArtifact {
-        version: PlanVersion { id, revision: 2 },
-        title: revised_title.into(),
-        markdown: valid_plan_markdown(revised_title, "Also cover the negative case."),
-        source_turn_id: TurnId::new(2),
-    };
-    let items = vec![
-        TranscriptItem::Plan(Box::new(PlanRecord::Started { id })),
-        saved_plan_record(id, &initial.markdown),
-        TranscriptItem::Plan(Box::new(PlanRecord::Ready {
-            artifact: initial.clone(),
-        })),
-        TranscriptItem::Plan(Box::new(PlanRecord::RevisionRequested {
-            artifact: initial,
-        })),
-        TranscriptItem::Plan(Box::new(PlanRecord::DraftSaved {
-            draft: PlanDraft {
-                target: revised.version,
-                sequence: 1,
-                markdown: revised.markdown.clone(),
-                source_turn_id: revised.source_turn_id,
-            },
-        })),
-        TranscriptItem::Plan(Box::new(PlanRecord::Ready {
-            artifact: revised.clone(),
-        })),
-    ];
-    (revised, items)
+async fn run<P: ModelProvider>(
+    engine: &mut SessionEngine<P>,
+    command: TurnCommand,
+) -> Vec<SessionEvent> {
+    let (events, mut receiver) = session_event_channel(256);
+    engine
+        .handle_command(SessionCommand::Turn(command), &events)
+        .await
+        .unwrap();
+    collect_events(&mut receiver).await
 }
 
-fn user_prompt_text(message: &Message) -> &str {
-    if let Message::User { content } = message
-        && let [UserContent::Text(text)] = content.as_slice()
-    {
-        return &text.text;
-    }
-    panic!("expected a single text prompt");
+fn assert_one_prompt(message: &Message, expected: &str) {
+    assert!(
+        matches!(message, Message::User { content } if matches!(content.as_slice(), [UserContent::Text(text)] if text.text == expected))
+    );
+}
+
+fn legacy_prefix<P: ModelProvider>(
+    engine: &SessionEngine<P>,
+    mode: SessionMode,
+    retired: &str,
+) -> (zevria_model::ToolDeclarations, String) {
+    let live = engine.policies.policy(mode);
+    assert!(!live.allows_tool(retired));
+    let mut historical = live.clone();
+    historical
+        .allowed_tool_names
+        .as_mut()
+        .unwrap()
+        .push(retired.into());
+    // The previous binary rendered the ordinary policy with the retired tool
+    // last. Build the expected bytes from that policy, not the resume path.
+    let instructions = engine.instruction_set(&historical).render();
+    let mut definitions = engine
+        .desired_tool_declarations(live)
+        .iter()
+        .cloned()
+        .collect::<Vec<_>>();
+    definitions.push(zevria_model::ToolDeclaration {
+        name: retired.into(),
+        description: "legacy pinned schema".into(),
+        parameters: json!({}),
+        strict: None,
+    });
+    (
+        zevria_model::ToolDeclarations::new(definitions).unwrap(),
+        instructions,
+    )
+}
+
+fn initial_declarations(tools: zevria_model::ToolDeclarations) -> TranscriptItem {
+    TranscriptItem::ToolDeclarations(Box::new(
+        zevria_transcript::ToolDeclarationRecord::new(
+            zevria_transcript::ToolDeclarationPlacement::Initial,
+            tools,
+        )
+        .unwrap(),
+    ))
 }
 
 #[tokio::test]
-async fn implementation_review_and_fix_round_trip_preserves_both_prompt_prefixes() {
-    let (artifact, mut items) = renamed_plan_fixture();
-    // This root was originally created as Build. Its incoming handoff does
-    // not change its ownership of this new outgoing Plan approval.
-    let incoming = zevria_workflow::PlanHandoff::new(
-        PlanImplementationId::new(),
-        ready_plan_fixture().0,
-        "earlier-plan",
-    );
-    let unrelated_id = incoming.implementation_id;
+async fn review_of_failed_build_routes_exact_prompt_and_repeatable_verbatim_fix() {
+    let (artifact, mut items) = ready_plan_fixture();
     items.insert(
         0,
-        TranscriptItem::Plan(Box::new(zevria_workflow::PlanRecord::Handoff {
-            handoff: incoming,
-        })),
+        TranscriptItem::Message(Message::user("Plan conversation context")),
     );
-    let (workspace, mut plan_writer) = test_transcript();
+    let (workspace, mut writer) = test_transcript();
     let plans_dir = workspace.path().join(".zevria/plans");
-    persist_fixture(&mut plan_writer, &items);
-    let report = json!({"verdict":"needs_fixes", "summary":"Missing invariant test", "inspected_files":["src/lib.rs"],
-    "validation_evidence":[], "findings":[
-        {"id":"F1", "category":"validation_gap", "title":"Add invariant test",
-        "details":"The negative case is missing", "plan_reference":"Validation", "files":["src/lib.rs"], "evidence":"No negative case in the test module."},
-        {"id":"F2", "category":"validation_gap", "title":"Add a boundary test",
-        "details":"No boundary tests", "plan_reference":"Validation", "files":["src/lib.rs"], "evidence":"Boundaries are untested."}
-    ]});
-    let final_response = ModelResponse::from_replay(ProviderReplay::openai_responses(
-        test_profile(),
-        vec![json!({
-            "type":"message", "id":"msg_review", "role":"assistant", "status":"completed",
-            "content":[{"type":"output_text", "text":"Review complete"}]
-        })],
-    ))
-    .unwrap();
-    let review_summary = final_response.message().clone();
-    let rejected_summary = Message::assistant("This review could not be saved");
-    let provider = ScriptedProvider::with_model_responses([
-        ModelResponse::plain(Message::assistant(
-            "Draft discussion, not an approved artifact",
+    persist_fixture(&mut writer, &items);
+    let store = Arc::new(ImplementationStore::default());
+    const REPLY_HEAD: &str =
+        "\n# Review\n\n**First** line\nSecond line\n\n- One\n  continuation\n\n";
+    const REPLY_TAIL: &str = "```rust\nlet value = 1;\n```\n  ";
+    let reply = format!("{REPLY_HEAD}{REPLY_TAIL}");
+    let mut calls = TOOLS
+        .iter()
+        .enumerate()
+        .map(|(index, name)| named_tool_call(&format!("inspect-{index}"), name, json!({})))
+        .collect::<Vec<_>>();
+    calls.extend([
+        named_tool_call("deny-background", "command", json!({"background":true})),
+        named_tool_call("deny-skill", "skill", json!({"skill":"review"})),
+        named_tool_call("inspect-mcp", MCP_INSPECT, json!({})),
+        named_tool_call("deny-mcp", MCP_MUTATE, json!({})),
+        named_tool_call("deny-retired", "submit_implementation_review", json!({})),
+    ]);
+    let provider = ScriptedProvider::new([
+        Ok(Message::Assistant(
+            rig_core::message::AssistantMessage::new(calls),
         )),
-        ModelResponse::plain(Message::assistant("Premature review prose")),
-        ModelResponse::plain(Message::Assistant(
+        Ok(Message::Assistant(
             rig_core::message::AssistantMessage::new(vec![
-                named_tool_call(
-                    "edit-denied",
-                    "write",
-                    json!({"file_path":"src/lib.rs", "content":"mutated"}),
-                ),
-                named_tool_call("plan-denied", "submit_plan", json!({})),
-                named_tool_call(
-                    "review",
-                    SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME,
-                    report.clone(),
-                ),
-                named_tool_call("later-tool-denied", "command", json!({"command":"true"})),
+                AssistantContent::text(REPLY_HEAD),
+                AssistantContent::text(REPLY_TAIL),
             ]),
         )),
-        Ok(final_response),
-        ModelResponse::plain(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![named_tool_call(
-                "unsaved-review",
-                SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME,
-                report,
-            )]),
-        )),
-        ModelResponse::plain(rejected_summary.clone()),
+        Ok(Message::assistant(" \n\t ")),
     ]);
-    let requests = Arc::clone(&provider.requests);
+    let requests = provider.requests.clone();
     let mut policies = test_policies();
-    policies.policy_mut(SessionMode::Plan).allowed_tool_names =
-        Some(vec![SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME.into()]);
-    let store = Arc::new(ImplementationStore::default());
-    let mut plan = SessionEngine::new(
+    policies.policy_mut(SessionMode::Plan).allowed_tool_names = Some(
+        TOOLS
+            .iter()
+            .map(|name| (*name).into())
+            .chain(["skill".into()])
+            .collect(),
+    );
+    policies.policy_mut(SessionMode::Plan).skills_enabled = true;
+    policies.policy_mut(SessionMode::Plan).mcp_access = McpToolAccess::PlanScoped;
+    let plan_mcp = ReviewFixMcp::connected();
+    let plan = SessionEngine::new(
         provider,
-        ToolServer::new().tool(ReviewSubmissionFixture).run(),
-        policies,
-        plan_writer,
-        Arc::new(SkillCatalog::default()),
+        fixture_tools(),
+        policies.clone(),
+        writer,
+        test_skills(),
     )
     .unwrap()
     .with_fixture(items)
     .unwrap()
     .with_plans_dir(plans_dir.clone())
     .with_incremental_tools(true)
+    .with_mcp(plan_mcp.clone())
     .with_implementation_service(store.clone());
-    let plan_session_id = plan.conversation.session_id().to_owned();
-    let plan_path = plan.conversation.path().to_path_buf();
-    let (events, mut receiver) = session_event_channel(256);
-    plan.handle_command(
-        SessionCommand::Turn(TurnCommand::ResolvePlan {
+    let plan_policy = plan.policies.policy(SessionMode::Plan).clone();
+    let (initial, plan_instructions) =
+        legacy_prefix(&plan, SessionMode::Plan, "submit_implementation_review");
+    assert_ne!(
+        &*plan.rendered_instructions(&plan_policy),
+        plan_instructions
+    );
+    let mut saved = plan.conversation.items().to_vec();
+    saved.push(initial_declarations(initial.clone()));
+    let mut plan = plan.with_fixture(saved).unwrap();
+    let plan_id = plan.conversation.session_id().to_owned();
+    let plan_path = plan.conversation.path().to_owned();
+    let handoff = run(
+        &mut plan,
+        TurnCommand::ResolvePlan {
             expected: artifact.version,
             decision: PlanDecision::Implement,
-        }),
-        &events,
+        },
     )
     .await
-    .unwrap();
-    assert_eq!(plan.selected_mode(), SessionMode::Plan);
-    let handoff = collect_events(&mut receiver)
-        .await
-        .into_iter()
-        .find_map(|event| match event {
-            SessionEvent::Plan(zevria_session_api::PlanEvent::FreshHandoffRequested {
-                handoff,
-            }) => Some(handoff),
-            _ => None,
-        })
-        .expect("typed handoff");
+    .into_iter()
+    .find_map(|event| match event {
+        SessionEvent::Plan(PlanEvent::FreshHandoffRequested { handoff }) => Some(handoff),
+        _ => None,
+    })
+    .expect("Build handoff");
     assert!(plan.has_pending_fresh_handoff());
-    plan.handle_command(
-        SessionCommand::Turn(TurnCommand::ReviewImplementation {
-            implementation_id: handoff.implementation_id,
-        }),
-        &events,
-    )
-    .await
-    .unwrap();
-    assert!(collect_events(&mut receiver).await.iter().any(|event| matches!(event, SessionEvent::Turn(TurnEvent::Rejected { error, .. }) if error.contains("selected implementation is not completed") && error.contains("not started"))));
-    assert!(requests.lock().unwrap().is_empty());
 
-    let (_build_dir, build_writer) = test_transcript();
+    let (_dir, build_writer) = test_transcript();
     let build_provider = ScriptedProvider::new([
-        Ok(Message::assistant("Original Build history")),
+        Err(anyhow::anyhow!("initial Build failed")),
+        Err(anyhow::anyhow!("first fix failed")),
+        Ok(Message::Assistant(
+            rig_core::message::AssistantMessage::new(vec![named_tool_call(
+                "activate",
+                "skill",
+                json!({"skill":"review"}),
+            )]),
+        )),
         Ok(Message::Assistant(
             rig_core::message::AssistantMessage::new(vec![
-                named_tool_call(
-                    "background",
-                    "command",
-                    json!({"command":"true", "background":true}),
-                ),
-                named_tool_call("subtasks", "launch_subtasks", json!({})),
-                named_tool_call("skill", "skill", json!({})),
-                named_tool_call("mcp", "mcp__test__inspect", json!({})),
-                named_tool_call(
-                    "unauthorized",
-                    FixSubmissionFixture::NAME,
-                    json!({"status":"applied", "summary":"Invalid", "addressed_finding_ids":["F2"], "stale_finding_ids":[]}),
-                ),
-                named_tool_call(
-                    "authorized",
-                    FixSubmissionFixture::NAME,
-                    json!({"status":"applied", "summary":"Verified F1", "addressed_finding_ids":["F1"], "stale_finding_ids":[]}),
-                ),
+                named_tool_call("background", "command", json!({"background":true})),
+                named_tool_call("edit", "edit", json!({})),
+                named_tool_call("write", "write", json!({})),
+                named_tool_call("delete", "delete", json!({})),
+                named_tool_call("task", "task", json!({})),
+                named_tool_call("explore", "launch_subtasks", json!({})),
+                named_tool_call("read-mcp", MCP_INSPECT, json!({})),
+                named_tool_call("write-mcp", MCP_MUTATE, json!({})),
+            ]),
+        )),
+        Ok(Message::assistant("Fix completed")),
+    ]);
+    let build_requests = build_provider.requests.clone();
+    policies.policy_mut(SessionMode::Build).allowed_tool_names = None;
+    policies.policy_mut(SessionMode::Build).mcp_access = McpToolAccess::AllEnabled;
+    let build_mcp = ReviewFixMcp::connected();
+    let mut build = SessionEngine::new(
+        build_provider,
+        fixture_tools(),
+        policies,
+        build_writer,
+        test_skills(),
+    )
+    .unwrap()
+    .with_incremental_tools(true)
+    .with_mcp(build_mcp.clone())
+    .with_implementation_service(store.clone());
+    run(
+        &mut build,
+        TurnCommand::StartFromPlan {
+            handoff: handoff.clone(),
+        },
+    )
+    .await;
+    let build_id = build.conversation.session_id().to_owned();
+    let build_path = build.conversation.path().to_owned();
+    let saved = store.records.lock().unwrap()[0].clone();
+    assert!(matches!(saved.status, ImplementationStatus::Failed { .. }));
+    assert!(saved.result.is_none());
+    store.transcripts.lock().unwrap().extend([
+        (plan_id.clone(), plan_path.clone()),
+        (build_id.clone(), build_path.clone()),
+    ]);
+    let build_prefix = build.conversation.items().to_vec();
+    for status in [
+        saved.status.clone(),
+        ImplementationStatus::Cancelled {
+            cancelled_at_unix_ms: 1,
+        },
+        ImplementationStatus::Started {
+            started_at_unix_ms: 1,
+        },
+    ] {
+        store.records.lock().unwrap()[0].status = status;
+        let retry = run(
+            &mut plan,
+            TurnCommand::ResolvePlan {
+                expected: artifact.version,
+                decision: PlanDecision::Implement,
+            },
+        )
+        .await;
+        assert!(retry.iter().any(|event| matches!(event,
+            SessionEvent::Turn(TurnEvent::Rejected { error, .. })
+                if error.contains("run /review-implementation from the linked Build session when it is idle")
+        )));
+        let route = run(&mut build, TurnCommand::RequestImplementationReview)
+            .await
+            .into_iter()
+            .find_map(|event| match event {
+                SessionEvent::Plan(PlanEvent::ImplementationReviewRequested { request }) => {
+                    Some(request)
+                }
+                _ => None,
+            })
+            .expect("linked review request does not require a completed Build");
+        assert_eq!(route.plan_session_id, plan_id);
+        assert_eq!(route.plan_transcript_path, plan_path);
+        assert_eq!(route.implementation_id, handoff.implementation_id);
+        assert_eq!(route.build_session_id, build_id);
+    }
+    assert_eq!(build.conversation.items(), build_prefix);
+    store.records.lock().unwrap()[0] = saved.clone();
+
+    let review_command = || TurnCommand::ReviewImplementation {
+        implementation_id: handoff.implementation_id,
+        build_session_id: build_id.clone(),
+    };
+    let before = plan.conversation.items().len();
+    let state = plan.plan_state().unwrap().clone();
+    let updates = run(&mut plan, review_command()).await;
+    assert!(updates.iter().any(|event| matches!(event, SessionEvent::Plan(PlanEvent::ImplementationReviewStarted { prompt, .. }) if prompt == IMPLEMENTATION_REVIEW_PROMPT)));
+    assert!(updates.iter().any(|event| matches!(event, SessionEvent::Plan(PlanEvent::ImplementationReviewCompleted { review, .. }) if review.reply == reply && review.build_session_id == build_id)));
+    assert!(updates.iter().all(|event| !matches!(
+        event,
+        SessionEvent::Plan(PlanEvent::ImplementationFixRequested { .. })
+    )));
+    assert_eq!(plan.plan_state().unwrap(), &state);
+    let records = &plan.conversation.items()[before..];
+    assert!(records.iter().all(|item| !matches!(item, TranscriptItem::ToolDeclarations(_) | TranscriptItem::Plan(_) if !matches!(item.plan_record(), Some(PlanRecord::ImplementationReviewStarted { .. } | PlanRecord::ImplementationReviewCompleted { .. })))));
+    let outcomes = records
+        .iter()
+        .find_map(|item| match item {
+            TranscriptItem::ToolResults { metadata, .. } => Some(metadata),
+            _ => None,
+        })
+        .unwrap();
+    for (index, result) in outcomes.iter().enumerate() {
+        if index < 4 || result.tool_name == MCP_INSPECT {
+            assert!(result.outcome.is_success(), "{result:?}");
+        } else {
+            assert_eq!(result.outcome, ToolCallOutcome::Denied, "{result:?}");
+        }
+    }
+    for tool in [MCP_INSPECT, MCP_MUTATE] {
+        assert!(
+            plan_mcp
+                .checks
+                .lock()
+                .unwrap()
+                .contains(&(McpToolAccess::ReadOnlyPlanScoped, tool.into()))
+        );
+    }
+    {
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        for request in requests.iter() {
+            assert_eq!(request.instructions, plan_instructions);
+            assert_eq!(request.tools, initial);
+        }
+        assert!(format!("{:?}", requests[0].input).contains("Plan conversation context"));
+        assert_one_prompt(
+            &requests[0].prompt,
+            "Review the current implementation against your plan",
+        );
+    }
+    let completed = plan
+        .conversation
+        .replay()
+        .unwrap()
+        .plan_ledger
+        .latest_review
+        .clone()
+        .unwrap();
+    let empty = run(&mut plan, review_command()).await;
+    assert!(
+        empty
+            .iter()
+            .any(|event| matches!(event, SessionEvent::Turn(TurnEvent::Failed { .. })))
+    );
+    assert_eq!(
+        plan.conversation
+            .replay()
+            .unwrap()
+            .plan_ledger
+            .latest_review
+            .as_ref(),
+        Some(&completed)
+    );
+
+    let items = plan.conversation.items().to_vec();
+    // Restore instead of sharing host report or claim state.
+    let (_dir, writer) = test_transcript();
+    let mut resumed = SessionEngine::new(
+        ScriptedProvider::new([]),
+        fixture_tools(),
+        test_policies(),
+        writer,
+        test_skills(),
+    )
+    .unwrap()
+    .with_fixture(items)
+    .unwrap()
+    .with_implementation_service(store.clone());
+    for success in [false, true] {
+        let updates = run(&mut resumed, TurnCommand::FixImplementation).await;
+        let request = updates
+            .into_iter()
+            .find_map(|event| match event {
+                SessionEvent::Plan(PlanEvent::ImplementationFixRequested { request }) => {
+                    Some(request)
+                }
+                _ => None,
+            })
+            .expect("a repeated fix routes to the same Build even after failure");
+        assert_eq!(request.build_transcript_path, build_path);
+        assert_eq!(request.build_session_id, build_id);
+        assert_eq!(request.review_id, completed.review_id);
+        assert_eq!(request.prompt, reply);
+        if success {
+            // Exercise normal root MCP warmup on the Fix itself.
+            build_mcp.connected.store(false, Ordering::SeqCst);
+        }
+        let updates = run(
+            &mut build,
+            TurnCommand::ExecuteImplementationFix { request },
+        )
+        .await;
+        assert!(updates.iter().any(|event| matches!(event, SessionEvent::Plan(PlanEvent::ImplementationFixStarted { prompt, .. }) if prompt == &reply)));
+        assert_eq!(
+            updates.iter().any(|event| matches!(
+                event,
+                SessionEvent::Plan(PlanEvent::ImplementationFixCompleted { .. })
+            )),
+            success
+        );
+        assert_eq!(
+            updates
+                .iter()
+                .any(|event| matches!(event, SessionEvent::Turn(TurnEvent::Completed { .. }))),
+            success
+        );
+        if success {
+            let metadata = updates
+                .iter()
+                .filter_map(|event| match event {
+                    SessionEvent::Turn(TurnEvent::ToolResults { metadata, .. }) => Some(metadata),
+                    _ => None,
+                })
+                .flatten()
+                .collect::<Vec<_>>();
+            assert_eq!(metadata.len(), 9);
+            assert!(
+                metadata.iter().all(|result| result.outcome.is_success()),
+                "{metadata:?}"
+            );
+            for tool in ["skill", MCP_INSPECT, MCP_MUTATE] {
+                assert!(
+                    metadata.iter().any(|result| result.tool_name == tool),
+                    "missing {tool}"
+                );
+            }
+            assert_eq!(build_mcp.connections.load(Ordering::SeqCst), 1);
+            assert!(
+                build
+                    .active_skills()
+                    .unwrap()
+                    .contains(&SkillName::parse("review").unwrap())
+            );
+        }
+    }
+    assert_eq!(
+        &build.conversation.items()[..build_prefix.len()],
+        &build_prefix
+    );
+    assert!(
+        !build.conversation.items()[build_prefix.len()..]
+            .iter()
+            .any(|item| matches!(item, TranscriptItem::ToolDeclarations(_)))
+    );
+    let requests = build_requests.lock().unwrap();
+    for request in &requests[1..] {
+        assert_eq!(request.instructions, requests[0].instructions);
+        assert_eq!(request.tools, requests[0].tools);
+    }
+    assert_one_prompt(&requests[1].prompt, &reply);
+    assert_one_prompt(&requests[2].prompt, &reply);
+    assert_eq!(store.records.lock().unwrap()[0], saved);
+}
+
+#[tokio::test]
+async fn resumed_fix_keeps_historical_prefix_and_delivers_job_notices_after_its_first_round() {
+    use std::time::Duration;
+    use zevria_foundation::{CommandJobMode, CommandJobNoticeKind, CommandJobStatus};
+    use zevria_session_api::{
+        CommandJobLimits, CommandJobs, CommandStream, ImplementationFixRequest, JobEvent,
+    };
+    use zevria_workflow::{PlanHandoff, PlanImplementationId, PlanReviewId};
+
+    async fn finish_job(jobs: &CommandJobs, name: &str, turn: TurnId, output: &[u8]) {
+        let job = jobs
+            .register(name.into(), None, CommandJobMode::Background, Some(turn))
+            .await
+            .unwrap();
+        job.append(CommandStream::Stdout, output);
+        job.finish(CommandJobStatus::Exited {
+            code: Some(1),
+            success: false,
+            signal: None,
+        })
+        .await;
+    }
+
+    // Finish synchronously inside the tool call so the completion lands
+    // between the two requests without spawning a process or racing a timer.
+    struct CompletingCommand(CommandJobs);
+    impl Tool for CompletingCommand {
+        const NAME: &'static str = "command";
+        type Args = serde_json::Value;
+        type Output = String;
+        type Error = std::convert::Infallible;
+        fn description(&self) -> String {
+            "Simulate a background test".into()
+        }
+        fn parameters(&self) -> serde_json::Value {
+            json!({"type":"object"})
+        }
+        async fn call(
+            &self,
+            context: &mut ToolContext,
+            args: Self::Args,
+        ) -> Result<String, Self::Error> {
+            assert_eq!(args["background"], true);
+            let turn = context
+                .scope::<TurnContext>()
+                .expect("typed turn context")
+                .id;
+            finish_job(&self.0, "Fix test job", turn, b"fix test result marker").await;
+            Ok("started background test".into())
+        }
+    }
+
+    let (_directory, writer) = test_transcript();
+    let build_session_id = writer.session_id().to_owned();
+    let path = writer.path().to_owned();
+    let jobs = CommandJobs::new(
+        CommandJobLimits {
+            max_running_background: 4,
+            retained_finished: 4,
+            capture_bytes: 256 * 1024,
+            foreground_timeout: Duration::from_secs(30),
+            background_timeout: None,
+        },
+        None,
+    );
+    finish_job(
+        &jobs,
+        "previous Build job",
+        TurnId::new(0),
+        b"earlier job output",
+    )
+    .await;
+    let retired = "submit_fix_result";
+    let provider = ScriptedProvider::new([
+        Ok(Message::Assistant(
+            rig_core::message::AssistantMessage::new(vec![
+                named_tool_call("test", "command", json!({"background": true})),
+                named_tool_call("retired", retired, json!({})),
             ]),
         )),
         Ok(Message::assistant("Fix complete")),
     ]);
-    let build_requests = build_provider.requests.clone();
+    let requests = provider.requests.clone();
+    let mut policies = test_policies();
+    policies.policy_mut(SessionMode::Build).allowed_tool_names =
+        Some(vec!["command".into(), "command_status".into()]);
     let mut build = SessionEngine::new(
-        build_provider,
-        ToolServer::new().tool(FixSubmissionFixture).run(),
-        test_policies(),
-        build_writer,
-        Arc::new(SkillCatalog::default()),
+        provider,
+        ToolServer::new()
+            .tool(CompletingCommand(jobs.clone()))
+            .run(),
+        policies,
+        writer,
+        test_skills(),
     )
     .unwrap()
-    .with_plans_dir(plans_dir.clone())
-    .with_incremental_tools(true)
-    .with_implementation_service(store.clone());
+    .with_command_jobs(jobs.clone())
+    .with_incremental_tools(true);
+    let (tools, instructions) = legacy_prefix(&build, SessionMode::Build, retired);
+    assert!(
+        !build
+            .rendered_instructions(build.policies.policy(SessionMode::Build))
+            .contains(retired)
+    );
+    let implementation_id = PlanImplementationId::new();
+    let handoff = PlanHandoff::new(implementation_id, ready_plan_fixture().0, "plan");
     build
-        .handle_command(
-            SessionCommand::Turn(TurnCommand::StartFromPlan {
-                handoff: handoff.clone(),
+        .commit(vec![
+            TranscriptItem::Plan(Box::new(PlanRecord::Handoff { handoff })),
+            initial_declarations(tools.clone()),
+        ])
+        .unwrap();
+    let mut build = build
+        .with_fixture(zevria_transcript::load(&path).unwrap())
+        .unwrap();
+    let prompt = "\n## Follow up\nCheck the **test** output.\n  ";
+    let updates = run(
+        &mut build,
+        TurnCommand::ExecuteImplementationFix {
+            request: Box::new(ImplementationFixRequest {
+                review_id: PlanReviewId::new(),
+                implementation_id,
+                plan_session_id: "plan".into(),
+                build_session_id,
+                build_transcript_path: path.clone(),
+                prompt: prompt.into(),
             }),
-            &events,
-        )
-        .await
-        .unwrap();
+        },
+    )
+    .await;
+    {
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        for request in requests.iter() {
+            assert_eq!(request.instructions, instructions);
+            assert_eq!(request.tools, tools);
+        }
+        assert_one_prompt(&requests[0].prompt, prompt);
+        let has_notice = |request: &CapturedRequest| {
+            request.input.iter().any(|item| {
+                item.as_borrowed().message_ref().is_some_and(|message| {
+                    zevria_workflow::plan::prompt_message_text(message)
+                        .contains("earlier job output")
+                })
+            })
+        };
+        assert!(!has_notice(&requests[0]));
+        assert!(has_notice(&requests[1]));
+        assert!(requests[1].input.starts_with(&requests[0].input));
+    }
+    assert!(updates.iter().any(|event| matches!(event,
+        SessionEvent::Job(JobEvent::Reported { notice, .. })
+            if notice.kind() == CommandJobNoticeKind::Update && notice.text().contains("fix test result marker") && notice.text().contains("earlier job output")
+    )));
+    assert!(updates.iter().any(|event| matches!(event,
+        SessionEvent::Turn(TurnEvent::ToolResults { metadata, .. })
+            if metadata.iter().any(|result| result.tool_name == retired && result.outcome == ToolCallOutcome::Denied)
+    )));
+    assert!(jobs.pending_completions().is_empty());
+    let items = zevria_transcript::load(&path).unwrap();
+    let notices = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| matches!(item, TranscriptItem::CommandJobNotice(_)))
+        .collect::<Vec<_>>();
+    assert_eq!(notices.len(), 1);
     assert!(matches!(
-        store.records.lock().unwrap()[0].status,
-        ImplementationStatus::Completed { .. }
+        items[notices[0].0 - 1],
+        TranscriptItem::ToolResults { .. }
     ));
-    assert!(!plan.has_pending_fresh_handoff());
-    let build_id = build.conversation.session_id().to_owned();
-    let build_path = build.conversation.path().to_path_buf();
-    let build_prefix = build.conversation.items().to_vec();
-    collect_events(&mut receiver).await;
-    let request_review = || SessionCommand::Turn(TurnCommand::RequestImplementationReview);
-    build
-        .handle_command(request_review(), &events)
-        .await
-        .unwrap();
-    assert!(collect_events(&mut receiver).await.iter().any(|event| matches!(event, SessionEvent::Turn(TurnEvent::Rejected { error, .. }) if error.contains("original Plan session"))));
-    store
-        .transcripts
-        .lock()
-        .unwrap()
-        .insert(plan_session_id.clone(), plan_path.clone());
-    build
-        .handle_command(request_review(), &events)
-        .await
-        .unwrap();
-    let updates = collect_events(&mut receiver).await;
-    let review_request = updates
-        .iter()
-        .find_map(|event| match event {
-            SessionEvent::Plan(PlanEvent::ImplementationReviewRequested { request }) => {
-                Some(request)
-            }
-            _ => None,
-        })
-        .unwrap();
-    assert_eq!(review_request.plan_session_id, plan_session_id);
-    assert_eq!(review_request.plan_transcript_path, plan_path);
-    assert_eq!(review_request.implementation_id, handoff.implementation_id);
-    assert_eq!(review_request.plan_version, artifact.version);
-    assert_eq!(review_request.build_session_id, build_id);
-    assert_eq!(build.conversation.items(), build_prefix);
-
-    // The incoming handoff is not an approval in this Plan history. Reject an
-    // unrelated ID even when there is exactly one completed review candidate.
-    let plan_prefix = plan.conversation.items().to_vec();
-    plan.handle_command(
-        SessionCommand::Turn(TurnCommand::ReviewImplementation {
-            implementation_id: unrelated_id,
-        }),
-        &events,
-    )
-    .await
-    .unwrap();
-    assert!(collect_events(&mut receiver).await.iter().any(|event| matches!(event, SessionEvent::Turn(TurnEvent::Rejected { error, .. }) if error.contains(&unrelated_id.to_string()) && error.contains("not approved in this Plan history"))));
-    assert!(requests.lock().unwrap().is_empty());
-    assert_eq!(plan.conversation.items(), plan_prefix);
-
-    plan.handle_command(
-        SessionCommand::Turn(TurnCommand::Submit {
-            text: "A new draft conversation".into(),
-            mode: SessionMode::Plan,
-            behavior: zevria_foundation::RequestBehavior::Standard,
-            references: vec![],
-        }),
-        &events,
-    )
-    .await
-    .unwrap();
-    let state_before = plan.plan_state().unwrap().clone();
-    let declarations_before = plan
-        .conversation
-        .items()
-        .iter()
-        .filter(|item| matches!(item, TranscriptItem::ToolDeclarations(_)))
-        .count();
-    let review = || {
-        SessionCommand::Turn(TurnCommand::ReviewImplementation {
-            implementation_id: review_request.implementation_id,
-        })
-    };
-    plan.handle_command(review(), &events).await.unwrap();
-    assert_eq!(&state_before, plan.plan_state().unwrap());
-    let updates = collect_events(&mut receiver).await;
-    let live_report = updates
-        .iter()
-        .position(|item| {
-            matches!(
-                item,
-                SessionEvent::Plan(
-                    zevria_session_api::PlanEvent::ImplementationReviewCompleted { .. }
-                )
-            )
-        })
-        .unwrap();
-    let live_summary = updates.iter().position(|item| matches!(item, SessionEvent::Turn(TurnEvent::Completed { message, .. }) if message == &review_summary)).unwrap();
-    let live_preview = updates
-        .iter()
-        .position(|item| {
-            matches!(
-                item,
-                SessionEvent::Turn(TurnEvent::ResponseAttemptUpdated { .. })
-            )
-        })
-        .unwrap();
-    assert!(live_report < live_preview && live_preview < live_summary);
-    let transcript = plan.conversation.items();
-    let saved_report = transcript
-        .iter()
-        .position(|item| {
-            matches!(
-                item.plan_record(),
-                Some(zevria_workflow::PlanRecord::ImplementationReviewCompleted { .. })
-            )
-        })
-        .unwrap();
-    let saved_summary = transcript
-        .iter()
-        .position(|item| item.message() == Some(&review_summary))
-        .unwrap();
-    assert!(saved_report < saved_summary);
     assert_eq!(
-        transcript
+        items
             .iter()
             .filter(|item| matches!(item, TranscriptItem::ToolDeclarations(_)))
             .count(),
-        declarations_before
+        1
     );
-    assert_eq!(transcript.iter().filter(|item| matches!(item, TranscriptItem::RequestDirective(directive) if directive.kind == zevria_instructions::RequestDirectiveKind::Correction)).count(), 1);
-    assert!(transcript.iter().any(|item| matches!(item, TranscriptItem::ToolResults { metadata, .. } if metadata.iter().filter(|result| result.outcome == ToolCallOutcome::Denied).count() == 3)));
-    {
-        let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 4);
-        assert_eq!(requests[0].instructions, requests[1].instructions);
-        assert_eq!(requests[0].tools, requests[1].tools);
-        assert_eq!(requests[1].model_role, ModelRole::Plan);
-        let prompt = user_prompt_text(&requests[1].prompt);
-        assert!(prompt.contains("actual file changes and Git diff"));
-        assert!(prompt.ends_with(&format!("Approved plan (verbatim):\n{}", artifact.markdown)));
-    }
-    let restored = zevria_transcript::validate_session_replay(transcript).unwrap();
-    assert_eq!(
-        restored.plan_ledger.reviews[0].plan_version,
-        artifact.version
-    );
-    let saved_review = &restored.plan_ledger.reviews[0];
-    assert_eq!(
-        saved_review.implementation_id,
-        review_request.implementation_id
-    );
-    assert!(
-        serde_json::to_value(saved_review)
-            .unwrap()
-            .get("reviewed_code_state")
-            .is_none()
-    );
-    let saved_review_id = saved_review.review_id;
-    let finding = saved_review.findings[0].clone();
-    assert_eq!(finding.id, "F1");
-    let plan_prefix = plan.conversation.items().to_vec();
-    let authorize = || {
-        SessionCommand::Turn(TurnCommand::FixImplementation {
-            scope: Some("F1: test only".into()),
-        })
-    };
-    plan.handle_command(authorize(), &events).await.unwrap();
-    assert!(collect_events(&mut receiver).await.iter().any(|event| matches!(event, SessionEvent::Turn(TurnEvent::Rejected { error, .. }) if error.contains("original Build session"))));
-    store
-        .transcripts
-        .lock()
-        .unwrap()
-        .insert(build_id.clone(), build_path.clone());
-    // A projection was never written in this restored Plan fixture.
-    assert!(!plans_dir.exists());
-    plan.handle_command(authorize(), &events).await.unwrap();
-    let request = collect_events(&mut receiver)
-        .await
-        .into_iter()
-        .find_map(|event| match event {
-            SessionEvent::Plan(PlanEvent::ImplementationFixRequested { request }) => Some(request),
-            _ => None,
-        })
-        .expect("typed route to B");
-    assert_eq!(plan.conversation.items(), plan_prefix);
-    assert_eq!(request.build_session_id, build_id);
-    assert_eq!(request.build_transcript_path, build_path);
-    assert_eq!(request.plan_version, artifact.version);
-    assert_eq!(
-        request.plan_digest,
-        plan_markdown_digest(&artifact.markdown)
-    );
-    assert_eq!(request.plan_session_id, plan_session_id);
-    assert_eq!(
-        request.plan_markdown_path,
-        format!(
-            ".zevria/plans/{plan_session_id}/{}-initial-plan-title.md",
-            artifact.version.id,
-        )
-    );
-    assert_eq!(
-        plan.plan_projection_path(artifact.version.id, &artifact.title)
-            .unwrap(),
-        workspace.path().join(&request.plan_markdown_path),
-    );
-    assert_eq!(request.authorized_scope, "test only");
-    assert_eq!(request.authorized_findings, [finding]);
-    let original_record = store.records.lock().unwrap()[0].clone();
-    assert!(!original_record.has_fix_for_review(saved_review_id));
-    let execute = || {
-        SessionCommand::Turn(TurnCommand::ExecuteImplementationFix {
-            request: request.clone(),
-        })
-    };
-    build.handle_command(execute(), &events).await.unwrap();
-    assert!(
-        collect_events(&mut receiver)
-            .await
-            .iter()
-            .any(|event| matches!(event, SessionEvent::Turn(TurnEvent::Completed { .. })))
-    );
-    assert!(
-        !plans_dir.exists(),
-        "fixing must not recreate or snapshot the Plan copy"
-    );
-    assert_eq!(build.conversation.session_id(), build_id);
-    assert_eq!(
-        &build.conversation.items()[..build_prefix.len()],
-        build_prefix
-    );
-    assert!(build.conversation.items().iter().any(|item| matches!(item, TranscriptItem::ToolResults { metadata, .. } if metadata.iter().filter(|result| result.outcome == ToolCallOutcome::Denied).count() == 4)));
-    {
-        let requests = build_requests.lock().unwrap();
-        assert_eq!(requests.len(), 3);
-        assert_eq!(requests[0].instructions, requests[1].instructions);
-        assert_eq!(requests[0].tools, requests[1].tools);
-        assert!(format!("{:?}", requests[1].input).contains("Original Build history"));
-        let prompt = &requests[1].prompt;
-        assert!(
-            build
-                .conversation
-                .items()
-                .iter()
-                .any(|item| matches!(item.plan_record(),
-            Some(PlanRecord::ImplementationFixStarted { prompt: saved, .. }) if saved == prompt))
-        );
-        let fix_text = user_prompt_text(prompt);
-        let (header, findings_json) = fix_text.split_once("\nAuthorized findings:\n").unwrap();
-        assert!(header.contains(&request.plan_markdown_path));
-        assert!(header.contains("Authorized scope: test only"));
-        let findings: Vec<ImplementationFinding> = serde_json::from_str(findings_json).unwrap();
-        assert_eq!(findings, request.authorized_findings);
-        assert!(!fix_text.contains("Approved plan (verbatim)"));
-        assert!(!fix_text.contains("Also cover the negative case."));
-        assert!(!fix_text.contains(&artifact.markdown));
-        assert!(!fix_text.contains(&build_id));
-        assert!(!fix_text.contains(&request.implementation_id.to_string()));
-        assert!(!fix_text.contains(&request.plan_digest));
-    }
-    {
-        let records = store.records.lock().unwrap();
-        let record = &records[0];
-        assert_eq!(record.status, original_record.status);
-        assert_eq!(record.result, original_record.result);
-        assert!(record.pending_fixes.is_empty());
-        assert_eq!(record.fixes[0].addressed_finding_ids, ["F1"]);
-        assert_eq!(record.fixes[0].build_session_id, build_id);
-    }
-    build.handle_command(execute(), &events).await.unwrap();
-    assert!(collect_events(&mut receiver).await.iter().any(|event| matches!(event, SessionEvent::Turn(TurnEvent::Rejected { error, .. }) if error.contains("already been attempted"))));
-    // A storage failure still prevents completion from entering Plan history.
-    store.fail_next_review_save.store(true, Ordering::SeqCst);
-    plan.handle_command(review(), &events).await.unwrap();
-    let updates = collect_events(&mut receiver).await;
-    assert!(updates.iter().any(|event| matches!(event, SessionEvent::Turn(TurnEvent::Failed { error, .. }) if error.contains("fixture failed to save the review"))));
-    assert!(!updates.iter().any(|event| matches!(
-        event,
-        SessionEvent::Plan(zevria_session_api::PlanEvent::ImplementationReviewCompleted { .. })
-            | SessionEvent::Turn(TurnEvent::Completed { .. })
-    )));
-    assert!(format!("{:?}", requests.lock().unwrap()[4].prompt).contains("Verified F1"));
-    let reloaded = zevria_transcript::load(plan.conversation.path()).unwrap();
-    assert!(
-        !reloaded
-            .iter()
-            .any(|item| item.message() == Some(&rejected_summary))
-    );
-    let replay = zevria_transcript::validate_session_replay(&reloaded).unwrap();
-    assert_eq!(replay.plan_ledger.reviews.len(), 1);
-    assert_eq!(replay.plan_ledger.reviews[0].review_id, saved_review_id);
 }
 
-struct FixSubmissionFixture;
-impl Tool for FixSubmissionFixture {
-    const NAME: &'static str = zevria_foundation::SUBMIT_FIX_RESULT_TOOL_NAME;
-    type Args = zevria_workflow::ImplementationFixSubmission;
-    type Output = String;
-    type Error = std::io::Error;
+#[tokio::test]
+async fn implementation_checkpoint_keeps_the_exact_pending_task_and_legacy_policy() {
+    use zevria_foundation::{FileMutationScope, RequestBehavior};
+    use zevria_model::compaction::{
+        CompactionBackend, CompactionTrigger, SUMMARIZATION_PROMPT, summary_request_message,
+    };
+    use zevria_session_api::ImplementationFixRequest;
+    use zevria_workflow::{PlanHandoff, PlanImplementationId, PlanReviewId};
 
-    fn description(&self) -> String {
-        "Fix submission fixture".into()
-    }
-    fn parameters(&self) -> serde_json::Value {
-        json!({"type":"object"})
-    }
-    async fn call(
-        &self,
-        context: &mut ToolContext,
-        submission: Self::Args,
-    ) -> Result<String, Self::Error> {
-        let scope = context
-            .scope::<zevria_workflow::ImplementationFixScope>()
-            .expect("typed fix authorization");
-        let validated = submission
-            .validate(&scope)
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-        context.insert_result(validated).unwrap();
-        Ok("accepted".into())
+    for (mode, retry, oversized) in [
+        (SessionMode::Plan, false, false),
+        (SessionMode::Plan, true, false),
+        (SessionMode::Build, false, false),
+        (SessionMode::Build, true, false),
+        (SessionMode::Build, false, true),
+    ] {
+        let (_dir, writer) = test_transcript();
+        let path = writer.path().to_owned();
+        let build_session_id = writer.session_id().to_owned();
+        let retry_error =
+            || zevria_model::ModelInputTooLarge::pre_execution(anyhow::anyhow!("test token limit"));
+        let mut responses = Vec::new();
+        if retry {
+            responses.push(Err(retry_error().into()));
+        }
+        responses.push(Ok(Message::assistant("Condensed earlier conversation")));
+        if !oversized {
+            responses.push(Ok(Message::assistant("Implementation task answered")));
+        }
+        let provider = ScriptedProvider::new(responses);
+        let requests = provider.requests.clone();
+        let mut policies = test_policies();
+        policies.policy_mut(mode).allowed_tool_names = Some(vec!["command".into()]);
+        policies.policy_mut(SessionMode::Build).file_mutation_scope =
+            FileMutationScope::ProcessFilesystem;
+        let mut engine = SessionEngine::new(
+            provider,
+            ToolServer::new().tool(InspectionTool::<0>).run(),
+            policies,
+            writer,
+            test_skills(),
+        )
+        .unwrap()
+        .with_incremental_tools(true)
+        .with_compaction_policy(test_compaction_policy(16_000, 25, 0));
+        let retired = if mode == SessionMode::Plan {
+            "submit_implementation_review"
+        } else {
+            "submit_fix_result"
+        };
+        let (initial_tools, historical_instructions) = legacy_prefix(&engine, mode, retired);
+        let implementation_id = PlanImplementationId::new();
+        let mut prefix = vec![TranscriptItem::SessionMode(mode)];
+        if mode == SessionMode::Build {
+            prefix.push(TranscriptItem::Plan(Box::new(PlanRecord::Handoff {
+                handoff: PlanHandoff::new(implementation_id, ready_plan_fixture().0, "plan"),
+            })));
+        }
+        let old_prompt = Message::user(if retry {
+            "Previous context".into()
+        } else {
+            "Previous context. ".repeat(1800)
+        });
+        prefix.extend([
+            TranscriptItem::Message(old_prompt.clone()),
+            TranscriptItem::Message(Message::assistant("Previous reply")),
+            initial_declarations(initial_tools.clone()),
+        ]);
+        engine.commit(prefix).unwrap();
+        let mut engine = engine
+            .with_fixture(zevria_transcript::load(&path).unwrap())
+            .unwrap();
+
+        let task_text = match mode {
+            SessionMode::Plan => IMPLEMENTATION_REVIEW_PROMPT.to_owned(),
+            SessionMode::Build if oversized => "too large to retain in context\n".repeat(3000),
+            SessionMode::Build => " \n## Review reply\r\n\r\n- Fix **the behavior**\n  without changing this text.\n\n```rust\nlet x = 1;\n```\n  ".into(),
+        };
+        let command = match mode {
+            SessionMode::Plan => TurnCommand::ReviewImplementation {
+                implementation_id,
+                build_session_id: "linked-build".into(),
+            },
+            SessionMode::Build => TurnCommand::ExecuteImplementationFix {
+                request: Box::new(ImplementationFixRequest {
+                    review_id: PlanReviewId::new(),
+                    implementation_id,
+                    plan_session_id: "plan".into(),
+                    build_session_id,
+                    build_transcript_path: path.clone(),
+                    prompt: task_text.clone(),
+                }),
+            },
+        };
+        let updates = run(&mut engine, command).await;
+        let items = zevria_transcript::load(&path).unwrap();
+        let saved_prompt = items
+            .iter()
+            .find_map(|item| match item.plan_record() {
+                Some(
+                    PlanRecord::ImplementationReviewStarted { prompt, .. }
+                    | PlanRecord::ImplementationFixStarted { prompt, .. },
+                ) => Some(prompt),
+                _ => None,
+            })
+            .unwrap();
+        assert_one_prompt(saved_prompt, &task_text);
+        let checkpoints = items
+            .iter()
+            .filter_map(|item| match item {
+                TranscriptItem::Compaction(checkpoint) => Some(checkpoint),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(checkpoints.len(), 1, "{mode:?} retry={retry}: {updates:?}");
+        assert_eq!(checkpoints[0].backend, CompactionBackend::LocalSummary);
+        assert_eq!(checkpoints[0].trigger, CompactionTrigger::AutomaticPreTurn);
+        {
+            let requests = requests.lock().unwrap();
+            assert_eq!(
+                requests.len(),
+                1 + usize::from(retry) + usize::from(!oversized)
+            );
+            let summary_index = usize::from(retry);
+            let summary = &requests[summary_index];
+            assert_eq!(
+                summary.prompt,
+                summary_request_message(SUMMARIZATION_PROMPT)
+            );
+            assert!(summary.history.contains(&old_prompt));
+            assert!(
+                !summary.history.contains(saved_prompt),
+                "the pending task must not reach the compactor"
+            );
+            assert_eq!(summary.tools, initial_tools);
+            for (index, request) in requests.iter().enumerate() {
+                assert_eq!(request.instructions, historical_instructions);
+                if index != summary_index {
+                    assert_eq!(&request.prompt, saved_prompt);
+                    assert_eq!(
+                        request
+                            .input
+                            .iter()
+                            .filter(|item| item.as_borrowed().message_ref() == Some(saved_prompt))
+                            .count(),
+                        1
+                    );
+                    assert!(request.input.iter().any(|item| matches!(item.as_borrowed(), ModelRequestItem::RequestInstruction(directive)
+                        if directive.request.behavior == match mode {
+                            SessionMode::Plan => RequestBehavior::ReviewImplementation,
+                            SessionMode::Build => RequestBehavior::Standard,
+                        }
+                    )));
+                }
+            }
+            if !oversized {
+                assert!(
+                    !requests
+                        .last()
+                        .unwrap()
+                        .tools
+                        .iter()
+                        .any(|tool| tool.name == retired)
+                );
+            }
+        }
+        if oversized {
+            assert!(
+                updates
+                    .iter()
+                    .any(|event| matches!(event, SessionEvent::Turn(TurnEvent::Failed { .. })))
+            );
+        } else {
+            assert!(
+                updates
+                    .iter()
+                    .any(|event| matches!(event, SessionEvent::Turn(TurnEvent::Completed { .. })))
+            );
+        }
+        // Reopen the checkpointed transcript with an empty request-plan cache.
+        let restored = engine.with_fixture(items).unwrap();
+        assert_eq!(
+            &*restored.rendered_instructions(restored.policies.policy(mode)),
+            historical_instructions
+        );
     }
 }

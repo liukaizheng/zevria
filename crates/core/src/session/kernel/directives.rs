@@ -195,8 +195,28 @@ impl<P: ModelProvider> SessionEngine<P> {
         &mut self,
         policy: &TurnPolicy,
     ) -> anyhow::Result<()> {
+        self.reconcile_dispatch_state(policy, true)
+    }
+
+    pub(in crate::session) fn reconcile_preserving_tool_declarations(
+        &mut self,
+        policy: &TurnPolicy,
+    ) -> anyhow::Result<()> {
+        self.reconcile_dispatch_state(policy, false)
+    }
+
+    fn reconcile_dispatch_state(
+        &mut self,
+        policy: &TurnPolicy,
+        allow_additional: bool,
+    ) -> anyhow::Result<()> {
         let mut records = self
             .tool_declaration_update(HistoryView::Committed, policy)
+            .filter(|item| {
+                allow_additional
+                    || !matches!(item, TranscriptItem::ToolDeclarations(record)
+                if record.placement == zevria_transcript::ToolDeclarationPlacement::Additional)
+            })
             .into_iter()
             .collect::<Vec<_>>();
         records.extend(self.instruction_updates_from_state(

@@ -362,17 +362,20 @@ Declining or cancelling the decision leaves the Ready artifact unchanged and end
 
 If form elicitation is unavailable, Zevria publishes fallback instructions, leaves the artifact Ready, and ends the Plan prompt. A later text-only prompt containing exactly `/implement` approves implementation in a new Build session without recording that slash command as model input. Image-bearing implementation controls are rejected. Any other complete prompt while Ready first selects Revise, waits for the Planning state, and submits the same ordered text/image input in Plan mode.
 
-Load or resume the persisted Build session to send text-only
-`/review-implementation` without arguments. It runs a read-only review in the
-source Plan session against that Build's exact approved Plan version.
-Send `/fix-implementation [scope]` in that Plan session to
-append a restricted fix turn to the same Build session. The caller receives
-progress and results with the explicit target session ID. ACP reuses an idle
-open target or opens and releases it temporarily. Busy, missing, or wrong-mode
-targets reject without starting work. The fix checks whether the authorized
-findings still apply to the current code; intervening edits do not by themselves
-block it. Results replay when the client loads the target session, and the Plan
-history also displays the fix linked to its review.
+From an idle linked Build session in Build mode, send the text-only command
+`/review-implementation` without arguments. It works even if the previous Build
+turn failed or was cancelled. The source Plan session gets the single task body
+`Review the current implementation against your plan` and reviews the workspace
+read-only against the plan in its existing conversation. Review does not start
+a fix automatically.
+
+Send `/fix-implementation` without arguments in that Plan session to submit the
+latest completed review's full reply verbatim to the linked Build session as a
+normal Build turn. You can repeat the fix whenever Build is idle. ACP reuses an
+idle open target or opens and releases it temporarily. Busy, missing, or
+wrong-mode targets reject without starting work. The caller receives results
+with the target session ID. The prompt and reply replay in the session that
+ran the task; the Fix prompt is not mirrored into the Plan history.
 
 Loading or resuming an ordinary Ready artifact forces Plan and publishes the artifact and fallback instructions, but never starts unsolicited implementation work. A restored ensemble `Published` artifact is displayed without an approval form or Ready fallback instructions and does not override an explicit mode selection. An explicit `/implement` may authorize its exact version later in a separate Build session. The Ready approval behavior above applies to ordinary Plan, not worker proposals or canonical ensemble publication.
 

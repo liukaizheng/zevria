@@ -89,7 +89,6 @@ fn restore_workspace(items: Vec<TranscriptItem>, subtasks: Vec<RestoredChild>) -
         session_id: "root".into(),
         transcript_path: PathBuf::new(),
         session: RestorationInput {
-            implementation_fixes: Vec::new(),
             fresh_handoff_pending: false,
             items,
             workflow: PlanWorkflowState::Idle,
@@ -147,7 +146,7 @@ fn implementation_command_visibility_and_manual_admission_follow_the_session_rol
         ));
         assert!(matches!(
             registry.classify("/fix-implementation").unwrap(),
-            ClassifiedInput::FixImplementation(None)
+            ClassifiedInput::Builtin(SlashCommand::FixImplementation)
         ));
     }
     let mut root = SessionModel::default();
@@ -168,15 +167,10 @@ fn implementation_command_visibility_and_manual_admission_follow_the_session_rol
     );
     assert!(!root.is_busy());
     root.apply_selected_mode(SessionMode::Plan);
+    assert!(registry.classify("/fix-implementation F1").is_err());
     assert!(
-        matches!(admit("/fix-implementation", &mut root), InputRoute::Notice(notice) if notice.contains("has not approved"))
-    );
-    root.reduce(SessionEvent::Plan(
-        PlanEvent::ImplementationApprovalChanged { has_approval: true },
-    ));
-    assert!(
-        matches!(admit("/fix-implementation F1", &mut root), InputRoute::Control(command)
-        if matches!(command.as_ref(), SessionCommand::Turn(TurnCommand::FixImplementation { scope: Some(scope) }) if scope == "F1"))
+        matches!(admit("/fix-implementation", &mut root), InputRoute::Control(command)
+        if matches!(command.as_ref(), SessionCommand::Turn(TurnCommand::FixImplementation)))
     );
 }
 

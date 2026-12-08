@@ -143,10 +143,6 @@ impl InstructionReplayState {
         }
     }
 
-    pub fn is_implementation_fix(&self) -> bool {
-        self.requests.is_implementation_fix()
-    }
-
     /// Historical capability, not just the currently active request contract.
     pub fn has_request_boundaries(&self) -> bool {
         self.requests.has_boundaries()

@@ -249,6 +249,15 @@ impl App {
 
     pub(crate) fn key_context(&self, surface: Surface) -> crate::input::KeyContext {
         let context = surface.context();
+        if context == crate::input::KeyContext::BlockNav
+            && self
+                .interaction
+                .selection()
+                .and_then(|selection| self.model.conversation.entry(selection.history_index))
+                .is_some_and(HistoryEntry::is_implementation_prompt)
+        {
+            return crate::input::KeyContext::PromptDisclosure;
+        }
         if matches!(self.model.scope(), PaneScope::SideChat { .. }) {
             context.in_side_chat()
         } else {

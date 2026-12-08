@@ -142,7 +142,6 @@ impl SessionRuntimeFactory for PairFactory {
                                         plan_session_id: "plan".into(),
                                         plan_transcript_path: workspace.join("plan.jsonl"),
                                         implementation_id: handoff.implementation_id,
-                                        plan_version: handoff.artifact.version,
                                         build_session_id: id.clone(),
                                     }),
                                 },
@@ -150,42 +149,40 @@ impl SessionRuntimeFactory for PairFactory {
                             .await;
                             TurnEvent::Recovered { turn_id }
                         }
-                        TurnCommand::FixImplementation { .. } => {
+                        TurnCommand::FixImplementation => {
                             assert_eq!(id, "plan");
                             let _ =
                                 send(SessionEvent::Plan(PlanEvent::ImplementationFixRequested {
                                     request: Box::new(ImplementationFixRequest {
-                                        fix_id: PlanFixId::new(),
                                         plan_session_id: id.clone(),
                                         build_session_id: "build".into(),
                                         build_transcript_path: workspace.join("build.jsonl"),
                                         implementation_id: handoff.implementation_id,
                                         review_id: PlanReviewId::new(),
-                                        plan_version: handoff.artifact.version,
-                                        plan_digest: zevria_workflow::plan_markdown_digest(
-                                            &handoff.artifact.markdown,
-                                        ),
-                                        plan_markdown_path: format!(
-                                            ".zevria/plans/{id}/{}-approved.md",
-                                            handoff.artifact.version.id
-                                        ),
-                                        authorized_findings: vec![],
-                                        authorized_scope: String::new(),
+                                        prompt: "Reviewed in original Plan
+
+- Keep exact Markdown
+"
+                                        .into(),
                                     }),
                                 }))
                                 .await;
                             TurnEvent::Recovered { turn_id }
                         }
-                        TurnCommand::ReviewImplementation { implementation_id } => {
+                        TurnCommand::ReviewImplementation {
+                            implementation_id,
+                            build_session_id,
+                        } => {
                             assert_eq!(id, "plan");
                             assert_eq!(implementation_id, handoff.implementation_id);
+                            assert_eq!(build_session_id, "build");
                             let _ =
                                 send(SessionEvent::Plan(PlanEvent::ImplementationReviewStarted {
                                     turn_id,
                                     review_id: PlanReviewId::new(),
                                     implementation_id: handoff.implementation_id,
-                                    plan_version: handoff.artifact.version,
-                                    build_session_id: "build".into(),
+                                    build_session_id,
+                                    prompt: zevria_workflow::IMPLEMENTATION_REVIEW_PROMPT.into(),
                                 }))
                                 .await;
                             TurnEvent::Completed {
@@ -199,12 +196,11 @@ impl SessionRuntimeFactory for PairFactory {
                             assert_eq!(request.build_session_id, id);
                             let _ = send(SessionEvent::Plan(PlanEvent::ImplementationFixStarted {
                                 turn_id,
-                                fix_id: request.fix_id,
+                                fix_id: PlanFixId::new(),
                                 review_id: request.review_id,
                                 implementation_id: handoff.implementation_id,
-                                plan_version: handoff.artifact.version,
                                 build_session_id: id.clone(),
-                                authorized_scope: request.authorized_scope,
+                                prompt: request.prompt,
                             }))
                             .await;
                             TurnEvent::Completed {
@@ -234,7 +230,6 @@ impl SessionRuntimeFactory for PairFactory {
                 session_id: session_id.clone(),
                 workspace: request.workspace,
                 transcript_items,
-                implementation_fixes: vec![],
                 selected_mode: mode,
                 plan_state: PlanWorkflowState::Idle,
                 startup_notices: vec![],
@@ -341,8 +336,9 @@ async fn acp_routes_both_directions_to_exact_transient_and_open_roots() {
                 prompt("build", "/review-implementation").await?.stop_reason,
                 StopReason::EndTurn
             );
+            assert!(prompt("plan", "/fix-implementation F1").await.is_err());
             assert_eq!(
-                prompt("plan", "/fix-implementation F1").await?.stop_reason,
+                prompt("plan", "/fix-implementation").await?.stop_reason,
                 StopReason::EndTurn
             );
 

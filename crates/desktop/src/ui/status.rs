@@ -1247,21 +1247,17 @@ mod tests {
     #[::core::prelude::v1::test]
     fn working_activity_tracks_review_and_fix_in_their_execution_sessions() {
         use zevria_session_api::PlanEvent;
-        use zevria_workflow::{PlanFixId, PlanId, PlanImplementationId, PlanReviewId, PlanVersion};
+        use zevria_workflow::{PlanFixId, PlanImplementationId, PlanReviewId};
 
         let review_id = PlanReviewId::new();
         let implementation_id = PlanImplementationId::new();
-        let plan_version = PlanVersion {
-            id: PlanId::new(),
-            revision: 1,
-        };
         let mut review = SessionModel::default();
         review.reduce(E::Plan(PlanEvent::ImplementationReviewStarted {
             turn_id: TURN,
             review_id,
             implementation_id,
-            plan_version,
             build_session_id: "build-session".into(),
+            prompt: zevria_workflow::IMPLEMENTATION_REVIEW_PROMPT.into(),
         }));
         assert_eq!(working_activity(&review, false), "Reviewing implementation");
         review.reduce(E::Turn(TurnEvent::ModelCallStarted {
@@ -1277,9 +1273,10 @@ mod tests {
             fix_id,
             review_id,
             implementation_id,
-            plan_version,
             build_session_id: "build-session".into(),
-            authorized_scope: String::new(),
+            prompt: "# Fix
+Review comments"
+                .into(),
         }));
         assert_eq!(working_activity(&fix, false), "Fixing implementation");
         fix.reduce(E::Turn(TurnEvent::ModelCallStarted {

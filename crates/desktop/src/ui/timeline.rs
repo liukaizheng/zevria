@@ -144,6 +144,11 @@ pub enum BlockKind {
         references: Vec<zevria_foundation::SideChatReferenceAttachment>,
         preparing: bool,
     },
+    ImplementationPrompt {
+        title: String,
+        preview: Arc<str>,
+        status: zevria_presentation::conversation::ImplementationActivity,
+    },
     ThoughtGroup(ThoughtGroup),
     Step(Step),
     Prose {
@@ -169,7 +174,10 @@ pub enum BlockKind {
 
 impl BlockKind {
     fn breaks_thread(&self) -> bool {
-        matches!(self, Self::Prompt { .. } | Self::Divider)
+        matches!(
+            self,
+            Self::Prompt { .. } | Self::ImplementationPrompt { .. } | Self::Divider
+        )
     }
 
     fn thread_node_for(&self, phase: Phase, awaiting_question: bool) -> Option<ThreadNode> {
@@ -183,7 +191,7 @@ impl BlockKind {
             )
         };
         Some(match self {
-            Self::Prompt { .. } | Self::Divider => return None,
+            Self::Prompt { .. } | Self::ImplementationPrompt { .. } | Self::Divider => return None,
             Self::ThoughtGroup(_) => ThreadNode::Hollow,
             Self::Step(Step::Tool(tool))
                 if tool.status == StatusIcon::Running
@@ -260,7 +268,13 @@ impl BlockData {
         }
     }
     pub fn is_disclosure(&self) -> bool {
-        self.thought().is_some() || matches!(self.kind, BlockKind::Step(_) | BlockKind::Jobs { .. })
+        self.thought().is_some()
+            || matches!(
+                self.kind,
+                BlockKind::Step(_)
+                    | BlockKind::Jobs { .. }
+                    | BlockKind::ImplementationPrompt { .. }
+            )
     }
     pub fn tracks_live_jobs(&self) -> bool {
         match &self.kind {
@@ -278,7 +292,7 @@ impl BlockData {
             {
                 tool.status == StatusIcon::Running
             }
-            BlockKind::Step(_) => false,
+            BlockKind::Step(_) | BlockKind::ImplementationPrompt { .. } => false,
             _ => true,
         }
     }
@@ -826,23 +840,25 @@ fn project_entry(
             handoff.artifact.markdown.as_str(),
         )],
         entry @ (HistoryEntry::ImplementationReviewStart(_)
-        | HistoryEntry::ImplementationReviewReport(_)
         | HistoryEntry::ImplementationFix(_)) => {
-            let (title, body) = entry.implementation_card().expect("implementation card");
-            let copy = format!("# {title}\n\n{body}");
-            let mut card = BlockData::new(
+            let (title, prompt) = entry
+                .implementation_prompt()
+                .expect("implementation prompt");
+            let status = match entry {
+                HistoryEntry::ImplementationReviewStart(start) => start.status,
+                HistoryEntry::ImplementationFix(fix) => fix.status,
+                _ => unreachable!(),
+            };
+            vec![BlockData::new(
                 key,
                 index,
-                BlockKind::Document {
+                BlockKind::ImplementationPrompt {
                     title: title.into(),
-                    // The body already identifies the exact Plan version.
-                    version: None,
-                    handoff: false,
+                    preview: headline(prompt),
+                    status,
                 },
-                body,
-            );
-            card.primary = copy.into();
-            vec![card]
+                prompt,
+            )]
         }
         HistoryEntry::JobNotice(notice, _) => {
             let (finished, running) = structured_notice_rows(notice);
@@ -1229,7 +1245,12 @@ impl<'a> Timeline<'a> {
                 24
             } else if position.is_some_and(|p| !p.starts()) {
                 0
-            } else if previous.is_some_and(|p| matches!(p.data.kind, BlockKind::Prompt { .. })) {
+            } else if previous.is_some_and(|p| {
+                matches!(
+                    p.data.kind,
+                    BlockKind::Prompt { .. } | BlockKind::ImplementationPrompt { .. }
+                )
+            }) {
                 16
             } else if matches!(row.data.kind, BlockKind::Divider) {
                 14
@@ -1374,6 +1395,88 @@ mod tests {
         assert_eq!(row.data.primary_copy(), texts.join("\n\n"));
         assert_eq!(row.phase, phase);
         assert_eq!(thought.is_live, phase == Phase::Live);
+    }
+
+    #[test]
+    fn implementation_prompts_are_collapsed_disclosures_with_exact_copy() {
+        use zevria_presentation::{
+            conversation::ImplementationActivity, session_model::SessionModel,
+        };
+        use zevria_session_api::{PlanEvent, SessionEvent};
+        use zevria_transcript::TranscriptItem;
+        use zevria_workflow::{
+            IMPLEMENTATION_REVIEW_PROMPT, PlanFixId, PlanImplementationId, PlanRecord, PlanReviewId,
+        };
+
+        let implementation_id = PlanImplementationId::new();
+        let review_id = PlanReviewId::new();
+        let fix_id = PlanFixId::new();
+        let turn_id = zevria_foundation::TurnId::new(1);
+        let body = "\n# Review notes\n\nFirst **line**\nSecond line\n\n- Follow up\n  nested content\n\n```rust\nlet x = 1;\n```\n  ";
+        for (event, record, expected) in [
+            (
+                PlanEvent::ImplementationReviewStarted {
+                    turn_id,
+                    implementation_id,
+                    review_id,
+                    build_session_id: "build".into(),
+                    prompt: IMPLEMENTATION_REVIEW_PROMPT.into(),
+                },
+                PlanRecord::ImplementationReviewStarted {
+                    implementation_id,
+                    review_id,
+                    build_session_id: "build".into(),
+                    prompt: Message::user(IMPLEMENTATION_REVIEW_PROMPT),
+                },
+                IMPLEMENTATION_REVIEW_PROMPT,
+            ),
+            (
+                PlanEvent::ImplementationFixStarted {
+                    turn_id,
+                    implementation_id,
+                    review_id,
+                    fix_id,
+                    build_session_id: "build".into(),
+                    prompt: body.into(),
+                },
+                PlanRecord::ImplementationFixStarted {
+                    implementation_id,
+                    review_id,
+                    fix_id,
+                    build_session_id: "build".into(),
+                    prompt: Message::user(body),
+                },
+                body,
+            ),
+        ] {
+            let mut model = SessionModel::default();
+            model.reduce(SessionEvent::Plan(event));
+            let mut restored = ConversationState::default();
+            restored.restore(vec![TranscriptItem::Plan(Box::new(record))]);
+            for (conv, expected_status) in [
+                (&model.conversation, ImplementationActivity::Running),
+                (&restored, ImplementationActivity::Interrupted),
+            ] {
+                let mut projector = Projector::default();
+                let mut disclosures = DisclosureState::default();
+                let rows = presented(&mut projector, conv, None, &mut disclosures);
+                assert_eq!(rows.len(), 1);
+                let row = &rows[0];
+                assert!(row.data.is_disclosure());
+                assert!(!row.default_expanded() && !row.expanded);
+                assert!(row.data.kind.breaks_thread());
+                assert!(row.data.kind.thread_node_for(row.phase, false).is_none());
+                assert!(
+                    matches!(&row.data.kind, BlockKind::ImplementationPrompt { preview, status, .. } if *status == expected_status && !preview.contains('\n'))
+                );
+                assert_eq!(row.data.body.as_ref(), expected);
+                assert_eq!(row.data.primary_copy(), expected);
+                disclosures.set(row.data.key.clone(), true);
+                let opened = presented(&mut projector, conv, None, &mut disclosures);
+                assert!(opened[0].expanded);
+                assert_eq!(opened[0].data.primary_copy(), expected);
+            }
+        }
     }
 
     #[test]

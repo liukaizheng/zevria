@@ -42,8 +42,7 @@ use std::{
 use zevria_content::{decode_image_base64, readable::sanitize_readable, tool_result_image};
 use zevria_foundation::{
     CommandJobId, CommandJobSnapshot, CommandJobStatus, FileChange, READ_IMAGE_TOOL_NAME,
-    RECONCILE_REPORTS_TOOL_NAME, SUBMIT_FIX_RESULT_TOOL_NAME,
-    SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME, TASK_TOOL_NAME,
+    RECONCILE_REPORTS_TOOL_NAME, TASK_TOOL_NAME,
 };
 use zevria_presentation::{
     blocks::{
@@ -156,6 +155,45 @@ pub struct BlockView {
 }
 impl EventEmitter<DetailResized> for BlockView {}
 impl EventEmitter<DisclosureChanged> for BlockView {}
+
+/// GPUI's CommonMark renderer reflows soft breaks. Promote only actual soft
+/// break events; syntax, code blocks, tables and math remain untouched. Keep
+/// this display source separate from the raw task copied from BlockData.
+fn preserve_markdown_newlines(markdown: &str) -> String {
+    use pulldown_cmark::{Event, Options, Parser};
+    let mut display = String::with_capacity(markdown.len());
+    let mut copied = 0;
+    for (event, range) in
+        Parser::new_ext(markdown, Options::ENABLE_TABLES | Options::ENABLE_MATH).into_offset_iter()
+    {
+        if event == Event::SoftBreak
+            && let Some(offset) = markdown[range.clone()].find(['\r', '\n'])
+        {
+            let newline = range.start + offset;
+            display.push_str(&markdown[copied..newline]);
+            display.push_str("  ");
+            copied = newline;
+        }
+    }
+    display.push_str(&markdown[copied..]);
+    display
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn implementation_prompt_markdown_preserves_only_soft_line_breaks_for_display() {
+    let prose = "# Heading\n\nFirst **line**\nSecond line\n\n- item\n  continues\n\n> Quote\n> continues\n\n";
+    let hard_prose = "# Heading\n\nFirst **line**  \nSecond line\n\n- item  \n  continues\n\n> Quote  \n> continues\n\n";
+    let blocks = "Setext\n======\n\n---\n\n```rust\nlet a = 1;\nlet b = 2;\n```\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n$$\nx + y\nz\n$$\n\nAlready hard  \r\nnext\r\n";
+    assert_eq!(
+        preserve_markdown_newlines(&format!("{prose}{blocks}")),
+        format!("{hard_prose}{blocks}")
+    );
+    assert_eq!(
+        preserve_markdown_newlines("First\r\nsecond"),
+        "First  \r\nsecond"
+    );
+}
 
 impl BlockView {
     pub fn key(&self) -> &str {
@@ -289,6 +327,9 @@ impl BlockView {
     fn text_source(row: &TimelineRow) -> Option<(String, bool)> {
         match &row.data.kind {
             BlockKind::Prose { plain } => Some((row.data.body.to_string(), *plain)),
+            BlockKind::ImplementationPrompt { .. } if row.expanded => {
+                Some((preserve_markdown_newlines(&row.data.body), false))
+            }
             BlockKind::Document { .. } => Some((row.data.body.to_string(), false)),
             BlockKind::ThoughtGroup(thought) if row.expanded => Some((thought.text(), false)),
             BlockKind::Step(Step::Tool(tool))
@@ -877,6 +918,64 @@ impl BlockView {
             .children(controls)
     }
 
+    fn implementation_prompt(
+        &self,
+        title: &str,
+        preview: &str,
+        status: zevria_presentation::conversation::ImplementationActivity,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        use zevria_presentation::conversation::ImplementationActivity;
+        let t = palette(cx);
+        let badge = match status {
+            ImplementationActivity::Running => Some(("Running", t.workflow.plan)),
+            ImplementationActivity::Interrupted => Some(("Interrupted", t.feedback.warning)),
+            ImplementationActivity::Completed => None,
+        };
+        let header = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(style::step_icon(Lucide::BookOpen, t.workflow.plan).flex_shrink_0())
+            .child(
+                style::label()
+                    .truncate()
+                    .text_color(t.text.primary)
+                    .child(title.to_owned()),
+            )
+            .child(
+                style::pencil(cx)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .when(!self.row.expanded, |label| label.child(preview.to_owned())),
+            )
+            .when_some(badge, |row, (label, ink)| {
+                row.child(style::step_badge(label, ink).flex_shrink_0())
+            });
+        div()
+            .group("timeline-block")
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(self.disclosure_header(title.to_owned(), header, window, cx))
+            .when(self.row.expanded, |panel| {
+                panel.child(
+                    div()
+                        .ml(px(20.))
+                        .pl(px(12.))
+                        .py(px(6.))
+                        .border_l_1()
+                        .border_color(tones(cx).hairline)
+                        .min_w_0()
+                        .child(self.rich_text(false, cx)),
+                )
+            })
+    }
+
     fn rich_text(&self, document: bool, cx: &App) -> TextView {
         TextView::new(&self.text)
             .markdown_extensions(math::extensions())
@@ -1114,13 +1213,7 @@ impl BlockView {
             .truncate()
             .text_color(t.text.primary)
             .child(label);
-        // Let the fixed review label fit at its natural width, retaining truncation in narrow panes.
-        let label = if matches!(step, Step::Tool(tool) if tool.name == SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME)
-        {
-            label.min_w_0()
-        } else {
-            label.max_w(px(140.))
-        };
+        let label = label.max_w(px(140.));
         let mut header = div()
             .min_w_0()
             .flex_1()
@@ -1380,10 +1473,6 @@ impl BlockView {
                             ListMarker::Status(s) => style::step_status(s, t.text.muted, cx),
                             ListMarker::Disagreement => {
                                 style::step_icon(Lucide::Scale, t.text.muted).into_any_element()
-                            }
-                            ListMarker::Finding => {
-                                style::step_icon(Lucide::TriangleAlert, t.feedback.warning)
-                                    .into_any_element()
                             }
                         };
                         div()
@@ -2146,10 +2235,7 @@ fn tool_icon(name: &str) -> Lucide {
         "delete" => Lucide::Delete,
         READ_IMAGE_TOOL_NAME => Lucide::Eye,
         "web_search" => Lucide::Search,
-        TASK_TOOL_NAME
-        | RECONCILE_REPORTS_TOOL_NAME
-        | SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME
-        | SUBMIT_FIX_RESULT_TOOL_NAME => Lucide::ListChecks,
+        TASK_TOOL_NAME | RECONCILE_REPORTS_TOOL_NAME => Lucide::ListChecks,
         "question" => Lucide::Info,
         "launch_subtasks" => Lucide::Bot,
         "skill" | "skill_read" | "create_plan" | "read_plan" | "update_plan" | "submit_plan" => {
@@ -2212,6 +2298,13 @@ impl Render for BlockView {
             BlockKind::Prompt { preparing, .. } => {
                 self.prompt(*preparing, window, cx).into_any_element()
             }
+            BlockKind::ImplementationPrompt {
+                title,
+                preview,
+                status,
+            } => self
+                .implementation_prompt(title, preview, *status, window, cx)
+                .into_any_element(),
             BlockKind::ThoughtGroup(thought) => {
                 self.thought(thought, window, cx).into_any_element()
             }
@@ -2398,7 +2491,10 @@ impl Render for BlockView {
                             String::new()
                         }
                     });
-                let exact = !selected.trim().is_empty();
+                let exact = !matches!(
+                    block.read(cx).data.kind,
+                    BlockKind::ImplementationPrompt { .. }
+                ) && !selected.trim().is_empty();
                 let full = if exact {
                     selected
                 } else {

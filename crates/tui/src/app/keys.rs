@@ -677,7 +677,9 @@ impl App {
                 history_index,
                 content_index,
             }),
-            FoldKey::Span { .. } | FoldKey::Message { .. } => conversation.reconcile_selection(
+            FoldKey::Span { .. }
+            | FoldKey::Message { .. }
+            | FoldKey::ImplementationPrompt { .. } => conversation.reconcile_selection(
                 Selection {
                     history_index: key.history_index(),
                     content_index: 0,
@@ -784,7 +786,9 @@ impl App {
 
     pub(super) fn handle_fold_action(&mut self, action: Action) -> bool {
         match action {
-            Action::UnfoldAll => self.apply_fold(|folds, _, _| folds.unfold_all()),
+            Action::UnfoldAll => {
+                self.apply_fold(|folds, model, _| folds.unfold_all(model.conversation.history()))
+            }
             Action::FoldTurns => self.fold_transcript(TurnFold::AllFinals),
             Action::FoldOlder => self.fold_transcript(TurnFold::LastFinal),
             Action::FoldToggle | Action::FoldClose | Action::FoldOpen

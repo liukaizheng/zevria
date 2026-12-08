@@ -410,7 +410,6 @@ pub(crate) enum RoutedSessionTarget {
 struct ActivatedSession {
     live: Arc<LiveSession>,
     transcript_items: Vec<TranscriptItem>,
-    implementation_fixes: Vec<zevria_workflow::ImplementationFixRecord>,
     startup_notices: Vec<String>,
     events: zevria_session_api::SessionEventReceiver,
     background_exit:
@@ -437,7 +436,6 @@ impl ServerState {
             activated.live.send_updates(replay_transcript(
                 &activated.transcript_items,
                 activated.live.workspace(),
-                &activated.implementation_fixes,
             ))?;
         }
         publish_startup(&activated.live, &activated.startup_notices)?;
@@ -503,7 +501,6 @@ impl ServerState {
             session_id,
             workspace: runtime_workspace,
             transcript_items,
-            implementation_fixes,
             selected_mode,
             plan_state,
             startup_notices,
@@ -589,7 +586,6 @@ impl ServerState {
         Ok(ActivatedSession {
             live,
             transcript_items,
-            implementation_fixes,
             startup_notices,
             events,
             background_exit,

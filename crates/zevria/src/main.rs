@@ -393,7 +393,6 @@ async fn run_session(
         workspace.to_path_buf(),
         zevria_tui::RestorationInput {
             items: restoration.transcript_items,
-            implementation_fixes: restoration.implementation_fixes,
             workflow: restoration.plan_state,
             fresh_handoff_pending: restoration.fresh_handoff_pending,
             selected_mode: restoration.selected_mode,

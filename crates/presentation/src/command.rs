@@ -137,12 +137,12 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         command: SlashCommand::ReviewImplementation,
         name: "review-implementation",
-        description: "Switch to the source Plan session and review this Build against its approved plan",
+        description: "Review this Build read-only in the source Plan conversation",
     },
     CommandSpec {
         command: SlashCommand::FixImplementation,
         name: "fix-implementation",
-        description: "Switch to the linked Build session and fix authorized review findings",
+        description: "Send the latest review verbatim to its linked Build session",
     },
     CommandSpec {
         command: SlashCommand::EnsemblePlan,
@@ -252,7 +252,6 @@ pub enum ClassifiedInput {
     Message(zevria_content::UserPrompt),
     Orchestrate(zevria_content::UserPrompt),
     Builtin(SlashCommand),
-    FixImplementation(Option<String>),
     McpPrompt {
         server: zevria_foundation::McpServerName,
         prompt: String,
@@ -519,9 +518,6 @@ impl CommandRegistry {
                         Err(ClassificationError::MissingOrchestrationPrompt)
                     }
                     SlashCommand::Orchestrate => Ok(ClassifiedInput::Orchestrate(args)),
-                    SlashCommand::FixImplementation => Ok(ClassifiedInput::FixImplementation(
-                        (!args.is_blank()).then(|| args.text_projection()),
-                    )),
                     SlashCommand::EnsemblePlan | SlashCommand::EnsembleReview
                         if args.is_blank() =>
                     {
@@ -612,11 +608,10 @@ mod tests {
             Err(ClassificationError::UnknownCommand(_))
         ));
         assert_eq!(
-            registry
-                .classify("/fix-implementation F1,F2: test only")
-                .unwrap(),
-            ClassifiedInput::FixImplementation(Some("F1,F2: test only".into()))
+            registry.classify("/fix-implementation").unwrap(),
+            ClassifiedInput::Builtin(SlashCommand::FixImplementation)
         );
+        assert!(registry.classify("/fix-implementation F1").is_err());
         assert!(matches!(
             registry.classify("/implement-fresh"),
             Err(ClassificationError::UnknownCommand(_))

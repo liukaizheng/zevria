@@ -69,7 +69,6 @@ impl ConversationState {
                 | HistoryEntry::PlanHandoff(..)
                 | HistoryEntry::JobNotice(..)
                 | HistoryEntry::ImplementationReviewStart(_)
-                | HistoryEntry::ImplementationReviewReport(_)
                 | HistoryEntry::ImplementationFix(_)
                 | HistoryEntry::CompactionDivider
                 | HistoryEntry::Error(_) => None,
@@ -115,19 +114,7 @@ impl ConversationState {
     }
 
     /// Rebuild the pane from persisted transcript items.
-    pub fn restore(&mut self, items: Vec<TranscriptItem>) {
-        self.restore_with_implementation_fixes(items, Vec::new());
-    }
-
-    pub(crate) fn restore_with_implementation_fixes(
-        &mut self,
-        mut items: Vec<TranscriptItem>,
-        fixes: Vec<zevria_workflow::ImplementationFixRecord>,
-    ) {
-        let mut fixes_by_review = std::collections::HashMap::<_, Vec<_>>::new();
-        for fix in fixes {
-            fixes_by_review.entry(fix.review_id).or_default().push(fix);
-        }
+    pub fn restore(&mut self, mut items: Vec<TranscriptItem>) {
         if let Some(boundary) = items
             .iter()
             .position(|item| matches!(item, TranscriptItem::SideChatForkBoundary))
@@ -268,8 +255,8 @@ impl ConversationState {
                     }
                     PlanRecord::ImplementationReviewStarted {
                         review_id,
-                        plan_version,
                         build_session_id,
+                        prompt,
                         ..
                     } => {
                         let turn = self.allocate_turn();
@@ -277,27 +264,21 @@ impl ConversationState {
                         self.push_entry(HistoryEntry::ImplementationReviewStart(
                             super::ImplementationReviewStart {
                                 review_id,
-                                plan_version,
                                 build_session_id,
+                                prompt: zevria_workflow::plan::prompt_message_text(&prompt),
                                 status: super::ImplementationActivity::Interrupted,
                                 header: NativeHeader::Prompt(turn),
                             },
                         ));
                     }
                     PlanRecord::ImplementationReviewCompleted { review } => {
-                        let fixes = fixes_by_review
-                            .remove(&review.review_id)
-                            .unwrap_or_default();
-                        self.finish_implementation_review(review);
-                        for fix in fixes {
-                            self.record_external_implementation_fix(fix);
-                        }
+                        self.finish_implementation_review(review.review_id)
                     }
                     PlanRecord::ImplementationFixStarted {
                         fix_id,
-                        plan_version,
+                        review_id,
                         build_session_id,
-                        authorized_scope,
+                        prompt,
                         ..
                     } => {
                         let turn = self.allocate_turn();
@@ -305,17 +286,16 @@ impl ConversationState {
                         self.push_entry(HistoryEntry::ImplementationFix(
                             super::ImplementationFixHistory {
                                 fix_id,
-                                plan_version,
+                                review_id,
                                 build_session_id,
-                                authorized_scope,
+                                prompt: zevria_workflow::plan::prompt_message_text(&prompt),
                                 status: super::ImplementationActivity::Interrupted,
-                                result: None,
-                                header: Some(NativeHeader::Prompt(turn)),
+                                header: NativeHeader::Prompt(turn),
                             },
                         ));
                     }
-                    PlanRecord::ImplementationFixCompleted { fix } => {
-                        self.finish_implementation_fix(Box::new(fix))
+                    PlanRecord::ImplementationFixCompleted { fix_id, .. } => {
+                        self.finish_implementation_fix(fix_id)
                     }
                     PlanRecord::Started { .. }
                     | PlanRecord::DraftSaved { .. }

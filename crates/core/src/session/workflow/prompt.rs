@@ -262,7 +262,6 @@ impl<P: ModelProvider> SessionEngine<P> {
             if matches!(
                 behavior,
                 zevria_foundation::RequestBehavior::ReviewImplementation
-                    | zevria_foundation::RequestBehavior::FixImplementation
             ) {
                 return Err(Rejection::Rejected(
                     "implementation workflow intent requires its dedicated command".into(),

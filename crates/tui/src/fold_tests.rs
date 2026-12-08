@@ -621,71 +621,125 @@ fn turn_folds_preserve_final_entry_policy_in_normal_and_both_select_scopes() {
 }
 
 #[test]
-fn bulk_folds_keep_structured_implementation_results_as_final_outputs() {
-    use zevria_presentation::{
-        blocks::{DisplayTurn, NativeHeader},
-        conversation::{ImplementationActivity, ImplementationFixHistory},
-    };
+fn implementation_tasks_fold_by_default_and_yank_exact_prompts_live_and_restored() {
+    use zevria_session_api::PlanEvent;
+    use zevria_transcript::TranscriptItem;
     use zevria_workflow::{
-        ImplementationReviewRecord, ImplementationReviewVerdict, PlanFixId, PlanImplementationId,
-        PlanReviewId,
+        IMPLEMENTATION_REVIEW_PROMPT, PlanFixId, PlanImplementationId, PlanRecord, PlanReviewId,
     };
 
-    let plan_version = test_plan_artifact().version;
-    for suffix in ['m', 'M'] {
-        let mut app = App::new();
-        start_span_turn(&mut app, 1, "review the implementation");
-        span_call(
-            &mut app,
-            1,
-            1,
-            Message::assistant("inspection progress"),
-            false,
-        );
-        app.seed_history_entry(HistoryEntry::ImplementationReviewReport(Box::new(
-            ImplementationReviewRecord {
-                review_id: PlanReviewId::new(),
-                implementation_id: PlanImplementationId::new(),
-                plan_session_id: "plan".into(),
-                plan_version,
-                build_session_id: "build".into(),
-                verdict: ImplementationReviewVerdict::Aligned,
-                summary: "Verified against the approved artifact".into(),
-                inspected_files: vec![],
-                validation_evidence: vec![],
-                findings: vec![],
-                completed_at_unix_ms: 1,
-            },
-        )));
-        span_call(
-            &mut app,
-            1,
-            2,
-            Message::assistant("final review prose"),
-            true,
-        );
-        chord(&mut app, suffix);
-        rendered_text(&mut app, 100, 35);
-        let text = laid_out_transcript_text(&app);
-        assert!(text.contains("Implementation matches the plan"));
-        assert!(text.contains("Verified against the approved artifact"));
-        assert!(!text.contains("final review prose"));
+    let fix_body = "
+# Fix notes
 
-        let mut app = App::new();
-        app.seed_history_entry(HistoryEntry::ImplementationFix(ImplementationFixHistory {
-            fix_id: PlanFixId::new(),
-            plan_version,
-            authorized_scope: String::new(),
-            build_session_id: "build".into(),
-            status: ImplementationActivity::Interrupted,
-            result: None,
-            header: Some(NativeHeader::Prompt(DisplayTurn(1))),
-        }));
-        chord(&mut app, suffix);
-        rendered_text(&mut app, 100, 35);
-        let text = laid_out_transcript_text(&app);
-        assert!(text.contains("Implementation fix interrupted"));
-        assert!(text.contains("before trying another fix"));
+First **line**
+Second line
+
+- Item
+  continuation
+
+```rust
+let check = true;
+```
+  ";
+    for (fix, prompt) in [(false, IMPLEMENTATION_REVIEW_PROMPT), (true, fix_body)] {
+        for restored in [false, true] {
+            let mut app = App::new();
+            let turn_id = TurnId::new(1);
+            let review_id = PlanReviewId::new();
+            let implementation_id = PlanImplementationId::new();
+            let fix_id = PlanFixId::new();
+            let build_session_id = "build".to_owned();
+            if restored {
+                let record = if fix {
+                    PlanRecord::ImplementationFixStarted {
+                        fix_id,
+                        review_id,
+                        implementation_id,
+                        build_session_id,
+                        prompt: Message::user(prompt),
+                    }
+                } else {
+                    PlanRecord::ImplementationReviewStarted {
+                        review_id,
+                        implementation_id,
+                        build_session_id,
+                        prompt: Message::user(prompt),
+                    }
+                };
+                app.restore(vec![TranscriptItem::Plan(Box::new(record))]);
+            } else {
+                let event = if fix {
+                    PlanEvent::ImplementationFixStarted {
+                        turn_id,
+                        fix_id,
+                        review_id,
+                        implementation_id,
+                        build_session_id,
+                        prompt: prompt.into(),
+                    }
+                } else {
+                    PlanEvent::ImplementationReviewStarted {
+                        turn_id,
+                        review_id,
+                        implementation_id,
+                        build_session_id,
+                        prompt: prompt.into(),
+                    }
+                };
+                app.reduce_without_effects(SessionEvent::Plan(event));
+            }
+            let history = app.history();
+            assert_eq!(history.len(), 1);
+            assert_eq!(history[0].implementation_prompt().unwrap().1, prompt);
+            let fold_key = FoldKey::ImplementationPrompt { history_index: 0 };
+            let mut bulk = FoldState::default();
+            bulk.unfold_all(history);
+            assert!(!bulk.contains(fold_key));
+            assert!(bulk.contains(FoldKey::ImplementationPrompt { history_index: 1 }));
+            bulk.reconcile(&zevria_presentation::conversation::ConversationState::default());
+            assert!(bulk.contains(fold_key));
+            let copy = Some(UiAction::Copy {
+                text: prompt.to_owned(),
+            });
+            for scope in [SelectionScope::Message, SelectionScope::Block] {
+                select_scope(&mut app, Some(scope), cursor(0, 0));
+                assert!(app.folds().contains(fold_key));
+                rendered_text(&mut app, 100, 40);
+                let collapsed = laid_out_transcript_text(&app);
+                let preview = if fix {
+                    "▸ Fix notes"
+                } else {
+                    "▸ Review the current implementation against your plan"
+                };
+                assert!(collapsed.contains(preview), "{collapsed}");
+                assert!(!collapsed.contains("Second line"));
+                assert_eq!(app.handle_event(key(KeyCode::Char('y'))), copy);
+                assert_eq!(app.handle_event(key(KeyCode::Char('z'))), None);
+                assert!(!app.interaction().pending_z());
+                assert!(!app.folds().contains(fold_key));
+                rendered_text(&mut app, 100, 40);
+                let expanded = laid_out_transcript_text(&app);
+                assert!(!expanded.contains(preview));
+                if fix {
+                    for text in [
+                        "First line",
+                        "Second line",
+                        "continuation",
+                        "let check = true;",
+                    ] {
+                        assert!(expanded.contains(text), "{expanded}");
+                    }
+                }
+                assert_eq!(app.handle_event(key(KeyCode::Char('y'))), copy);
+                app.handle_event(key(KeyCode::Char('z')));
+                assert!(!app.interaction().pending_z());
+                assert!(app.folds().contains(fold_key));
+                app.handle_event(key(KeyCode::Enter));
+                assert!(!app.folds().contains(fold_key));
+                app.handle_event(key(KeyCode::Enter));
+                assert!(app.folds().contains(fold_key));
+            }
+        }
     }
 }
 

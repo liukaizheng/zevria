@@ -33,9 +33,9 @@ use zevria_mcp::{McpConfigSource, McpManager};
 use zevria_provider::{OpenAiWebSearchExecutor, ProviderRouter, ProviderRouterFactory};
 use zevria_session_api::mcp::McpSessionService;
 use zevria_session_api::{
-    CommandJobs, PlanImplementationService, QuestionRequester, QuestionResponder, SessionCommand,
-    SessionEventReceiver, SessionEventSender, SubtaskLaunchRequest, SubtaskLauncher, TurnCommand,
-    WebSearchExecutor, question_channels, session_event_channel, subtask_channels_with_capacity,
+    CommandJobs, QuestionRequester, QuestionResponder, SessionCommand, SessionEventReceiver,
+    SessionEventSender, SubtaskLaunchRequest, SubtaskLauncher, TurnCommand, WebSearchExecutor,
+    question_channels, session_event_channel, subtask_channels_with_capacity,
 };
 use zevria_transcript::{
     agent_runs_dir,
@@ -795,7 +795,7 @@ fn spawn(storage: OpenedStorage<'_>, built: BuiltEngine) -> anyhow::Result<Start
         event_tx,
         event_rx,
         command_jobs,
-        mut startup_notices,
+        startup_notices,
         mcp,
         model_snapshots,
         root,
@@ -806,25 +806,6 @@ fn spawn(storage: OpenedStorage<'_>, built: BuiltEngine) -> anyhow::Result<Start
     let fresh_handoff_pending = engine.has_pending_fresh_handoff();
     let (command_tx, command_rx) = unbounded_channel();
     let cleanup_abandoned_history = resolved.start.resume_path().is_some();
-    let implementation_fixes = if cleanup_abandoned_history && !resolved.profile.is_worker() {
-        let service = crate::implementations::LocalPlanImplementationService {
-            workspace: resolved.workspace.clone(),
-        };
-        match service.load_for_plan_session(&resolved.id) {
-            Ok(entries) => entries
-                .into_iter()
-                .flat_map(|entry| entry.record.fixes)
-                .collect(),
-            Err(error) => {
-                startup_notices.push(format!(
-                    "Could not restore linked implementation fixes: {error:#}"
-                ));
-                Vec::new()
-            }
-        }
-    } else {
-        Vec::new()
-    };
     let opening = match resolved.start {
         SessionStart::FromPlan { handoff, .. } => Some(TurnCommand::StartFromPlan {
             handoff: Box::new(handoff),
@@ -929,7 +910,6 @@ fn spawn(storage: OpenedStorage<'_>, built: BuiltEngine) -> anyhow::Result<Start
             agent_runs_root: agent_runs_dir(&resolved.workspace, &resolved.id),
             transcript_path: resolved.path,
             transcript_items,
-            implementation_fixes,
             skill_context,
             startup_notices,
             mcp_prompts,

@@ -7,7 +7,6 @@ mod create_plan;
 mod delete;
 mod edit;
 mod error;
-mod implementation;
 mod launch_subtask;
 mod plan_authoring;
 mod question;
@@ -33,7 +32,6 @@ pub use create_plan::{CreatePlanArgs, CreatePlanTool};
 pub use delete::{DeleteArgs, DeleteTool};
 pub use edit::{EditArgs, EditTool, ReplacementArgs};
 pub use error::FileToolError;
-pub use implementation::{SubmitFixResultTool, SubmitImplementationReviewTool};
 pub use launch_subtask::{
     LaunchSubtaskSpec, LaunchSubtaskType, LaunchSubtasksArgs, LaunchSubtasksError,
     LaunchSubtasksTool,

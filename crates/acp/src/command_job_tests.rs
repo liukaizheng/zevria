@@ -157,7 +157,6 @@ async fn acp_ignores_offers_and_projects_live_and_replayed_notices_as_thought_ch
             CommandJobNoticeKind::Update,
         )))],
         workspace.path(),
-        &[],
     );
     assert_eq!(replay.len(), 1);
     assert!(matches!(replay[0], AcpSessionUpdate::AgentThoughtChunk(_)));

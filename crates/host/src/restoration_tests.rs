@@ -39,7 +39,6 @@ async fn restoration_moves_heavy_data_once_and_retains_cleanup_identity() {
     let started = StartedSession {
         running,
         restored: RestoredSession {
-            implementation_fixes: Vec::new(),
             fresh_handoff_pending: false,
             side_chats: Vec::new(),
             mcp_prompts: vec![],

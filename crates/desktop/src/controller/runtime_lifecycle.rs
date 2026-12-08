@@ -128,6 +128,7 @@ impl SessionController {
             request.plan_transcript_path,
             TurnCommand::ReviewImplementation {
                 implementation_id: request.implementation_id,
+                build_session_id: request.build_session_id,
             },
             cx,
         );

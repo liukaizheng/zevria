@@ -503,7 +503,7 @@ fn item_folds_keep_gaps_outside_bodies_and_message_folds_measure_them() {
                 "item summary excludes its gap"
             );
         }
-        folds.unfold_all();
+        folds.unfold_all(&history);
         folds.fold(FoldKey::Message { history_index: 0 });
         cache.refresh(&history, None, width, false, &folds);
         assert_eq!(cache.entries()[0].height, 2);

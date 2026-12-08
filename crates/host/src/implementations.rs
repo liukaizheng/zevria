@@ -12,9 +12,7 @@ use zevria_transcript::{
     transcript::{implementation_session_dir, sessions_dir},
 };
 use zevria_workflow::{
-    ImplementationFixRecord, ImplementationReviewVerdict, ImplementationStatus,
-    PendingImplementationFix, PlanImplementationId, PlanImplementationRecord, PlanWorkflowState,
-    WorkspaceCodeState, WorkspaceSnapshot,
+    ImplementationStatus, PlanImplementationId, PlanImplementationRecord, PlanWorkflowState,
 };
 
 use crate::session_lease::RootSessionLease;
@@ -23,7 +21,6 @@ use crate::session_lease::RootSessionLease;
 mod routing_tests;
 #[cfg(test)]
 mod tests;
-mod workspace;
 
 pub(crate) struct LocalPlanImplementationService {
     pub(crate) workspace: PathBuf,
@@ -85,7 +82,7 @@ impl LocalPlanImplementationService {
         )
     }
 
-    fn update(&self, mut record: PlanImplementationRecord, approval: bool) -> anyhow::Result<()> {
+    fn update(&self, record: PlanImplementationRecord, approval: bool) -> anyhow::Result<()> {
         let path = self.record_path(&record.plan_session_id, record.implementation_id)?;
         fs::create_dir_all(path.parent().expect("implementation directory"))?;
         let _lock = lock_record(&path)?;
@@ -110,57 +107,17 @@ impl LocalPlanImplementationService {
                     );
                     return Ok(());
                 }
-                let new_reviews = record
-                    .reviews
-                    .into_iter()
-                    .filter(|review| {
-                        !saved
-                            .reviews
-                            .iter()
-                            .any(|old| old.review_id == review.review_id)
-                    })
-                    .collect::<Vec<_>>();
-                if !new_reviews.is_empty() {
-                    anyhow::ensure!(
-                        saved.build_session_id == record.build_session_id,
-                        "implementation is already linked to another Build session"
-                    );
-                    // Append the review without overwriting newer Build or fix state.
-                    record = saved;
-                    record.reviews.extend(new_reviews);
-                } else {
-                    anyhow::ensure!(
-                        saved.build_session_id == record.build_session_id
-                            || (matches!(saved.status, ImplementationStatus::Approved { .. })
-                                && saved.build_session_id.is_none()
-                                && matches!(record.status, ImplementationStatus::Started { .. })
-                                && record.build_session_id.is_some()),
-                        "implementation is already linked to another Build session"
-                    );
-                    record.reviews = saved.reviews;
-                    record.fixes = saved.fixes;
-                    record.pending_fixes = saved.pending_fixes;
-                }
+                anyhow::ensure!(
+                    saved.build_session_id == record.build_session_id
+                        || (matches!(saved.status, ImplementationStatus::Approved { .. })
+                            && saved.build_session_id.is_none()
+                            && matches!(record.status, ImplementationStatus::Started { .. })
+                            && record.build_session_id.is_some()),
+                    "implementation is already linked to another Build session"
+                );
             }
         }
         replace_record(&path, &record)
-    }
-
-    fn amend_fix(
-        &self,
-        plan_session_id: &str,
-        implementation_id: PlanImplementationId,
-        amend: impl FnOnce(&mut PlanImplementationRecord) -> anyhow::Result<()>,
-    ) -> anyhow::Result<()> {
-        let path = self.record_path(plan_session_id, implementation_id)?;
-        let _lock = lock_record(&path)?;
-        let mut saved = read_record(&path)?.context("the linked implementation does not exist")?;
-        anyhow::ensure!(
-            saved.plan_session_id == plan_session_id,
-            "implementation has the wrong source session"
-        );
-        amend(&mut saved)?;
-        replace_record(&path, &saved)
     }
 }
 
@@ -218,92 +175,12 @@ impl PlanImplementationService for LocalPlanImplementationService {
         Ok(records)
     }
 
-    fn workspace_evidence(
-        &self,
-        observed_paths: &[String],
-        baseline_git_head: Option<&str>,
-    ) -> anyhow::Result<(WorkspaceSnapshot, Vec<String>)> {
-        workspace::evidence(&self.workspace, observed_paths, baseline_git_head)
-    }
-
-    fn capture_workspace_state(
-        &self,
-        observed_paths: &[String],
-        baseline_git_head: Option<&str>,
-    ) -> anyhow::Result<(WorkspaceSnapshot, WorkspaceCodeState)> {
-        workspace::capture(&self.workspace, observed_paths, baseline_git_head)
-    }
-
     fn session_transcript_path(&self, session_id: &str) -> anyhow::Result<Option<PathBuf>> {
         Ok(transcript::find_session_file(
             &sessions_dir(&self.workspace),
             validated_component(session_id)?,
         )?
         .filter(|path| !transcript::is_abandoned_root(path)))
-    }
-
-    fn claim_fix(
-        &self,
-        plan_session_id: &str,
-        implementation_id: PlanImplementationId,
-        pending: PendingImplementationFix,
-    ) -> anyhow::Result<()> {
-        self.amend_fix(plan_session_id, implementation_id, |saved| {
-            anyhow::ensure!(!saved.has_fix_for_review(pending.review_id) && !saved.has_fix_id(pending.fix_id),
-                "A fix has already been attempted for this review. Run /review-implementation from the linked Build session before fixing again.");
-            // Review saves append under this same lock. Do not search past a
-            // newer review even when its code snapshot and timestamp match.
-            let review = saved.reviews.last().filter(|review| review.review_id == pending.review_id)
-                .context("This authorization no longer refers to the latest completed review of this implementation. Run /review-implementation from the linked Build session again.")?;
-            anyhow::ensure!(saved.build_session_id.as_deref() == Some(&pending.build_session_id)
-                    && saved.result.as_ref().is_some_and(|result| result.build_session_id == pending.build_session_id)
-                    && review.verdict == ImplementationReviewVerdict::NeedsFixes
-                    && review.plan_session_id == saved.plan_session_id
-                    && review.implementation_id == saved.implementation_id
-                    && review.plan_version == saved.plan_version
-                    && review.build_session_id == pending.build_session_id
-                    && matches!(saved.status, ImplementationStatus::Completed { completed_at_unix_ms }
-                        if completed_at_unix_ms <= review.completed_at_unix_ms),
-                "The saved review or completed Build result no longer matches the fix. Run /review-implementation from the linked Build session again.");
-            saved.pending_fixes.push(pending);
-            Ok(())
-        })
-    }
-
-    fn finish_fix(&self, fix: ImplementationFixRecord) -> anyhow::Result<()> {
-        let plan_session_id = fix.plan_session_id.clone();
-        self.amend_fix(&plan_session_id, fix.implementation_id, |saved| {
-            anyhow::ensure!(
-                saved.plan_version == fix.plan_version
-                    && saved.build_session_id.as_deref() == Some(&fix.build_session_id)
-                    && !saved
-                        .fixes
-                        .iter()
-                        .any(|old| old.fix_id == fix.fix_id || old.review_id == fix.review_id),
-                "fix result does not match the saved implementation or has already been recorded"
-            );
-            let index = saved
-                .pending_fixes
-                .iter()
-                .position(|pending| {
-                    pending.fix_id == fix.fix_id
-                        && pending.review_id == fix.review_id
-                        && pending.build_session_id == fix.build_session_id
-                })
-                .context("fix result has no matching authorization claim")?;
-            saved.pending_fixes.remove(index);
-            saved.fixes.push(fix);
-            Ok(())
-        })
-    }
-
-    fn changed_paths(
-        &self,
-        structured_edits: &[String],
-        before: &WorkspaceCodeState,
-        after: &WorkspaceCodeState,
-    ) -> Vec<String> {
-        workspace::changed_paths(&self.workspace, structured_edits, before, after)
     }
 }
 

@@ -6,15 +6,14 @@
 
 use std::fmt;
 
-use rig_core::message::Message;
+use rig_core::message::{Message, UserContent};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    AgentRunId, EnsembleRunId, ImplementationFixRecord, ImplementationReviewRecord, PlanFixId,
-    PlanImplementationId, PlanReviewId, TurnId, WorkerPlanRevision,
+    AgentRunId, EnsembleRunId, ImplementationReviewRecord, PlanFixId, PlanImplementationId,
+    PlanReviewId, TurnId, WorkerPlanRevision,
 };
-use zevria_foundation::RequestMetadata;
 
 #[path = "plan_draft.rs"]
 mod draft;
@@ -410,28 +409,38 @@ pub enum PlanRecord {
     ImplementationReviewStarted {
         review_id: PlanReviewId,
         implementation_id: PlanImplementationId,
-        plan_version: PlanVersion,
         build_session_id: String,
-        request: RequestMetadata,
         prompt: Message,
     },
     ImplementationReviewCompleted {
-        review: ImplementationReviewRecord,
+        review: Box<ImplementationReviewRecord>,
     },
     ImplementationFixStarted {
         fix_id: PlanFixId,
         review_id: PlanReviewId,
         implementation_id: PlanImplementationId,
-        plan_version: PlanVersion,
         build_session_id: String,
-        authorized_finding_ids: Vec<String>,
-        authorized_scope: String,
-        request: RequestMetadata,
         prompt: Message,
     },
     ImplementationFixCompleted {
-        fix: ImplementationFixRecord,
+        fix_id: PlanFixId,
+        review_id: PlanReviewId,
+        implementation_id: PlanImplementationId,
     },
+}
+
+/// Extract the submitted task text without inserting separators or changing whitespace.
+pub fn prompt_message_text(message: &Message) -> String {
+    let Message::User { content } = message else {
+        return String::new();
+    };
+    content
+        .iter()
+        .filter_map(|part| match part {
+            UserContent::Text(text) => Some(text.text.as_str()),
+            _ => None,
+        })
+        .collect()
 }
 
 impl PlanRecord {

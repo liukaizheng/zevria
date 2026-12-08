@@ -632,7 +632,6 @@ fn history_accent(entry: &crate::app::HistoryEntry, diagnostics_visible: bool) -
         crate::app::HistoryEntry::PlanArtifact(_)
         | crate::app::HistoryEntry::PlanHandoff(..)
         | crate::app::HistoryEntry::ImplementationReviewStart(_)
-        | crate::app::HistoryEntry::ImplementationReviewReport(_)
         | crate::app::HistoryEntry::ImplementationFix(_) => theme().workflow.plan,
         crate::app::HistoryEntry::Ensemble(ensemble) => match ensemble.workflow {
             EnsembleWorkflow::Plan => theme().workflow.plan,

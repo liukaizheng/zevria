@@ -8,12 +8,18 @@ use zevria_workflow::PlanRecord;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct RequestReplayState {
-    expected: Option<RequestMetadata>,
+    expected: Option<ExpectedBoundary>,
     boundary_allowed: bool,
     current: Option<RequestMetadata>,
     corrected: bool,
     final_response: bool,
     seen: Arc<BTreeSet<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ExpectedBoundary {
+    Exact(RequestMetadata),
+    Review,
 }
 
 pub(crate) fn is_request_owner(item: &TranscriptItem) -> bool {
@@ -49,12 +55,6 @@ impl RequestReplayState {
         !self.seen.is_empty()
     }
 
-    pub(crate) fn is_implementation_fix(&self) -> bool {
-        self.current
-            .as_ref()
-            .is_some_and(|request| request.behavior == RequestBehavior::FixImplementation)
-    }
-
     pub(crate) fn is_complete(&self) -> bool {
         self.expected.is_none()
     }
@@ -75,18 +75,14 @@ impl RequestReplayState {
     ) -> anyhow::Result<()> {
         if let TranscriptItem::ToolDeclarations(declarations) = item {
             if declarations.placement == crate::ToolDeclarationPlacement::Additional {
-                let behavior = self
-                    .expected
-                    .as_ref()
-                    .or(self.current.as_ref())
-                    .map(|request| request.behavior);
                 anyhow::ensure!(
-                    behavior != Some(RequestBehavior::ReviewImplementation),
+                    self.expected != Some(ExpectedBoundary::Review)
+                        && !self
+                            .current
+                            .as_ref()
+                            .is_some_and(|r| r.behavior == RequestBehavior::ReviewImplementation),
                     "implementation review cannot introduce additional tools"
                 );
-                anyhow::ensure!(behavior != Some(RequestBehavior::FixImplementation)
-                    || declarations.tools.iter().all(|tool| tool.name == zevria_foundation::SUBMIT_FIX_RESULT_TOOL_NAME),
-                    "implementation fix can append only its result submission tool");
             }
             return Ok(());
         }
@@ -116,7 +112,13 @@ impl RequestReplayState {
                         );
                         if let Some(expected) = self.expected.take() {
                             anyhow::ensure!(
-                                expected == directive.request,
+                                match expected {
+                                    ExpectedBoundary::Exact(request) =>
+                                        request == directive.request,
+                                    ExpectedBoundary::Review =>
+                                        directive.request.behavior
+                                            == RequestBehavior::ReviewImplementation,
+                                },
                                 "request directive ownership mismatch"
                             );
                         } else {
@@ -169,37 +171,16 @@ impl RequestReplayState {
                             request.behavior != RequestBehavior::ReviewImplementation,
                             "implementation review intent belongs to a typed review start"
                         );
-                        anyhow::ensure!(
-                            request.behavior != RequestBehavior::FixImplementation,
-                            "implementation fix intent belongs to a typed fix start"
-                        );
-                        self.expected = Some(request.clone());
-                    } else if let Some(PlanRecord::ImplementationReviewStarted {
-                        request,
-                        prompt,
-                        ..
-                    }) = item.plan_record()
+                        self.expected = Some(ExpectedBoundary::Exact(request.clone()));
+                    } else if let Some(PlanRecord::ImplementationReviewStarted { prompt, .. }) =
+                        item.plan_record()
                     {
-                        request.validate()?;
                         zevria_content::UserPrompt::from_message(prompt)?;
-                        anyhow::ensure!(
-                            request.behavior == RequestBehavior::ReviewImplementation,
-                            "review start requires implementation review intent"
-                        );
-                        self.expected = Some(request.clone());
-                    } else if let Some(PlanRecord::ImplementationFixStarted {
-                        request,
-                        prompt,
-                        ..
-                    }) = item.plan_record()
+                        self.expected = Some(ExpectedBoundary::Review);
+                    } else if let Some(PlanRecord::ImplementationFixStarted { prompt, .. }) =
+                        item.plan_record()
                     {
-                        request.validate()?;
                         zevria_content::UserPrompt::from_message(prompt)?;
-                        anyhow::ensure!(
-                            request.behavior == RequestBehavior::FixImplementation,
-                            "fix start requires implementation fix intent"
-                        );
-                        self.expected = Some(request.clone());
                     }
                 }
                 if ends_request(item) {

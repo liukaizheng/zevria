@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{StartedSession, agent::RoutedSessionTarget, project};
 use zevria_session_api::{
-    ControlCommand, ImplementationFixRequest, ImplementationReviewRequest, PlanEvent, TurnCommand,
+    ControlCommand, ImplementationFixRequest, ImplementationReviewRequest, TurnCommand,
 };
 
 #[derive(Debug, Clone)]
@@ -69,12 +69,6 @@ impl ImplementationRelay {
                     .collect::<Vec<_>>()
                     .join(", "),
             ),
-            SessionEvent::Plan(PlanEvent::ImplementationReviewCompleted { review, .. }) => {
-                project::implementation_review_result(review)
-            }
-            SessionEvent::Plan(PlanEvent::ImplementationFixCompleted { fix, .. }) => {
-                project::implementation_fix_result(fix)
-            }
             SessionEvent::Turn(TurnEvent::Completed {
                 turn_id,
                 message: rig_core::message::Message::Assistant(assistant),
@@ -151,6 +145,7 @@ impl LiveSession {
                     request.plan_session_id,
                     TurnCommand::ReviewImplementation {
                         implementation_id: request.implementation_id,
+                        build_session_id: request.build_session_id,
                     },
                 ),
                 ImplementationRoute::Fix(request) => (

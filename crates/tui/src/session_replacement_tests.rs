@@ -33,7 +33,6 @@ fn views() -> SessionViews {
     let models = original_models();
     let mut root = App::new();
     root.restore_session(RestorationInput {
-        implementation_fixes: Vec::new(),
         fresh_handoff_pending: false,
         items: vec![
             TranscriptItem::SessionModels(Box::new(models.clone())),
@@ -79,25 +78,16 @@ fn implementation_routes_preflight_both_targets_before_replacing_the_tui() {
             plan_session_id: handoff.source_session_id.clone(),
             plan_transcript_path: plan_path.clone(),
             implementation_id: handoff.implementation_id,
-            plan_version: handoff.artifact.version,
             build_session_id: "build".into(),
         }),
     };
     let fix = Box::new(ImplementationFixRequest {
-        fix_id: zevria_workflow::PlanFixId::new(),
         plan_session_id: handoff.source_session_id.clone(),
         build_session_id: "build".into(),
         build_transcript_path: build_path.clone(),
         implementation_id: handoff.implementation_id,
         review_id: zevria_workflow::PlanReviewId::new(),
-        plan_version: handoff.artifact.version,
-        plan_digest: zevria_workflow::plan_markdown_digest(&handoff.artifact.markdown),
-        plan_markdown_path: format!(
-            ".zevria/plans/{}/{}-approved-plan.md",
-            handoff.source_session_id, handoff.artifact.version.id
-        ),
-        authorized_findings: vec![],
-        authorized_scope: "tests only".into(),
+        prompt: "Review reply".into(),
     });
     for (event, path, command) in [
         (
@@ -105,6 +95,7 @@ fn implementation_routes_preflight_both_targets_before_replacing_the_tui() {
             plan_path,
             TurnCommand::ReviewImplementation {
                 implementation_id: handoff.implementation_id,
+                build_session_id: "build".into(),
             },
         ),
         (

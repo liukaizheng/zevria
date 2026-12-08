@@ -26,6 +26,9 @@ pub enum FoldKey {
     Message {
         history_index: usize,
     },
+    ImplementationPrompt {
+        history_index: usize,
+    },
     Block {
         history_index: usize,
         id: PresentationBlockId,
@@ -41,6 +44,7 @@ impl FoldKey {
         match self {
             Self::Span { start, .. } => start,
             Self::Message { history_index }
+            | Self::ImplementationPrompt { history_index }
             | Self::Block { history_index, .. }
             | Self::Item { history_index, .. } => history_index,
         }
@@ -57,6 +61,10 @@ impl FoldKey {
             content_index,
         } = selection;
         let entry = conversation.entry(history_index)?;
+        if entry.is_implementation_prompt() {
+            // Both selection scopes open the same single prompt item.
+            return (content_index == 0).then_some(Self::ImplementationPrompt { history_index });
+        }
         if scope == SelectionScope::Message {
             return entry
                 .message_fold_eligible(diagnostics_visible)
@@ -222,7 +230,6 @@ impl ActivityDigest {
             HistoryEntry::PlanArtifact(_)
             | HistoryEntry::PlanHandoff(..)
             | HistoryEntry::ImplementationReviewStart(_)
-            | HistoryEntry::ImplementationReviewReport(_)
             | HistoryEntry::ImplementationFix(_) => self.notes += 1,
             HistoryEntry::CompactionDivider => {}
         }
@@ -319,10 +326,7 @@ impl SpanAnswer {
             }
             Self::Document(row) => conversation
                 .entry(*row)
-                .is_some_and(|entry| {
-                    matches!(entry, HistoryEntry::PlanArtifact(_))
-                        || entry.is_implementation_result()
-                })
+                .is_some_and(|entry| matches!(entry, HistoryEntry::PlanArtifact(_)))
                 .then_some(false),
         }
     }
@@ -352,7 +356,7 @@ impl SpanAnswer {
                         line
                     }
                 }
-                entry => preview_line(entry.implementation_card()?.0),
+                _ => return None,
             },
         };
         (!text.is_empty()).then_some(text)
@@ -373,11 +377,12 @@ enum BulkFold {
 }
 
 /// Membership records user intent, even when a body currently fits one row.
-/// New items are always expanded; turn folding never changes a global default.
+/// Turn folding never changes the default of future items.
 #[derive(Clone, Debug, Default)]
 pub struct FoldState {
     revision: u64,
     folded: HashSet<FoldKey>,
+    expanded_defaults: HashSet<FoldKey>,
     bulk: HashMap<FoldKey, BulkFold>,
     stream: Option<StreamSnapshotId>,
     // Non-overlapping inclusive ranges, keyed by start. Rendering and turn
@@ -387,7 +392,8 @@ pub struct FoldState {
 
 impl PartialEq for FoldState {
     fn eq(&self, other: &Self) -> bool {
-        self.folded == other.folded
+        self.expanded_defaults == other.expanded_defaults
+            && self.folded == other.folded
             && self.bulk == other.bulk
             && self.spans == other.spans
             && self.stream == other.stream
@@ -418,7 +424,10 @@ impl FoldState {
             || matches!(key, FoldKey::Span { start, end } if self.spans.get(&start).is_some_and(|span| span.end == end))
         {
             FoldMode::Summary
-        } else if self.folded.contains(&key) {
+        } else if self.folded.contains(&key)
+            || (matches!(key, FoldKey::ImplementationPrompt { .. })
+                && !self.expanded_defaults.contains(&key))
+        {
             FoldMode::Preview
         } else {
             FoldMode::Expanded
@@ -454,6 +463,7 @@ impl FoldState {
             self.spans.insert(start, SpanFold { end, answer: None });
             self.revision += 1;
         } else if !self.contains(key) {
+            self.expanded_defaults.remove(&key);
             self.folded.insert(key);
             self.revision += 1;
         }
@@ -464,7 +474,12 @@ impl FoldState {
             FoldKey::Span { start, .. } => {
                 self.contains(key) && self.spans.remove(&start).is_some()
             }
-            _ => self.folded.remove(&key) | self.bulk.remove(&key).is_some(),
+            _ => {
+                self.folded.remove(&key)
+                    | self.bulk.remove(&key).is_some()
+                    | (matches!(key, FoldKey::ImplementationPrompt { .. })
+                        && self.expanded_defaults.insert(key))
+            }
         };
         if changed {
             self.revision += 1;
@@ -513,19 +528,23 @@ impl FoldState {
                 if !entry.message_fold_eligible(diagnostics_visible) {
                     continue;
                 }
-                let message = FoldKey::Message {
-                    history_index: index,
+                let message = if entry.is_implementation_prompt() {
+                    FoldKey::ImplementationPrompt {
+                        history_index: index,
+                    }
+                } else {
+                    FoldKey::Message {
+                        history_index: index,
+                    }
                 };
                 if protected.is_some() {
                     self.unfold(message);
                 }
                 match (protected, entry) {
-                    (Some(FinalOutput::PlanArtifact | FinalOutput::ImplementationResult), _) => {
-                        self.unfold(FoldKey::Item {
-                            history_index: index,
-                            content_index: 0,
-                        })
-                    }
+                    (Some(FinalOutput::PlanArtifact), _) => self.unfold(FoldKey::Item {
+                        history_index: index,
+                        content_index: 0,
+                    }),
                     (protected, HistoryEntry::Conversation(conversation_entry))
                         if protected.is_some() || in_place =>
                     {
@@ -571,9 +590,7 @@ impl FoldState {
                                 FinalOutput::Answer(ids) => {
                                     SpanAnswer::Answer(ids.iter().map(|&id| (index, id)).collect())
                                 }
-                                FinalOutput::PlanArtifact | FinalOutput::ImplementationResult => {
-                                    SpanAnswer::Document(index)
-                                }
+                                FinalOutput::PlanArtifact => SpanAnswer::Document(index),
                             });
                         }
                     }
@@ -756,8 +773,13 @@ impl FoldState {
         }
     }
 
-    pub fn unfold_all(&mut self) {
+    pub fn unfold_all(&mut self, history: &[HistoryEntry]) {
         self.clear();
+        for (history_index, entry) in history.iter().enumerate() {
+            if entry.is_implementation_prompt() {
+                self.unfold(FoldKey::ImplementationPrompt { history_index });
+            }
+        }
     }
 
     pub fn entry(&self, history_index: usize) -> EntryFolds<'_> {
@@ -772,13 +794,18 @@ impl FoldState {
         self.spans.is_empty()
             && self.folded.is_empty()
             && self.bulk.is_empty()
+            && self.expanded_defaults.is_empty()
             && self.stream.is_none()
     }
 
     pub fn reconcile(&mut self, conversation: &ConversationState) {
         // The stream fold is keyed by its own snapshot identity, not by
         // committed history. It cannot require structural reconciliation.
-        if self.spans.is_empty() && self.folded.is_empty() && self.bulk.is_empty() {
+        if self.spans.is_empty()
+            && self.folded.is_empty()
+            && self.bulk.is_empty()
+            && self.expanded_defaults.is_empty()
+        {
             return;
         }
         let mut changed = false;
@@ -810,6 +837,10 @@ impl FoldState {
                 .entry(history_index)
                 .is_some_and(|entry| entry.selectable_upper_bound() > 0)
                 .then_some(key),
+            FoldKey::ImplementationPrompt { history_index } => conversation
+                .entry(history_index)
+                .is_some_and(HistoryEntry::is_implementation_prompt)
+                .then_some(key),
             FoldKey::Block { history_index, id } => {
                 let (history_index, id) = conversation.resolved_identity((history_index, id));
                 conversation
@@ -828,6 +859,11 @@ impl FoldState {
                 })
                 .then_some(key),
         };
+        self.expanded_defaults.retain(|&key| {
+            let live = resolve(key).is_some();
+            changed |= !live;
+            live
+        });
         let mut moved = Vec::new();
         self.folded.retain(|&old| match resolve(old) {
             Some(key) if key == old => true,
@@ -881,6 +917,7 @@ impl FoldState {
             self.revision += 1;
         }
         self.folded.clear();
+        self.expanded_defaults.clear();
         self.bulk.clear();
         self.spans.clear();
         self.stream = None;
@@ -915,6 +952,14 @@ impl EntryFolds<'_> {
             history_index: 0,
             stream_summary: false,
         }
+    }
+
+    pub fn implementation_prompt_mode(self) -> FoldMode {
+        self.state.map_or(FoldMode::Preview, |state| {
+            state.mode(FoldKey::ImplementationPrompt {
+                history_index: self.history_index,
+            })
+        })
     }
 
     pub fn span(self) -> Option<SpanRole> {
@@ -1248,7 +1293,7 @@ mod tests {
         assert!(!folds.entry(1).is_message_folded());
         assert!(folds.entry(1).is_block_folded(PresentationBlockId(3)));
         assert!(folds.entry(2).is_item_folded(0));
-        folds.unfold_all();
+        folds.unfold_all(&[]);
         assert_eq!(folds, FoldState::default());
     }
 
@@ -1602,7 +1647,7 @@ mod tests {
             assert_eq!(folds.mode(web), FoldMode::Expanded);
             folds.fold(web);
             assert_eq!(folds.mode(web), FoldMode::Preview);
-            folds.unfold_all();
+            folds.unfold_all(&[]);
             assert_eq!(folds, FoldState::default());
         }
     }
@@ -1715,7 +1760,7 @@ mod tests {
         folds.reconcile(&conversation);
         assert_eq!(folds.mode(first), FoldMode::Expanded);
         assert_eq!(folds.mode(old_web), FoldMode::Summary);
-        folds.unfold_all();
+        folds.unfold_all(&[]);
         assert_eq!(folds, FoldState::default());
     }
 
@@ -1837,7 +1882,7 @@ mod tests {
         assert_eq!(folds.span_containing(2), None);
         assert_eq!(folds.span_containing(3), Some((3, 3)));
         assert!(folds.entry(1).is_message_folded());
-        folds.unfold_all();
+        folds.unfold_all(&[]);
         assert!(folds.keys().is_empty());
     }
 

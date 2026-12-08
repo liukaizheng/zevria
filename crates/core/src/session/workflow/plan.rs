@@ -252,8 +252,6 @@ pub(in crate::session) fn plan_submission_gate_after_reports(
 pub(in crate::session) struct PlanSubmissionGate {
     pub(in crate::session) candidate: Option<PlanCandidate>,
     pub(in crate::session) ensemble: Option<EnsemblePlanSubmissionGate>,
-    pub(in crate::session) review: Option<super::implementation_review::ImplementationReviewGate>,
-    pub(in crate::session) fix: Option<super::implementation_fix::ImplementationFixGate>,
 }
 
 #[derive(Debug, Clone)]
@@ -269,16 +267,12 @@ impl PlanSubmissionGate {
         Self {
             candidate,
             ensemble: None,
-            review: None,
-            fix: None,
         }
     }
 
     pub(in crate::session) fn ensemble(catalog: ReportReconciliationCatalog) -> Self {
         Self {
             candidate: None,
-            review: None,
-            fix: None,
             ensemble: Some(EnsemblePlanSubmissionGate {
                 catalog,
                 inspection_completed: false,
@@ -299,16 +293,6 @@ impl PlanSubmissionGate {
     }
 
     pub(in crate::session) fn apply_batch(&mut self, batch: &ToolResultBatch) {
-        if let Some(state) = &mut self.review
-            && state.submission.is_none()
-        {
-            state.submission.clone_from(&batch.review);
-        }
-        if let Some(state) = &mut self.fix
-            && state.submission.is_none()
-        {
-            state.submission.clone_from(&batch.fix);
-        }
         let Some(ensemble) = &mut self.ensemble else {
             if self.candidate.is_none() {
                 self.candidate.clone_from(&batch.candidate);
@@ -406,20 +390,6 @@ impl<P: ModelProvider> SessionEngine<P> {
         Some(
             root.join(self.conversation.session_id())
                 .join(self.plan_projection_file_name(id, fallback_title)),
-        )
-    }
-
-    /// Workspace-relative reference to the original Plan's plain Markdown projection.
-    /// Derive it from the transcript without accessing the file or requiring projections to be enabled.
-    pub(in crate::session) fn plan_projection_workspace_path(
-        &self,
-        id: PlanId,
-        fallback_title: &str,
-    ) -> String {
-        format!(
-            ".zevria/plans/{}/{}",
-            self.conversation.session_id(),
-            self.plan_projection_file_name(id, fallback_title)
         )
     }
 
@@ -645,7 +615,7 @@ impl<P: ModelProvider> SessionEngine<P> {
             );
             anyhow::ensure!(
                 matches!(saved.record.status, ImplementationStatus::Approved { .. }),
-                "this implementation has already started ({}); run /review-implementation from the linked Build session once it completes",
+                "this implementation has already started ({}); run /review-implementation from the linked Build session when it is idle",
                 super::implementation::implementation_status_label(saved)
             );
             return Ok(());
@@ -719,8 +689,7 @@ impl<P: ModelProvider> SessionEngine<P> {
         } else {
             None
         };
-        if let (Some(service), Some(record)) = (&service, &mut implementation) {
-            record.baseline = Some(service.workspace_evidence(&[], None)?.0);
+        if let Some(record) = &mut implementation {
             record.build_session_id = Some(self.conversation.session_id().to_owned());
             record.status = ImplementationStatus::Started {
                 started_at_unix_ms: unix_ms(),

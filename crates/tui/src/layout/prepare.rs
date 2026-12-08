@@ -27,8 +27,8 @@ use unicode_segmentation::UnicodeSegmentation as _;
 use zevria_foundation::{
     CREATE_PLAN_TOOL_NAME, FileChange, LAUNCH_SUBTASKS_TOOL_NAME, QUESTION_TOOL_NAME,
     QuestionResponse, READ_IMAGE_TOOL_NAME, READ_PLAN_TOOL_NAME, RECONCILE_REPORTS_TOOL_NAME,
-    SKILL_TOOL_NAME, SUBMIT_FIX_RESULT_TOOL_NAME, SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME,
-    SUBMIT_PLAN_TOOL_NAME, TASK_TOOL_NAME, UPDATE_PLAN_TOOL_NAME, WEB_SEARCH_TOOL_NAME,
+    SKILL_TOOL_NAME, SUBMIT_PLAN_TOOL_NAME, TASK_TOOL_NAME, UPDATE_PLAN_TOOL_NAME,
+    WEB_SEARCH_TOOL_NAME,
 };
 use zevria_workflow::{AgentRunStatus, EnsembleWorkflow, PlanArtifact, PlanHandoff};
 
@@ -1246,6 +1246,56 @@ pub(super) fn render_plan_block(
     RowRange::from_start_len(0, wrapped_height(&lines[start..], wrap_width))
 }
 
+pub(super) fn render_implementation_prompt_block(
+    title: &str,
+    header: NativeHeader,
+    prompt: &str,
+    lines: &mut Vec<Line<'static>>,
+    width: u16,
+    selected: Option<usize>,
+    mode: FoldMode,
+) -> RowRange {
+    let start = lines.len();
+    let mut label = role_header(title, theme().workflow.plan);
+    append_native_header(&mut label, Some(header));
+    lines.push(label);
+    let body = crate::markdown::markdown_lines(prompt, Style::default(), usize::from(width));
+    if mode.is_folded() {
+        let extra = wrapped_height(&body, width).saturating_sub(1);
+        let width = usize::from(width);
+        let muted = Style::default().fg(theme().text.muted);
+        let suffix = if extra > 0 {
+            format!(" · {extra} more rows")
+        } else {
+            String::new()
+        };
+        let suffix = if width > 2 + display_width(&suffix) {
+            suffix
+        } else {
+            String::new()
+        };
+        let prefix = if width <= 1 { "▸" } else { "▸ " };
+        let preview = Line::raw(crate::fold::preview_line(prompt));
+        let mut spans = vec![Span::styled(prefix, muted)];
+        spans.extend(truncate_line_to_width(
+            &preview,
+            width.saturating_sub(display_width(prefix) + display_width(&suffix)),
+        ));
+        if !suffix.is_empty() {
+            spans.push(Span::styled(suffix, muted));
+        }
+        lines.push(Line::from(spans));
+    } else {
+        lines.extend(body);
+    }
+    if selected == Some(0) {
+        for line in &mut lines[start..] {
+            style_selected_line(line);
+        }
+    }
+    RowRange::from_start_len(0, wrapped_height(&lines[start..], width))
+}
+
 pub(crate) fn ensure_content_line(lines: &mut Vec<Line<'static>>, content_line_start: usize) {
     if lines.len() == content_line_start {
         lines.push(Line::from(" "));
@@ -1361,12 +1411,9 @@ fn render_tool_call(
     }
     if matches!(
         call.function.name.as_str(),
-        TASK_TOOL_NAME
-            | RECONCILE_REPORTS_TOOL_NAME
-            | SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME
-            | SUBMIT_FIX_RESULT_TOOL_NAME
+        TASK_TOOL_NAME | RECONCILE_REPORTS_TOOL_NAME
     ) {
-        return Some(render_native_list(call, state, lines, wrap_width));
+        return Some(render_native_list(call, state, lines));
     }
     if call.function.name == READ_PLAN_TOOL_NAME {
         if state
@@ -1715,12 +1762,7 @@ fn render_native_list(
     call: &ToolCall,
     state: &ToolCallState,
     lines: &mut Vec<Line<'static>>,
-    wrap_width: u16,
 ) -> FoldHeader {
-    let fit_submission_rows = matches!(
-        call.function.name.as_str(),
-        SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME | SUBMIT_FIX_RESULT_TOOL_NAME
-    );
     let list = native_list(call, state);
     let status = list
         .as_ref()
@@ -1752,7 +1794,6 @@ fn render_native_list(
             let marker_color = match row.marker {
                 ListMarker::Status(icon) => icon.color(),
                 ListMarker::Disagreement => theme().roles.tools,
-                ListMarker::Finding => theme().feedback.warning,
             };
             let text_style = if row.muted {
                 muted
@@ -1785,13 +1826,7 @@ fn render_native_list(
                     text_style,
                 ));
             }
-            let line = Line::from(spans);
-            lines.push(if fit_submission_rows {
-                // Budget the entire styled row, including indentation and trusted labels.
-                Line::from(clip_line_to_width(&line, usize::from(wrap_width), false))
-            } else {
-                line
-            });
+            lines.push(Line::from(spans));
         }
     }
     render_tool_diagnostic(state, lines);

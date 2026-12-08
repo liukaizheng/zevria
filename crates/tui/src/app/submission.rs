@@ -145,8 +145,7 @@ impl App {
                 }
                 ClassifiedInput::Builtin(_)
                 | ClassifiedInput::SideChat(_)
-                | ClassifiedInput::McpPrompt { .. }
-                | ClassifiedInput::FixImplementation(_) => {
+                | ClassifiedInput::McpPrompt { .. } => {
                     self.push_error(RECALL_COMMAND_NOTICE.into());
                     return None;
                 }
@@ -163,8 +162,9 @@ impl App {
         use zevria_presentation::workspace::{InputRoute, admit_work};
         if matches!(
             classified,
-            ClassifiedInput::Builtin(SlashCommand::ReviewImplementation)
-                | ClassifiedInput::FixImplementation(_)
+            ClassifiedInput::Builtin(
+                SlashCommand::ReviewImplementation | SlashCommand::FixImplementation
+            )
         ) && self.queue.len() > 0
         {
             self.push_error("Clear or send queued follow-ups before switching sessions.".into());
@@ -180,9 +180,10 @@ impl App {
             | ClassifiedInput::McpPrompt { .. }
             | ClassifiedInput::Skill { .. }
             | ClassifiedInput::Ensemble { .. }
-            | ClassifiedInput::FixImplementation(_)
             | ClassifiedInput::Builtin(
-                SlashCommand::Compact | SlashCommand::ReviewImplementation,
+                SlashCommand::Compact
+                | SlashCommand::ReviewImplementation
+                | SlashCommand::FixImplementation,
             )) => {
                 let mode = self.mcp_mode();
                 let (command, authored) = match admit_work(

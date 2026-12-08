@@ -330,3 +330,37 @@ fn custom_preamble_does_not_replace_engine_capabilities() {
     assert!(text.contains(COMMAND_CONVENTIONS_INSTRUCTIONS));
     assert!(!text.contains(DEFAULT_PREAMBLE));
 }
+
+#[test]
+fn review_uses_a_read_only_request_boundary_without_changing_mode_instructions() {
+    use crate::RequestDirective;
+    use sha2::{Digest, Sha256};
+    use zevria_foundation::{RequestBehavior, RequestMetadata};
+
+    let request = RequestMetadata::new(RequestBehavior::ReviewImplementation);
+    let review = RequestDirective::boundary(request.clone()).render();
+    for clause in [
+        "the plan in this conversation",
+        "allowed read-only tools",
+        "reply directly",
+        "do not open, create, update, read, or submit a plan",
+        "do not modify workspace files",
+    ] {
+        assert!(review.to_ascii_lowercase().contains(clause));
+    }
+    assert!(RequestDirective::correction(request).validate().is_err());
+    let digest = |body| {
+        Sha256::digest(body)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    assert_eq!(
+        digest(PLAN_MODE_INSTRUCTIONS),
+        "e9cf4a9dba53838cf740cc26cd4171608854a5a73f7a3ea3d2d7db3ae8dd9730"
+    );
+    assert_eq!(
+        digest(include_str!("../../../docs/instructions/build-mode.md")),
+        "9e9b926f46d9134fcdfb4a369bbbac82571d0efd8030f37e562b83367efa196a"
+    );
+}

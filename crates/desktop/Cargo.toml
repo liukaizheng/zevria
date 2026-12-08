@@ -33,6 +33,7 @@ tracing = { workspace = true }
 # Linux and other unsupported targets build the GPUI-free model and a stub binary.
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 gpui-kit = { workspace = true, features = ["syntect"] }
+pulldown-cmark = { workspace = true }
 tracing-appender = { workspace = true }
 ratex-parser = { workspace = true }
 ratex-layout = { workspace = true }

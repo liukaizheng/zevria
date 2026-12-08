@@ -151,7 +151,6 @@ impl ConversationState {
             HistoryEntry::PlanArtifact(_)
             | HistoryEntry::PlanHandoff(..)
             | HistoryEntry::ImplementationReviewStart(_)
-            | HistoryEntry::ImplementationReviewReport(_)
             | HistoryEntry::ImplementationFix(_)
             | HistoryEntry::JobNotice(..)
             | HistoryEntry::Ensemble(_)

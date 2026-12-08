@@ -1196,7 +1196,7 @@ impl SessionRuntimeFactory for FakeFactory {
                         SessionCommand::Turn(
                             zevria_session_api::TurnCommand::RequestImplementationReview
                             | zevria_session_api::TurnCommand::ReviewImplementation { .. }
-                            | zevria_session_api::TurnCommand::FixImplementation { .. }
+                            | zevria_session_api::TurnCommand::FixImplementation
                             | zevria_session_api::TurnCommand::ExecuteImplementationFix { .. },
                         ) => {
                             let turn_id = TurnId::new(next_turn);
@@ -1270,7 +1270,6 @@ impl SessionRuntimeFactory for FakeFactory {
                 session_id,
                 workspace: request.workspace,
                 transcript_items,
-                implementation_fixes: Vec::new(),
                 selected_mode: self.selected_mode,
                 plan_state,
                 startup_notices: Vec::new(),
@@ -2015,7 +2014,7 @@ async fn plan_without_elicitation_waits_for_exact_implement_command_and_handles_
                     .any(|notification| matches!(
                         &notification.update,
                         AcpSessionUpdate::AgentThoughtChunk(chunk)
-                            if matches!(&chunk.content, ContentBlock::Text(text) if text.text.contains("and run /review-implementation to review against the approved plan"))
+                            if matches!(&chunk.content, ContentBlock::Text(text) if text.text.contains("run /review-implementation when Build is idle. The review runs in the original Plan conversation."))
                     )));
 
                 let implemented = connection
@@ -2050,7 +2049,7 @@ async fn plan_without_elicitation_waits_for_exact_implement_command_and_handles_
         .any(|notification| matches!(
             &notification.update,
             AcpSessionUpdate::AgentThoughtChunk(chunk)
-                if matches!(&chunk.content, ContentBlock::Text(text) if text.text.contains("and run /review-implementation to review against the approved plan"))
+                if matches!(&chunk.content, ContentBlock::Text(text) if text.text.contains("run /review-implementation when Build is idle. The review runs in the original Plan conversation."))
         )));
     let mcp_requests = mcp_requests.lock().unwrap();
     assert_eq!(mcp_requests.len(), 2);

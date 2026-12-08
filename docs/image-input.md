@@ -181,7 +181,7 @@ file again adds a new image occurrence and consumes context again.
 images, and are included in later model requests and restored on resume. There
 is no automatic temporary-file cleanup or encrypted image store. `read_image`
 follows the Plan authoring tools in the stable root registry, before optional
-`web_search` and `submit_implementation_review`. Older resumed sessions append
+`web_search`. Older resumed sessions append
 the newly available declaration as `Additional` rather than rewriting their
 pinned declaration prefix. Revised guidance likewise appends an
 `Additional` declaration without rewriting the initial prefix. Availability does not vary by model

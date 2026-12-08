@@ -464,7 +464,7 @@ fn replay_item() -> zevria_transcript::TranscriptItem {
 fn replay_only_commit_derives_the_same_display_without_duplicating_standard_answers() {
     let item = replay_item();
     let attempt = zevria_transcript::restored_attempt(&item, 0).unwrap();
-    let updates = crate::replay::replay_transcript(&[item], std::path::Path::new("."), &[]);
+    let updates = crate::replay::replay_transcript(&[item], std::path::Path::new("."));
     assert_eq!(
         updates
             .iter()
@@ -498,7 +498,6 @@ fn incomplete_replay_and_live_display_have_identical_content_and_status() {
     let replay = display(crate::replay::replay_transcript(
         &items,
         std::path::Path::new("."),
-        &[],
     ));
     assert_eq!(replay.attempt, record.to_attempt());
     assert_eq!(replay.attempt.presentation, attempt.presentation);

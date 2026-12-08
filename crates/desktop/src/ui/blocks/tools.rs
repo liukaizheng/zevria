@@ -7,8 +7,7 @@ use std::{ops::Range, sync::Arc, time::SystemTime};
 use zevria_content::{ImageReadSummary, readable::sanitize_readable};
 use zevria_foundation::{
     CommandJobId, CommandJobSnapshot, FileChange, FileChangeOutput, QuestionResponse,
-    READ_IMAGE_TOOL_NAME, RECONCILE_REPORTS_TOOL_NAME, SUBMIT_FIX_RESULT_TOOL_NAME,
-    SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME, TASK_TOOL_NAME, WEB_SEARCH_TOOL_NAME,
+    READ_IMAGE_TOOL_NAME, RECONCILE_REPORTS_TOOL_NAME, TASK_TOOL_NAME, WEB_SEARCH_TOOL_NAME,
     WebSearchResultDetail,
 };
 use zevria_presentation::{
@@ -36,8 +35,6 @@ pub fn tool_label(name: &str) -> std::borrow::Cow<'_, str> {
         "web_search" => "Search",
         "question" => "Question",
         "create_plan" | "update_plan" | "read_plan" | "submit_plan" => "Plan draft",
-        SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME => "Submit implementation review",
-        SUBMIT_FIX_RESULT_TOOL_NAME => "Submit fix result",
         "task" => "Tasks",
         "reconcile_reports" => "Reconcile",
         "launch_subtasks" => "Subtasks",
@@ -259,10 +256,7 @@ impl ToolPresentation {
                     completed: completed.cloned().map(Box::new),
                 }
             }
-            TASK_TOOL_NAME
-            | RECONCILE_REPORTS_TOOL_NAME
-            | SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME
-            | SUBMIT_FIX_RESULT_TOOL_NAME => {
+            TASK_TOOL_NAME | RECONCILE_REPORTS_TOOL_NAME => {
                 if let Some(list) = native_list(call, state) {
                     if failed && diagnostic.is_none() {
                         body = output.map(plain_diagnostic).unwrap_or_default();
@@ -575,10 +569,6 @@ pub fn tool_summary(name: &str, arguments: Option<&serde_json::Value>) -> String
                 .sum();
             format!("{n} {}", if n == 1 { "item" } else { "items" })
         }
-        SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME => {
-            implementation_review_summary(arguments).unwrap_or_default()
-        }
-        SUBMIT_FIX_RESULT_TOOL_NAME => implementation_fix_summary(arguments).unwrap_or_default(),
         "launch_subtasks" => count("tasks")
             .map(|n| {
                 format!(
@@ -699,201 +689,9 @@ fn question_details(state: &NativeToolState) -> Vec<QuestionDetail> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rig_core::message::{CallId, ToolFunction, ToolName, ToolResult, ToolResultContent};
-    use serde_json::{Value, json};
+    use rig_core::message::{CallId, ToolFunction, ToolName};
+    use serde_json::json;
     use zevria_foundation::{ToolCallOutcome, ToolResultMetadata};
-
-    fn submission_tool(
-        name: &str,
-        args: Value,
-        outcome: ToolCallOutcome,
-        diagnostic: Option<&str>,
-    ) -> ToolPresentation {
-        let mut state = NativeToolState::new(NativeToolCallStatus::Finished, &args);
-        let id = CallId::from_wire("submission");
-        let name = ToolName::new(name).unwrap();
-        let output = if outcome.is_success() {
-            "Accepted"
-        } else {
-            "status: error\nerror: Rejected\u{7}"
-        };
-        state.result = Some(ToolResult {
-            call: id.clone(),
-            name: name.clone(),
-            content: vec![ToolResultContent::text(output)],
-            is_error: !outcome.is_success(),
-        });
-        state.metadata = Some(ToolResultMetadata {
-            id: "submission".into(),
-            call_id: None,
-            tool_name: name.to_string(),
-            outcome,
-            diagnostic: diagnostic.map(str::to_owned),
-            detail: None,
-        });
-        let call = ToolCall::new(id, ToolFunction::new(name, args));
-        ToolPresentation::native(&call, &state, Some(output))
-    }
-
-    #[test]
-    fn implementation_review_collapses_to_counts_and_expands_sanitized_findings() {
-        let name = SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME;
-        let args = json!({
-            "verdict": "needs_fixes", "summary": "Review\u{1b}[31m ready\u{202e}\u{061c}\nSecond line\u{7}",
-            "inspected_files": ["a.rs"], "validation_evidence": [],
-            "findings": [{
-                "id": " F1\r\n\u{061c}\t follow-up ", "category": "plan_deviation",
-                "title": "Keep\u{2029}the\u{202e}prefix", "details": "Full details",
-                "plan_reference": "Prefix invariant", "evidence": "Restored input", "files": [],
-            }],
-        });
-        assert_eq!(tool_label(name), "Submit implementation review");
-        assert_eq!(
-            tool_summary(name, Some(&args)),
-            "needs fixes · 1 finding · 1 file"
-        );
-        let tool = submission_tool(
-            name,
-            json!(args.to_string()),
-            ToolCallOutcome::Success,
-            None,
-        );
-        assert_eq!(tool.summary, "needs fixes · 1 finding · 1 file");
-        assert_eq!(tool.status, StatusIcon::Done);
-        assert!(tool.body.is_empty());
-        let ToolDetail::List {
-            introduction,
-            items,
-        } = tool.detail
-        else {
-            panic!("expected review list");
-        };
-        assert_eq!(introduction.as_deref(), Some("Review ready\nSecond line"));
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0].marker, ListMarker::Finding);
-        assert_eq!(
-            items[0].text,
-            "F1 follow-up · plan deviation · Keep the prefix"
-        );
-        assert!(!items[0].muted);
-
-        let aligned = json!({
-            "verdict": "aligned", "summary": "All checks passed.",
-            "inspected_files": ["a.rs", "b.rs"], "validation_evidence": [], "findings": [],
-        });
-        let tool = submission_tool(name, aligned, ToolCallOutcome::Success, None);
-        assert_eq!(tool.summary, "aligned · 2 files");
-        assert!(
-            matches!(tool.detail, ToolDetail::List { introduction: Some(text), items }
-            if text == "All checks passed." && items.is_empty())
-        );
-    }
-
-    #[test]
-    fn fix_result_expands_addressed_stale_and_summary_only_statuses() {
-        let name = SUBMIT_FIX_RESULT_TOOL_NAME;
-        use ListMarker::Status;
-        assert_eq!(tool_label(name), "Submit fix result");
-        for (status, expected, addressed, stale, rows) in [
-            (
-                "applied",
-                "applied · 1 addressed",
-                vec!["F1"],
-                vec![],
-                vec![(Status(StatusIcon::Done), "F1 · addressed")],
-            ),
-            (
-                "stale_needs_rereview",
-                "needs re-review · 1 addressed · 1 stale",
-                vec!["F1"],
-                vec!["\tF2\u{2066}\n changed"],
-                vec![
-                    (Status(StatusIcon::Done), "F1 · addressed"),
-                    (Status(StatusIcon::Pending), "F2 changed · stale"),
-                ],
-            ),
-            ("blocked", "blocked", vec![], vec![], vec![]),
-        ] {
-            let args = json!({
-                "status": status, "summary": "Fix summary\nSecond line\u{202e}",
-                "addressed_finding_ids": addressed, "stale_finding_ids": stale,
-            });
-            assert_eq!(tool_summary(name, Some(&args)), expected);
-            let tool = submission_tool(name, args, ToolCallOutcome::Success, None);
-            assert_eq!(tool.summary, expected);
-            assert_eq!(tool.status, StatusIcon::Done);
-            let ToolDetail::List {
-                introduction,
-                items,
-            } = tool.detail
-            else {
-                panic!("expected fix list");
-            };
-            assert_eq!(introduction.as_deref(), Some("Fix summary\nSecond line"));
-            assert_eq!(
-                items
-                    .iter()
-                    .map(|item| (item.marker, item.text.as_str()))
-                    .collect::<Vec<_>>(),
-                rows
-            );
-        }
-    }
-
-    #[test]
-    fn implementation_submissions_keep_errors_visible_in_standard_and_list_details() {
-        for (name, decodable, expected_summary) in [
-            (
-                SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME,
-                json!({
-                    "verdict": "needs_fixes", "summary": "No findings supplied",
-                    "inspected_files": [], "validation_evidence": [], "findings": [],
-                }),
-                "needs fixes · 0 findings · 0 files",
-            ),
-            (
-                SUBMIT_FIX_RESULT_TOOL_NAME,
-                json!({
-                    "status": "applied", "summary": "No addressed findings supplied",
-                    "addressed_finding_ids": [], "stale_finding_ids": [],
-                }),
-                "applied",
-            ),
-        ] {
-            for args in [json!("{malformed"), json!({"summary": "missing fields"})] {
-                let tool = submission_tool(name, args, ToolCallOutcome::Error, None);
-                assert!(tool.summary.is_empty());
-                assert_eq!(tool.status, StatusIcon::Failed);
-                assert!(matches!(
-                    tool.detail,
-                    ToolDetail::Standard {
-                        markdown: false,
-                        show_output: true
-                    }
-                ));
-            }
-            for diagnostic in [Some("Invalid submission\u{7}"), None] {
-                let tool =
-                    submission_tool(name, decodable.clone(), ToolCallOutcome::Error, diagnostic);
-                assert_eq!(tool.summary, expected_summary);
-                assert_eq!(tool.status, StatusIcon::Failed);
-                assert!(matches!(
-                    tool.detail,
-                    ToolDetail::List {
-                        introduction: Some(_),
-                        ..
-                    }
-                ));
-                if diagnostic.is_some() {
-                    assert_eq!(tool.diagnostic.as_deref(), Some("Invalid submission"));
-                    assert!(tool.body.is_empty());
-                } else {
-                    assert_eq!(tool.body, "Rejected");
-                    assert!(tool.diagnostic.is_none());
-                }
-            }
-        }
-    }
 
     #[test]
     fn web_search_native_projects_pending_and_restored_details() {

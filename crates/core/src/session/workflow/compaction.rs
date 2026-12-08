@@ -21,7 +21,9 @@ use zevria_session_api::event::{ProgressReporter, SessionEvent, SessionEventSend
 use zevria_session_api::provider::ModelProvider;
 use zevria_session_api::turn::TurnContext;
 use zevria_transcript::SessionReplayError;
-use zevria_transcript::transcript::{TranscriptItem, latest_successful_task_snapshot};
+use zevria_transcript::transcript::{
+    TranscriptItem, is_compaction_prompt_item, latest_successful_task_snapshot,
+};
 use zevria_workflow::plan::replay_plan_state;
 
 pub(in crate::session) fn snapshot_model_input(
@@ -181,6 +183,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                     events,
                     turn,
                     &source,
+                    None,
                 )
                 .await
                 .map(|checkpoint| Some(CheckpointPlacement::FoldedIntoCommit(checkpoint)))
@@ -236,13 +239,14 @@ impl<P: ModelProvider> SessionEngine<P> {
         self.finish_accepted(&accepted, turn, events, outcome).await
     }
 
-    pub(in crate::session) async fn prepare_compaction(
+    async fn prepare_compaction(
         &mut self,
         trigger: CompactionTrigger,
         policy: &TurnPolicy,
         events: &SessionEventSender,
         turn: &TurnContext,
         source: &CompactionSource,
+        pending_prompt: Option<Message>,
     ) -> anyhow::Result<CompactionCheckpoint> {
         let _ = events
             .send(SessionEvent::Turn(TurnEvent::CompactionStarted {
@@ -321,6 +325,11 @@ impl<P: ModelProvider> SessionEngine<P> {
 
         append_task_snapshot_context(&mut replacement_history, source.task_snapshot.as_ref());
         append_plan_context(&mut replacement_history, source.plan_context.as_deref());
+        if let Some(prompt) = pending_prompt {
+            // Only older history reached the compactor. Keep the durable task
+            // verbatim, after restored context; its boundary replays separately.
+            replacement_history.push(OwnedModelRequestItem::message(prompt));
+        }
 
         if turn.is_cancelled() {
             self.provider.reset();
@@ -347,6 +356,18 @@ impl<P: ModelProvider> SessionEngine<P> {
         Ok(())
     }
 
+    pub(in crate::session) fn can_compact_context(&self, pending_prompt: Option<usize>) -> bool {
+        self.side_chat.is_none()
+            && pending_prompt.map_or_else(
+                || self.conversation.has_compaction_prompt(),
+                |index| {
+                    self.conversation.items()[..index]
+                        .iter()
+                        .any(is_compaction_prompt_item)
+                },
+            )
+    }
+
     pub(in crate::session) async fn compact_context(
         &mut self,
         trigger: CompactionTrigger,
@@ -354,16 +375,37 @@ impl<P: ModelProvider> SessionEngine<P> {
         events: &SessionEventSender,
         turn: &TurnContext,
     ) -> anyhow::Result<()> {
+        self.compact_context_for_dispatch(trigger, policy, events, turn, None)
+            .await
+    }
+
+    pub(in crate::session) async fn compact_context_for_dispatch(
+        &mut self,
+        trigger: CompactionTrigger,
+        policy: &TurnPolicy,
+        events: &SessionEventSender,
+        turn: &TurnContext,
+        pending_prompt: Option<usize>,
+    ) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.side_chat.is_none(),
             "Side Chat cannot compact its forked history"
         );
-        if !self.conversation.has_compaction_prompt() {
-            anyhow::bail!("cannot compact a conversation before its first user prompt");
-        }
-        let source = self.compaction_source(self.conversation.items(), policy)?;
+        anyhow::ensure!(
+            self.can_compact_context(pending_prompt),
+            "cannot compact a conversation before its first user prompt"
+        );
+        let items = self.conversation.items();
+        let source =
+            self.compaction_source(&items[..pending_prompt.unwrap_or(items.len())], policy)?;
+        let pending_prompt = pending_prompt.map(|index| {
+            items[index]
+                .message()
+                .expect("accepted implementation prompt")
+                .clone()
+        });
         let checkpoint = self
-            .prepare_compaction(trigger, policy, events, turn, &source)
+            .prepare_compaction(trigger, policy, events, turn, &source, pending_prompt)
             .await?;
         if turn.is_cancelled() {
             self.provider.reset();

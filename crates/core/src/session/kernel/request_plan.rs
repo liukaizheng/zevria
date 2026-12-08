@@ -3,13 +3,13 @@ use crate::session::SessionEngine;
 use crate::session::kernel::capacity::{prepared_fixed_tokens, prepared_request_shape};
 use crate::session::kernel::state::RequestShapeFingerprint;
 use std::sync::Arc;
-use zevria_foundation::config::ModelContextPolicy;
 use zevria_foundation::policy::TurnPolicy;
+use zevria_foundation::{ModelRole, config::ModelContextPolicy};
 use zevria_instructions::skill::SkillCatalog;
 use zevria_model::ToolDeclarations;
 use zevria_session_api::provider::ModelProvider;
+use zevria_transcript::tool_window;
 use zevria_transcript::transcript::{Conversation, TranscriptItem};
-use zevria_transcript::{ToolDeclarationPlacement, ToolDeclarationRecord, tool_window};
 
 #[derive(Clone, Copy)]
 pub(in crate::session) enum HistoryView<'a> {
@@ -43,7 +43,6 @@ pub(in crate::session) struct RequestPlan {
     pub(in crate::session) mcp_pending: bool,
     validation: Option<String>,
     pub(in crate::session) frozen: bool,
-    implementation_fix: bool,
 }
 
 impl RequestPlan {
@@ -55,28 +54,23 @@ impl RequestPlan {
     }
 }
 
-/// Preserve an existing declaration window during a fix. A legacy window
-/// can append the one new declaration needed to submit the typed result.
-pub(in crate::session) fn fix_tool_update(
-    update: Option<TranscriptItem>,
-) -> Option<TranscriptItem> {
-    let update = update?;
-    if let TranscriptItem::ToolDeclarations(record) = &update
-        && record.placement == ToolDeclarationPlacement::Additional
-    {
-        let tool = record
-            .tools
-            .iter()
-            .find(|tool| tool.name == zevria_foundation::SUBMIT_FIX_RESULT_TOOL_NAME)?;
-        return Some(TranscriptItem::ToolDeclarations(Box::new(
-            ToolDeclarationRecord::new(
-                ToolDeclarationPlacement::Additional,
-                ToolDeclarations::new(vec![tool.clone()]).expect("single declaration"),
-            )
-            .expect("valid declaration"),
-        )));
+/// Older root policies placed the corresponding submission tool last in the
+/// rendered allow-list. Recover that session policy from the durable records,
+/// including declarations before checkpoints. Only the tool window rotates;
+/// do not put the historical name back in `TurnPolicy` or the registry.
+fn legacy_policy_tail(policy: &TurnPolicy, items: &[TranscriptItem]) -> Option<&'static str> {
+    if policy.scope != policy.model_role.name() {
+        return None;
     }
-    Some(update)
+    let name = match policy.model_role {
+        ModelRole::Build => "submit_fix_result",
+        ModelRole::Plan => "submit_implementation_review",
+        _ => return None,
+    };
+    let allowed = policy.allowed_tool_names.as_ref()?;
+    (!allowed.iter().any(|tool| tool == name) && items.iter().any(|item| {
+        matches!(item, TranscriptItem::ToolDeclarations(record) if record.tools.iter().any(|tool| tool.name == name))
+    })).then_some(name)
 }
 
 impl<P: ModelProvider> SessionEngine<P> {
@@ -85,35 +79,14 @@ impl<P: ModelProvider> SessionEngine<P> {
             .request_plans
             .lock()
             .expect("request plan cache poisoned");
-        let implementation_fix = self
-            .instruction_replay()
-            .is_ok_and(|state| state.is_implementation_fix());
         if let Some(plan) = cache.iter().find(|plan| {
             plan.policy == *policy
-                && plan.implementation_fix == implementation_fix
                 && plan.application == self.application_prompt
                 && plan.context == *self.context_policy(policy.model_role)
         }) {
             return plan.clone();
         }
-        #[cfg(feature = "test-support")]
-        crate::session::pipeline_probe::record(|counts| counts.instruction_renders += 1);
-        let (instructions, validation) = if let Some(side) = &self.side_chat {
-            (side.instructions.clone(), None)
-        } else {
-            let set = self.instruction_set(policy);
-            let validation = set.validate().err().map(|error| format!("{error:#}"));
-            (Arc::<str>::from(set.render()), validation)
-        };
-        let available = self.skill_activation_available(policy);
-        let plan = self.build_request_plan(
-            policy,
-            HistoryView::Committed,
-            instructions,
-            validation,
-            available,
-            implementation_fix,
-        );
+        let plan = self.build_request_plan(policy, HistoryView::Committed, None);
         if cache.len() >= 8 {
             cache.clear();
         }
@@ -125,22 +98,41 @@ impl<P: ModelProvider> SessionEngine<P> {
         &self,
         policy: &TurnPolicy,
         history: HistoryView<'_>,
-        instructions: Arc<str>,
-        validation: Option<String>,
-        available: bool,
-        implementation_fix: bool,
+        previous: Option<&RequestPlan>,
     ) -> Arc<RequestPlan> {
         let items = history.items(&self.conversation);
         let desired = self.desired_tool_declarations(policy);
         let window = tool_window(items);
+        let (instructions, validation, available) = if let Some(previous) = previous {
+            (
+                previous.instructions.clone(),
+                previous.validation.clone(),
+                previous.catalog_available,
+            )
+        } else {
+            #[cfg(feature = "test-support")]
+            crate::session::pipeline_probe::record(|counts| counts.instruction_renders += 1);
+            let available = self.skill_activation_available(policy);
+            if let Some(side) = &self.side_chat {
+                (side.instructions.clone(), None, available)
+            } else {
+                let mut set = self.instruction_set(policy);
+                let validation = set.validate().err().map(|error| format!("{error:#}"));
+                if let Some(name) = legacy_policy_tail(policy, self.conversation.items()) {
+                    set.workflow
+                        .allowed_tool_names
+                        .as_mut()
+                        .expect("explicit tool list")
+                        .push(name.into());
+                }
+                (Arc::<str>::from(set.render()), validation, available)
+            }
+        };
         let tools = Arc::new(window.initial.cloned().unwrap_or_else(|| desired.clone()));
         let tool_bytes: Arc<[u8]> = serde_json::to_vec(tools.as_ref())
             .expect("tools serialize")
             .into();
-        let mut tool_update = self.tool_declaration_update_from(&desired, &window);
-        if implementation_fix {
-            tool_update = fix_tool_update(tool_update);
-        }
+        let tool_update = self.tool_declaration_update_from(&desired, &window);
         Arc::new(RequestPlan {
             policy: policy.clone(),
             application: self.application_prompt.clone(),
@@ -158,7 +150,6 @@ impl<P: ModelProvider> SessionEngine<P> {
             tools,
             tool_bytes,
             tool_update,
-            implementation_fix,
             catalog: self.skills.catalog.clone(),
             catalog_available: available,
             bodies_enabled: available,
@@ -186,14 +177,9 @@ impl<P: ModelProvider> SessionEngine<P> {
         let committed = self.request_plan(policy);
         match history {
             HistoryView::Committed => committed,
-            HistoryView::Prospective(_) => self.build_request_plan(
-                policy,
-                history,
-                committed.instructions.clone(),
-                committed.validation.clone(),
-                committed.catalog_available,
-                false,
-            ),
+            HistoryView::Prospective(_) => {
+                self.build_request_plan(policy, history, Some(&committed))
+            }
         }
     }
 
@@ -236,8 +222,7 @@ impl<P: ModelProvider> SessionEngine<P> {
             .clear();
     }
 
-    /// Body directives and tool windows never change the rendered prefix. Rebuild
-    /// only the tool projection while sharing its existing instruction allocation.
+    /// Rebuild the tool projection without replacing the rendered session policy.
     pub(in crate::session) fn refresh_request_tools(&mut self) {
         let old = std::mem::take(
             self.request_plans
@@ -250,16 +235,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                 plan.application == self.application_prompt
                     && plan.context == *self.context_policy(plan.policy.model_role)
             })
-            .map(|plan| {
-                self.build_request_plan(
-                    &plan.policy,
-                    HistoryView::Committed,
-                    plan.instructions.clone(),
-                    plan.validation.clone(),
-                    plan.catalog_available,
-                    plan.implementation_fix,
-                )
-            })
+            .map(|plan| self.build_request_plan(&plan.policy, HistoryView::Committed, Some(&plan)))
             .collect();
         *self
             .request_plans

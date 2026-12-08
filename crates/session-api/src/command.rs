@@ -130,10 +130,11 @@ pub enum TurnCommand {
     /// Execute a read-only review in the original Plan session for an exact implementation.
     ReviewImplementation {
         implementation_id: PlanImplementationId,
+        build_session_id: String,
     },
-    /// Authorize a fix in Plan and request routing to the linked Build session.
-    FixImplementation { scope: Option<String> },
-    /// Execute a restricted fix in the original Build session.
+    /// Route the latest completed review reply to its linked Build session.
+    FixImplementation,
+    /// Submit the review reply as an ordinary Build task in the linked session.
     ExecuteImplementationFix {
         request: Box<crate::ImplementationFixRequest>,
     },
@@ -159,7 +160,7 @@ impl TurnCommand {
             },
             Self::ResolvePlan { .. }
             | Self::ReviewImplementation { .. }
-            | Self::FixImplementation { .. } => SessionMode::Plan,
+            | Self::FixImplementation => SessionMode::Plan,
             Self::StartFromPlan { .. }
             | Self::RequestImplementationReview
             | Self::ExecuteImplementationFix { .. } => SessionMode::Build,

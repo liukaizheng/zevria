@@ -262,8 +262,8 @@ pub enum PlanEvent {
         turn_id: TurnId,
         review_id: PlanReviewId,
         implementation_id: PlanImplementationId,
-        plan_version: PlanVersion,
         build_session_id: String,
+        prompt: String,
     },
     ImplementationReviewCompleted {
         turn_id: TurnId,
@@ -274,13 +274,14 @@ pub enum PlanEvent {
         fix_id: PlanFixId,
         review_id: PlanReviewId,
         implementation_id: PlanImplementationId,
-        plan_version: PlanVersion,
         build_session_id: String,
-        authorized_scope: String,
+        prompt: String,
     },
     ImplementationFixCompleted {
         turn_id: TurnId,
-        fix: Box<ImplementationFixRecord>,
+        fix_id: PlanFixId,
+        review_id: PlanReviewId,
+        implementation_id: PlanImplementationId,
     },
 }
 

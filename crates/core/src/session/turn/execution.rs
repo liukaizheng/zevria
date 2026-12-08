@@ -221,33 +221,33 @@ impl<P: ModelProvider> SessionEngine<P> {
         if self.capabilities.mcp.is_none() {
             return false;
         }
-        let mode = match command {
-            TurnCommand::Submit { mode, .. }
-            | TurnCommand::InvokeSkill { mode, .. }
-            | TurnCommand::ContinueAfterJobs { mode } => *mode,
-            TurnCommand::InvokeMcpPrompt { mode, .. } => {
-                if self.conversation.is_read_only() {
-                    return false;
+        let mode =
+            match command {
+                TurnCommand::Submit { mode, .. }
+                | TurnCommand::InvokeSkill { mode, .. }
+                | TurnCommand::ContinueAfterJobs { mode } => *mode,
+                TurnCommand::InvokeMcpPrompt { mode, .. } => {
+                    if self.conversation.is_read_only() {
+                        return false;
+                    }
+                    *mode
                 }
-                *mode
-            }
-            TurnCommand::RevisePlanWithMessage { .. } | TurnCommand::RevisePlanWithSkill { .. } => {
-                SessionMode::Plan
-            }
-            TurnCommand::EditTranscript(edit) => match &edit.replacement {
-                TranscriptEditReplacement::Message { mode, .. }
-                | TranscriptEditReplacement::Skill { mode, .. } => *mode,
-                TranscriptEditReplacement::Ensemble { .. } => return false,
-            },
-            TurnCommand::StartFromPlan { .. } => SessionMode::Build,
-            TurnCommand::ReviewImplementation { .. } => SessionMode::Plan,
-            TurnCommand::ResolvePlan { .. }
-            | TurnCommand::RequestImplementationReview
-            | TurnCommand::FixImplementation { .. }
-            | TurnCommand::ExecuteImplementationFix { .. }
-            | TurnCommand::Compact { .. }
-            | TurnCommand::RunEnsemble { .. } => return false,
-        };
+                TurnCommand::RevisePlanWithMessage { .. }
+                | TurnCommand::RevisePlanWithSkill { .. } => SessionMode::Plan,
+                TurnCommand::EditTranscript(edit) => match &edit.replacement {
+                    TranscriptEditReplacement::Message { mode, .. }
+                    | TranscriptEditReplacement::Skill { mode, .. } => *mode,
+                    TranscriptEditReplacement::Ensemble { .. } => return false,
+                },
+                TurnCommand::StartFromPlan { .. }
+                | TurnCommand::ExecuteImplementationFix { .. } => SessionMode::Build,
+                TurnCommand::ReviewImplementation { .. } => SessionMode::Plan,
+                TurnCommand::ResolvePlan { .. }
+                | TurnCommand::RequestImplementationReview
+                | TurnCommand::FixImplementation
+                | TurnCommand::Compact { .. }
+                | TurnCommand::RunEnsemble { .. } => return false,
+            };
         !self.policies.policy(mode).mcp_access.is_none()
     }
 
@@ -297,9 +297,7 @@ impl<P: ModelProvider> SessionEngine<P> {
         }
         if !matches!(
             command,
-            TurnCommand::RequestImplementationReview
-                | TurnCommand::FixImplementation { .. }
-                | TurnCommand::ExecuteImplementationFix { .. }
+            TurnCommand::RequestImplementationReview | TurnCommand::FixImplementation
         ) {
             self.sync_mcp(events).await;
         }
@@ -430,13 +428,14 @@ impl<P: ModelProvider> SessionEngine<P> {
             TurnCommand::RequestImplementationReview => {
                 self.request_implementation_review(events, turn).await
             }
-            TurnCommand::ReviewImplementation { implementation_id } => {
-                self.review_implementation(implementation_id, events, turn)
+            TurnCommand::ReviewImplementation {
+                implementation_id,
+                build_session_id,
+            } => {
+                self.review_implementation(implementation_id, build_session_id, events, turn)
                     .await
             }
-            TurnCommand::FixImplementation { scope } => {
-                self.fix_implementation(scope, events, turn).await
-            }
+            TurnCommand::FixImplementation => self.request_implementation_fix(events, turn).await,
             TurnCommand::ExecuteImplementationFix { request } => {
                 self.execute_implementation_fix(*request, events, turn)
                     .await

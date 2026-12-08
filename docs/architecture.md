@@ -2154,10 +2154,9 @@ receive only `command` plus an empty skill catalog. Build children receive exact
 Both child registries omit interaction, skill, planning, reconciliation, image-read, and nested
 launch tools physically, with skills disabled in both nominal mode policies.
 `read_image` follows the Plan authoring tools, and optional `web_search` follows
-`read_image`. The root registry then appends `submit_implementation_review`.
-Plan declares it up front to preserve the prefix, but only an explicit review
-turn can call it. Resumed sessions append newly available definitions as
-`Additional`. Ensemble workers do not register `read_image`.
+`read_image`. Resumed sessions keep their pinned declarations and append newly
+available or changed definitions as `Additional`. Ensemble workers do not
+register `read_image`.
 
 Ensemble root synthesis applies a narrower policy override without changing
 the underlying Plan and Review model roles: Ensemble Plan receives
@@ -3487,9 +3486,8 @@ validates its contents, or repairs it on restore. Saves overwrite manual
 edits; rewind/abandonment can leave stale content. Projection failures are
 non-blocking `PlanProjectionWarning { version, draft, path, error }` events;
 draft warnings are deduplicated per thread until a write succeeds. The path
-appears in display metadata and as an optional, non-authoritative read-only
-reference in a fix prompt, never in Plan tool results or the static cacheable
-prefix.
+appears in display metadata, not in a Fix prompt, Plan tool result, or the
+static cacheable prefix.
 
 Native transcript rows show `create_plan · <title>` with a bounded Markdown preview and muted mirror path, and `update_plan · N edits` with a bounded +/- diff. Successful `read_plan` results are hidden. Pending submission shows only `submit_plan`; completed rows use the detail title, falling back to legacy arguments. Successful submission acknowledgements are hidden; failures always show diagnostics. `ToolResultDetail::PlanDraft` never counts as a workspace change. Restore ignores DraftSaved records for rows, using the original calls and results instead. The complete submitted Markdown remains visible in the dedicated selectable artifact entry.
 
@@ -3528,49 +3526,35 @@ version and Markdown digest to the Build session ID and its `Approved`,
 attached a Build may be retried under the same approval. A completed Build
 supplies changed-file and command-result evidence, not implementation authority.
 Changed-file summaries stay inside the project; external edits remain in their
-tool transcript. If Git no longer has the baseline commit, the historical diff
-is omitted while current status and changed paths are kept.
+tool transcript.
 
-In the linked Build session, `/review-implementation` takes no arguments. It
-verifies the completed result and uses the saved handoff and implementation
-record to resolve the original Plan session. `ImplementationReviewRequested`
-routes a `ReviewImplementation` turn with the exact typed implementation ID;
-the Plan session never guesses a candidate. The review compares actual file
-changes, Git diff, source, and test evidence against the approved Plan version
-from the transcript. The original Plan instructions and static tool
-declarations are unchanged; the review prompt and request directive are
-appended. Plan authoring and write tools are denied, and only read-only Plan
-MCP tools can run. The `submit_implementation_review` tool records findings,
-inspected paths, and test evidence, not workspace fingerprints. Changes to the
-workspace or Build state during review do not invalidate the report. The store
-appends it without replacing the current Build result or fix history. Only the
-transcript's completed review can authorize a fix. The source is the root that
-owns the outgoing approval; an incoming handoff from an earlier Build role
-does not prevent that root from acting as Plan for this implementation.
+In an idle linked Build session, `/review-implementation` takes no arguments.
+It uses the handoff to route the request to the original Plan session, even
+when Build has no completed result. The Plan session gets exactly the user
+message `Review the current implementation against your plan` and uses its
+existing conversation context. The review's request directive and runtime
+allow-list permit workspace inspection, not Plan tools, file edits, or
+background work. MCP access is limited to read-only Plan-scoped tools. The
+original static instructions and tool declarations stay pinned. A historical
+root declaration window can retain a retired submission tool name in its
+rendered policy for prefix reuse; this does not make the tool executable. The model
+replies in prose or Markdown, and a non-blank successful final reply is saved
+verbatim in the Plan transcript as the latest completed review. There is no
+automatic fix.
 
-In the source Plan session, `/fix-implementation [scope]` accepts finding IDs
-separated by commas or spaces, an optional constraint after a colon, or prose
-that constrains all findings. It verifies the completed review, then emits
-`ImplementationFixRequested` without appending a model turn in Plan.
-The request carries the selected structured findings (including file paths,
-evidence, and plan references), scope, approved version and digest, and the
-plain projection path derived in the Plan session. The original Build validates
-the version and digest against its handoff and persisted implementation record
-and claims the review under the record's lock before executing the fix. There
-is no review fingerprint to match: the model checks whether the findings still
-apply to the current sources and diff, and small code changes are not a blocker.
-The appended prompt contains the findings, scope, Plan version, and projection
-path, not the Plan Markdown body or instructions to look up session history. The projection may be edited, overwritten, or absent: authorization
-checks only the path's shape and never reads, validates, repairs, or snapshots
-the copy on disk. A newer saved review supersedes the request. Busy, missing,
-or wrong-mode targets reject without claiming the review or substituting a
-session. The terminal keeps the origin runtime and views until the target is
-opened under its lease, so a startup failure after preflight returns to the
-same session. An accepted fix
-uses the original Build history and model, with a request-local tool gate and
-directive rather than a different system prefix. Completion preserves the
-original Build result; Plan displays the linked fix as a timeline card and
-includes it as evidence in the next review.
+In the original Plan session, `/fix-implementation` takes no arguments and
+routes that latest completed reply back to its linked Build session. Build
+runs the reply verbatim as the task body with standard Build permissions and
+its original history. A fix can be repeated; busy, missing, or wrong-mode
+routes never create a substitute session. A fix does not overwrite the
+original Build outcome. The first Fix dispatch uses the review reply as its
+only new task body. Pending background-job notices are delivered on subsequent
+rounds, as in Build.
+
+Review and Fix prompt items appear only in the session that receives the task.
+TUI and Desktop show collapsed previews by default and copy the original
+engine-saved text, not the preview or title. Desktop preserves soft line breaks
+in the expanded Markdown display without changing the clipboard text.
 
 Only `Handoff`, `ImplementationReviewStarted`, and `ImplementationFixStarted`
 project into model history.

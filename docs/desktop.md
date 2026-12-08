@@ -768,11 +768,20 @@ cancels the active root turn, including while a non-dismissible question is open
 
 Supported shared grammar: ordinary text, `/orchestrate <prompt>`, `$skill [args]`,
 `/prompt <server>:<name>`, `/compact`, `/implement`, `/review-implementation`,
-`/fix-implementation [scope]`, `/plan`,
+`/fix-implementation`, `/plan`,
 `/build`, `/new`, `/resume`, `/model`, `/model-session`, `/jobs`, `/mcp`,
 `/subtasks`, and `/shortcuts`. Skill-management, worker-review, and `/ensemble-*` commands retain
 the draft and show an explicit not-yet-available notice. Input while busy is not
 queued as another turn.
+
+Run `/review-implementation` without arguments from an idle linked Build session,
+even if Build did not finish. The source Plan session reviews the workspace
+read-only using the plan already in its conversation. To act on the review, run
+`/fix-implementation` without arguments in that Plan session. The linked Build
+session gets the entire review reply verbatim as a normal Build prompt. The fix
+is explicit and repeatable. Each prompt appears collapsed only in the session
+that receives it. Click to expand the Markdown, or use **Copy** for the exact
+original text.
 
 Submitting an authored prompt clears the composer immediately, including for
 Plan feedback, skills, and MCP prompts. A rejection or failure before acceptance

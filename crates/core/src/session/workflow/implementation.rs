@@ -79,11 +79,11 @@ impl<P: ModelProvider> SessionEngine<P> {
             })
     }
 
-    pub(super) async fn admit_implementation_workflow(
+    pub(super) async fn admit_implementation_plan(
         &mut self,
         events: &SessionEventSender,
         turn: &TurnContext,
-    ) -> Result<std::sync::Arc<dyn PlanImplementationService>, Rejection> {
+    ) -> Result<(), Rejection> {
         self.gate_persistence(events).await?;
         if turn.is_cancelled() {
             return Err(Rejection::Cancelled);
@@ -92,26 +92,20 @@ impl<P: ModelProvider> SessionEngine<P> {
             || self.side_chat.is_some()
             || self.conversation.is_read_only()
         {
-            return Err(Rejection::Rejected("Implementation reviews and fix authorization require the original, writable root Plan session in Plan mode.".into()));
+            return Err(
+                "This operation requires the original writable root Plan session in Plan mode."
+                    .to_owned()
+                    .into(),
+            );
         }
-        if matches!(self.plan_state()?, PlanWorkflowState::Ready { .. }) {
-            return Err(Rejection::Rejected(
-                "decide the Ready Plan before reviewing or fixing an implementation".into(),
-            ));
-        }
-        self.capabilities
-            .implementation_service
-            .clone()
-            .ok_or_else(|| {
-                Rejection::Rejected("implementation tracking is unavailable in this session".into())
-            })
+        Ok(())
     }
 
     pub(super) async fn admit_linked_build_workflow(
         &mut self,
         events: &SessionEventSender,
         turn: &TurnContext,
-    ) -> Result<(), Rejection> {
+    ) -> Result<&PlanHandoff, Rejection> {
         self.gate_persistence(events).await?;
         if turn.is_cancelled() {
             return Err(Rejection::Cancelled);
@@ -126,61 +120,29 @@ impl<P: ModelProvider> SessionEngine<P> {
                     .into(),
             );
         }
-        if matches!(self.plan_state()?, PlanWorkflowState::Ready { .. }) {
-            return Err(
-                "Decide the Ready Plan before reviewing or fixing an implementation."
-                    .to_owned()
-                    .into(),
-            );
-        }
-        Ok(())
-    }
-
-    pub(super) fn load_linked_build_implementation(
-        &self,
-    ) -> Result<
-        (
-            std::sync::Arc<dyn PlanImplementationService>,
-            PlanHandoff,
-            LoadedImplementation,
-        ),
-        Rejection,
-    > {
-        let handoff = self
-            .conversation
+        self.conversation
             .replay()?
             .plan_ledger
             .active_handoff
-            .clone()
+            .as_ref()
             .ok_or_else(|| {
                 Rejection::Rejected(
                     "This Build session is not linked to an approved Plan implementation.".into(),
                 )
-            })?;
-        let service = self
-            .capabilities
+            })
+    }
+
+    pub(super) fn implementation_service(
+        &self,
+    ) -> Result<&dyn PlanImplementationService, Rejection> {
+        self.capabilities
             .implementation_service
-            .clone()
+            .as_deref()
             .ok_or_else(|| {
                 Rejection::Rejected(
                     "Implementation tracking is unavailable in this session.".into(),
                 )
-            })?;
-        let entry = service
-            .load_for_plan_session(&handoff.source_session_id)?
-            .into_iter()
-            .find(|entry| {
-                entry.record.matches_handoff(&handoff)
-                    && entry.record.build_session_id.as_deref()
-                        == Some(self.conversation.session_id())
             })
-            .ok_or_else(|| {
-                Rejection::Rejected(format!(
-                    "This Build session does not match the saved link for implementation {}.",
-                    handoff.implementation_id
-                ))
-            })?;
-        Ok((service, handoff, entry))
     }
 
     async fn linked_review_request(
@@ -188,38 +150,26 @@ impl<P: ModelProvider> SessionEngine<P> {
         events: &SessionEventSender,
         turn: &TurnContext,
     ) -> Result<ImplementationReviewRequest, Rejection> {
-        self.admit_linked_build_workflow(events, turn).await?;
-        let (service, handoff, entry) = self.load_linked_build_implementation()?;
-        let build_session_id = self.conversation.session_id();
-        if !matches!(entry.record.status, ImplementationStatus::Completed { .. })
-            || !entry
-                .record
-                .result
-                .as_ref()
-                .is_some_and(|result| result.build_session_id == build_session_id)
-        {
-            return Err(Rejection::Rejected(format!(
-                "Build has no verified completed result ({}). Finish the implementation before requesting review.",
-                implementation_status_label(&entry)
-            )));
-        }
+        let handoff = self.admit_linked_build_workflow(events, turn).await?;
+        let plan_session_id = handoff.source_session_id.clone();
+        let implementation_id = handoff.implementation_id;
+        let service = self.implementation_service()?;
         let plan_transcript_path = service
-            .session_transcript_path(&handoff.source_session_id)?
+            .session_transcript_path(&plan_session_id)?
             .ok_or_else(|| {
                 Rejection::Rejected(format!(
                     "The original Plan session ({}) could not be found.",
-                    handoff.source_session_id
+                    plan_session_id
                 ))
             })?;
         if turn.is_cancelled() {
             return Err(Rejection::Cancelled);
         }
         Ok(ImplementationReviewRequest {
-            plan_session_id: handoff.source_session_id,
+            plan_session_id,
             plan_transcript_path,
-            implementation_id: handoff.implementation_id,
-            plan_version: handoff.artifact.version,
-            build_session_id: build_session_id.to_owned(),
+            implementation_id,
+            build_session_id: self.conversation.session_id().to_owned(),
         })
     }
 
@@ -267,50 +217,6 @@ impl<P: ModelProvider> SessionEngine<P> {
                 .await;
         }
         Ok(())
-    }
-
-    /// Intersect host storage with approvals in the effective (possibly edited)
-    /// transcript. The ledger's order, not directory iteration or clock time,
-    /// defines whether an approval is newer.
-    pub(super) fn implementation_candidates(
-        &self,
-        service: &dyn PlanImplementationService,
-    ) -> Result<Vec<LoadedImplementation>, Rejection> {
-        let plan_session_id = self.conversation.session_id();
-        let ledger = &self.conversation.replay()?.plan_ledger;
-        let stored = service.load_for_plan_session(plan_session_id)?;
-        let mut candidates = Vec::with_capacity(ledger.approved.len());
-        for approval in &ledger.approved {
-            let artifact = &ledger.artifacts[&approval.plan_version];
-            let handoff = PlanHandoff::new(
-                approval.implementation_id,
-                artifact.clone(),
-                plan_session_id,
-            );
-            let entry = match stored
-                .iter()
-                .find(|entry| entry.record.implementation_id == approval.implementation_id)
-            {
-                Some(entry)
-                    if entry.record.matches_handoff(&handoff)
-                        && entry.record.plan_digest == approval.plan_digest =>
-                {
-                    entry.clone()
-                }
-                Some(_) => {
-                    return Err(Rejection::Rejected(format!(
-                        "stored implementation {} does not match the approved plan version and digest",
-                        approval.implementation_id
-                    )));
-                }
-                None => LoadedImplementation {
-                    record: PlanImplementationRecord::approved(&handoff, 0),
-                    build_session_active: false,
-                },
-            };
-            candidates.push(entry);
-        }
-        Ok(candidates)
     }
 
     pub(in crate::session) fn record_build_started(&self) -> anyhow::Result<()> {
@@ -362,12 +268,6 @@ impl<P: ModelProvider> SessionEngine<P> {
         };
         if matches!(status, ImplementationStatus::Completed { .. }) {
             let (changed_files, commands_run) = self.implementation_evidence();
-            let head = record
-                .baseline
-                .as_ref()
-                .and_then(|snapshot| snapshot.git_head.as_deref());
-            let (completed_workspace, changed_files) =
-                service.workspace_evidence(&changed_files, head)?;
             record.result = Some(ImplementationResult {
                 build_session_id: self.conversation.session_id().to_owned(),
                 turn_count: self
@@ -387,7 +287,6 @@ impl<P: ModelProvider> SessionEngine<P> {
                 final_summary: final_message.map(assistant_summary).unwrap_or_default(),
                 changed_files,
                 commands_run,
-                completed_workspace,
             });
         } else {
             record.result = None;

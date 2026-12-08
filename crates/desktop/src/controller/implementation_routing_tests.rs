@@ -3,11 +3,13 @@ use super::*;
 use serde_json::{Value, json};
 use zevria_foundation::TurnId;
 use zevria_host::{implementations::preflight_session_target, test_support::RootSessionLease};
-use zevria_presentation::conversation::HistoryEntry;
+use zevria_presentation::conversation::{
+    HistoryEntry, ImplementationActivity, ImplementationFixHistory,
+};
 use zevria_session_api::TurnCommand;
 use zevria_workflow::{
-    ImplementationFixRecord, ImplementationFixStatus, PlanArtifact, PlanDecision, PlanId,
-    PlanImplementationId, PlanRecord, PlanReviewId, PlanVersion,
+    IMPLEMENTATION_REVIEW_PROMPT, PlanArtifact, PlanDecision, PlanId, PlanImplementationId,
+    PlanRecord, PlanReviewId, PlanVersion,
 };
 
 fn wire_call(id: &str, name: &str, args: Value) -> Value {
@@ -28,9 +30,9 @@ fn reply(host: &LocalHost, output: Vec<Value>) {
         .expect("provider still waiting for reply");
 }
 
-fn fix_card(history: &[HistoryEntry]) -> Option<&ImplementationFixRecord> {
+fn fix_card(history: &[HistoryEntry]) -> Option<&ImplementationFixHistory> {
     history.iter().find_map(|entry| match entry {
-        HistoryEntry::ImplementationFix(card) => card.result.as_deref(),
+        HistoryEntry::ImplementationFix(card) => Some(card),
         _ => None,
     })
 }
@@ -81,6 +83,7 @@ fn linked_startup_that_loses_its_lease_race_keeps_the_source_live(cx: &mut TestA
             target_path.clone(),
             TurnCommand::ReviewImplementation {
                 implementation_id: PlanImplementationId::new(),
+                build_session_id: "source".into(),
             },
             probe,
             cx,
@@ -236,23 +239,19 @@ fn implementation_round_trip_reopens_both_roots_and_projects_the_fix_live_and_on
     let (reopened_plan, review_path) = live(&controller, cx);
     assert_ne!(reopened_plan, initial_plan);
     assert_eq!(review_path, plan_path);
-    reply(
-        &host,
-        vec![wire_call(
-            "review",
-            "submit_implementation_review",
-            json!({
-                "verdict":"needs_fixes", "summary":"Missing invariant fixture", "inspected_files":["invariant.txt"],
-                "validation_evidence":[], "findings":[{"id":"F1", "category":"validation_gap",
-                    "title":"Add invariant fixture", "details":"Exercise the invariant",
-                    "plan_reference":"Validation", "files":["invariant.txt"], "evidence":"Fixture is missing"}]
-            }),
-        )],
-    );
-    reply(
-        &host,
-        vec![wire_reply("review_summary", "Add the authorized fixture.")],
-    );
+    const REVIEW_REPLY: &str = "
+# Add the fixture
+First line
+Second line
+
+- Keep the invariant
+  check its value
+
+```text
+verified fixture
+```
+  ";
+    reply(&host, vec![wire_reply("review_reply", REVIEW_REPLY)]);
     let mut review_id: Option<PlanReviewId> = None;
     until(cx, |cx| {
         controller.read_with(cx, |this, _| {
@@ -263,17 +262,22 @@ fn implementation_round_trip_reopens_both_roots_and_projects_the_fix_live_and_on
                     .history()
                     .iter()
                     .find_map(|entry| match entry {
-                        HistoryEntry::ImplementationReviewReport(review) => Some(review.review_id),
+                        HistoryEntry::ImplementationReviewStart(review)
+                            if review.status == ImplementationActivity::Completed =>
+                        {
+                            assert_eq!(review.prompt, IMPLEMENTATION_REVIEW_PROMPT);
+                            Some(review.review_id)
+                        }
                         _ => None,
                     });
             review_id.is_some() && !this.slot(reopened_plan).unwrap().has_active_work()
         })
     });
     let review_id = review_id.unwrap();
-    // The listed file changes after review, but the authorized fix still applies.
+    // A workspace edit after review does not block the fix.
     let fixture_path = workspace.join("invariant.txt");
     std::fs::write(&fixture_path, "unverified placeholder\n").unwrap();
-    // Editing the optional projection must not block the fix or trigger a repair.
+    // Editing the Plan projection must not block the fix or trigger a repair.
     let edited_projection = "# Later draft\n\nHand-edited; not the approved version.\n";
     std::fs::write(&projection, edited_projection).unwrap();
     controller.update(cx, |this, cx| {
@@ -289,7 +293,7 @@ fn implementation_round_trip_reopens_both_roots_and_projects_the_fix_live_and_on
             assert!(this.close_background_slot(initial_build, cx));
         }
         this.slot_mut(reopened_plan).unwrap().attention = SessionAttention::Completed;
-        this.edit_draft("/fix-implementation F1".into(), cx);
+        this.edit_draft("/fix-implementation".into(), cx);
         this.submit(cx);
     });
 
@@ -301,18 +305,12 @@ fn implementation_round_trip_reopens_both_roots_and_projects_the_fix_live_and_on
     assert_eq!(fix_path, build_path);
     reply(
         &host,
-        vec![
-            wire_call(
-                "write",
-                "write",
-                json!({"file_path":"invariant.txt", "content":"verified fixture\n"}),
-            ),
-            wire_call(
-                "fix",
-                "submit_fix_result",
-                json!({"status":"applied", "summary":"Added fixture", "addressed_finding_ids":["F1"], "stale_finding_ids":[]}),
-            ),
-        ],
+        vec![wire_call(
+            "write",
+            "write",
+            json!({"file_path":"invariant.txt", "content":"verified fixture
+"}),
+        )],
     );
     reply(
         &host,
@@ -324,18 +322,9 @@ fn implementation_round_trip_reopens_both_roots_and_projects_the_fix_live_and_on
     until(cx, |cx| {
         controller.read_with(cx, |this, _| {
             !this.slot(reopened_build).unwrap().has_active_work()
-                && fix_card(
-                    this.slot(reopened_plan)
-                        .unwrap()
-                        .model
-                        .root
-                        .conversation
-                        .history(),
-                )
-                .is_some()
         })
     });
-    let fix = controller.read_with(cx, |this, _| {
+    let fix_id = controller.read_with(cx, |this, _| {
         assert_eq!(this.active_slot_id(), Some(reopened_build));
         assert_eq!(this.model().session_id, build_id);
         assert_eq!(
@@ -345,16 +334,23 @@ fn implementation_round_trip_reopens_both_roots_and_projects_the_fix_live_and_on
                 .count(),
             1
         );
-        let plan = this.slot(reopened_plan).unwrap();
-        assert_eq!(plan.attention, SessionAttention::Completed);
-        fix_card(plan.model.root.conversation.history())
-            .unwrap()
-            .clone()
+        assert!(
+            fix_card(
+                this.slot(reopened_plan)
+                    .unwrap()
+                    .model
+                    .root
+                    .conversation
+                    .history()
+            )
+            .is_none()
+        );
+        let fix = fix_card(this.model().root.conversation.history()).unwrap();
+        assert_eq!(fix.review_id, review_id);
+        assert_eq!(fix.status, ImplementationActivity::Completed);
+        assert_eq!(fix.prompt, REVIEW_REPLY);
+        fix.fix_id
     });
-    assert_eq!(fix.review_id, review_id);
-    assert_eq!(fix.build_session_id, build_id);
-    assert_eq!(fix.status, ImplementationFixStatus::Applied);
-    assert_eq!(fix.changed_files, ["invariant.txt"]);
     assert_eq!(
         std::fs::read_to_string(&fixture_path).unwrap(),
         "verified fixture\n"
@@ -375,8 +371,13 @@ fn implementation_round_trip_reopens_both_roots_and_projects_the_fix_live_and_on
     );
     assert_eq!(children(&projection_dir), [projection]);
     let items = zevria_transcript::load(&build_path).unwrap();
-    assert!(items.iter().any(|item| matches!(item.plan_record(), Some(PlanRecord::ImplementationFixStarted { fix_id, .. }) if *fix_id == fix.fix_id)));
-    assert!(items.iter().any(|item| matches!(item.plan_record(), Some(PlanRecord::ImplementationFixCompleted { fix: stored }) if stored == &fix)));
+    assert!(items.iter().any(|item| matches!(item.plan_record(), Some(PlanRecord::ImplementationFixStarted { fix_id: saved, prompt, .. }) if *saved == fix_id && zevria_workflow::plan::prompt_message_text(prompt) == REVIEW_REPLY)));
+    assert!(items.iter().any(|item| matches!(item.plan_record(), Some(PlanRecord::ImplementationFixCompleted { fix_id: saved, .. }) if *saved == fix_id)));
+    let mut restored = zevria_presentation::conversation::ConversationState::default();
+    restored.restore(items.clone());
+    let fix = fix_card(restored.history()).unwrap();
+    assert_eq!(fix.prompt, REVIEW_REPLY);
+    assert_eq!(fix.status, ImplementationActivity::Completed);
     assert!(
         items.iter().any(|item| item.message()
             == Some(&Message::assistant("Original implementation completed.")))
@@ -390,8 +391,8 @@ fn implementation_round_trip_reopens_both_roots_and_projects_the_fix_live_and_on
     assert_eq!(live(&controller, cx).0, restored_plan);
     controller.read_with(cx, |this, _| {
         let history = this.model().root.conversation.history();
-        let report = history.iter().position(|entry| matches!(entry, HistoryEntry::ImplementationReviewReport(review) if review.review_id == review_id)).unwrap();
-        assert_eq!(fix_card(&history[report + 1..report + 2]), Some(&fix));
+        assert!(history.iter().any(|entry| matches!(entry, HistoryEntry::ImplementationReviewStart(review) if review.review_id == review_id && review.prompt == IMPLEMENTATION_REVIEW_PROMPT && review.status == ImplementationActivity::Completed)));
+        assert!(fix_card(history).is_none(), "Fix belongs only to Build");
         assert_eq!(this.slots.iter().filter(|slot| slot.matches_transcript(&plan_path)).count(), 1);
     });
     assert_eq!(

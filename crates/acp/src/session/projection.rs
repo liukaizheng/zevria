@@ -516,39 +516,29 @@ impl LiveSession {
             SessionEvent::Plan(PlanEvent::ImplementationReviewStarted {
                 turn_id,
                 review_id,
-                plan_version,
-                build_session_id,
+                prompt,
                 ..
             }) => {
                 self.accept_implementation_turn(turn_id);
-                self.send_update(crate::project::implementation_review_started(
-                    Some(turn_id),
-                    review_id,
-                    plan_version,
-                    &build_session_id,
+                self.send_update(crate::project::implementation_prompt_update(
+                    &prompt, review_id,
                 ))?;
-            }
-            SessionEvent::Plan(PlanEvent::ImplementationReviewCompleted { review, .. }) => {
-                self.send_update(crate::project::implementation_review_result(&review))?;
             }
             SessionEvent::Plan(PlanEvent::ImplementationFixStarted {
                 turn_id,
                 fix_id,
-                plan_version,
-                build_session_id,
+                prompt,
                 ..
             }) => {
                 self.accept_implementation_turn(turn_id);
-                self.send_update(crate::project::implementation_fix_started(
-                    Some(turn_id),
-                    fix_id,
-                    plan_version,
-                    &build_session_id,
+                self.send_update(crate::project::implementation_prompt_update(
+                    &prompt, fix_id,
                 ))?;
             }
-            SessionEvent::Plan(PlanEvent::ImplementationFixCompleted { fix, .. }) => {
-                self.send_update(crate::project::implementation_fix_result(&fix))?;
-            }
+            SessionEvent::Plan(
+                PlanEvent::ImplementationReviewCompleted { .. }
+                | PlanEvent::ImplementationFixCompleted { .. },
+            ) => {}
             SessionEvent::Plan(PlanEvent::ProjectionWarning {
                 version,
                 draft,

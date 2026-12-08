@@ -117,7 +117,7 @@ fn send_turn_action(
         TurnCommand::RequestImplementationReview | TurnCommand::ReviewImplementation { .. } => {
             "the implementation review"
         }
-        TurnCommand::FixImplementation { .. } | TurnCommand::ExecuteImplementationFix { .. } => {
+        TurnCommand::FixImplementation | TurnCommand::ExecuteImplementationFix { .. } => {
             "the implementation fix"
         }
         _ => "the turn command",
@@ -479,6 +479,7 @@ fn apply_session_update(
             request.plan_transcript_path,
             TurnCommand::ReviewImplementation {
                 implementation_id: request.implementation_id,
+                build_session_id: request.build_session_id,
             },
         )),
         SessionUpdate::Lifecycle(SessionEvent::Plan(PlanEvent::ImplementationFixRequested {

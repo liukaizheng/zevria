@@ -207,6 +207,14 @@ pub(crate) struct EntryLayout {
     pub(crate) selection: Option<RowRange>,
 }
 
+fn message_fold_mode(entry: &HistoryEntry, folds: EntryFolds<'_>) -> FoldMode {
+    if entry.is_implementation_prompt() {
+        folds.implementation_prompt_mode()
+    } else {
+        folds.message_mode()
+    }
+}
+
 impl EntryLayout {
     pub(crate) fn width(&self) -> u16 {
         self.width
@@ -325,7 +333,7 @@ impl EntryLayout {
             && self.appearance == appearance
             && self.width == width
             && self.entry_selection == entry_selection
-            && self.message_folded == entry_folds.message_mode()
+            && self.message_folded == message_fold_mode(entry, entry_folds)
             && self.diagnostics_visible == diagnostics_visible
             && self.absorbing_span == entry_folds.absorbing_span().map(|(start, _)| start)
             && match entry {
@@ -356,7 +364,6 @@ impl EntryLayout {
                 }
                 HistoryEntry::Ensemble(_)
                 | HistoryEntry::ImplementationReviewStart(_)
-                | HistoryEntry::ImplementationReviewReport(_)
                 | HistoryEntry::ImplementationFix(_) => {
                     revision.is_some()
                         && self.revision == revision
@@ -498,7 +505,7 @@ impl EntryLayout {
         timings: &HeaderTimings,
     ) -> (Self, usize) {
         let mut lines = Vec::new();
-        let message_folded = entry_folds.message_mode();
+        let message_folded = message_fold_mode(entry, entry_folds);
         let mut rebuilt_blocks = 0;
         let (items, conversation_blocks) = match entry {
             HistoryEntry::Conversation(entry) => {
@@ -599,30 +606,26 @@ impl EntryLayout {
                 None,
             ),
             entry @ (HistoryEntry::ImplementationReviewStart(_)
-            | HistoryEntry::ImplementationReviewReport(_)
             | HistoryEntry::ImplementationFix(_)) => {
-                let (title, body) = entry.implementation_card().expect("implementation card");
+                let (title, prompt) = entry
+                    .implementation_prompt()
+                    .expect("implementation prompt");
                 let header = match entry {
-                    HistoryEntry::ImplementationReviewStart(start) => Some(start.header),
+                    HistoryEntry::ImplementationReviewStart(start) => start.header,
                     HistoryEntry::ImplementationFix(fix) => fix.header,
-                    _ => None,
+                    _ => unreachable!(),
                 };
                 (
                     vec![(
                         0,
-                        prepare::render_plan_block(
+                        prepare::render_implementation_prompt_block(
                             title,
                             header,
-                            "",
-                            &body,
+                            prompt,
                             &mut lines,
                             width,
                             entry_selection.single_item(),
-                            if message_folded.is_folded() {
-                                message_folded
-                            } else {
-                                entry_folds.item_mode(0)
-                            },
+                            message_folded,
                         ),
                     )],
                     None,
@@ -2205,7 +2208,7 @@ mod tests {
         assert_eq!(blocks[1].rows.len(), 1);
         cache.refresh(&history, None, 80, false, &folds);
         assert_eq!(cache.block_rebuilds, rebuilt + 1);
-        folds.unfold_all();
+        folds.unfold_all(&[]);
         cache.refresh(&history, None, 80, false, &folds);
         assert_eq!(cache.block_rebuilds, rebuilt + 2);
     }

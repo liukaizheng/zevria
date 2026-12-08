@@ -317,12 +317,11 @@ async fn implementation_controls_use_exact_unescaped_verbs_and_respect_worker_po
                 let error = live.begin_prompt("/review-implementation".into()).err().expect("wrong origin");
                 assert!(error.to_string().contains("linked Build session"));
                 assert!(commands.try_recv().is_err());
-                let error = live.begin_prompt("/fix-implementation".into()).err().expect("no outgoing approval");
-                assert!(error.to_string().contains("has not approved"));
+                let error = live.begin_prompt("/fix-implementation extra".into()).err().expect("unexpected argument");
+                assert!(error.to_string().contains("/fix-implementation takes no arguments"));
                 assert!(commands.try_recv().is_err());
-                live.handle_event(SessionEvent::Plan(PlanEvent::ImplementationApprovalChanged { has_approval: true }))?;
-                let fix = live.begin_prompt("/fix-implementation   F1: tests only ".into())?;
-                assert!(matches!(commands.recv().await, Some(SessionCommand::Turn(TurnCommand::FixImplementation { scope: Some(scope) })) if scope == "F1: tests only"));
+                let fix = live.begin_prompt("/fix-implementation".into())?;
+                assert!(matches!(commands.recv().await, Some(SessionCommand::Turn(TurnCommand::FixImplementation))));
                 live.finish_prompt(Ok(StopReason::EndTurn));
                 fix.response.await.unwrap()?;
             }

@@ -11,7 +11,6 @@ use zevria_workflow::{PlanDecision, PlanRecord, PlanWorkflowState};
 fn tui_models(restoration: &runtime::RestoredSession) -> SessionModels {
     let mut root = App::new();
     root.restore_session(RestorationInput {
-        implementation_fixes: Vec::new(),
         fresh_handoff_pending: false,
         items: restoration.transcript_items.clone(),
         workflow: restoration.plan_state.clone(),
@@ -525,6 +524,7 @@ async fn linked_resume_that_loses_the_lease_race_leaves_the_origin_live() {
             path: target.clone(),
             command: TurnCommand::ReviewImplementation {
                 implementation_id: zevria_workflow::PlanImplementationId::new(),
+                build_session_id: "origin-build".into(),
             },
         },
         |message| notice = Some(message),

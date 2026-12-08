@@ -76,7 +76,6 @@ pub fn restore(restored: RestoredSession) -> WorkspaceModel {
         transcript_path: restored.transcript_path,
         session: RestorationInput {
             items: restored.transcript_items,
-            implementation_fixes: restored.implementation_fixes,
             workflow: restored.plan_state,
             fresh_handoff_pending: restored.fresh_handoff_pending,
             selected_mode: restored.selected_mode,

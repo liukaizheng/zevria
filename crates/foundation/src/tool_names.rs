@@ -30,5 +30,3 @@ pub const PLAN_AUTHORING_TOOL_NAMES: [&str; 4] = [
     SUBMIT_PLAN_TOOL_NAME,
 ];
 pub const RECONCILE_REPORTS_TOOL_NAME: &str = "reconcile_reports";
-pub const SUBMIT_IMPLEMENTATION_REVIEW_TOOL_NAME: &str = "submit_implementation_review";
-pub const SUBMIT_FIX_RESULT_TOOL_NAME: &str = "submit_fix_result";
