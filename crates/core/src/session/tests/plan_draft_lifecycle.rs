@@ -132,7 +132,7 @@ async fn revision_edits_restart_sequence_and_unchanged_resubmission_is_allowed()
                     Some(PlanRecord::DraftSaved { draft }) => Some(draft),
                     _ => None,
                 })
-                .last()
+                .next_back()
                 .unwrap();
             assert_eq!((last.target.revision, last.sequence), (2, 1));
         }

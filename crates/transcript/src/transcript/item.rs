@@ -57,7 +57,7 @@ pub(super) enum TranscriptLine {
         version: u32,
         records: Vec<TranscriptItem>,
     },
-    Item(TranscriptItem),
+    Item(Box<TranscriptItem>),
 }
 
 #[derive(Serialize)]
@@ -127,7 +127,8 @@ impl<'de> Deserialize<'de> for TranscriptLine {
                         }
                         Ok(TranscriptLine::Batch { version, records })
                     }
-                    tag => TranscriptItem::read_payload(tag, map).map(TranscriptLine::Item),
+                    tag => TranscriptItem::read_payload(tag, map)
+                        .map(|item| TranscriptLine::Item(Box::new(item))),
                 }
             }
         }

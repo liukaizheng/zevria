@@ -320,12 +320,11 @@ fn responses_provider_tiers_preserve_order_and_share_one_endpoint() {
         second.responses_endpoint().unwrap()
     ));
     assert!(
-        first
+        !first
             .responses_endpoint()
             .unwrap()
             .additional_params
-            .get("service_tier")
-            .is_none()
+            .contains_key("service_tier")
     );
     assert_eq!(config.providers["openai"].service_tiers(), expected);
     assert!(config.providers["gateway"].service_tiers().is_empty());

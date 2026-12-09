@@ -152,8 +152,7 @@ async fn explicit_profile_requests_validate_route_before_input_or_dispatch() {
         let complete_error = router
             .complete_profile(selection, request(with_foreign_replay), discard_updates())
             .await
-            .err()
-            .expect("completion must reject the selection or input");
+            .expect_err("completion must reject the selection or input");
         assert!(
             complete_error.to_string().contains(expected),
             "{complete_error:#}"

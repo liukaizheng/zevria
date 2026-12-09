@@ -252,11 +252,12 @@ async fn ready_message_revision_commits_before_feedback_and_runs_only_in_plan_mo
             item.plan_record(),
             Some(PlanRecord::Resolved { .. } | PlanRecord::Handoff { .. })
         )));
-        let requests = engine.provider.requests.lock().unwrap();
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].model_role, ModelRole::Plan);
-        assert!(requests[0].instructions.contains("Plan test instructions"));
-        drop(requests);
+        {
+            let requests = engine.provider.requests.lock().unwrap();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].model_role, ModelRole::Plan);
+            assert!(requests[0].instructions.contains("Plan test instructions"));
+        }
         let updates = collect_events(&mut receiver).await;
         let started = updates.iter().position(|event| matches!(event,
             SessionEvent::Turn(TurnEvent::Started { mode: SessionMode::Plan, message, .. })

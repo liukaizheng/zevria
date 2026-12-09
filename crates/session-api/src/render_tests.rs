@@ -177,7 +177,7 @@ fn tiny_capture_and_unequal_segments_never_invent_or_duplicate_bytes() {
     }
     for limit in [1, 2, 21, 42] {
         let mut buffer = crate::StreamBuffer::new(limit);
-        buffer.append(&vec![b'x'; 100]);
+        buffer.append(&[b'x'; 100]);
         let retained = buffer.retained();
         let rendered = elide(&retained).unwrap();
         assert_eq!(retained.discarded, 100 - limit);

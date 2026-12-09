@@ -182,10 +182,10 @@ async fn user_terminate_and_move_do_not_cancel_turn() {
                 request_id: "inspect".into(),
                 action: CommandControlAction::Inspect { id: None },
             });
-            if let CommandControlResult::Inspected(v) = result {
-                if let Some(job) = v.first() {
-                    break job.snapshot.id.clone();
-                }
+            if let CommandControlResult::Inspected(v) = result
+                && let Some(job) = v.first()
+            {
+                break job.snapshot.id.clone();
             }
             tokio::task::yield_now().await;
         };

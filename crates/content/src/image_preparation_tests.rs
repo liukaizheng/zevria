@@ -446,7 +446,7 @@ fn apng_and_animated_webp_are_explicitly_rejected_without_first_frame_substituti
         bytes.extend_from_slice(kind);
         bytes.extend_from_slice(&(data.len() as u32).to_le_bytes());
         bytes.extend_from_slice(data);
-        if data.len() % 2 != 0 {
+        if !data.len().is_multiple_of(2) {
             bytes.push(0);
         }
     }

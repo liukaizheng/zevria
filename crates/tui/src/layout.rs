@@ -728,14 +728,11 @@ impl EntryLayout {
                 }
                 blocks
                     .iter()
-                    .map(|block| {
-                        let decoration = DecorationRows {
-                            rows: block.decoration.shifted(block.prefix_height),
-                            role: block.role,
-                            card: appearance == TranscriptAppearance::Acp
-                                && block.fingerprint.prompt_group.is_some(),
-                        };
-                        decoration
+                    .map(|block| DecorationRows {
+                        rows: block.decoration.shifted(block.prefix_height),
+                        role: block.role,
+                        card: appearance == TranscriptAppearance::Acp
+                            && block.fingerprint.prompt_group.is_some(),
                     })
                     .collect()
             });
@@ -1012,17 +1009,19 @@ struct LayoutContext {
     appearance: TranscriptAppearance,
 }
 
+type TimingKey = (
+    zevria_presentation::blocks::ProjectionEpoch,
+    u64,
+    Vec<(NativeHeader, u64)>,
+);
+
 /// Per-frame validated cache of the conversation pane's wrapped lines.
 #[derive(Default)]
 pub(crate) struct ConversationCache {
     entries: Vec<EntryLayout>,
     layout_key: Option<(LayoutContext, u64)>,
     geometry_revision: u64,
-    timing_key: Option<(
-        zevria_presentation::blocks::ProjectionEpoch,
-        u64,
-        Vec<(NativeHeader, u64)>,
-    )>,
+    timing_key: Option<TimingKey>,
     timing_revision: u64,
     /// Real layouts under summaries/placeholders, including the representative.
     covered: HashMap<usize, EntryLayout>,

@@ -71,7 +71,7 @@ fn main() {
     // encoded payloads. Fixture construction and lineage hashing are not timed.
     let mut seed = 0xa18f23d9u32;
     let mut pixels = vec![0u8; 1024 * 512 * 4];
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         for channel in &mut pixel[..3] {
             seed ^= seed << 13;
             seed ^= seed >> 17;

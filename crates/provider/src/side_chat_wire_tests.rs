@@ -5,6 +5,7 @@ use zevria_foundation::{RequestBehavior, RequestMetadata};
 use zevria_instructions::RequestDirective;
 
 #[tokio::test]
+#[allow(clippy::result_large_err)] // The tungstenite handshake callback fixes the error type.
 async fn side_chat_reuses_responses_affinity_on_a_separate_websocket() {
     const ROOT: &str = "parent-session";
     const SIDE: &str = "side-session";

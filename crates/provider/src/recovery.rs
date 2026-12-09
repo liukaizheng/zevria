@@ -246,6 +246,7 @@ pub(crate) trait RecoveryDriver: Send {
 ///
 /// Expose `Send` using the driver's bound so callers need not prove it again
 /// through the concrete transport futures.
+#[allow(clippy::manual_async_fn)]
 pub(crate) fn run_recovery_loop<D: RecoveryDriver>(
     policy: &RecoveryPolicy,
     reporter: Option<&ProgressReporter>,

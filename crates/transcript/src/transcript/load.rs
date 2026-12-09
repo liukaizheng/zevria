@@ -130,7 +130,7 @@ pub fn load_prefix_items(
         match serde_json::from_slice::<TranscriptLine>(&line)
             .map_err(|error| UnsupportedHistory::decoding(path, line_number, &error))?
         {
-            TranscriptLine::Item(item) => items.push(item),
+            TranscriptLine::Item(item) => items.push(*item),
             TranscriptLine::Batch { records, .. } => {
                 items.extend(records.into_iter().take(exact_item_count - items.len()));
             }
@@ -192,7 +192,7 @@ pub fn load_report(path: &Path) -> anyhow::Result<TranscriptLoadOutcome> {
             Ok(())
         };
         match serde_json::from_slice::<TranscriptLine>(&line) {
-            Ok(TranscriptLine::Item(item)) => append(item)?,
+            Ok(TranscriptLine::Item(item)) => append(*item)?,
             Ok(TranscriptLine::Batch { version, records }) => {
                 debug_assert_eq!(version, BATCH_VERSION);
                 for item in records {

@@ -469,8 +469,8 @@ async fn retained_screenshots_404_counting_resume_and_same_mode_followup_use_rea
     ))];
     for index in 0..3 {
         let call = zevria_content::message::tool_call_from_wire(
-            &format!("shot-item-{index}"),
-            &format!("shot-call-{index}"),
+            format!("shot-item-{index}"),
+            format!("shot-call-{index}"),
             rig_core::message::ToolFunction::new(
                 rig_core::message::ToolName::new("screenshot").unwrap(),
                 json!({}),

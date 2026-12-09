@@ -485,7 +485,7 @@ mod tests {
             let Some(HistoryEntry::Conversation(entry)) = model.conversation.entry(0) else {
                 panic!("user row")
             };
-            assert_eq!(entry.references, [reference.clone()]);
+            assert_eq!(entry.references, std::slice::from_ref(&reference));
             assert_eq!(
                 entry.blocks.len(),
                 1,

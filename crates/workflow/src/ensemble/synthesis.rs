@@ -463,6 +463,71 @@ fn bounded_review_synthesis_report(
     Ok(owned)
 }
 
+fn serialized_report_len(report: &impl Serialize) -> anyhow::Result<usize> {
+    // Rejection diagnostics for required evidence report the exact byte count.
+    let mut writer = zevria_foundation::BoundedCountingWriter::new(usize::MAX);
+    serde_json::to_writer(&mut writer, report)
+        .context("failed to size serialized worker synthesis evidence")?;
+    Ok(writer.written())
+}
+
+/// Allocate a shared byte ceiling fairly across report text, a compact JSON
+/// plan, and failure metadata. Small fields keep their full value and unused
+/// capacity is redistributed to larger fields.
+fn fair_byte_budgets<const N: usize>(lengths: [usize; N], total: usize) -> [usize; N] {
+    let mut budgets = [0; N];
+    let mut remaining = total;
+    let mut pending = lengths
+        .iter()
+        .enumerate()
+        .filter_map(|(index, length)| (*length > 0).then_some(index))
+        .collect::<Vec<_>>();
+
+    while !pending.is_empty() {
+        let share = remaining / pending.len();
+        if let Some(position) = pending.iter().position(|index| lengths[*index] <= share) {
+            let index = pending.swap_remove(position);
+            budgets[index] = lengths[index];
+            remaining -= lengths[index];
+            continue;
+        }
+
+        let remainder = remaining % pending.len();
+        for (position, index) in pending.into_iter().enumerate() {
+            budgets[index] = share + usize::from(position < remainder);
+        }
+        break;
+    }
+
+    budgets
+}
+
+fn truncate_utf8_prefix(text: &str, max_bytes: usize) -> &str {
+    let mut end = max_bytes.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// Byte-bound a UTF-8 string without splitting a scalar value.
+pub fn truncate_utf8(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    let marker = format!("\n… [truncated by Zevria at {max_bytes} bytes]");
+    if marker.len() > max_bytes {
+        const SHORT_MARKER: &str = "[truncated]";
+        return SHORT_MARKER[..SHORT_MARKER.len().min(max_bytes)].to_string();
+    }
+    let content_budget = max_bytes.saturating_sub(marker.len());
+    let mut end = content_budget.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{marker}", &text[..end])
+}
+
 #[cfg(test)]
 mod synthesis_budget_tests {
     use super::*;
@@ -533,69 +598,4 @@ mod synthesis_budget_tests {
             assert_eq!(truncated.confirmation.as_ref(), Some(&receipt));
         }
     }
-}
-
-fn serialized_report_len(report: &impl Serialize) -> anyhow::Result<usize> {
-    // Rejection diagnostics for required evidence report the exact byte count.
-    let mut writer = zevria_foundation::BoundedCountingWriter::new(usize::MAX);
-    serde_json::to_writer(&mut writer, report)
-        .context("failed to size serialized worker synthesis evidence")?;
-    Ok(writer.written())
-}
-
-/// Allocate a shared byte ceiling fairly across report text, a compact JSON
-/// plan, and failure metadata. Small fields keep their full value and unused
-/// capacity is redistributed to larger fields.
-fn fair_byte_budgets<const N: usize>(lengths: [usize; N], total: usize) -> [usize; N] {
-    let mut budgets = [0; N];
-    let mut remaining = total;
-    let mut pending = lengths
-        .iter()
-        .enumerate()
-        .filter_map(|(index, length)| (*length > 0).then_some(index))
-        .collect::<Vec<_>>();
-
-    while !pending.is_empty() {
-        let share = remaining / pending.len();
-        if let Some(position) = pending.iter().position(|index| lengths[*index] <= share) {
-            let index = pending.swap_remove(position);
-            budgets[index] = lengths[index];
-            remaining -= lengths[index];
-            continue;
-        }
-
-        let remainder = remaining % pending.len();
-        for (position, index) in pending.into_iter().enumerate() {
-            budgets[index] = share + usize::from(position < remainder);
-        }
-        break;
-    }
-
-    budgets
-}
-
-fn truncate_utf8_prefix(text: &str, max_bytes: usize) -> &str {
-    let mut end = max_bytes.min(text.len());
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
-}
-
-/// Byte-bound a UTF-8 string without splitting a scalar value.
-pub fn truncate_utf8(text: &str, max_bytes: usize) -> String {
-    if text.len() <= max_bytes {
-        return text.to_string();
-    }
-    let marker = format!("\n… [truncated by Zevria at {max_bytes} bytes]");
-    if marker.len() > max_bytes {
-        const SHORT_MARKER: &str = "[truncated]";
-        return SHORT_MARKER[..SHORT_MARKER.len().min(max_bytes)].to_string();
-    }
-    let content_budget = max_bytes.saturating_sub(marker.len());
-    let mut end = content_budget.min(text.len());
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}{marker}", &text[..end])
 }

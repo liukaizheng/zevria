@@ -249,9 +249,9 @@ impl EnsembleSupervisor {
                 Ok(WorkerEnd::NativeHandoffCompleted | WorkerEnd::NativeHandoffFailed(_)) => {
                     unreachable!("Review has no native handoff")
                 }
-                Ok(WorkerEnd::PromptResponse { stop_reason }) if stop_reason == "end_turn" => {
-                    (AgentRunStatus::Completed, false, None)
-                }
+                Ok(WorkerEnd::PromptResponse {
+                    stop_reason: "end_turn",
+                }) => (AgentRunStatus::Completed, false, None),
                 Ok(WorkerEnd::PromptResponse { stop_reason }) => (
                     AgentRunStatus::Failed,
                     true,

@@ -297,6 +297,7 @@ async fn second_http_401_is_terminal_and_403_never_refreshes() {
 }
 
 #[tokio::test]
+#[allow(clippy::result_large_err)] // The tungstenite handshake callback fixes the error type.
 async fn websocket_handshake_refresh_and_key_expiry_keep_the_socket_incremental() {
     let helper = KeyHelper::rotating();
     let source = helper
@@ -388,6 +389,7 @@ async fn websocket_handshake_refresh_and_key_expiry_keep_the_socket_incremental(
 }
 
 #[tokio::test]
+#[allow(clippy::result_large_err)] // The tungstenite handshake callback fixes the error type.
 async fn second_websocket_401_is_terminal_without_fallback() {
     let helper = KeyHelper::rotating();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -535,6 +537,7 @@ async fn invalid_helper_output_is_terminal_during_http_websocket_and_preconnect(
 }
 
 #[tokio::test]
+#[allow(clippy::result_large_err)] // The tungstenite handshake callback fixes the error type.
 async fn failed_helper_refresh_recovers_without_resending_the_rejected_key() {
     for websocket in [false, true] {
         let helper = KeyHelper::new(
@@ -592,6 +595,7 @@ async fn failed_helper_refresh_recovers_without_resending_the_rejected_key() {
 }
 
 #[tokio::test]
+#[allow(clippy::result_large_err)] // The tungstenite handshake callback fixes the error type.
 async fn second_401_is_terminal_after_an_interrupted_helper_refresh() {
     for websocket in [false, true] {
         let helper = KeyHelper::fail_once_during_refresh();
@@ -651,6 +655,7 @@ async fn second_401_is_terminal_after_an_interrupted_helper_refresh() {
 }
 
 #[tokio::test]
+#[allow(clippy::result_large_err)] // The tungstenite handshake callback fixes the error type.
 async fn helper_failure_then_success_retries_with_the_same_prompt_cache_key() {
     for websocket in [false, true] {
         let helper = KeyHelper::new(
@@ -711,6 +716,7 @@ async fn helper_failure_then_success_retries_with_the_same_prompt_cache_key() {
 }
 
 #[tokio::test]
+#[allow(clippy::result_large_err)] // The tungstenite handshake callback fixes the error type.
 async fn helper_failures_do_not_count_toward_fallback_or_disqualify_the_first_http_outcome() {
     let helper = KeyHelper::new(
         "if n in (1, 4):\n    sys.stderr.write('request timed out')\n    sys.exit(1)\nprint('key-' + str(n))",

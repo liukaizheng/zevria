@@ -312,7 +312,7 @@ fn list_view(manager: &McpManager) -> McpManagementView {
     let McpManagementResult::View { view } = manager.query_view(&McpManagementRequest::List) else {
         panic!("manager list");
     };
-    view
+    *view
 }
 
 async fn parked_manager(dir: &Path) -> (Arc<McpManager>, Arc<Store>) {

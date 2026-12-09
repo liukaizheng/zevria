@@ -239,23 +239,6 @@ fn decode(sources: Vec<Source>) -> Result<Vec<PromptImage>, String> {
     Ok(images)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{Cursor, decode_image};
-
-    #[test]
-    fn native_clipboard_rasters_are_prepared_for_prompt_storage() {
-        let raster = image::DynamicImage::new_rgba8(3, 2);
-        for format in [image::ImageFormat::Tiff, image::ImageFormat::Bmp] {
-            let mut bytes = Cursor::new(Vec::new());
-            raster.write_to(&mut bytes, format).unwrap();
-            let image = decode_image(bytes.into_inner()).unwrap();
-            assert_eq!(image.dimensions(), (3, 2));
-            assert_eq!(image.mime_type(), "image/png");
-        }
-    }
-}
-
 fn decode_image(bytes: Vec<u8>) -> anyhow::Result<PromptImage> {
     anyhow::ensure!(
         bytes.len() <= MAX_IMAGE_SOURCE_BYTES,
@@ -277,5 +260,22 @@ fn decode_image(bytes: Vec<u8>) -> anyhow::Result<PromptImage> {
             Ok(prepare_rgba(w as usize, h as usize, rgba.as_raw())?.image)
         }
         _ => Ok(prepare_file_bytes(bytes)?.image),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cursor, decode_image};
+
+    #[test]
+    fn native_clipboard_rasters_are_prepared_for_prompt_storage() {
+        let raster = image::DynamicImage::new_rgba8(3, 2);
+        for format in [image::ImageFormat::Tiff, image::ImageFormat::Bmp] {
+            let mut bytes = Cursor::new(Vec::new());
+            raster.write_to(&mut bytes, format).unwrap();
+            let image = decode_image(bytes.into_inner()).unwrap();
+            assert_eq!(image.dimensions(), (3, 2));
+            assert_eq!(image.mime_type(), "image/png");
+        }
     }
 }

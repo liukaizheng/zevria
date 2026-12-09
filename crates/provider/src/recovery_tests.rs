@@ -450,23 +450,23 @@ async fn core_cancellation_interrupts_every_network_wait_and_next_turn_still_wor
             commands.send(SessionCommand::Control(ControlCommand::CancelTurn { turn_id: Some(TurnId::new(1)) })).unwrap();
             let mut terminals = Vec::new();
             while let Some(update) = receiver.recv().await {
-                if let SessionUpdate::Lifecycle(event) = update {
-                    if matches!(event, SessionEvent::Turn(TurnEvent::Cancelled { .. }) | SessionEvent::Turn(TurnEvent::Completed { .. }) | SessionEvent::Turn(TurnEvent::Failed { .. })) {
-                        let cancelled = matches!(event, SessionEvent::Turn(TurnEvent::Cancelled { turn_id }) if turn_id == TurnId::new(1));
-                        terminals.push(event);
-                        assert!(cancelled, "{phase}: cancellation must settle once");
-                        break;
-                    }
+                if let SessionUpdate::Lifecycle(event) = update
+                    && matches!(event, SessionEvent::Turn(TurnEvent::Cancelled { .. }) | SessionEvent::Turn(TurnEvent::Completed { .. }) | SessionEvent::Turn(TurnEvent::Failed { .. }))
+                {
+                    let cancelled = matches!(event, SessionEvent::Turn(TurnEvent::Cancelled { turn_id }) if turn_id == TurnId::new(1));
+                    terminals.push(event);
+                    assert!(cancelled, "{phase}: cancellation must settle once");
+                    break;
                 }
             }
             commands.send(submit("next turn")).unwrap();
             loop {
-                if let Some(SessionUpdate::Lifecycle(event)) = receiver.recv().await {
-                    if matches!(event, SessionEvent::Turn(TurnEvent::Cancelled { .. }) | SessionEvent::Turn(TurnEvent::Completed { .. }) | SessionEvent::Turn(TurnEvent::Failed { .. })) {
-                        assert!(matches!(event, SessionEvent::Turn(TurnEvent::Completed { turn_id, .. }) if turn_id == TurnId::new(2)), "{phase}: {event:?}");
-                        terminals.push(event);
-                        break;
-                    }
+                if let Some(SessionUpdate::Lifecycle(event)) = receiver.recv().await
+                    && matches!(event, SessionEvent::Turn(TurnEvent::Cancelled { .. }) | SessionEvent::Turn(TurnEvent::Completed { .. }) | SessionEvent::Turn(TurnEvent::Failed { .. }))
+                {
+                    assert!(matches!(event, SessionEvent::Turn(TurnEvent::Completed { turn_id, .. }) if turn_id == TurnId::new(2)), "{phase}: {event:?}");
+                    terminals.push(event);
+                    break;
                 }
             }
             commands.send(SessionCommand::Control(ControlCommand::Shutdown)).unwrap();

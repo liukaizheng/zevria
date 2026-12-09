@@ -128,7 +128,7 @@ impl ConversationState {
         if let Some(id) = id {
             self.bind_attempt_header(id, header);
         }
-        let index = if let Some(id) = id
+        if let Some(id) = id
             && let Some(attempt) = self.hosted_attempts.get_mut(id)
         {
             attempt.canonical = Some(message);
@@ -152,8 +152,7 @@ impl ConversationState {
             Some(index)
         } else {
             None
-        };
-        index
+        }
     }
 
     fn reconcile_attempt(&mut self, id: &str) {

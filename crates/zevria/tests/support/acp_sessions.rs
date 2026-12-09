@@ -274,14 +274,13 @@ fn real_acp_crash_sidecars_are_reclaimed_on_next_startup_and_history_resumes() {
                     .exists()
             );
         }
-        assert_eq!(
-            directory
+        assert!(
+            !directory
                 .join(format!(
                     "{}.jsonl",
                     fresh["result"]["sessionId"].as_str().unwrap()
                 ))
                 .exists(),
-            false,
             "new unused roots and workers never materialize a transcript"
         );
         for method in ["session/resume", "session/load"] {

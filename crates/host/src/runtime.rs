@@ -866,7 +866,7 @@ mod tests {
             _lease: None,
             identity: SessionIdentity {
                 session_id: "failed".to_string(),
-                transcript_path: transcript_path,
+                transcript_path,
             },
             command_tx: Some(command_tx),
             event_tx: Some(event_tx),

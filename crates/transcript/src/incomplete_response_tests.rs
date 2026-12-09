@@ -52,7 +52,7 @@ fn empty_pre_execution_rejection_is_durable_diagnostic_only_and_never_model_inpu
         serde_json::from_slice(&serde_json::to_vec(&item).unwrap()).unwrap();
     assert_eq!(loaded, item);
     assert!(loaded.model_request_item().is_none());
-    assert!(model_input(&[loaded.clone()]).is_empty());
+    assert!(model_input(std::slice::from_ref(&loaded)).is_empty());
     let restored = restored_attempt(&loaded, 0).unwrap();
     assert!(restored.has_display());
     assert_eq!(restored.outcome, ResponseAttemptOutcome::Failed);

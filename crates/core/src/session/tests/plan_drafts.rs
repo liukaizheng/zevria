@@ -182,7 +182,7 @@ async fn serialized_draft_batches_are_atomic_and_lock_after_submission() {
                 SessionEvent::Turn(TurnEvent::ToolResults { metadata, .. }) => Some(metadata),
                 _ => None,
             })
-            .last()
+            .next_back()
             .unwrap();
         let outcomes = results.iter().map(|meta| meta.outcome).collect::<Vec<_>>();
         if fail {

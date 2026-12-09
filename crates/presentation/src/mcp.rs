@@ -181,7 +181,7 @@ impl McpInspector {
                 self.query = None;
                 match &**result {
                     McpManagementResult::View { view } => {
-                        self.view = Some(view.clone());
+                        self.view = Some((**view).clone());
                         self.prompts.clone_from(&view.prompts);
                         if self
                             .server
@@ -426,14 +426,14 @@ mod tests {
             panic!("query")
         };
         let view = McpManagementResult::View {
-            view: McpManagementView {
+            view: Box::new(McpManagementView {
                 revision: "a".into(),
                 enabled: true,
                 servers: vec![],
                 selected: None,
                 diagnostics: vec![],
                 prompts: vec![],
-            },
+            }),
         };
         assert!(!i.event(&SessionEvent::Manage(ManagementEvent::McpResult {
             request_id: first,

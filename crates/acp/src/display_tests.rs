@@ -203,7 +203,7 @@ fn hosted_display_is_not_reissued_for_each_token_and_covers_the_replaced_segment
     let id = crate::tests::chunk_id(&initial[0]).to_string();
     assert_eq!(display(initial).bindings.len(), 2);
     for _ in 0..64 {
-        text.push_str("界");
+        text.push('界');
         let updates = publish(&mut streams, &mut attempt, &text);
         assert!(
             updates.is_empty(),

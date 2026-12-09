@@ -131,13 +131,12 @@ impl<P: ModelProvider> SessionEngine<P> {
         let mut pending = VecDeque::new();
         if self.side_chat.is_none()
             && !self.conversation.is_read_only()
-            && let Some(recovery) =
-                latest_ensemble_recovery(self.conversation.items().iter().filter_map(|item| {
-                    match item.ensemble_record() {
-                        Some(record) => Some(record),
-                        _ => None,
-                    }
-                }))
+            && let Some(recovery) = latest_ensemble_recovery(
+                self.conversation
+                    .items()
+                    .iter()
+                    .filter_map(|item| item.ensemble_record()),
+            )
         {
             pending.push_back(TurnWork::ResumeEnsemble(Box::new(recovery)));
         }

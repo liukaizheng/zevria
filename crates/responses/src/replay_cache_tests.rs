@@ -97,7 +97,7 @@ fn prepared_and_historical_images_are_byte_preserving_in_generic_and_native_repl
         zevria_content::PromptBlock::Image(prepared),
     ])
     .unwrap();
-    let history = vec![
+    let history = [
         OwnedModelRequestItem::message(prompt.to_message()),
         OwnedModelRequestItem::replay_only(replay).unwrap(),
     ];

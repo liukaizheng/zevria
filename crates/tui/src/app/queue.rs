@@ -117,9 +117,9 @@ pub(super) struct FollowUpQueue {
 }
 
 impl FollowUpQueue {
-    pub fn push(&mut self, item: QueuedFollowUp) -> Result<(), QueuedFollowUp> {
+    pub fn push(&mut self, item: QueuedFollowUp) -> Result<(), Box<QueuedFollowUp>> {
         if self.len() == MAX_QUEUED_FOLLOW_UPS {
-            return Err(item);
+            return Err(Box::new(item));
         }
         self.items.push_back(item);
         Ok(())

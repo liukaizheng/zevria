@@ -683,10 +683,8 @@ impl WorkerReviewState {
                     return Err("invalid abandonment request identity".into());
                 }
             }
-            WorkerReviewEvent::Sealed => {
-                if self.confirmed_plan().is_none() {
-                    return Err("cannot seal an unconfirmed worker".into());
-                }
+            WorkerReviewEvent::Sealed if self.confirmed_plan().is_none() => {
+                return Err("cannot seal an unconfirmed worker".into());
             }
             _ => {}
         }

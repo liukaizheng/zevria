@@ -57,6 +57,7 @@ impl<R, S, A, O> WorkspaceModel<R, S, A, O> {
     }
 }
 
+#[derive(Default)]
 pub struct WorkspaceControls {
     pub question: Option<QuestionForm>,
     pub models: crate::models::ModelPicker,
@@ -68,23 +69,6 @@ pub struct WorkspaceControls {
     pub selected_side_chat: Option<SideChatId>,
     pub side_chat_open: bool,
     pub discarded_side_chats: VecDeque<SideChatId>,
-}
-
-impl Default for WorkspaceControls {
-    fn default() -> Self {
-        Self {
-            question: None,
-            models: Default::default(),
-            mcp: Default::default(),
-            skills: Default::default(),
-            subtasks_open: false,
-            registry: CommandRegistry::default(),
-            selected_child: None,
-            selected_side_chat: None,
-            side_chat_open: false,
-            discarded_side_chats: VecDeque::new(),
-        }
-    }
 }
 
 pub struct WorkspaceRestoration {

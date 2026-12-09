@@ -178,7 +178,7 @@ mod tests {
         );
         assert_eq!(
             crate::model_input(&items),
-            crate::model_input(&[inherited.clone()])
+            crate::model_input(std::slice::from_ref(&inherited))
         );
         assert!(validate_session_replay(&items[1..]).is_err());
         assert!(

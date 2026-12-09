@@ -169,7 +169,7 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 fn write_lower_hex(bytes: &[u8], out: &mut [u8]) {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     assert_eq!(bytes.len() * 2, out.len());
-    for (&byte, pair) in bytes.iter().zip(out.chunks_exact_mut(2)) {
+    for (&byte, pair) in bytes.iter().zip(out.as_chunks_mut::<2>().0) {
         pair[0] = HEX[(byte >> 4) as usize];
         pair[1] = HEX[(byte & 15) as usize];
     }

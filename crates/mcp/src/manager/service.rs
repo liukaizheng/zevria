@@ -168,7 +168,7 @@ impl McpSessionService for McpManager {
             })
             .collect();
         McpManagementResult::View {
-            view: McpManagementView {
+            view: Box::new(McpManagementView {
                 revision: state.revision(),
                 enabled: state.source.config.enabled,
                 servers,
@@ -186,7 +186,7 @@ impl McpSessionService for McpManager {
                             .map(|prompt| (entry.server.clone(), prompt.clone()))
                     })
                     .collect(),
-            },
+            }),
         }
     }
 

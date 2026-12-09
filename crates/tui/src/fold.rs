@@ -1023,20 +1023,18 @@ impl EntryFolds<'_> {
             .blocks
             .iter()
             .enumerate()
-            .filter_map(move |(index, block)| {
-                block.visible(diagnostics_visible).then(|| {
-                    let mode = self.block_mode(block.id);
-                    // ACP can keep the prompt and response in one entry. A prompt
-                    // folded by block still reads like a prompt, not an activity.
-                    let mode = if mode == FoldMode::Summary
-                        && block.role == Some(PresentationRole::User)
-                    {
+            .filter(move |&(_, block)| block.visible(diagnostics_visible))
+            .map(move |(index, block)| {
+                let mode = self.block_mode(block.id);
+                // ACP can keep the prompt and response in one entry. A prompt
+                // folded by block still reads like a prompt, not an activity.
+                let mode =
+                    if mode == FoldMode::Summary && block.role == Some(PresentationRole::User) {
                         FoldMode::Preview
                     } else {
                         mode
                     };
-                    (index, block, mode)
-                })
+                (index, block, mode)
             })
     }
 

@@ -181,7 +181,7 @@ pub async fn probe(
     let result = manager.query_view(&request);
     manager.shutdown(Duration::from_secs(5)).await;
     match result {
-        McpManagementResult::View { view } => Ok(view),
+        McpManagementResult::View { view } => Ok(*view),
         McpManagementResult::Error { message, .. } => anyhow::bail!("{message}"),
         _ => unreachable!("MCP probe only queries"),
     }

@@ -311,7 +311,7 @@ impl McpManagementRequest {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum McpManagementResult {
     View {
-        view: McpManagementView,
+        view: Box<McpManagementView>,
     },
     Changed {
         revision: String,

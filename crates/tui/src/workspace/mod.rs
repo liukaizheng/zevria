@@ -1319,17 +1319,16 @@ impl SessionViews {
                     self.workspace.agents.iter_mut().find(|pane| {
                         pane.id == agent_run_id && pane.ensemble_run_id == ensemble_run_id
                     })
+                    && pane.status != AgentRunStatus::Abandoned
                 {
-                    if pane.status != AgentRunStatus::Abandoned {
-                        let refresh =
-                            status.is_some() || matches!(&*event, AgentRunEvent::Usage { .. });
-                        if let Some(status) = status {
-                            pane.status = status;
-                        }
-                        pane.apply_transcript_event(*event);
-                        if refresh {
-                            pane.refresh_pane_metadata();
-                        }
+                    let refresh =
+                        status.is_some() || matches!(&*event, AgentRunEvent::Usage { .. });
+                    if let Some(status) = status {
+                        pane.status = status;
+                    }
+                    pane.apply_transcript_event(*event);
+                    if refresh {
+                        pane.refresh_pane_metadata();
                     }
                 }
                 if let Some(event) = root_status {
