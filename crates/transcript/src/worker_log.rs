@@ -337,6 +337,7 @@ mod tests {
                 header: header.to_string(),
                 question: question.to_string(),
                 answer,
+                note: None,
             }],
             request_id,
         }
@@ -661,7 +662,7 @@ mod tests {
         outcome.partial = true;
         outcome.report = "worker prose ".repeat(2_000);
         outcome.failure = Some("failure prose ".repeat(1_000));
-        let batch = decision_batch(
+        let mut batch = decision_batch(
             "request-hostile",
             "insert_scope",
             "\"}\nheader",
@@ -670,6 +671,14 @@ mod tests {
                 value: "Also auto-exit Insert on turn start".to_string(),
             },
         );
+        let legacy = serde_json::to_value(&batch).unwrap();
+        assert!(legacy["answers"][0].get("note").is_none());
+        assert_eq!(
+            serde_json::from_value::<AgentUserDecisionBatch>(legacy).unwrap(),
+            batch
+        );
+        let note = "  Only for an interactive turn.\r\nPreserve the shortcut.  ";
+        batch.answers[0].note = Some(note.into());
         let decision_id = batch.answers[0].decision_id.clone();
         outcome.user_decisions = vec![batch.clone()];
         outcome.decision_ids = vec![decision_id.clone()];
@@ -695,6 +704,7 @@ mod tests {
             report["userDecisions"][0]["answers"][0]["answer"]["value"],
             "Also auto-exit Insert on turn start"
         );
+        assert_eq!(report["userDecisions"][0]["answers"][0]["note"], note);
         assert_eq!(report["decisionIds"][0], decision_id.as_str());
         assert_eq!(report["report"], "");
         assert!(report["truncationNotes"].is_null());

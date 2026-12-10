@@ -104,7 +104,7 @@ impl QuestionTool {
         let questions = validate_questions(args)?;
         let response = self
             .requester
-            .ask(questions.clone(), true, turn)
+            .ask(questions.clone(), turn)
             .await
             .map_err(|error| match error {
                 QuestionRequestError::Cancelled => QuestionError::Cancelled(error.to_string()),
@@ -285,7 +285,10 @@ fn validate_questions(args: QuestionArgs) -> Result<Vec<QuestionPrompt>, Questio
                     max_length: None,
                 }
             } else {
-                QuestionPromptKind::SingleSelect { allow_other: true }
+                QuestionPromptKind::SingleSelect {
+                    allow_other: true,
+                    allow_note: true,
+                }
             };
             Ok(QuestionPrompt {
                 id,
@@ -376,7 +379,7 @@ fn validate_response(
                     question.id
                 )));
             }
-            if !matches!(question.kind, QuestionPromptKind::SingleSelect { .. })
+            if !question.allows_choice_note()
                 || !question.options.iter().any(|option| option.label == *value)
             {
                 return Err(QuestionError::InvalidResponse(format!(
@@ -684,7 +687,7 @@ mod tests {
                 })) => request,
                 update => panic!("unexpected update: {update:?}"),
             };
-            assert!(request.allow_choice_notes);
+            assert!(request.allows_choice_note(0, 0));
             assert_eq!(
                 request.questions[0].options[0].label,
                 LONG_RECOMMENDED_LABEL

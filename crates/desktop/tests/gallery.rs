@@ -590,10 +590,9 @@ mod native {
             }
             if scene == Scene::Question {
                 controller.update(cx, |c,cx| c.fixture_event(E::Question(QuestionEvent::Asked { turn_id: TurnId::new(8), request: QuestionRequest {
-                    allow_choice_notes: false,
                     id: QuestionRequestId::new("gallery-question"), source_label: Some("Explore: desktop layout".into()), dismissible: true,
                     questions: vec![QuestionPrompt { id: "approach".into(), header: "Review approach".into(),
-                        question: "How should the transcript present completed tool calls?".into(), kind: QuestionPromptKind::SingleSelect { allow_other: true },
+                        question: "How should the transcript present completed tool calls?".into(), kind: QuestionPromptKind::SingleSelect { allow_other: true, allow_note: false },
                         options: vec![QuestionOption { label: "Compact tool steps".into(),description: "Keep the log readable during long tool loops.".into(), detail: None },
                             QuestionOption { label: "Show all details".into(),description: "Expand every call's input and output.".into(), detail: None }], required: true, default: None },
                         QuestionPrompt { id: "notes".into(),header: "Additional notes".into(),question: "Anything else to keep in mind?".into(),
@@ -607,7 +606,7 @@ mod native {
                         message: Message::user("Plan validation for the new question preview."), references: Vec::new(), }), cx);
                     c.fixture_event(E::Question(QuestionEvent::Asked { turn_id, request: QuestionRequest {
                         id: QuestionRequestId::new("gallery-question-detail"), source_label: None,
-                        dismissible: true, allow_choice_notes: true,
+                        dismissible: true,
                         questions: vec![QuestionPrompt {
                             id: "targets".into(), header: "Validation targets".into(),
                             question: "Which crates should get dedicated regression tests?".into(),
@@ -630,10 +629,10 @@ mod native {
                     c.fixture_event(E::Turn(TurnEvent::Started { turn_id, mode: SessionMode::Plan, message: Message::user("Plan the transcript redesign."), references: Vec::new(), }), cx);
                     c.fixture_event(E::Question(QuestionEvent::Asked { turn_id, request: QuestionRequest {
                         id: QuestionRequestId::new("gallery-question-note"), source_label: None,
-                        dismissible: true, allow_choice_notes: true,
+                        dismissible: true,
                         questions: vec![QuestionPrompt {
                             id: "scope".into(), header: "Scope".into(), question: "How broad should this change be?".into(),
-                            kind: QuestionPromptKind::SingleSelect { allow_other: true }, required: true,
+                            kind: QuestionPromptKind::SingleSelect { allow_other: true, allow_note: true }, required: true,
                             default: Some("Focused (Recommended)".to_string().into()),
                             options: vec![QuestionOption { label: "Focused (Recommended)".into(), description: "Change only the requested workflow.".into(), detail: None },
                                 QuestionOption { label: "Broad".into(), description: "Include adjacent cleanup.".into(), detail: None }],

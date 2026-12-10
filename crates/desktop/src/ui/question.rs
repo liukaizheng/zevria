@@ -475,11 +475,13 @@ impl DesktopWindow {
             }
             let allow_other = matches!(
                 question.kind,
-                QuestionPromptKind::SingleSelect { allow_other: true }
-                    | QuestionPromptKind::MultiSelect {
-                        allow_other: true,
-                        ..
-                    }
+                QuestionPromptKind::SingleSelect {
+                    allow_other: true,
+                    ..
+                } | QuestionPromptKind::MultiSelect {
+                    allow_other: true,
+                    ..
+                }
             );
             if allow_other {
                 let request_id = form.request.id.clone();

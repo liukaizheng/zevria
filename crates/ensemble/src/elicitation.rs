@@ -2,9 +2,10 @@
 
 use agent_client_protocol::v1::schema::{
     CreateElicitationRequest, ElicitationContentValue, ElicitationMode, ElicitationPropertySchema,
-    ElicitationScope, Meta, MultiSelectItems,
+    ElicitationScope, EnumOption, Meta, MultiSelectItems, StringPropertySchema,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
+use zevria_acp::elicitation_meta::ZevriaElicitationMeta;
 use zevria_foundation::{
     QuestionAnswerValue, QuestionOption, QuestionPrompt, QuestionPromptKind, QuestionRequest,
     QuestionRequestId, QuestionResponse,
@@ -55,19 +56,21 @@ pub(super) struct ElicitationFieldMapping {
     pub(super) kind: ElicitationFieldKind,
 }
 
-/// Native and Codex user-note companions return a primary Other token plus text.
-/// Legacy Codex/Claude companions return only text (and normal multi tokens).
+/// Native and Codex user-note companions use an Other token for custom answers.
+/// Antigravity, legacy Codex, and Claude send custom text without an Other token.
 #[derive(Debug, Clone)]
 pub(super) struct CustomAnswerCompanion {
     pub(super) property: String,
     pub(super) other_value: Option<String>,
     default: Option<String>,
+    allow_choice_note: bool,
 }
 
 struct CustomCompanionTarget {
     question_id: String,
     other_value: Option<String>,
     codex_user_note: bool,
+    allow_choice_note: bool,
 }
 
 #[derive(Debug)]
@@ -86,10 +89,9 @@ pub(super) enum ElicitationFieldKind {
     },
 }
 
-use agent_client_protocol::v1::schema::EnumOption;
-use zevria_acp::elicitation_meta::ZevriaElicitationMeta;
-
 const CODEX_OTHER_OPTION: &str = "None of the above";
+const ANTIGRAVITY_OTHER_TITLE: &str = "Other";
+const ANTIGRAVITY_OTHER_DESCRIPTION_PREFIX: &str = "Optional free-form answer to: ";
 
 struct RawOption {
     value: String,
@@ -136,10 +138,7 @@ impl ConvertedElicitation {
         }
         let mut answers_by_id = HashMap::new();
         for answer in answers {
-            if answers_by_id
-                .insert(answer.id.as_str(), &answer.answer)
-                .is_some()
-            {
+            if answers_by_id.insert(answer.id.as_str(), answer).is_some() {
                 return Err("the frontend returned a duplicate elicitation field".to_string());
             }
         }
@@ -148,7 +147,18 @@ impl ConvertedElicitation {
             let answer = answers_by_id
                 .remove(question.id.as_str())
                 .ok_or_else(|| "the frontend omitted an elicitation field result".to_string())?;
-            let answer = match answer {
+            if let Some(note) = &answer.note {
+                if note.trim().is_empty() {
+                    return Err("the frontend returned a blank choice note".to_string());
+                }
+                if !question.allows_choice_note()
+                    || !matches!(&answer.answer, Some(QuestionAnswerValue::String(label))
+                        if question.options.iter().any(|option| &option.label == label))
+                {
+                    return Err("a note requires a note-capable predefined choice".to_string());
+                }
+            }
+            let value = match &answer.answer {
                 Some(QuestionAnswerValue::String(value)) => AgentUserDecisionValue::String {
                     value: value.clone(),
                 },
@@ -162,7 +172,8 @@ impl ConvertedElicitation {
                 question_id: question.id.clone(),
                 header: question.header.clone(),
                 question: question.question.clone(),
-                answer,
+                answer: value,
+                note: answer.note.clone(),
             });
         }
         if !answers_by_id.is_empty() {
@@ -186,16 +197,30 @@ impl ConvertedElicitation {
         }
         let mut answers_by_id = HashMap::new();
         for answer in answers {
-            if answers_by_id.insert(answer.id, answer.answer).is_some() {
+            if answers_by_id
+                .insert(answer.id, (answer.answer, answer.note))
+                .is_some()
+            {
                 return Err("the frontend returned a duplicate elicitation field".to_string());
             }
         }
 
         let mut content = BTreeMap::new();
         for field in &self.fields {
-            let answer = answers_by_id
+            let (answer, note) = answers_by_id
                 .remove(&field.property)
                 .ok_or_else(|| "the frontend omitted an elicitation field result".to_string())?;
+            if note.is_some()
+                && !matches!(
+                    (&field.kind, &answer),
+                    (
+                        ElicitationFieldKind::Single { .. },
+                        Some(QuestionAnswerValue::String(_))
+                    )
+                )
+            {
+                return Err("a note requires a note-capable predefined choice".to_string());
+            }
             let Some(answer) = answer else {
                 if field.required {
                     return Err("the frontend skipped a required elicitation field".to_string());
@@ -218,13 +243,31 @@ impl ConvertedElicitation {
                             field.property.clone(),
                             ElicitationContentValue::String(wire_value.clone()),
                         );
-                    } else if let Some(companion) = companion {
-                        if let Some(token) = &companion.other_value {
-                            if value.trim().is_empty() {
-                                return Err(
-                                    "the frontend returned a blank custom answer".to_string()
-                                );
+                        if let Some(note) = note {
+                            if note.trim().is_empty() {
+                                return Err("the frontend returned a blank choice note".to_string());
                             }
+                            let companion = companion
+                                .as_ref()
+                                .filter(|c| c.allow_choice_note)
+                                .ok_or_else(|| {
+                                    "a note requires a note-capable predefined choice".to_string()
+                                })?;
+                            content.insert(
+                                companion.property.clone(),
+                                ElicitationContentValue::String(note),
+                            );
+                        }
+                    } else if let Some(companion) = companion {
+                        if note.is_some() {
+                            return Err(
+                                "a note requires a note-capable predefined choice".to_string()
+                            );
+                        }
+                        if value.trim().is_empty() {
+                            return Err("the frontend returned a blank custom answer".to_string());
+                        }
+                        if let Some(token) = &companion.other_value {
                             content.insert(
                                 field.property.clone(),
                                 ElicitationContentValue::String(token.clone()),
@@ -258,18 +301,20 @@ impl ConvertedElicitation {
                         }
                     }
                     if let (Some(companion), Some(custom)) = (companion, custom) {
+                        if custom.trim().is_empty() {
+                            return Err("the frontend returned a blank custom answer".to_string());
+                        }
                         if let Some(token) = &companion.other_value {
-                            if custom.trim().is_empty() {
-                                return Err(
-                                    "the frontend returned a blank custom answer".to_string()
-                                );
-                            }
                             wire_values.push(token.clone());
                         }
                         content.insert(
                             companion.property.clone(),
                             ElicitationContentValue::String(custom),
                         );
+                        if wire_values.is_empty() {
+                            // Token-less Other by itself omits the primary field.
+                            continue;
+                        }
                     }
                     content.insert(
                         field.property.clone(),
@@ -361,25 +406,108 @@ pub(super) fn convert_elicitation(
 
 pub(super) fn elicitation_field_count(request: &CreateElicitationRequest) -> usize {
     match &request.mode {
-        ElicitationMode::Form(form) => {
-            visible_elicitation_property_count(&form.requested_schema.properties)
-        }
+        ElicitationMode::Form(form) => visible_elicitation_property_count(
+            &form.requested_schema.properties,
+            form.requested_schema.required.as_deref(),
+        ),
         _ => 0,
     }
 }
 
-pub(super) fn visible_elicitation_property_count(
+fn visible_elicitation_property_count(
     properties: &BTreeMap<String, ElicitationPropertySchema>,
+    required_fields: Option<&[String]>,
 ) -> usize {
-    properties
-        .values()
-        .filter(|property| {
-            !matches!(
-                custom_companion_target(property_meta(property)),
-                Ok(Some(_))
-            )
-        })
-        .count()
+    let required = required_fields
+        .unwrap_or_default()
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let mut explicitly_linked = HashSet::new();
+    let mut explicit_count = 0;
+    for (name, property) in properties {
+        if let Ok(Some(target)) = custom_companion_target(property_meta(property)) {
+            explicitly_linked.insert(name.clone());
+            explicitly_linked.insert(target.question_id);
+            explicit_count += 1;
+        }
+    }
+    let inferred_count = antigravity_companion_pairs(properties, &required, |name| {
+        explicitly_linked.contains(name)
+    })
+    .count();
+    properties.len() - explicit_count - inferred_count
+}
+
+fn antigravity_companion_pairs<'a>(
+    properties: &'a BTreeMap<String, ElicitationPropertySchema>,
+    required: &HashSet<&str>,
+    explicitly_linked: impl Fn(&str) -> bool,
+) -> impl Iterator<Item = (&'a str, &'a str)> {
+    properties.iter().filter_map(move |(name, property)| {
+        let primary = antigravity_companion_primary(name, property, properties, required)?;
+        (!explicitly_linked(name) && !explicitly_linked(primary))
+            .then_some((name.as_str(), primary))
+    })
+}
+
+fn antigravity_companion_primary_name(name: &str) -> Option<&str> {
+    let primary = name.strip_suffix("_other")?;
+    let (&first, rest) = primary.strip_prefix('q')?.as_bytes().split_first()?;
+    (matches!(first, b'1'..=b'9') && rest.iter().all(u8::is_ascii_digit)).then_some(primary)
+}
+
+// agy 1.5.14 does not supply linkage metadata. Require the entire unmarked
+// signature so unrelated optional Other/text properties remain visible.
+fn antigravity_companion_primary<'a>(
+    name: &'a str,
+    property: &ElicitationPropertySchema,
+    properties: &BTreeMap<String, ElicitationPropertySchema>,
+    required: &HashSet<&str>,
+) -> Option<&'a str> {
+    let primary_name = antigravity_companion_primary_name(name)?;
+    let ElicitationPropertySchema::String(schema) = property else {
+        return None;
+    };
+    if required.contains(name)
+        || required.contains(primary_name)
+        || schema.meta.as_ref().is_some_and(|meta| !meta.is_empty())
+        || has_companion_constraints(schema)
+        || schema.default.is_some()
+        || schema.title.as_deref() != Some(ANTIGRAVITY_OTHER_TITLE)
+    {
+        return None;
+    }
+    let expected_title = schema
+        .description
+        .as_deref()?
+        .strip_prefix(ANTIGRAVITY_OTHER_DESCRIPTION_PREFIX)?;
+    if expected_title.trim().is_empty() {
+        return None;
+    }
+    let primary = properties.get(primary_name)?;
+    if property_meta(primary).is_some_and(|meta| !meta.is_empty()) {
+        return None;
+    }
+    let primary_title = match primary {
+        ElicitationPropertySchema::String(schema)
+            if schema.one_of.is_some() || schema.enum_values.is_some() =>
+        {
+            schema.title.as_deref()
+        }
+        ElicitationPropertySchema::Array(schema) => schema.title.as_deref(),
+        _ => return None,
+    };
+    (primary_title == Some(expected_title)).then_some(primary_name)
+}
+
+fn has_companion_constraints(schema: &StringPropertySchema) -> bool {
+    schema.pattern.is_some()
+        || schema.format.is_some()
+        || schema.enum_values.is_some()
+        || schema.one_of.is_some()
+        || schema.min_length.is_some()
+        || schema.max_length.is_some()
 }
 
 // Display copies only: IDs, validation inputs, wire constants, and user answers
@@ -395,7 +523,7 @@ pub(super) fn convert_elicitation_form(
     source_label: &str,
     request_id: QuestionRequestId,
 ) -> Result<ConvertedElicitation, ElicitationConversionError> {
-    let field_count = visible_elicitation_property_count(properties);
+    let field_count = visible_elicitation_property_count(properties, required_fields);
     if properties.is_empty() {
         return Err(ElicitationConversionError::decline(
             0,
@@ -410,7 +538,7 @@ pub(super) fn convert_elicitation_form(
     }
     let mut required = HashSet::new();
     for name in required_fields.unwrap_or_default() {
-        if !properties.contains_key(name) || !required.insert(name.clone()) {
+        if !properties.contains_key(name) || !required.insert(name.as_str()) {
             return Err(ElicitationConversionError::decline(
                 field_count,
                 "elicitation required fields are malformed",
@@ -439,14 +567,9 @@ pub(super) fn convert_elicitation_form(
                 "custom-answer companions must be plain strings",
             ));
         };
-        if required.contains(name)
-            || schema.pattern.is_some()
-            || schema.format.is_some()
-            || schema.enum_values.is_some()
-            || schema.one_of.is_some()
+        if required.contains(name.as_str())
+            || has_companion_constraints(schema)
             || (schema.default.is_some() && target.other_value.is_none())
-            || schema.min_length.is_some()
-            || schema.max_length.is_some()
         {
             return Err(ElicitationConversionError::decline(
                 field_count,
@@ -487,19 +610,20 @@ pub(super) fn convert_elicitation_form(
                 ));
             }
         }
-        companion_names.insert(name.clone());
+        companion_names.insert(name.as_str());
         companions.insert(
             target.question_id,
             CustomAnswerCompanion {
                 property: name.clone(),
                 other_value: target.other_value,
                 default: schema.default.clone(),
+                allow_choice_note: target.allow_choice_note,
             },
         );
     }
     if companions
         .keys()
-        .any(|target| companion_names.contains(target))
+        .any(|target| companion_names.contains(target.as_str()))
     {
         return Err(ElicitationConversionError::decline(
             field_count,
@@ -507,7 +631,29 @@ pub(super) fn convert_elicitation_form(
         ));
     }
 
-    let visible_count = properties.len().saturating_sub(companion_names.len());
+    // Explicit metadata takes precedence on either side of an inferred pair.
+    // Inferred pairs cannot overlap one another because their names are canonical.
+    let inferred = antigravity_companion_pairs(properties, &required, |name| {
+        companion_names.contains(name) || companions.contains_key(name)
+    })
+    .collect::<Vec<_>>();
+    for (name, primary) in inferred {
+        companion_names.insert(name);
+        companions.insert(
+            primary.to_string(),
+            CustomAnswerCompanion {
+                property: name.to_string(),
+                other_value: None,
+                default: None,
+                allow_choice_note: matches!(
+                    properties.get(primary),
+                    Some(ElicitationPropertySchema::String(_))
+                ),
+            },
+        );
+    }
+
+    let visible_count = properties.len() - companion_names.len();
     if visible_count == 0 {
         return Err(ElicitationConversionError::decline(
             field_count,
@@ -517,10 +663,10 @@ pub(super) fn convert_elicitation_form(
     let mut prompts = Vec::with_capacity(visible_count);
     let mut mappings = Vec::with_capacity(visible_count);
     for (name, property) in properties {
-        if companion_names.contains(name) {
+        if companion_names.contains(name.as_str()) {
             continue;
         }
-        let is_required = required.contains(name);
+        let is_required = required.contains(name.as_str());
         let companion = companions.get(name).cloned();
         if is_required
             && companion
@@ -596,7 +742,10 @@ pub(super) fn convert_elicitation_form(
                         header,
                         question,
                         options,
-                        kind: QuestionPromptKind::SingleSelect { allow_other: false },
+                        kind: QuestionPromptKind::SingleSelect {
+                            allow_other: false,
+                            allow_note: false,
+                        },
                         required: is_required,
                         default,
                     },
@@ -637,7 +786,6 @@ pub(super) fn convert_elicitation_form(
             questions: prompts,
             source_label: Some(source_label.to_string()),
             dismissible: true,
-            allow_choice_notes: false,
         },
         fields: mappings,
     })
@@ -647,7 +795,7 @@ pub(super) fn convert_string_field(
     name: &str,
     header: String,
     question: String,
-    schema: &agent_client_protocol::v1::schema::StringPropertySchema,
+    schema: &StringPropertySchema,
     required: bool,
     companion: Option<CustomAnswerCompanion>,
     field_count: usize,
@@ -756,7 +904,10 @@ pub(super) fn convert_string_field(
             header,
             question,
             options,
-            kind: QuestionPromptKind::SingleSelect { allow_other },
+            kind: QuestionPromptKind::SingleSelect {
+                allow_other,
+                allow_note: companion.as_ref().is_some_and(|c| c.allow_choice_note),
+            },
             required,
             default,
         },
@@ -777,6 +928,12 @@ pub(super) fn convert_multi_field(
     companion: Option<CustomAnswerCompanion>,
     field_count: usize,
 ) -> Result<(QuestionPrompt, ElicitationFieldMapping), ElicitationConversionError> {
+    if companion.as_ref().is_some_and(|c| c.allow_choice_note) {
+        return Err(ElicitationConversionError::decline(
+            field_count,
+            "choice-note companions are only supported on single-select fields",
+        ));
+    }
     let min_selections = schema
         .min_items
         .map(usize::try_from)
@@ -1063,6 +1220,7 @@ fn custom_companion_target(
             question_id: answer.question_id.to_owned(),
             other_value: Some(answer.other_value.to_owned()),
             codex_user_note: false,
+            allow_choice_note: answer.allow_choice_note,
         });
     for (namespace, flag) in [
         ("codex", "isOtherAnswer"),
@@ -1116,6 +1274,7 @@ fn custom_companion_target(
             question_id: question_id.to_string(),
             other_value,
             codex_user_note,
+            allow_choice_note: codex_user_note,
         });
     }
     Ok(target)

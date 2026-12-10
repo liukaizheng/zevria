@@ -172,6 +172,7 @@ fn terminal_evidence_persists_through_streaming_projection_and_reopen_without_re
                     answer: AgentUserDecisionValue::String {
                         value: "current".into(),
                     },
+                    note: None,
                 }],
             }),
         },

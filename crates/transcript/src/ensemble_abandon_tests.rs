@@ -205,6 +205,7 @@ fn ensemble_abandoned_evidence_never_reenters_synthesis_or_recovery() {
                 answer: crate::AgentUserDecisionValue::String {
                     value: "EXCLUDED_ANSWER".into(),
                 },
+                note: None,
             }],
         });
     let unavailable = crate::AgentUnavailableDecision::normalized_payload_too_large(request_id, 2);

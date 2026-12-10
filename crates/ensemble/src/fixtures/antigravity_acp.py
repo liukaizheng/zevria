@@ -90,6 +90,40 @@ def permission(call, expected):
     assert reply["result"]["outcome"] == {"outcome": "selected", "optionId": expected}, reply
 
 
+def ask_question():
+    questions = [
+        ("Choose a scope", ["(Recommended) Focused", "Broad"], False),
+        ("Choose a primary target", ["Core", "TUI"], False),
+        ("Choose additional targets", ["Core", "TUI"], True),
+        ("Choose a report format", ["Summary", "Full report"], False),
+    ]
+    properties = {}
+    for index, (title, labels, multi) in enumerate(questions, 1):
+        name = f"q{index}"
+        options = [{"const": str(i), "title": label} for i, label in enumerate(labels, 1)]
+        select = {"type": "array", "items": {"anyOf": options}} if multi else {
+            "type": "string", "oneOf": options,
+        }
+        properties[name] = {"title": title, **select}
+        properties[f"{name}_other"] = {
+            "type": "string", "title": "Other",
+            "description": f"Optional free-form answer to: {title}",
+        }
+    emit({"id": 8001, "method": "elicitation/create", "params": {
+        "mode": "form", "sessionId": session, "message": "Antigravity needs your input to continue.",
+        "requestedSchema": {"type": "object", "properties": properties},
+    }})
+    reply = json.loads(sys.stdin.readline())
+    assert reply["id"] == 8001, reply
+    assert reply["result"]["action"] == "accept", reply
+    assert reply["result"]["content"] == {
+        "q1": "1",
+        "q2": "1", "q2_other": "  Only for the first release\r\n— café  ",
+        "q3": ["2"], "q3_other": "Custom target",
+    }, reply
+    mark("ask-question-accepted")
+
+
 def mark(entry):
     with trace.open("a", encoding="utf-8", newline="\n") as stream:
         stream.write(entry + "\n")
@@ -132,6 +166,9 @@ for line in sys.stdin:
             assert "source-read-only review" in text
             permission(tool("review-workspace-edit", workspace / "source.md", meta=None), "deny")
             agent_message("[P1] source.md:1 — Invalid input reaches the parser unchecked.")
+        elif scenario == "ask-question":
+            ask_question()
+            mutate("after-question", plan_path, initial)
         elif scenario == "ambiguous":
             mutate("first", plan_path, initial)
             mutate("second", artifact_dir / "different.md", "# Competing plan\n")

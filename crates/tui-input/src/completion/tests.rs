@@ -230,7 +230,7 @@ fn file_references_are_not_a_command_namespace() {
     for text in ["@src/main.rs", "Explain @\"my file.md\"", "@unresolved"] {
         assert!(registry.matches(text, text.len()).is_empty());
         assert_eq!(
-            registry.classify(text),
+            registry.classify_prompt(&UserPrompt::from_text(text)),
             Ok(ClassifiedInput::Message(text.into()))
         );
     }

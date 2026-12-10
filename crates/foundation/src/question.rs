@@ -54,6 +54,9 @@ pub enum QuestionPromptKind {
     },
     SingleSelect {
         allow_other: bool,
+        /// Whether predefined choices can carry a note.
+        #[serde(default, skip_serializing_if = "is_false")]
+        allow_note: bool,
     },
     MultiSelect {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -120,6 +123,16 @@ pub struct QuestionPrompt {
 impl QuestionPrompt {
     pub fn has_details(&self) -> bool {
         self.options.iter().any(|option| option.detail.is_some())
+    }
+
+    pub fn allows_choice_note(&self) -> bool {
+        matches!(
+            self.kind,
+            QuestionPromptKind::SingleSelect {
+                allow_note: true,
+                ..
+            }
+        )
     }
 }
 
@@ -196,9 +209,6 @@ pub struct QuestionRequest {
     pub source_label: Option<String>,
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub dismissible: bool,
-    /// Whether the frontend can attach notes to predefined single-select answers.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub allow_choice_notes: bool,
 }
 
 impl QuestionRequest {
@@ -207,11 +217,9 @@ impl QuestionRequest {
     }
 
     pub fn allows_choice_note(&self, prompt: usize, option: usize) -> bool {
-        self.allow_choice_notes
-            && self.questions.get(prompt).is_some_and(|question| {
-                matches!(question.kind, QuestionPromptKind::SingleSelect { .. })
-                    && option < question.options.len()
-            })
+        self.questions.get(prompt).is_some_and(|question| {
+            question.allows_choice_note() && option < question.options.len()
+        })
     }
 }
 
@@ -280,15 +288,29 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn choice_note_capability_is_opt_in() {
-        let legacy = json!({"id": "req", "questions": []});
+    fn choice_note_capability_is_opt_in_per_prompt_and_only_for_predefined_choices() {
+        let legacy = json!({"id": "req", "questions": [
+            {"id": "scope", "header": "Scope", "question": "Which scope?",
+             "kind": {"type": "single_select", "allow_other": true},
+             "options": [{"label": "Core", "description": "Core crate"}]},
+            {"id": "target", "header": "Target", "question": "Which target?",
+             "kind": {"type": "single_select", "allow_other": false},
+             "options": [{"label": "Desktop", "description": "Desktop app"}]}
+        ]});
         let mut request: QuestionRequest = serde_json::from_value(legacy.clone()).unwrap();
-        assert!(!request.allow_choice_notes);
+        assert!(!request.allows_choice_note(0, 0));
         assert_eq!(serde_json::to_value(&request).unwrap(), legacy);
 
-        request.allow_choice_notes = true;
+        request.questions[0].kind = QuestionPromptKind::SingleSelect {
+            allow_other: true,
+            allow_note: true,
+        };
+        assert!(request.allows_choice_note(0, 0));
+        assert!(!request.allows_choice_note(0, 1));
+        assert!(!request.allows_choice_note(1, 0));
+        assert!(!request.allows_choice_note(2, 0));
         let wire = serde_json::to_value(&request).unwrap();
-        assert_eq!(wire["allowChoiceNotes"], true);
+        assert_eq!(wire["questions"][0]["kind"]["allow_note"], true);
         assert_eq!(
             serde_json::from_value::<QuestionRequest>(wire).unwrap(),
             request

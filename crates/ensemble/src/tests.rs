@@ -549,6 +549,7 @@ async fn accepted_decision_sync_failure_prevents_durable_publication() {
                 answer: AgentUserDecisionValue::String {
                     value: "Focused".to_string(),
                 },
+                note: None,
             }],
         }),
         decision_unavailable: None,
@@ -2632,6 +2633,18 @@ fn fixture_answers(
     }
 }
 
+fn with_fixture_note(mut response: QuestionResponse, id: &str, note: &str) -> QuestionResponse {
+    let QuestionResponse::Answered { answers } = &mut response else {
+        panic!("expected a fixture answer for {id}");
+    };
+    answers
+        .iter_mut()
+        .find(|answer| answer.id == id)
+        .unwrap()
+        .note = Some(note.into());
+    response
+}
+
 #[test]
 fn native_three_question_batch_folds_companions_and_records_only_display_decisions() {
     let fixture = native_elicitation_fixture();
@@ -2646,7 +2659,10 @@ fn native_three_question_batch_folds_companions_and_records_only_display_decisio
         assert!(question.required, "required prompts must not offer Skip");
         assert_eq!(
             question.kind,
-            QuestionPromptKind::SingleSelect { allow_other: true }
+            QuestionPromptKind::SingleSelect {
+                allow_other: true,
+                allow_note: false
+            }
         );
         assert_eq!(
             question
@@ -2680,6 +2696,7 @@ fn native_three_question_batch_folds_companions_and_records_only_display_decisio
                 value: answers[index].into()
             }
         );
+        assert!(answer.note.is_none());
     }
     let wire = converted.accepted_content(response).unwrap();
     assert_eq!(
@@ -2709,6 +2726,128 @@ fn native_three_question_batch_folds_companions_and_records_only_display_decisio
             .accepted_content(QuestionResponse::Dismissed)
             .is_err()
     );
+}
+
+#[test]
+fn native_choice_notes_round_trip_and_do_not_leak_to_other_prompts_in_a_mixed_form() {
+    use serde_json::json;
+    let mut fixture = native_elicitation_fixture();
+    fixture["requestedSchema"]["required"] = json!(["question_0"]);
+    let properties = fixture["requestedSchema"]["properties"]
+        .as_object_mut()
+        .unwrap();
+    properties.get_mut("question_0_other").unwrap()["_meta"]["zevria"]["allowChoiceNote"] =
+        json!(true);
+    properties.remove("question_1_other");
+    properties.get_mut("question_2_other").unwrap()["_meta"] = json!({
+        "_askUserQuestionCustomAnswer": {"questionId": "question_2", "isCustomAnswer": true}
+    });
+    for id in ["question_1", "question_2"] {
+        properties.get_mut(id).unwrap()["oneOf"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(2);
+    }
+    properties.insert("toggle".into(), json!({"type": "boolean"}));
+    properties.insert("write_in".into(), json!({"type": "string"}));
+    let converted = convert_fixture(fixture);
+    let prompts = &converted.request.questions;
+    assert_eq!(prompts.len(), 5);
+    assert_eq!(
+        prompts[0].kind,
+        QuestionPromptKind::SingleSelect {
+            allow_other: true,
+            allow_note: true
+        }
+    );
+    assert_eq!(
+        prompts[1].kind,
+        QuestionPromptKind::SingleSelect {
+            allow_other: false,
+            allow_note: false
+        }
+    );
+    assert_eq!(
+        prompts[2].kind,
+        QuestionPromptKind::SingleSelect {
+            allow_other: true,
+            allow_note: false
+        }
+    );
+    for (index, prompt) in prompts.iter().enumerate() {
+        assert_eq!(prompt.allows_choice_note(), index == 0, "{}", prompt.id);
+    }
+    let response = fixture_answers(
+        &converted,
+        ["Focused", "Broad", "Focused", "Yes", "Text answer"]
+            .into_iter()
+            .map(|value| Some(QuestionAnswerValue::String(value.into())))
+            .collect(),
+    );
+    let note = "  Keep the prototype separate.\r\n ";
+    let noted = with_fixture_note(response.clone(), "question_0", note);
+    let decision = converted.normalized_decision(&noted).unwrap();
+    assert_eq!(
+        decision.answers[0].answer,
+        AgentUserDecisionValue::String {
+            value: "Focused".into()
+        }
+    );
+    assert_eq!(decision.answers[0].note.as_deref(), Some(note));
+    assert!(
+        decision.answers[1..]
+            .iter()
+            .all(|answer| answer.note.is_none())
+    );
+    assert_eq!(
+        serde_json::to_value(converted.accepted_content(noted).unwrap()).unwrap(),
+        json!({
+            "question_0": "option_0", "question_0_other": note, "question_1": "option_1",
+            "question_2": "option_0", "toggle": true, "write_in": "Text answer"
+        })
+    );
+    for prompt in &prompts[1..] {
+        let noted = with_fixture_note(response.clone(), &prompt.id, note);
+        assert!(
+            converted.normalized_decision(&noted).is_err(),
+            "{}",
+            prompt.id
+        );
+        assert!(converted.accepted_content(noted).is_err(), "{}", prompt.id);
+    }
+}
+
+#[test]
+fn native_choice_note_metadata_requires_a_boolean_and_a_single_select_target() {
+    use serde_json::json;
+    for (flag, multi, reason) in [
+        (
+            json!("true"),
+            false,
+            "native custom-answer metadata allowChoiceNote must be boolean",
+        ),
+        (
+            json!(true),
+            true,
+            "choice-note companions are only supported on single-select fields",
+        ),
+    ] {
+        let mut fixture = native_elicitation_fixture();
+        let properties = &mut fixture["requestedSchema"]["properties"];
+        properties["question_0_other"]["_meta"]["zevria"]["allowChoiceNote"] = flag;
+        if multi {
+            properties["question_0"] = json!({"type": "array", "items": {"anyOf": properties["question_0"]["oneOf"].clone()}});
+        }
+        let error = convert_elicitation(
+            &elicitation_from_json(fixture),
+            Some("session-1"),
+            "Native",
+            QuestionRequestId::new("invalid-note"),
+        )
+        .unwrap_err();
+        assert!(matches!(error, ElicitationConversionError::Decline { .. }));
+        assert_eq!(error.reason(), reason);
+    }
 }
 
 #[test]
@@ -2952,7 +3091,10 @@ fn native_marker_is_explicit_and_legacy_companion_restrictions_remain_distinct()
         assert_eq!(converted.request.questions.len(), 6);
         assert_eq!(
             converted.request.questions[0].kind,
-            QuestionPromptKind::SingleSelect { allow_other: false }
+            QuestionPromptKind::SingleSelect {
+                allow_other: false,
+                allow_note: false
+            }
         );
         assert_eq!(
             converted.request.questions[0].options[2].label,
@@ -3013,7 +3155,10 @@ fn codex_titled_select_and_other_companion_preserve_wire_values() {
     assert_eq!(converted.request.questions.len(), 1);
     assert!(matches!(
         converted.request.questions[0].kind,
-        QuestionPromptKind::SingleSelect { allow_other: true }
+        QuestionPromptKind::SingleSelect {
+            allow_other: true,
+            allow_note: false
+        }
     ));
     let selected_response = QuestionResponse::Answered {
         answers: vec![zevria_foundation::QuestionAnswer {
@@ -6922,6 +7067,8 @@ for line in sys.stdin:
         properties["question_0"]["description"] = serde_json::json!("Choose\r\na scope\r");
         properties["question_0"]["oneOf"][0]["title"] = serde_json::json!("Focu\rsed");
         properties["question_0"]["oneOf"][0]["const"] = serde_json::json!("option_0\r\n");
+        properties["question_0_other"]["_meta"]["zevria"]["allowChoiceNote"] =
+            serde_json::json!(true);
         env.insert(
             "ELICITATION_SCHEMA".to_string(),
             fixture["requestedSchema"].to_string(),
@@ -6933,6 +7080,8 @@ for line in sys.stdin:
         );
     }
     let source_label = if codex { "Codex ACP" } else { "Question ACP" };
+    let note = "  Only for the first release\r\nFollow up later.  ";
+    let choice_note = |id: &str| ((native || codex) && id == "question_0").then_some(note);
     let agent = EnsembleAgentConfig {
         label: source_label.to_string(),
         command: PYTHON_COMMAND.to_string(),
@@ -7009,7 +7158,13 @@ for line in sys.stdin:
         })
         .await
         .expect("ACP question appears");
-        assert!(!request.allow_choice_notes);
+        assert!(
+            request
+                .questions
+                .iter()
+                .all(|prompt| prompt.allows_choice_note()
+                    == (codex || choice_note(&prompt.id).is_some()))
+        );
         assert_eq!(request.source_label.as_deref(), Some(source_label));
         assert_eq!(request.questions.len(), field_count);
         for question in &request.questions {
@@ -7027,7 +7182,10 @@ for line in sys.stdin:
                 if codex {
                     assert_eq!(
                         question.kind,
-                        QuestionPromptKind::SingleSelect { allow_other: true }
+                        QuestionPromptKind::SingleSelect {
+                            allow_other: true,
+                            allow_note: true
+                        }
                     );
                 }
                 assert!(question.required);
@@ -7053,7 +7211,7 @@ for line in sys.stdin:
                 .questions
                 .iter()
                 .map(|question| zevria_foundation::QuestionAnswer {
-                    note: None,
+                    note: choice_note(&question.id).map(str::to_owned),
                     id: question.id.clone(),
                     answer: match question.id.as_str() {
                         "question_0" => Some(QuestionAnswerValue::String("Focused".into())),
@@ -7121,7 +7279,7 @@ for line in sys.stdin:
             assert_eq!(
                 response["result"]["content"],
                 serde_json::json!({
-                    "question_0": "Focused", "question_1": "None of the above",
+                    "question_0": "Focused", "question_0_note": note, "question_1": "None of the above",
                     "question_1_note": "Custom scope", "question_2": "Broad"
                 })
             );
@@ -7129,7 +7287,7 @@ for line in sys.stdin:
             assert_eq!(
                 response["result"]["content"],
                 serde_json::json!({
-                    "question_0": "option_0\r\n", "question_1": NATIVE_OTHER, "question_1_other": "Custom scope",
+                    "question_0": "option_0\r\n", "question_0_other": note, "question_1": NATIVE_OTHER, "question_1_other": "Custom scope",
                     "question_2": ["option_0", NATIVE_OTHER], "question_2_other": "Custom target"
                 })
             );
@@ -7187,6 +7345,7 @@ for line in sys.stdin:
                     answer.decision_id,
                     AgentUserDecisionId::from_question(&request.id, &answer.question_id)
                 );
+                assert_eq!(answer.note.as_deref(), choice_note(&answer.question_id));
             }
             assert!(
                 captured
@@ -7743,7 +7902,6 @@ for line in sys.stdin:
     )));
 
     let fresh = QuestionRequest {
-        allow_choice_notes: false,
         id: QuestionRequestId::new("fresh-after-cancel"),
         questions: vec![QuestionPrompt {
             id: "answer".to_string(),

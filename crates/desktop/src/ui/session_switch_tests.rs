@@ -19,7 +19,6 @@ fn question(turn_id: TurnId) -> E {
         turn_id,
         request: QuestionRequest {
             id: QuestionRequestId::new("same-request"),
-            allow_choice_notes: false,
             source_label: None,
             dismissible: true,
             questions: vec![QuestionPrompt {

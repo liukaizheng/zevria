@@ -1498,7 +1498,6 @@ fn question_dialog_pauses_rail_and_clock_until_answer_is_sent(cx: &mut TestAppCo
         E::Question(QuestionEvent::Asked {
             turn_id,
             request: QuestionRequest {
-                allow_choice_notes: false,
                 id: request_id.clone(),
                 source_label: None,
                 dismissible: true,
@@ -1601,7 +1600,6 @@ fn native_choice_note_editor_keeps_drafts_and_sends_the_chosen_note(cx: &mut Tes
     );
     let request_id = QuestionRequestId::new("native-note");
     let mut request = QuestionRequest {
-        allow_choice_notes: true,
         id: request_id.clone(),
         source_label: None,
         dismissible: true,
@@ -1609,7 +1607,10 @@ fn native_choice_note_editor_keeps_drafts_and_sends_the_chosen_note(cx: &mut Tes
             id: "scope".into(),
             header: "Scope".into(),
             question: "Which scope?".into(),
-            kind: QuestionPromptKind::SingleSelect { allow_other: true },
+            kind: QuestionPromptKind::SingleSelect {
+                allow_other: true,
+                allow_note: true,
+            },
             options: vec![
                 QuestionOption {
                     label: "Focused (Recommended)".into(),
@@ -2855,7 +2856,6 @@ fn ask_multi_select_with_previews(controller: &Entity<SessionController>, cx: &m
                 id: QuestionRequestId::new("targets"),
                 source_label: None,
                 dismissible: true,
-                allow_choice_notes: true,
                 questions: vec![QuestionPrompt {
                     id: "targets".into(),
                     header: "Targets".into(),
@@ -3079,7 +3079,6 @@ fn radio_question_options_other_and_optional_skip_keep_the_authoritative_form(
         E::Question(QuestionEvent::Asked {
             turn_id,
             request: QuestionRequest {
-                allow_choice_notes: false,
                 id: QuestionRequestId::new("choice"),
                 source_label: Some("Explore".into()),
                 dismissible: true,
@@ -3087,7 +3086,10 @@ fn radio_question_options_other_and_optional_skip_keep_the_authoritative_form(
                     id: "style".into(),
                     header: "Style".into(),
                     question: "Which style?".into(),
-                    kind: QuestionPromptKind::SingleSelect { allow_other: true },
+                    kind: QuestionPromptKind::SingleSelect {
+                        allow_other: true,
+                        allow_note: false,
+                    },
                     options: vec![zevria_foundation::QuestionOption {
                         label: "Gutter".into(),
                         description: "Compact log rows".into(),

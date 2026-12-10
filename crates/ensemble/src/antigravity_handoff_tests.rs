@@ -12,6 +12,10 @@ struct AgyFixture {
 
 impl AgyFixture {
     fn new(scenario: &str) -> Self {
+        Self::with_questions(scenario, test_questions())
+    }
+
+    fn with_questions(scenario: &str, questions: QuestionRequester) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let workspace = directory.path().join("workspace");
         std::fs::create_dir(&workspace).unwrap();
@@ -30,6 +34,7 @@ impl AgyFixture {
         );
         let defaults = EnsembleConfig::default();
         let agy = &defaults.agents["agy"];
+        agent.label.clone_from(&agy.label);
         agent.plan_handoff_transport = agy.plan_handoff_transport;
         agent.review_system_prompt_transport = agy.review_system_prompt_transport;
         agent.plan_mode.clone_from(&agy.plan_mode);
@@ -43,7 +48,7 @@ impl AgyFixture {
             named_single_agent_config("agy", agent),
             &workspace,
             logs.clone(),
-            test_questions(),
+            questions,
         )
         .unwrap();
         Self {
@@ -271,6 +276,126 @@ fn antigravity_review_append_is_namespaced_and_review_only() {
         meta["antigravity"]["systemPrompt"]["append"],
         REVIEW_WORKER_INSTRUCTION
     );
+}
+
+#[tokio::test]
+async fn antigravity_folds_ask_question_captures_notes_and_continues_to_plan_artifact() {
+    use zevria_foundation::QuestionAnswer;
+    use zevria_session_api::SessionUpdate;
+
+    let (events, mut receiver) = session_event_channel(8);
+    let channels = question_channels(events);
+    let fixture = AgyFixture::with_questions("ask-question", channels.requester);
+    let start = fixture.plan_start();
+    let mut driver = fixture.plan(&start, None);
+    let Some(SessionUpdate::Lifecycle(SessionEvent::Question(QuestionEvent::Asked {
+        request,
+        ..
+    }))) = tokio::time::timeout(Duration::from_secs(10), receiver.recv())
+        .await
+        .unwrap()
+    else {
+        panic!("expected an Antigravity question request");
+    };
+    assert_eq!(request.source_label.as_deref(), Some("Antigravity CLI"));
+    assert_eq!(request.questions.len(), 4);
+    for (index, prompt) in request.questions.iter().enumerate() {
+        assert_eq!(prompt.id, format!("q{}", index + 1));
+        assert!(!prompt.required);
+        assert_eq!(
+            prompt.kind,
+            if index == 2 {
+                QuestionPromptKind::MultiSelect {
+                    min_selections: None,
+                    max_selections: None,
+                    allow_other: true,
+                }
+            } else {
+                QuestionPromptKind::SingleSelect {
+                    allow_other: true,
+                    allow_note: true,
+                }
+            }
+        );
+    }
+    let note = "  Only for the first release\r\n— café  ";
+    let answers = [
+        (
+            Some(QuestionAnswerValue::String("(Recommended) Focused".into())),
+            None,
+        ),
+        (
+            Some(QuestionAnswerValue::String("Core".into())),
+            Some(note.into()),
+        ),
+        (
+            Some(QuestionAnswerValue::Strings(vec![
+                "TUI".into(),
+                "Custom target".into(),
+            ])),
+            None,
+        ),
+        (None, None),
+    ];
+    assert!(
+        channels.responder.respond(
+            &request.id,
+            QuestionResponse::Answered {
+                answers: request
+                    .questions
+                    .iter()
+                    .zip(answers)
+                    .map(|(q, (answer, note))| QuestionAnswer {
+                        id: q.id.clone(),
+                        answer,
+                        note,
+                    })
+                    .collect()
+            }
+        )
+    );
+    driver.wait(1).await;
+    driver.stop().await;
+
+    let records = fixture.records(&start);
+    let decisions = records
+        .iter()
+        .filter_map(|record| match record {
+            AgentRunTranscriptRecord::Event {
+                event:
+                    AgentRunEvent::Elicitation {
+                        outcome: AgentElicitationOutcome::Accepted,
+                        field_count: 4,
+                        decision: Some(decision),
+                        decision_unavailable: None,
+                    },
+            } => Some(decision),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [decision] = decisions.as_slice() else {
+        panic!("expected one accepted four-question decision batch: {decisions:?}");
+    };
+    assert_eq!(decision.request_id, request.id);
+    assert_eq!(decision.answers.len(), 4);
+    assert_eq!(decision.answers[1].question_id, "q2");
+    assert_eq!(
+        decision.answers[1].answer,
+        AgentUserDecisionValue::String {
+            value: "Core".into()
+        }
+    );
+    assert_eq!(decision.answers[1].note.as_deref(), Some(note));
+    assert_eq!(decision.answers[3].answer, AgentUserDecisionValue::Skipped);
+    assert!(
+        decision
+            .answers
+            .iter()
+            .enumerate()
+            .all(|(i, a)| i == 1 || a.note.is_none())
+    );
+    assert!(fixture.trace().contains("ask-question-accepted"));
+    assert_initial_capture(&records, "after-question", &fixture.artifact());
 }
 
 #[tokio::test]

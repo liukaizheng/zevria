@@ -30,8 +30,8 @@ fn set_dock_icon() {
     use objc2_foundation::NSData;
 
     let mtm = MainThreadMarker::new().expect("GPUI starts on the AppKit main thread");
-    // Dock scales the whole canvas. Use a 48 px transparent inset on each
-    // side of the 512 px export to match the footprint of neighboring icons.
+    // AppKit scales the whole canvas; the macOS export already has the Dock
+    // footprint and continuous corners baked in.
     let data = NSData::with_bytes(include_bytes!("../assets/app-icon-macos.png"));
     if let Some(icon) = NSImage::initWithData(NSImage::alloc(), &data) {
         let app = NSApplication::sharedApplication(mtm);

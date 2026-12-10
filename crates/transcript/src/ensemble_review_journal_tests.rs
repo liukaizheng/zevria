@@ -283,6 +283,7 @@ fn ensemble_recovery_preserves_host_decisions_captured_before_interrupted_settle
             answer: crate::AgentUserDecisionValue::String {
                 value: "Focused".into(),
             },
+            note: None,
         }],
     };
     record(

@@ -398,16 +398,19 @@ When a model calls Zevria's native `question` tool and the client advertises ACP
   "zevria": {
     "questionId": "question_0",
     "isOtherAnswer": true,
-    "otherValue": "__zevria_other__"
+    "otherValue": "__zevria_other__",
+    "allowChoiceNote": true
   }
 }
 ```
 
-Metadata-aware clients fold this pair into one select with an integrated **Other** editor, hiding the wire-only option and companion prompt. A predefined answer returns its original option token and omits the companion. A custom single answer returns both the primary `otherValue` token and nonblank companion text; a custom multi answer includes that token exactly once alongside any predefined tokens and returns the text in the companion. This preserves required primary selects. Skipping an optional question omits both properties. A required primary cannot be satisfied by companion text alone.
+Metadata-aware clients fold this pair into one select with an integrated **Other** editor, hiding the wire-only option and companion prompt. A predefined answer without a note returns its original option token and omits the companion. A custom single answer returns both the primary `otherValue` token and nonblank companion text; a custom multi answer includes that token exactly once alongside any predefined tokens and returns the text in the companion. This preserves required primary selects. Skipping an optional question omits both properties. A required primary cannot be satisfied by companion text alone.
+
+The optional `allowChoiceNote: true` marker applies only to a single-select prompt with both `allow_other` and `allow_note`. With this marker, a client can send a predefined option token and a companion string together (for example, `{"question_0": "option_0", "question_0_other": "Only for the first release"}`). Zevria decodes the exact nonblank text as `QuestionAnswer.note`, not as a custom choice. Blank companion strings on predefined choices are ignored. Without the marker, the companion is only used for **Other**.
 
 A primary default selecting `otherValue` is paired with the companion's nonblank default text and folded into the existing Other editor. Multi-select defaults retain ordinary selections and count the custom default once. Selecting Other on a single-select default opens its prefilled editor; it does not auto-submit. Accepted values are validated and merged back into the native answer.
 
-Clients unaware of `_meta.zevria` can still display the explicit fields, with the companion described as “Custom answer used when Other is selected.” Both the Zevria producer and client must be updated for the integrated experience. This native token-plus-text contract is distinct from the Codex and Claude Code companion conventions described in [ensemble.md](ensemble.md).
+Clients unaware of `_meta.zevria` can still display the explicit fields, with the companion description explaining whether it also accepts a note. Both the Zevria producer and client must be updated for the integrated experience. In ensemble sessions, choice notes also work with Codex `user_note` companions and strictly matched Antigravity CLI 1.5.14 `qN_other` pairs. Non-matching unmarked fields remain independent. Exact accepted notes are retained as `AgentUserDecisionAnswer.note` in worker transcripts and root Plan synthesis. See [ensemble.md](ensemble.md#structured-questions-and-synthesis-evidence) for provider conventions and guardrails.
 
 For a titled option with Markdown `detail`, the wire `description` contains
 the short description, two newlines, and the detail, so clients that ignore

@@ -88,6 +88,9 @@ pub struct AgentUserDecisionAnswer {
     pub header: String,
     pub question: String,
     pub answer: AgentUserDecisionValue,
+    /// Exact qualification attached to a predefined choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// All accepted answers from one ACP elicitation request. Question wording is

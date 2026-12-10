@@ -235,11 +235,13 @@ pub(super) fn focused_label(prompt: &QuestionPrompt, cursor: usize) -> &str {
     } else if cursor == prompt.options.len()
         && matches!(
             prompt.kind,
-            QuestionPromptKind::SingleSelect { allow_other: true }
-                | QuestionPromptKind::MultiSelect {
-                    allow_other: true,
-                    ..
-                }
+            QuestionPromptKind::SingleSelect {
+                allow_other: true,
+                ..
+            } | QuestionPromptKind::MultiSelect {
+                allow_other: true,
+                ..
+            }
         )
     {
         "Other"

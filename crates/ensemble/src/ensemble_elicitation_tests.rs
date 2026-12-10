@@ -36,8 +36,256 @@ fn codex_acp_1_13_1_elicitation_fixture() -> serde_json::Value {
     })
 }
 
+// agy 1.5.14 uses optional qN + qN_other properties without linkage metadata.
+fn antigravity_acp_1_5_14_elicitation_fixture() -> serde_json::Value {
+    use serde_json::json;
+    json!({
+        "mode": "form", "sessionId": "session-1",
+        "message": "Antigravity needs your input to continue.",
+        "requestedSchema": {"type": "object", "properties": {
+            "q1": {"type": "string", "title": "Choose a scope", "oneOf": [
+                {"const": "1", "title": "(Recommended) Focused"}, {"const": "2", "title": "Broad"}
+            ]},
+            "q1_other": {"type": "string", "title": "Other", "description": "Optional free-form answer to: Choose a scope"},
+            "q2": {"type": "array", "title": "Choose targets", "items": {"anyOf": [
+                {"const": "1", "title": "Core"}, {"const": "2", "title": "TUI"}
+            ]}},
+            "q2_other": {"type": "string", "title": "Other", "description": "Optional free-form answer to: Choose targets"},
+            "q3": {"type": "string", "title": "Choose an output", "oneOf": [
+                {"const": "1", "title": "Summary"}, {"const": "2", "title": "Full report"}
+            ]},
+            "q3_other": {"type": "string", "title": "Other", "description": "Optional free-form answer to: Choose an output"}
+        }}
+    })
+}
+
 #[test]
-fn antigravity_1_5_14_ask_question_round_trips_without_folding_unmarked_fields() {
+fn antigravity_1_5_14_folds_six_properties_and_round_trips_choice_notes_and_other() {
+    use serde_json::json;
+    let fixture = antigravity_acp_1_5_14_elicitation_fixture();
+    assert_eq!(
+        fixture["requestedSchema"]["properties"]
+            .as_object()
+            .unwrap()
+            .len(),
+        6
+    );
+    assert_eq!(
+        elicitation_field_count(&elicitation_from_json(fixture.clone())),
+        3
+    );
+    let converted = convert_fixture(fixture);
+    assert_eq!(converted.fields.len(), 3);
+    assert_eq!(converted.request.questions.len(), 3);
+    for (index, (question, field)) in converted
+        .request
+        .questions
+        .iter()
+        .zip(&converted.fields)
+        .enumerate()
+    {
+        assert_eq!(question.id, format!("q{}", index + 1));
+        assert_eq!(field.property, question.id);
+        assert!(!question.required && !field.required);
+        let expected = if index == 1 {
+            QuestionPromptKind::MultiSelect {
+                min_selections: None,
+                max_selections: None,
+                allow_other: true,
+            }
+        } else {
+            QuestionPromptKind::SingleSelect {
+                allow_other: true,
+                allow_note: true,
+            }
+        };
+        assert_eq!(question.kind, expected);
+    }
+    let choice = |label: &str| Some(QuestionAnswerValue::String(label.into()));
+    let targets = |labels: &[&str]| {
+        Some(QuestionAnswerValue::Strings(
+            labels.iter().map(|label| (*label).into()).collect(),
+        ))
+    };
+    let exact_note = "  Only for the first release\r\n— café  ";
+    for (answers, note, expected) in [
+        (
+            vec![choice("(Recommended) Focused"), None, None],
+            None,
+            json!({"q1": "1"}),
+        ),
+        (
+            vec![
+                choice("(Recommended) Focused"),
+                targets(&["Core", "Custom target"]),
+                None,
+            ],
+            Some(exact_note),
+            json!({"q1": "1", "q1_other": exact_note, "q2": ["1"], "q2_other": "Custom target"}),
+        ),
+        (
+            vec![choice("Custom scope"), targets(&["Custom target"]), None],
+            None,
+            json!({"q1_other": "Custom scope", "q2_other": "Custom target"}),
+        ),
+        (vec![None, None, None], None, json!({})),
+    ] {
+        let response = fixture_answers(&converted, answers.clone());
+        let response = if let Some(note) = note {
+            with_fixture_note(response, "q1", note)
+        } else {
+            response
+        };
+        let decision = converted.normalized_decision(&response).unwrap();
+        assert_eq!(decision.answers.len(), 3);
+        for (index, (decision, expected_answer)) in decision.answers.iter().zip(answers).enumerate()
+        {
+            assert_eq!(decision.question_id, format!("q{}", index + 1));
+            assert_eq!(
+                decision.note.as_deref(),
+                if index == 0 { note } else { None }
+            );
+            assert_eq!(
+                decision.answer,
+                match expected_answer {
+                    Some(QuestionAnswerValue::String(value)) =>
+                        AgentUserDecisionValue::String { value },
+                    Some(QuestionAnswerValue::Strings(values)) =>
+                        AgentUserDecisionValue::Strings { values },
+                    None => AgentUserDecisionValue::Skipped,
+                }
+            );
+        }
+        let wire = converted.accepted_content(response).unwrap();
+        assert_eq!(serde_json::to_value(wire).unwrap(), expected);
+    }
+}
+
+#[test]
+fn antigravity_rejects_blank_custom_answers_and_notes_outside_predefined_single_choice() {
+    let converted = convert_fixture(antigravity_acp_1_5_14_elicitation_fixture());
+    let single = Some(QuestionAnswerValue::String("(Recommended) Focused".into()));
+    let multi = Some(QuestionAnswerValue::Strings(vec!["Core".into()]));
+    let single_other = Some(QuestionAnswerValue::String("Custom scope".into()));
+    for (id, note, choices) in [
+        ("q1", " \t", vec![single, None, None]),
+        ("q1", "Note on Other", vec![single_other, None, None]),
+        ("q1", "Note on Skip", vec![None, None, None]),
+        ("q2", "Note on multi-select", vec![None, multi, None]),
+    ] {
+        let response = with_fixture_note(fixture_answers(&converted, choices), id, note);
+        assert!(
+            converted.normalized_decision(&response).is_err(),
+            "{id}: {note}"
+        );
+        assert!(
+            converted.accepted_content(response).is_err(),
+            "{id}: {note}"
+        );
+    }
+    for choices in [
+        vec![Some(QuestionAnswerValue::String(" \n".into())), None, None],
+        vec![
+            None,
+            Some(QuestionAnswerValue::Strings(vec![" \n".into()])),
+            None,
+        ],
+    ] {
+        let response = fixture_answers(&converted, choices);
+        assert_eq!(
+            converted.accepted_content(response).unwrap_err(),
+            "the frontend returned a blank custom answer"
+        );
+    }
+}
+
+#[test]
+fn antigravity_only_folds_exact_unmarked_optional_pairs_without_explicit_collisions() {
+    use serde_json::json;
+    let assert_visible = |fixture: serde_json::Value, companion: &str| {
+        let field_count = elicitation_field_count(&elicitation_from_json(fixture.clone()));
+        let converted = convert_fixture(fixture);
+        assert_eq!(field_count, 4, "{companion}");
+        assert_eq!(converted.fields.len(), field_count);
+        assert!(
+            converted
+                .request
+                .questions
+                .iter()
+                .any(|q| q.id == companion),
+            "{companion}"
+        );
+    };
+    for required in ["q1", "q1_other"] {
+        let mut fixture = antigravity_acp_1_5_14_elicitation_fixture();
+        fixture["requestedSchema"]["required"] = json!([required]);
+        assert_visible(fixture, "q1_other");
+    }
+    for (key, value) in [
+        ("title", json!("Other answer")),
+        (
+            "description",
+            json!("Optional free-form answer to: Choose a scope "),
+        ),
+        ("minLength", json!(1)),
+        ("default", json!("Custom scope")),
+        ("_meta", json!({"provider": "other"})),
+    ] {
+        let mut fixture = antigravity_acp_1_5_14_elicitation_fixture();
+        fixture["requestedSchema"]["properties"]["q1_other"][key] = value;
+        assert_visible(fixture, "q1_other");
+    }
+    let mut fixture = antigravity_acp_1_5_14_elicitation_fixture();
+    fixture["requestedSchema"]["properties"]["q1_other"]
+        .as_object_mut()
+        .unwrap()
+        .remove("description");
+    assert_visible(fixture, "q1_other");
+    for primary in [
+        json!({"type": "string", "title": "Choose a scope"}),
+        json!({"type": "boolean", "title": "Choose a scope"}),
+        json!({"type": "string", "title": "Choose a scope", "enum": ["Choice"], "_meta": {"provider": "other"}}),
+    ] {
+        let mut fixture = antigravity_acp_1_5_14_elicitation_fixture();
+        fixture["requestedSchema"]["properties"]["q1"] = primary;
+        assert_visible(fixture, "q1_other");
+    }
+    for name in ["q0", "q01", "q1x", "q1９", "scope"] {
+        let mut fixture = antigravity_acp_1_5_14_elicitation_fixture();
+        let props = fixture["requestedSchema"]["properties"]
+            .as_object_mut()
+            .unwrap();
+        let primary = props.remove("q1").unwrap();
+        let companion = props.remove("q1_other").unwrap();
+        props.insert(name.into(), primary);
+        let companion_name = format!("{name}_other");
+        props.insert(companion_name.clone(), companion);
+        assert_visible(fixture, &companion_name);
+    }
+    let mut fixture = antigravity_acp_1_5_14_elicitation_fixture();
+    fixture["requestedSchema"]["properties"]["explicit"] = json!({"type": "string",
+        "_meta": {"codex": {"isOtherAnswer": true, "questionId": "q1"}}
+    });
+    assert_visible(fixture, "q1_other");
+
+    let mut fixture = antigravity_acp_1_5_14_elicitation_fixture();
+    fixture["requestedSchema"]["properties"]["q1_other"]["_meta"] = json!({"isSecret": true});
+    let error = convert_elicitation(
+        &elicitation_from_json(fixture),
+        Some("session-1"),
+        "Antigravity CLI",
+        QuestionRequestId::new("secret"),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        ElicitationConversionError::Decline { field_count: 4, .. }
+    ));
+    assert_eq!(error.reason(), "secret-marked elicitation is unsupported");
+}
+
+#[test]
+fn required_selects_with_unrecognized_other_fields_keep_independent_answers() {
     use serde_json::json;
     let raw = json!({
         "mode": "form", "sessionId": "session-1", "toolCallId": "ask-question-1",
@@ -57,25 +305,52 @@ fn antigravity_1_5_14_ask_question_round_trips_without_folding_unmarked_fields()
         serde_json::from_value(raw).unwrap();
     assert_eq!(elicitation_field_count(&request), 4);
     let converted = convert_elicitation(
-        &request, Some("session-1"), "Antigravity CLI", QuestionRequestId::new("agy-question"),
-    ).unwrap();
-    let answers = converted.request.questions.iter().map(|question| {
-        let (required, answer) = match question.id.as_str() {
-            "q1" => {
-                assert_eq!(question.kind, QuestionPromptKind::SingleSelect { allow_other: false });
-                (true, Some(QuestionAnswerValue::String("B".into())))
-            }
-            "q2" => {
-                assert!(matches!(question.kind, QuestionPromptKind::MultiSelect { .. }));
-                (true, Some(QuestionAnswerValue::Strings(vec!["Target A".into(), "Target B".into()])))
-            }
-            "q1_other" => (false, None),
-            "q2_other" => (false, Some(QuestionAnswerValue::String("Custom targets".into()))),
-            id => panic!("unexpected question {id}"),
-        };
-        assert_eq!(question.required, required);
-        answer
-    }).collect();
+        &request,
+        Some("session-1"),
+        "Antigravity CLI",
+        QuestionRequestId::new("agy-question"),
+    )
+    .unwrap();
+    let answers = converted
+        .request
+        .questions
+        .iter()
+        .map(|question| {
+            let (required, answer) = match question.id.as_str() {
+                "q1" => {
+                    assert_eq!(
+                        question.kind,
+                        QuestionPromptKind::SingleSelect {
+                            allow_other: false,
+                            allow_note: false
+                        }
+                    );
+                    (true, Some(QuestionAnswerValue::String("B".into())))
+                }
+                "q2" => {
+                    assert!(matches!(
+                        question.kind,
+                        QuestionPromptKind::MultiSelect { .. }
+                    ));
+                    (
+                        true,
+                        Some(QuestionAnswerValue::Strings(vec![
+                            "Target A".into(),
+                            "Target B".into(),
+                        ])),
+                    )
+                }
+                "q1_other" => (false, None),
+                "q2_other" => (
+                    false,
+                    Some(QuestionAnswerValue::String("Custom targets".into())),
+                ),
+                id => panic!("unexpected question {id}"),
+            };
+            assert_eq!(question.required, required);
+            answer
+        })
+        .collect();
     let response = fixture_answers(&converted, answers);
     let decision = converted.normalized_decision(&response).unwrap();
     assert_eq!(decision.answers.len(), 4);
@@ -115,7 +390,10 @@ fn codex_1_13_1_six_properties_become_three_required_questions_and_round_trip() 
         assert!(question.required && field.required);
         assert_eq!(
             question.kind,
-            QuestionPromptKind::SingleSelect { allow_other: true }
+            QuestionPromptKind::SingleSelect {
+                allow_other: true,
+                allow_note: true
+            }
         );
         assert_eq!(
             question
@@ -137,13 +415,21 @@ fn codex_1_13_1_six_properties_become_three_required_questions_and_round_trip() 
         assert_eq!(companion.property, format!("question_{index}_note"));
         assert_eq!(companion.other_value.as_deref(), Some("None of the above"));
     }
-    for (answers, expected) in [
+    let note = "  Only for the first release\r\n— café  ";
+    for (answers, choice_note, expected) in [
         (
             ["Focused", "Broad", "Focused"],
+            None,
             json!({"question_0": "Focused", "question_1": "Broad", "question_2": "Focused"}),
         ),
         (
+            ["Focused", "Broad", "Focused"],
+            Some(note),
+            json!({"question_0": "Focused", "question_0_note": note, "question_1": "Broad", "question_2": "Focused"}),
+        ),
+        (
             ["Focused", "  Custom\r\nscope — café  ", "Broad"],
+            None,
             json!({
                 "question_0": "Focused", "question_1": "None of the above",
                 "question_1_note": "  Custom\r\nscope — café  ", "question_2": "Broad"
@@ -151,6 +437,7 @@ fn codex_1_13_1_six_properties_become_three_required_questions_and_round_trip() 
         ),
         (
             ["Custom zero", "Custom one", "Custom two"],
+            None,
             json!({
                 "question_0": "None of the above", "question_0_note": "Custom zero",
                 "question_1": "None of the above", "question_1_note": "Custom one",
@@ -165,6 +452,9 @@ fn codex_1_13_1_six_properties_become_three_required_questions_and_round_trip() 
                 .map(|answer| Some(QuestionAnswerValue::String((*answer).into())))
                 .collect(),
         );
+        if let Some(note) = choice_note {
+            response = with_fixture_note(response, "question_0", note);
+        }
         // Correlate by property ID, not the frontend's response order.
         if let QuestionResponse::Answered { answers } = &mut response {
             answers.reverse();
@@ -183,6 +473,10 @@ fn codex_1_13_1_six_properties_become_three_required_questions_and_round_trip() 
                 AgentUserDecisionValue::String {
                     value: answers[index].into()
                 }
+            );
+            assert_eq!(
+                answer.note.as_deref(),
+                if index == 0 { choice_note } else { None }
             );
         }
         assert_eq!(
@@ -300,7 +594,10 @@ fn codex_unmarked_and_unknown_role_notes_remain_real_optional_text_questions() {
         );
         assert_eq!(
             converted.request.questions[0].kind,
-            QuestionPromptKind::SingleSelect { allow_other: false }
+            QuestionPromptKind::SingleSelect {
+                allow_other: false,
+                allow_note: false
+            }
         );
         let response = fixture_answers(
             &converted,
@@ -585,19 +882,28 @@ fn elicitation_restores_option_previews_without_changing_wire_values() {
     }));
     for prompt in &converted.request.questions {
         assert_eq!(prompt.options[0].description, "Core crate");
-        assert_eq!(prompt.options[0].detail.as_deref(), Some("Try this:\n\n```rust\nfn run() {}\n```"));
+        assert_eq!(
+            prompt.options[0].detail.as_deref(),
+            Some("Try this:\n\n```rust\nfn run() {}\n```")
+        );
         assert_eq!(prompt.options[1].description, "Original description");
         assert!(prompt.options[1].detail.is_none());
         assert_eq!(prompt.options[2].description, "Desktop crate");
         assert!(prompt.options[2].detail.is_none());
     }
     assert!(converted.request.has_details());
-    let response = fixture_answers(&converted, vec![
-        Some("Core".to_string().into()),
-        Some(vec!["Core".to_string(), "TUI".to_string()].into()),
-    ]);
+    let response = fixture_answers(
+        &converted,
+        vec![
+            Some("Core".to_string().into()),
+            Some(vec!["Core".to_string(), "TUI".to_string()].into()),
+        ],
+    );
     let wire = converted.accepted_content(response).unwrap();
-    assert_eq!(serde_json::to_value(wire).unwrap(), json!({"a": "option_0", "b": ["option_0", "option_1"]}));
+    assert_eq!(
+        serde_json::to_value(wire).unwrap(),
+        json!({"a": "option_0", "b": ["option_0", "option_1"]})
+    );
 }
 
 #[test]

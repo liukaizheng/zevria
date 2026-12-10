@@ -2286,15 +2286,16 @@ answer array, for example `"answer": ["Core", "TUI"]`. Select prompts add Other
 automatically; an Other value is returned as text in the same string or array
 shape. Keep option descriptions short and use optional Markdown `detail` for
 long rationale, code, diffs, or mockups. Give code fences a language tag to
-highlight syntax. Native requests opt into `allowChoiceNotes` for predefined
-single-select rows only. In the terminal, `n` opens the inline note editor (`n add
+highlight syntax. A note is enabled per single-select prompt (`allow_note`),
+for native questions and [ACP fields with a note-capable companion](ensemble.md#structured-questions-and-synthesis-evidence).
+In the terminal, `n` opens the inline note editor (`n add
 note` or `n edit note`); Enter answers with that option and its note, and Esc
 returns to the choices without answering. Enter from the list also includes an
 existing draft for the highlighted option. In Desktop, `Add note` / `Edit note`
 appears under the selected radio option and uses the existing `Send answer`
 action. Drafts belong to an option within a prompt and survive moving the
 selection or revisiting a terminal question. Multi-select, Other, text, Skip,
-and ACP forms do not attach notes.
+and ACP choices without a note-capable companion do not attach notes.
 
 The question popup measures prompts, answer labels/descriptions, editors, and
 validation with the exact width and wrapping configuration used to render.

@@ -3968,7 +3968,13 @@ fn question_modal_cursor_edits_are_correlated_and_isolated_from_main_composer() 
     // Native choices, native no-option questions, and ACP Text/multi forms all
     // enter the same SessionViews modal path.
     for (kind, source_label) in [
-        (QuestionPromptKind::SingleSelect { allow_other: true }, None),
+        (
+            QuestionPromptKind::SingleSelect {
+                allow_other: true,
+                allow_note: false,
+            },
+            None,
+        ),
         (
             QuestionPromptKind::Text {
                 min_length: Some(1),
@@ -4083,8 +4089,10 @@ fn choice_note_captures_printable_keys_and_paste_without_touching_the_composer()
     root.set_input_for_test("draft for later", 5);
     let mut views = test_session_views(root);
     let mut request = question_request("native-note");
-    request.allow_choice_notes = true;
-    request.questions.truncate(1);
+    request.questions[0].kind = QuestionPromptKind::SingleSelect {
+        allow_other: true,
+        allow_note: true,
+    };
     views.apply(SessionEvent::Question(QuestionEvent::Asked {
         turn_id: TEST_TURN_ID,
         request,
@@ -4104,6 +4112,12 @@ fn choice_note_captures_printable_keys_and_paste_without_touching_the_composer()
         assert_eq!(views.root().input_cursor(), 5);
     }
     assert!(rendered_views_text(&mut views, 100, 28).contains("n edit note"));
+    assert_eq!(views.handle_event(key(KeyCode::Enter)), None);
+    let plain = rendered_views_text(&mut views, 100, 28);
+    assert!(plain.contains("Tests · 2/2"));
+    assert!(!plain.contains("n add note"));
+    assert_eq!(views.handle_event(key(KeyCode::Char('n'))), None);
+    assert_eq!(rendered_views_text(&mut views, 100, 28), plain);
     assert_eq!(
         views.handle_event(key(KeyCode::Enter)),
         Some(UiAction::Session(
@@ -4111,11 +4125,18 @@ fn choice_note_captures_printable_keys_and_paste_without_touching_the_composer()
                 zevria_session_api::ControlCommand::AnswerQuestion {
                     request_id: QuestionRequestId::new("native-note"),
                     response: QuestionResponse::Answered {
-                        answers: vec![QuestionAnswer {
-                            id: "scope".into(),
-                            answer: Some("Focused".to_string().into()),
-                            note: Some("q? Only for the first release".into()),
-                        }]
+                        answers: vec![
+                            QuestionAnswer {
+                                id: "scope".into(),
+                                answer: Some("Focused".to_string().into()),
+                                note: Some("q? Only for the first release".into()),
+                            },
+                            QuestionAnswer {
+                                id: "tests".into(),
+                                answer: Some("Focused".to_string().into()),
+                                note: None,
+                            },
+                        ]
                     },
                 }
             )
@@ -4123,6 +4144,107 @@ fn choice_note_captures_printable_keys_and_paste_without_touching_the_composer()
     );
     assert_eq!(views.root().input(), "draft for later");
     assert_eq!(views.root().input_cursor(), 5);
+}
+
+#[test]
+fn question_modal_antigravity_folds_other_into_three_steps_with_per_prompt_choice_notes() {
+    let mut root = App::new();
+    start_empty_turn(&mut root, TEST_TURN_ID, SessionMode::Plan);
+    let mut views = test_session_views(root);
+    // The host has already normalized three qN/qN_other pairs. Each optional
+    // prompt has one step; only the single-select prompts can attach notes.
+    let mut request = question_request("agy-three");
+    request.source_label = Some("Antigravity CLI".into());
+    let mut format = request.questions[0].clone();
+    format.header = "Format".into();
+    format.question = "Which report format?".into();
+    request.questions.push(format);
+    for (i, prompt) in request.questions.iter_mut().enumerate() {
+        prompt.id = format!("q{}", i + 1);
+        prompt.required = false;
+        prompt.kind = if i == 1 {
+            QuestionPromptKind::MultiSelect {
+                min_selections: None,
+                max_selections: None,
+                allow_other: true,
+            }
+        } else {
+            QuestionPromptKind::SingleSelect {
+                allow_other: true,
+                allow_note: true,
+            }
+        };
+    }
+    views.apply(SessionEvent::Question(QuestionEvent::Asked {
+        turn_id: TEST_TURN_ID,
+        request,
+    }));
+
+    let first = rendered_views_text(&mut views, 100, 28);
+    assert!(first.contains("Antigravity CLI · Scope · 1/3"), "{first}");
+    assert!(first.contains("Other") && first.contains("Skip") && first.contains("n add note"));
+    let note = "Only for the first release";
+    for event in [
+        key(KeyCode::Char('n')),
+        Event::Paste(note.into()),
+        key(KeyCode::Enter),
+    ] {
+        assert_eq!(views.handle_event(event), None);
+    }
+
+    let second = rendered_views_text(&mut views, 100, 28);
+    assert!(second.contains("Antigravity CLI · Tests · 2/3"), "{second}");
+    assert!(second.contains("Other") && second.contains("Skip"));
+    assert!(!second.contains("n add note"));
+    assert_eq!(views.handle_event(key(KeyCode::Char('n'))), None);
+    assert_eq!(rendered_views_text(&mut views, 100, 28), second);
+    let custom = "Run the smoke tests";
+    for event in [
+        key(KeyCode::End),
+        key(KeyCode::Up),
+        key(KeyCode::Enter),
+        Event::Paste(custom.into()),
+        key(KeyCode::Enter),
+        key(KeyCode::Enter),
+    ] {
+        assert_eq!(views.handle_event(event), None);
+    }
+
+    let third = rendered_views_text(&mut views, 100, 28);
+    assert!(third.contains("Antigravity CLI · Format · 3/3"), "{third}");
+    assert!(third.contains("n add note"));
+    assert_eq!(views.handle_event(key(KeyCode::End)), None);
+    assert!(!rendered_views_text(&mut views, 100, 28).contains("n add note"));
+    let answer = views.handle_event(key(KeyCode::Enter));
+    assert_eq!(
+        answer,
+        Some(UiAction::Session(
+            zevria_session_api::SessionCommand::Control(
+                zevria_session_api::ControlCommand::AnswerQuestion {
+                    request_id: QuestionRequestId::new("agy-three"),
+                    response: QuestionResponse::Answered {
+                        answers: vec![
+                            QuestionAnswer {
+                                id: "q1".into(),
+                                answer: Some("Focused".to_string().into()),
+                                note: Some(note.into())
+                            },
+                            QuestionAnswer {
+                                id: "q2".into(),
+                                answer: Some(QuestionAnswerValue::Strings(vec![custom.into()])),
+                                note: None
+                            },
+                            QuestionAnswer {
+                                id: "q3".into(),
+                                answer: None,
+                                note: None
+                            },
+                        ]
+                    },
+                }
+            )
+        ))
+    );
 }
 
 #[test]
@@ -4268,7 +4390,6 @@ fn question_modal_codex_three_questions_use_inline_other_without_note_steps() {
     // Host-normalized Codex ACP 1.13.1 shape: six wire properties have already
     // become three required selects. The TUI never sees note IDs or wire tokens.
     let request = QuestionRequest {
-        allow_choice_notes: false,
         id: QuestionRequestId::new("codex-three"),
         questions: (0..3)
             .map(|index| QuestionPrompt {
@@ -4287,7 +4408,10 @@ fn question_modal_codex_three_questions_use_inline_other_without_note_steps() {
                         detail: None,
                     },
                 ],
-                kind: QuestionPromptKind::SingleSelect { allow_other: true },
+                kind: QuestionPromptKind::SingleSelect {
+                    allow_other: true,
+                    allow_note: true,
+                },
                 required: true,
                 default: None,
             })

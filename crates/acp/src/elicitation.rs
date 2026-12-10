@@ -39,6 +39,7 @@ enum BindingKind {
     Single {
         options: BTreeMap<String, String>,
         allow_other: bool,
+        allow_note: bool,
     },
     Multi {
         options: BTreeMap<String, String>,
@@ -60,6 +61,7 @@ impl QuestionForm {
         let mut answers = Vec::with_capacity(self.bindings.len());
         for binding in &self.bindings {
             let value = content.remove(&binding.property);
+            let mut note = None;
             let answer = match (&binding.kind, value) {
                 (_, None) if !binding.required => None,
                 (_, None) => {
@@ -82,6 +84,7 @@ impl QuestionForm {
                     BindingKind::Single {
                         options,
                         allow_other,
+                        allow_note,
                     },
                     Some(ElicitationContentValue::String(value)),
                 ) => {
@@ -89,11 +92,14 @@ impl QuestionForm {
                         let other = take_other(&mut content, binding)?;
                         Some(QuestionAnswerValue::String(other))
                     } else {
-                        Some(QuestionAnswerValue::String(
-                            options.get(&value).cloned().ok_or_else(|| {
-                                "the client returned an unknown choice".to_string()
-                            })?,
-                        ))
+                        let label = options
+                            .get(&value)
+                            .cloned()
+                            .ok_or_else(|| "the client returned an unknown choice".to_string())?;
+                        if *allow_note {
+                            note = take_choice_note(&mut content, binding)?;
+                        }
+                        Some(QuestionAnswerValue::String(label))
                     }
                 }
                 (
@@ -134,7 +140,7 @@ impl QuestionForm {
             answers.push(QuestionAnswer {
                 id: binding.id.clone(),
                 answer,
-                note: None,
+                note,
             });
         }
         Ok(QuestionResponse::Answered { answers })
@@ -161,12 +167,25 @@ pub(crate) fn question_form(
         let (property_schema, binding_kind, other_property) = question_property(question, index)?;
         schema = schema.property(property.clone(), property_schema, question.required);
         if let Some(other_property) = &other_property {
+            let allow_choice_note = matches!(
+                binding_kind,
+                BindingKind::Single {
+                    allow_note: true,
+                    ..
+                }
+            );
+            let description = if allow_choice_note {
+                "Custom answer used when Other is selected, or optional note for a chosen option."
+            } else {
+                "Custom answer used when Other is selected."
+            };
             let mut companion = StringPropertySchema::new()
                 .title(format!("{} — Other", question.header))
-                .description("Custom answer used when Other is selected.")
+                .description(description)
                 .meta(ZevriaElicitationMeta::custom_answer(CustomAnswer {
                     question_id: &property,
                     other_value: OTHER_TOKEN,
+                    allow_choice_note,
                 }));
             if let Some(default) = other_default(question) {
                 companion = companion.default_value(default);
@@ -222,7 +241,10 @@ fn question_property(
                 None,
             ))
         }
-        QuestionPromptKind::SingleSelect { allow_other } => {
+        QuestionPromptKind::SingleSelect {
+            allow_other,
+            allow_note,
+        } => {
             let (options, values) = select_options(question, *allow_other);
             let mut schema = StringPropertySchema::new()
                 .title(question.header.clone())
@@ -243,6 +265,7 @@ fn question_property(
                 BindingKind::Single {
                     options,
                     allow_other: *allow_other,
+                    allow_note: *allow_other && *allow_note,
                 },
                 allow_other.then(|| format!("question_{index}_other")),
             ))
@@ -324,7 +347,9 @@ fn other_default(question: &QuestionPrompt) -> Option<String> {
     let predefined = |value: &str| question.options.iter().any(|option| option.label == value);
     match (&question.kind, &question.default) {
         (
-            QuestionPromptKind::SingleSelect { allow_other: true },
+            QuestionPromptKind::SingleSelect {
+                allow_other: true, ..
+            },
             Some(QuestionAnswerValue::String(default)),
         ) if !predefined(default) => Some(default.clone()),
         (
@@ -355,6 +380,21 @@ fn take_other(
         return Err("Other companion text must not be blank".to_string());
     }
     Ok(value)
+}
+
+fn take_choice_note(
+    content: &mut BTreeMap<String, ElicitationContentValue>,
+    binding: &QuestionBinding,
+) -> Result<Option<String>, String> {
+    match binding
+        .other_property
+        .as_ref()
+        .and_then(|name| content.remove(name))
+    {
+        None => Ok(None),
+        Some(ElicitationContentValue::String(raw)) => Ok((!raw.trim().is_empty()).then_some(raw)),
+        Some(_) => Err("the client returned the wrong value type for choice note".to_string()),
+    }
 }
 
 fn validate_length(

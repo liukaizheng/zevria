@@ -93,7 +93,6 @@ impl SessionRuntimeFactory for WorkerFactory {
                                 tx.send(SessionEvent::Question(QuestionEvent::Asked {
                                     turn_id,
                                     request: QuestionRequest {
-                                        allow_choice_notes: false,
                                         id: QuestionRequestId::new("scope"),
                                         questions: vec![QuestionPrompt {
                                             id: "scope".into(),
@@ -106,6 +105,7 @@ impl SessionRuntimeFactory for WorkerFactory {
                                             }],
                                             kind: QuestionPromptKind::SingleSelect {
                                                 allow_other: false,
+                                                allow_note: false,
                                             },
                                             required: true,
                                             default: None,

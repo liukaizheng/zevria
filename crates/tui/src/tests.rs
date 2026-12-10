@@ -1226,7 +1226,6 @@ fn session_summary(id: &str, preview: Option<&str>) -> SessionSummary {
 
 fn question_request(id: &str) -> QuestionRequest {
     QuestionRequest {
-        allow_choice_notes: false,
         id: QuestionRequestId::new(id),
         questions: vec![
             QuestionPrompt {
@@ -1245,7 +1244,10 @@ fn question_request(id: &str) -> QuestionRequest {
                         detail: None,
                     },
                 ],
-                kind: QuestionPromptKind::SingleSelect { allow_other: true },
+                kind: QuestionPromptKind::SingleSelect {
+                    allow_other: true,
+                    allow_note: false,
+                },
                 required: true,
                 default: None,
             },
@@ -1265,7 +1267,10 @@ fn question_request(id: &str) -> QuestionRequest {
                         detail: None,
                     },
                 ],
-                kind: QuestionPromptKind::SingleSelect { allow_other: true },
+                kind: QuestionPromptKind::SingleSelect {
+                    allow_other: true,
+                    allow_note: false,
+                },
                 required: true,
                 default: None,
             },

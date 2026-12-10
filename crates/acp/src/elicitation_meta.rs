@@ -16,6 +16,12 @@ pub struct OptionDetail<'a> {
 pub struct CustomAnswer<'a> {
     pub question_id: &'a str,
     pub other_value: &'a str,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub allow_choice_note: bool,
+}
+
+const fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl ZevriaElicitationMeta {
@@ -69,9 +75,16 @@ impl ZevriaElicitationMeta {
         if other_value.trim().is_empty() {
             return Err("native custom-answer metadata otherValue must not be blank");
         }
+        let allow_choice_note = match object.get("allowChoiceNote") {
+            None => false,
+            Some(value) => value
+                .as_bool()
+                .ok_or("native custom-answer metadata allowChoiceNote must be boolean")?,
+        };
         Ok(Some(CustomAnswer {
             question_id,
             other_value,
+            allow_choice_note,
         }))
     }
 }

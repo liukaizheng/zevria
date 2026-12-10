@@ -19,7 +19,6 @@ fn start(workspace: &mut WorkspaceModel) {
 }
 fn question(kind: QuestionPromptKind) -> QuestionRequest {
     QuestionRequest {
-        allow_choice_notes: false,
         id: QuestionRequestId::new("q"),
         source_label: None,
         dismissible: false,
@@ -78,7 +77,10 @@ fn child_events_never_promote_root_or_steal_questions() {
         id,
         event: Box::new(E::Question(QuestionEvent::Asked {
             turn_id: TURN,
-            request: question(QuestionPromptKind::SingleSelect { allow_other: true }),
+            request: question(QuestionPromptKind::SingleSelect {
+                allow_other: true,
+                allow_note: false,
+            }),
         })),
     })));
     assert!(workspace.controls.question.is_none());
@@ -86,7 +88,10 @@ fn child_events_never_promote_root_or_steal_questions() {
 #[test]
 fn question_requires_root_acceptance_and_both_close_identities() {
     let mut workspace = WorkspaceModel::default();
-    let request = question(QuestionPromptKind::SingleSelect { allow_other: true });
+    let request = question(QuestionPromptKind::SingleSelect {
+        allow_other: true,
+        allow_note: false,
+    });
     workspace.apply(U::Lifecycle(E::Question(QuestionEvent::Asked {
         turn_id: TURN,
         request: request.clone(),
@@ -120,7 +125,10 @@ fn fresh_handoff_is_typed_and_disconnect_clears_modal() {
     start(&mut workspace);
     workspace.apply(U::Lifecycle(E::Question(QuestionEvent::Asked {
         turn_id: TURN,
-        request: question(QuestionPromptKind::SingleSelect { allow_other: true }),
+        request: question(QuestionPromptKind::SingleSelect {
+            allow_other: true,
+            allow_note: false,
+        }),
     })));
     let handoff = PlanHandoff::new(
         zevria_workflow::PlanImplementationId::new(),
@@ -158,7 +166,10 @@ fn question_text_single_other_multiselect_and_optional_skip_have_exact_wire_type
     assert!(form.dismiss().is_err());
     let mut form = QuestionForm::new(
         TURN,
-        question(QuestionPromptKind::SingleSelect { allow_other: true }),
+        question(QuestionPromptKind::SingleSelect {
+            allow_other: true,
+            allow_note: false,
+        }),
     );
     form.answers[0].other = true;
     assert!(form.response().is_err());
@@ -195,7 +206,10 @@ fn question_text_single_other_multiselect_and_optional_skip_have_exact_wire_type
 }
 #[test]
 fn question_preview_defaults_to_detail_and_tracks_choices_without_selecting_on_preview() {
-    let mut request = question(QuestionPromptKind::SingleSelect { allow_other: true });
+    let mut request = question(QuestionPromptKind::SingleSelect {
+        allow_other: true,
+        allow_note: false,
+    });
     let prompt = &mut request.questions[0];
     prompt.options[0].detail = Some("Preview A".into());
     prompt.default = Some("B".to_string().into());
@@ -260,8 +274,10 @@ fn multi_select_needs_one_choice_and_deduplicates_other() {
 
 #[test]
 fn choice_notes_are_scoped_to_the_selected_radio_and_omitted_for_other_and_skip() {
-    let mut request = question(QuestionPromptKind::SingleSelect { allow_other: true });
-    request.allow_choice_notes = true;
+    let mut request = question(QuestionPromptKind::SingleSelect {
+        allow_other: true,
+        allow_note: true,
+    });
     request.questions[0].required = false;
     let mut form = QuestionForm::new(TURN, request);
     assert_eq!(form.choice_note_draft(0, 0), None);
@@ -299,10 +315,12 @@ fn choice_notes_are_scoped_to_the_selected_radio_and_omitted_for_other_and_skip(
     assert_eq!(first(&form).note, None);
 
     form.answers[0].skip = false;
-    form.request.allow_choice_notes = false;
+    form.request.questions[0].kind = QuestionPromptKind::SingleSelect {
+        allow_other: true,
+        allow_note: false,
+    };
     assert_eq!(form.choice_note_draft(0, 0), None);
     assert_eq!(first(&form).note, None);
-    form.request.allow_choice_notes = true;
     form.request.questions[0].kind = QuestionPromptKind::MultiSelect {
         min_selections: None,
         max_selections: None,
@@ -559,7 +577,10 @@ mod transcript_edits {
 
         workspace.controls.question = Some(QuestionForm::new(
             TURN,
-            question(QuestionPromptKind::SingleSelect { allow_other: true }),
+            question(QuestionPromptKind::SingleSelect {
+                allow_other: true,
+                allow_note: false,
+            }),
         ));
         assert!(!workspace.can_edit_transcript());
         workspace.controls.question = None;

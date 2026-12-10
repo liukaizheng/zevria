@@ -978,11 +978,13 @@ impl Tool for QuestionStubTool {
                             detail: None,
                         },
                     ],
-                    kind: QuestionPromptKind::SingleSelect { allow_other: true },
+                    kind: QuestionPromptKind::SingleSelect {
+                        allow_other: true,
+                        allow_note: true,
+                    },
                     required: true,
                     default: None,
                 }],
-                true,
                 turn,
             )
             .await?;
@@ -1235,8 +1237,9 @@ fn insert_scope_decision_batch() -> AgentUserDecisionBatch {
             answer: AgentUserDecisionValue::String {
                 value: value.to_string(),
             },
+            note: None,
         };
-    let answers = vec![
+    let mut answers = vec![
         answer(
             "insert_turn_start",
             "Insert behavior",
@@ -1250,6 +1253,7 @@ fn insert_scope_decision_batch() -> AgentUserDecisionBatch {
             "Leave Select mode as-is (Recommended)",
         ),
     ];
+    answers[0].note = Some("Only when a user message starts the turn".into());
     AgentUserDecisionBatch {
         request_id,
         answers,

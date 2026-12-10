@@ -169,7 +169,7 @@ impl QuestionForm {
                     );
                     QuestionAnswerValue::String(text.into())
                 }
-                QuestionPromptKind::SingleSelect { allow_other } => {
+                QuestionPromptKind::SingleSelect { allow_other, .. } => {
                     let value = if draft.other {
                         anyhow::ensure!(*allow_other, "Other is not allowed");
                         draft.text.trim().to_string()

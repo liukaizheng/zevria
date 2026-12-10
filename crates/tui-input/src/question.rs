@@ -150,7 +150,7 @@ impl PromptState {
                 state.editor.input.clone_from(value);
             }
             (
-                QuestionPromptKind::SingleSelect { allow_other },
+                QuestionPromptKind::SingleSelect { allow_other, .. },
                 Some(QuestionAnswerValue::String(value)),
             ) => {
                 if let Some(index) = prompt
@@ -495,7 +495,7 @@ impl QuestionDialog {
                 min_length,
                 max_length,
             } => self.handle_text_key(code, modifiers, min_length, max_length),
-            QuestionPromptKind::SingleSelect { allow_other } => {
+            QuestionPromptKind::SingleSelect { allow_other, .. } => {
                 self.handle_single_key(code, allow_other)
             }
             QuestionPromptKind::MultiSelect {
@@ -800,7 +800,7 @@ impl QuestionDialog {
         let current = self.current();
         match &current.kind {
             QuestionPromptKind::Text { .. } => 1 + usize::from(!current.required),
-            QuestionPromptKind::SingleSelect { allow_other } => {
+            QuestionPromptKind::SingleSelect { allow_other, .. } => {
                 current.options.len() + usize::from(*allow_other) + usize::from(!current.required)
             }
             QuestionPromptKind::MultiSelect { allow_other, .. } => {
@@ -861,7 +861,6 @@ impl QuestionDialog {
             QuestionContent::new(
                 prompt,
                 state,
-                self.form.request.allow_choice_notes,
                 self.form.error.as_deref(),
                 inner_width,
                 answer_width,
@@ -1140,7 +1139,6 @@ impl QuestionContent {
     fn new(
         prompt: &QuestionPrompt,
         state: &PromptState,
-        allow_choice_notes: bool,
         validation_error: Option<&str>,
         prompt_width: u16,
         width: u16,
@@ -1192,7 +1190,7 @@ impl QuestionContent {
                     ];
                     let mut rows = measured_rows(&lines, width);
                     let mut caret_row = None;
-                    if allow_choice_notes && !multi {
+                    if prompt.allows_choice_note() {
                         if state.choice_editor == ChoiceEditor::Note(index) {
                             let editor = &state.choice_notes[&index];
                             let (line, measurement) =
@@ -1225,7 +1223,7 @@ impl QuestionContent {
         }
 
         let allow_other = match &prompt.kind {
-            QuestionPromptKind::SingleSelect { allow_other }
+            QuestionPromptKind::SingleSelect { allow_other, .. }
             | QuestionPromptKind::MultiSelect { allow_other, .. } => *allow_other,
             QuestionPromptKind::Text { .. } => false,
         };
@@ -1579,7 +1577,6 @@ mod tests {
 
     fn request() -> QuestionRequest {
         QuestionRequest {
-            allow_choice_notes: false,
             id: QuestionRequestId::new("request-1"),
             questions: vec![
                 QuestionPrompt {
@@ -1598,7 +1595,10 @@ mod tests {
                             detail: None,
                         },
                     ],
-                    kind: QuestionPromptKind::SingleSelect { allow_other: true },
+                    kind: QuestionPromptKind::SingleSelect {
+                        allow_other: true,
+                        allow_note: false,
+                    },
                     required: true,
                     default: None,
                 },
@@ -1618,7 +1618,10 @@ mod tests {
                             detail: None,
                         },
                     ],
-                    kind: QuestionPromptKind::SingleSelect { allow_other: true },
+                    kind: QuestionPromptKind::SingleSelect {
+                        allow_other: true,
+                        allow_note: false,
+                    },
                     required: true,
                     default: None,
                 },
@@ -1657,7 +1660,10 @@ mod tests {
     fn editor_kinds() -> [QuestionPromptKind; 3] {
         [
             text_kind(),
-            QuestionPromptKind::SingleSelect { allow_other: true },
+            QuestionPromptKind::SingleSelect {
+                allow_other: true,
+                allow_note: false,
+            },
             QuestionPromptKind::MultiSelect {
                 min_selections: None,
                 max_selections: None,
@@ -1721,10 +1727,14 @@ mod tests {
     }
 
     fn native_request() -> QuestionRequest {
-        QuestionRequest {
-            allow_choice_notes: true,
-            ..request()
+        let mut request = request();
+        for prompt in &mut request.questions {
+            prompt.kind = QuestionPromptKind::SingleSelect {
+                allow_other: true,
+                allow_note: true,
+            };
         }
+        request
     }
 
     fn note_key(dialog: &mut QuestionDialog, code: KeyCode) -> QuestionDialogAction {
@@ -1756,18 +1766,15 @@ mod tests {
 
         for request in [
             request(),
-            QuestionRequest {
-                allow_choice_notes: true,
-                ..editor_request(
-                    QuestionPromptKind::MultiSelect {
-                        min_selections: None,
-                        max_selections: None,
-                        allow_other: true,
-                    },
-                    "",
-                    false,
-                )
-            },
+            editor_request(
+                QuestionPromptKind::MultiSelect {
+                    min_selections: None,
+                    max_selections: None,
+                    allow_other: true,
+                },
+                "",
+                false,
+            ),
         ] {
             let mut dialog = QuestionDialog::new(TurnId::new(1), request);
             assert!(!note_hint(&dialog).contains("note"));
@@ -2767,7 +2774,6 @@ mod tests {
         let content = QuestionContent::new(
             dialog.current(),
             state,
-            dialog.form.request.allow_choice_notes,
             dialog.form.error.as_deref(),
             key.inner_width,
             if key.mode == QuestionLayoutMode::SideBySide {
@@ -3175,7 +3181,10 @@ mod tests {
     #[test]
     fn custom_defaults_do_not_enable_other_when_disallowed() {
         for kind in [
-            QuestionPromptKind::SingleSelect { allow_other: false },
+            QuestionPromptKind::SingleSelect {
+                allow_other: false,
+                allow_note: false,
+            },
             QuestionPromptKind::MultiSelect {
                 min_selections: None,
                 max_selections: None,
@@ -3201,7 +3210,6 @@ mod tests {
     #[test]
     fn acp_multi_select_defaults_bounds_skip_and_source_label_are_supported() {
         let multi = QuestionRequest {
-            allow_choice_notes: false,
             id: QuestionRequestId::new("multi"),
             questions: vec![QuestionPrompt {
                 id: "targets".to_string(),
@@ -3262,7 +3270,6 @@ mod tests {
         let mut dialog = QuestionDialog::new(
             TurnId::new(4),
             QuestionRequest {
-                allow_choice_notes: false,
                 id: QuestionRequestId::new("skip"),
                 questions: vec![QuestionPrompt {
                     id: "optional".to_string(),
@@ -3273,7 +3280,10 @@ mod tests {
                         description: String::new(),
                         detail: None,
                     }],
-                    kind: QuestionPromptKind::SingleSelect { allow_other: false },
+                    kind: QuestionPromptKind::SingleSelect {
+                        allow_other: false,
+                        allow_note: false,
+                    },
                     required: false,
                     default: None,
                 }],
@@ -3317,7 +3327,6 @@ mod tests {
     #[test]
     fn multi_select_other_returns_to_choices_and_clears_stale_validation() {
         let request = QuestionRequest {
-            allow_choice_notes: false,
             id: QuestionRequestId::new("multi-other"),
             questions: vec![QuestionPrompt {
                 id: "targets".to_string(),
@@ -3392,7 +3401,6 @@ mod tests {
     fn wrapped_options_keep_every_selectable_row_reachable() {
         let option_count = 10;
         let wrapped = QuestionRequest {
-            allow_choice_notes: false,
             id: QuestionRequestId::new("wrapped"),
             questions: vec![QuestionPrompt {
                 id: "wrapped-options".to_string(),
@@ -3409,7 +3417,7 @@ mod tests {
                         detail: None,
                     })
                     .collect(),
-                kind: QuestionPromptKind::SingleSelect { allow_other: true },
+                kind: QuestionPromptKind::SingleSelect { allow_other: true, allow_note: false },
                 required: false,
                 default: None,
             }],
@@ -3551,7 +3559,6 @@ mod tests {
     #[test]
     fn optional_text_navigation_is_directional_and_j_k_remain_text() {
         let text_request = QuestionRequest {
-            allow_choice_notes: false,
             id: QuestionRequestId::new("text-navigation"),
             questions: vec![QuestionPrompt {
                 id: "text".to_string(),
@@ -3584,7 +3591,6 @@ mod tests {
     #[test]
     fn pinned_prompt_and_validation_remain_visible_while_answers_scroll() {
         let validation_request = QuestionRequest {
-            allow_choice_notes: false,
             id: QuestionRequestId::new("validation"),
             questions: vec![QuestionPrompt {
                 id: "multi".to_string(),
@@ -3629,7 +3635,6 @@ mod tests {
     #[test]
     fn oversized_options_and_long_editors_keep_their_anchor_reachable() {
         let tall_request = QuestionRequest {
-            allow_choice_notes: false,
             id: QuestionRequestId::new("tall-option"),
             questions: vec![QuestionPrompt {
                 id: "tall".to_string(),
@@ -3640,7 +3645,10 @@ mod tests {
                     description: "description ".repeat(60),
                     detail: None,
                 }],
-                kind: QuestionPromptKind::SingleSelect { allow_other: false },
+                kind: QuestionPromptKind::SingleSelect {
+                    allow_other: false,
+                    allow_note: false,
+                },
                 required: true,
                 default: None,
             }],
@@ -3653,7 +3661,6 @@ mod tests {
         assert_focus_reachable(&tall);
 
         let text_request = QuestionRequest {
-            allow_choice_notes: false,
             id: QuestionRequestId::new("long-text"),
             questions: vec![QuestionPrompt {
                 id: "text".to_string(),
@@ -3706,7 +3713,6 @@ mod tests {
         let fit_content = QuestionContent::new(
             fitting.current(),
             fitting.state(),
-            fitting.form.request.allow_choice_notes,
             None,
             fit_layout.inner_width,
             fit_layout.inner_width,
@@ -3721,7 +3727,6 @@ mod tests {
         assert!(!rendered.contains('█'), "fitting answers need no scrollbar");
 
         let fallback_request = QuestionRequest {
-            allow_choice_notes: false,
             id: QuestionRequestId::new("fallback"),
             questions: vec![QuestionPrompt {
                 id: "fallback-text".to_string(),
@@ -3770,7 +3775,6 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let transition_request = QuestionRequest {
-            allow_choice_notes: false,
             id: QuestionRequestId::new("transitions"),
             questions: vec![
                 QuestionPrompt {
@@ -3778,7 +3782,10 @@ mod tests {
                     header: "First".to_string(),
                     question: "First question".to_string(),
                     options: options.clone(),
-                    kind: QuestionPromptKind::SingleSelect { allow_other: false },
+                    kind: QuestionPromptKind::SingleSelect {
+                        allow_other: false,
+                        allow_note: false,
+                    },
                     required: true,
                     default: None,
                 },
@@ -3787,7 +3794,10 @@ mod tests {
                     header: "Second".to_string(),
                     question: "Second question".to_string(),
                     options,
-                    kind: QuestionPromptKind::SingleSelect { allow_other: false },
+                    kind: QuestionPromptKind::SingleSelect {
+                        allow_other: false,
+                        allow_note: false,
+                    },
                     required: true,
                     default: None,
                 },
@@ -3828,14 +3838,16 @@ mod tests {
     #[test]
     fn malformed_empty_select_is_defensive_even_when_constructed_in_memory() {
         let request = QuestionRequest {
-            allow_choice_notes: false,
             id: QuestionRequestId::new("empty-select"),
             questions: vec![QuestionPrompt {
                 id: "empty".to_string(),
                 header: "Empty".to_string(),
                 question: "Choose".to_string(),
                 options: Vec::new(),
-                kind: QuestionPromptKind::SingleSelect { allow_other: false },
+                kind: QuestionPromptKind::SingleSelect {
+                    allow_other: false,
+                    allow_note: false,
+                },
                 required: true,
                 default: None,
             }],

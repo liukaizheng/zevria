@@ -220,7 +220,6 @@ async fn direct_control_answers_questions_without_allocating_a_turn() {
             .requester
             .ask_request(
                 QuestionRequest {
-                    allow_choice_notes: false,
                     id: QuestionRequestId::new("direct"),
                     questions: Vec::new(),
                     source_label: None,
@@ -406,6 +405,7 @@ async fn captured_insert_decision_resolves_incident_without_duplicate_root_quest
         assert!(synthesis.contains("userDecisions"));
         assert!(synthesis.contains("Also auto-exit Insert on turn start"));
         assert!(synthesis.contains("Leave Select mode as-is (Recommended)"));
+        assert!(synthesis.contains(decision.answers[0].note.as_deref().unwrap()));
     }
 
     let lifecycle = collect_events(&mut receiver).await;
@@ -755,7 +755,7 @@ async fn question_answer_and_note_resume_the_same_turn_and_persist_as_one_tool_r
     })
     .await
     .expect("question should arrive promptly");
-    assert!(request.allow_choice_notes);
+    assert!(request.allows_choice_note(0, 0));
     let response = QuestionResponse::Answered {
         answers: vec![QuestionAnswer {
             id: "scope".to_string(),

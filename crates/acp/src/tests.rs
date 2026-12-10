@@ -178,7 +178,6 @@ pub(super) fn chunk_id(update: &AcpSessionUpdate) -> &str {
 #[test]
 fn question_forms_round_trip_optional_text_multi_select_and_other_values() {
     let request = QuestionRequest {
-        allow_choice_notes: false,
         id: QuestionRequestId::new("batch"),
         questions: vec![
             QuestionPrompt {
@@ -389,7 +388,7 @@ fn native_question_companions_preserve_requiredness_defaults_and_round_trip_answ
     use zevria_foundation::QuestionAnswerValue;
 
     let detail = "Use the core crate.\n\n```rust\nfn run() {}\n```";
-    for multi in [false, true] {
+    for (multi, allow_note) in [(false, false), (false, true), (true, false)] {
         for required in [false, true] {
             let answer = |custom: bool| {
                 if multi {
@@ -403,7 +402,6 @@ fn native_question_companions_preserve_requiredness_defaults_and_round_trip_answ
                 }
             };
             let request = QuestionRequest {
-                allow_choice_notes: true,
                 id: QuestionRequestId::new("native"),
                 questions: vec![QuestionPrompt {
                     id: "target".into(),
@@ -421,7 +419,10 @@ fn native_question_companions_preserve_requiredness_defaults_and_round_trip_answ
                             allow_other: true,
                         }
                     } else {
-                        QuestionPromptKind::SingleSelect { allow_other: true }
+                        QuestionPromptKind::SingleSelect {
+                            allow_other: true,
+                            allow_note,
+                        }
                     },
                     required,
                     default: Some(answer(true)),
@@ -431,12 +432,6 @@ fn native_question_companions_preserve_requiredness_defaults_and_round_trip_answ
             };
             let form = question_form(&"session".into(), &request).unwrap();
             let wire = serde_json::to_value(&form.request).unwrap();
-            let legacy_request = QuestionRequest {
-                allow_choice_notes: false,
-                ..request
-            };
-            let legacy = question_form(&"session".into(), &legacy_request).unwrap();
-            assert_eq!(wire, serde_json::to_value(&legacy.request).unwrap());
             let schema = &wire["requestedSchema"];
             let property = &schema["properties"]["question_0"];
             let options = if multi {
@@ -454,15 +449,21 @@ fn native_question_companions_preserve_requiredness_defaults_and_round_trip_answ
                     .get("_meta")
                     .is_none_or(serde_json::Value::is_null)
             );
+            let mut companion_meta = json!({"zevria": {
+                "questionId": "question_0", "isOtherAnswer": true, "otherValue": "__zevria_other__"
+            }});
+            if allow_note {
+                companion_meta["zevria"]["allowChoiceNote"] = json!(true);
+            }
+            let companion = &schema["properties"]["question_0_other"];
+            assert_eq!(companion["_meta"], companion_meta);
             assert_eq!(
-                schema["properties"]["question_0_other"]["_meta"],
-                json!({"zevria": {
-                    "questionId": "question_0", "isOtherAnswer": true, "otherValue": "__zevria_other__"
-                }})
-            );
-            assert_eq!(
-                schema["properties"]["question_0_other"]["description"],
-                "Custom answer used when Other is selected."
+                companion["description"],
+                if allow_note {
+                    "Custom answer used when Other is selected, or optional note for a chosen option."
+                } else {
+                    "Custom answer used when Other is selected."
+                }
             );
             assert_eq!(
                 schema["properties"]["question_0_other"]["default"],
@@ -533,6 +534,35 @@ fn native_question_companions_preserve_requiredness_defaults_and_round_trip_answ
                 assert_eq!(answers[0].id, "target");
                 assert_eq!(answers[0].answer, Some(answer(custom)));
                 assert!(answers[0].note.is_none());
+            }
+            if !multi {
+                let with_companion = |value| {
+                    respond(BTreeMap::from([
+                        (
+                            "question_0".into(),
+                            ElicitationContentValue::String("option_0".into()),
+                        ),
+                        ("question_0_other".into(), value),
+                    ]))
+                };
+                for raw in [" Only for the first release \n", " \n"] {
+                    let QuestionResponse::Answered { answers } =
+                        with_companion(ElicitationContentValue::String(raw.into())).unwrap()
+                    else {
+                        panic!("answered with a predefined choice");
+                    };
+                    assert_eq!(answers[0].answer, Some(answer(false)));
+                    assert_eq!(
+                        answers[0].note.as_deref(),
+                        (allow_note && !raw.trim().is_empty()).then_some(raw)
+                    );
+                }
+                if allow_note {
+                    assert_eq!(
+                        with_companion(ElicitationContentValue::Boolean(true)).unwrap_err(),
+                        "the client returned the wrong value type for choice note"
+                    );
+                }
             }
             let missing = respond(BTreeMap::from([(
                 "question_0_other".into(),
@@ -1035,7 +1065,6 @@ impl SessionRuntimeFactory for FakeFactory {
                                     .send(SessionEvent::Question(QuestionEvent::Asked {
                                         turn_id,
                                         request: QuestionRequest {
-                                            allow_choice_notes: false,
                                             id: QuestionRequestId::new("question-1"),
                                             questions: vec![QuestionPrompt {
                                                 id: "scope".to_string(),
@@ -1048,6 +1077,7 @@ impl SessionRuntimeFactory for FakeFactory {
                                                 }],
                                                 kind: QuestionPromptKind::SingleSelect {
                                                     allow_other: true,
+                                                    allow_note: false,
                                                 },
                                                 required: true,
                                                 default: None,

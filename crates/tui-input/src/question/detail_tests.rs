@@ -44,7 +44,6 @@ fn request() -> QuestionRequest {
         }],
         source_label: None,
         dismissible: true,
-        allow_choice_notes: true,
     }
 }
 
