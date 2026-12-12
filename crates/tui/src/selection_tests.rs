@@ -46,7 +46,7 @@ fn single_row_visual_keeps_character_highlight_and_fixed_mode_label() {
         buffer[(start + 3, row)].bg,
         crate::theme::theme().surfaces.selection_background
     );
-    assert_eq!(buffer_row_text(&buffer, 15).trim(), "Build · VISUAL");
+    assert_eq!(buffer_row_text(&buffer, 15).trim(), "● Build · VISUAL");
 }
 
 #[test]
@@ -57,12 +57,12 @@ fn inspect_status_tracks_selection_without_moving_identity_or_hints() {
     assert!(rows[0].trim().starts_with("◂ Explore · A long"));
     assert!(rows[0].contains('…'));
     assert_eq!(rows[18].trim(), "Ctrl+O root · ? help");
-    assert_eq!(rows[19].trim(), "Explore · Normal");
+    assert_eq!(rows[19].trim(), "● Explore · Normal");
 
     press_v(&mut app);
     let rows = rendered_rows(&mut app, 100, 20);
     assert!(rows[18].contains("y copy message"));
-    assert_eq!(rows[19].trim(), "Explore · Select");
+    assert_eq!(rows[19].trim(), "● Explore · Select");
     let header = rows[0].clone();
     app.handle_event(key(KeyCode::Enter));
     app.handle_event(key(KeyCode::Enter));
@@ -73,7 +73,7 @@ fn inspect_status_tracks_selection_without_moving_identity_or_hints() {
         let rows = rendered_rows(&mut app, 100, 20);
         assert_eq!(rows[0], header);
         assert!(rows[18].trim_end().ends_with("? help"));
-        assert_eq!(rows[19].trim(), format!("Explore · {state}"));
+        assert_eq!(rows[19].trim(), format!("● Explore · {state}"));
     }
 }
 

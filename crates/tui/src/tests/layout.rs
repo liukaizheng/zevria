@@ -205,7 +205,7 @@ fn footer_owns_state_and_accounting_while_composer_chrome_is_action_only() {
     let rows = rendered_rows(&mut app, 100, 20);
     let footer = rows.last().expect("footer");
     let body = rows[..rows.len() - 1].concat();
-    assert!(footer.contains("Build · Normal"));
+    assert!(footer.trim_start().starts_with("● Build · Normal"));
     assert!(!body.contains("Build · Normal"));
     assert!(body.contains("i input"));
 
@@ -243,7 +243,7 @@ fn footer_owns_state_and_accounting_while_composer_chrome_is_action_only() {
     let rows = rendered_rows(&mut app, 120, 20);
     let footer = rows.last().expect("footer");
     let body = rows[..rows.len() - 1].concat();
-    assert!(footer.contains("Plan ready"));
+    assert!(footer.trim_start().starts_with("● Plan ready"));
     assert!(!footer.contains(&version.to_string()));
     assert!(!body.contains("Plan ready"));
     assert!(body.contains(&version.to_string()));
@@ -264,12 +264,12 @@ fn spacious_and_compact_frames_use_borderless_transcript_gutters_and_gaps() {
     assert_eq!(buffer[(5, 1)].symbol(), "●");
     assert_eq!(buffer[(2, 14)].symbol(), "╭");
     assert_eq!(buffer[(77, 14)].symbol(), "╮");
-    assert_eq!(buffer[(2, 20)].symbol(), "B");
-    assert_eq!(buffer[(2, 20)].fg, ZEVRIA_DARK.workflow.build);
+    assert_eq!(buffer[(2, 20)].symbol(), "●");
+    assert_eq!(buffer[(4, 20)].symbol(), "B");
+    assert!((0..80).all(|x| buffer[(x, 20)].bg == ZEVRIA_DARK.surfaces.canvas));
     for x in [0, 1, 78, 79] {
         assert_eq!(buffer[(x, 20)].symbol(), " ");
         assert_eq!(buffer[(x, 20)].fg, ZEVRIA_DARK.text.primary);
-        assert_eq!(buffer[(x, 20)].bg, ZEVRIA_DARK.surfaces.canvas);
     }
     assert!((0..80).all(|x| buffer[(x, 13)].symbol() == " "));
     assert!((0..80).all(|x| buffer[(x, 17)].symbol() == " "));
@@ -286,12 +286,12 @@ fn spacious_and_compact_frames_use_borderless_transcript_gutters_and_gaps() {
     assert_eq!(buffer[(4, 0)].symbol(), "●");
     assert_eq!(buffer[(1, 15)].symbol(), "╭");
     assert_eq!(buffer[(78, 15)].symbol(), "╮");
-    assert_eq!(buffer[(1, 19)].symbol(), "B");
-    assert_eq!(buffer[(1, 19)].fg, ZEVRIA_DARK.workflow.build);
+    assert_eq!(buffer[(1, 19)].symbol(), "●");
+    assert_eq!(buffer[(3, 19)].symbol(), "B");
+    assert!((0..80).all(|x| buffer[(x, 19)].bg == ZEVRIA_DARK.surfaces.canvas));
     for x in [0, 79] {
         assert_eq!(buffer[(x, 19)].symbol(), " ");
         assert_eq!(buffer[(x, 19)].fg, ZEVRIA_DARK.text.primary);
-        assert_eq!(buffer[(x, 19)].bg, ZEVRIA_DARK.surfaces.canvas);
     }
 }
 
@@ -619,22 +619,22 @@ fn footer_thresholds_preserve_tiny_interactive_and_inspect_surfaces() {
     let tiny = rendered_rows(&mut root, 40, 4);
     assert!(!tiny.concat().contains("Build ·"));
     let threshold = rendered_rows(&mut root, 40, 5);
-    assert!(threshold.last().expect("footer").contains("Build · Nor…"));
+    assert_eq!(threshold.last().expect("footer").trim(), "● Build · Normal");
 
     let mut inspect = App::subtask_inspect("tiny subtask");
     inspect.seed_history_entry(history_message(Message::assistant("only content")));
     let tiny = rendered_rows(&mut inspect, 40, 3).concat();
     assert!(!tiny.contains("◂ Explore"));
-    assert!(!tiny.contains("Explore · N"));
+    assert!(!tiny.contains("Explore · Normal"));
     assert!(tiny.contains("only content"));
     assert!(!tiny.contains("Conversation"));
     let threshold = rendered_rows(&mut inspect, 40, 4);
-    assert!(threshold[3].contains("Explore · N…"));
+    assert_eq!(threshold[3].trim(), "● Explore · Normal");
     assert!(!threshold.concat().contains("tiny subtask"));
     let short = rendered_rows(&mut inspect, 40, 16);
     assert!(short[0].contains("◂ Explore · tiny subtask"));
     assert!(!short.concat().contains("? help"));
-    assert!(short[15].contains("Explore · N…"));
+    assert_eq!(short[15].trim(), "● Explore · Normal");
 }
 
 #[test]
@@ -651,13 +651,13 @@ fn inspect_panes_use_the_complete_body_without_a_composer() {
         assert!(body.contains("finding"));
         assert!(rows[hints].trim().starts_with("Ctrl+O root"));
         assert!(rows[hints].trim().ends_with("? help"));
-        assert_eq!(rows.last().unwrap().trim(), "Explore · Normal");
+        assert_eq!(rows.last().unwrap().trim(), "● Explore · Normal");
         assert!(!cursor_visible_after_render(&mut inspect, 120, height));
     }
 }
 
 #[test]
-fn status_line_uses_insets_default_background_and_semantic_accents() {
+fn status_line_inherits_canvas_and_keeps_insets_and_semantic_accents() {
     fn assert_primary(app: &mut App, expected_text: &str, expected_color: Color) {
         let mut terminal = Terminal::new(TestBackend::new(100, 20)).expect("terminal");
         terminal
@@ -668,10 +668,28 @@ fn status_line_uses_insets_default_background_and_semantic_accents() {
         let row = (0..buffer.area.width)
             .map(|x| buffer[(x, status_y)].symbol())
             .collect::<String>();
-        assert!(row.contains(expected_text), "missing {expected_text:?}");
-        assert_eq!(buffer[(1, status_y)].fg, expected_color);
-        assert_eq!(buffer[(1, status_y)].bg, ZEVRIA_DARK.surfaces.canvas);
-        assert!(buffer[(1, status_y)].modifier.contains(Modifier::BOLD));
+        assert!(row.starts_with(&format!(" ● {expected_text}")), "{row}");
+        let role = expected_text
+            .split_once(" · ")
+            .map_or(expected_text, |(role, _)| role);
+        let role_end = 3 + role.chars().count() as u16;
+        for x in 1..role_end {
+            let cell = &buffer[(x, status_y)];
+            assert_eq!(cell.fg, expected_color);
+            assert_eq!(cell.modifier, Modifier::BOLD);
+        }
+        if let Some((_, state)) = expected_text.split_once(" · ") {
+            for x in role_end..role_end + 3 {
+                let cell = &buffer[(x, status_y)];
+                assert_eq!(cell.fg, ZEVRIA_DARK.text.muted);
+                assert_eq!(cell.modifier, Modifier::empty());
+            }
+            for x in role_end + 3..role_end + 3 + state.chars().count() as u16 {
+                let cell = &buffer[(x, status_y)];
+                assert_eq!(cell.fg, ZEVRIA_DARK.text.primary);
+                assert_eq!(cell.modifier, Modifier::empty());
+            }
+        }
         assert!((0..buffer.area.width).all(|x| {
             let cell = &buffer[(x, status_y)];
             cell.bg == ZEVRIA_DARK.surfaces.canvas && !cell.modifier.contains(Modifier::REVERSED)
@@ -680,7 +698,6 @@ fn status_line_uses_insets_default_background_and_semantic_accents() {
             let cell = &buffer[(x, status_y)];
             assert_eq!(cell.symbol(), " ");
             assert_eq!(cell.fg, ZEVRIA_DARK.text.primary);
-            assert_eq!(cell.bg, ZEVRIA_DARK.surfaces.canvas);
             assert_eq!(cell.modifier, Modifier::empty());
         }
     }
@@ -734,8 +751,8 @@ fn status_line_uses_insets_default_background_and_semantic_accents() {
     let buffer = terminal.backend().buffer();
     let status_y = buffer.area.height - 1;
     let detail = "Build · Normal";
-    let detail_end = buffer.area.width - 1;
-    let detail_start = detail_end - detail.chars().count() as u16;
+    let detail_start = " ● Persistence degraded  ".chars().count() as u16;
+    let detail_end = detail_start + detail.chars().count() as u16;
     let rendered = (detail_start..detail_end)
         .map(|x| {
             let cell = &buffer[(x, status_y)];
@@ -760,7 +777,13 @@ fn plan_footer_renders_at_threshold_but_height_four_keeps_all_choice_rows_availa
     assert!(tiny.concat().contains("2. Revise the plan"));
 
     let threshold = rendered_rows(&mut app, 100, 5);
-    assert!(threshold.last().expect("footer").contains("Plan ready"));
+    assert!(
+        threshold
+            .last()
+            .expect("footer")
+            .trim_start()
+            .starts_with("● Plan ready")
+    );
     assert!(threshold[..4].concat().contains("2. Revise the plan"));
 }
 
@@ -797,7 +820,8 @@ fn modal_bounds_protect_then_reveal_the_unchanged_footer() {
     assert!(
         rows.last()
             .expect("restored footer")
-            .contains("Build · Wai…")
+            .trim_start()
+            .starts_with("● Build · Waiting")
     );
 }
 

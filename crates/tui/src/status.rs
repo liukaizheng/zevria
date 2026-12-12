@@ -1,29 +1,25 @@
-//! Semantic pane status views and fixed-column one-row rendering.
+//! Semantic pane status views and an adaptive, two-zone footer.
+
+use std::borrow::Cow;
 
 use ratatui::{
     Frame,
+    buffer::CellWidth,
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::Paragraph,
 };
+use unicode_segmentation::UnicodeSegmentation as _;
 use zevria_foundation::{ModelProfileRef, ModelRole};
 use zevria_model::{ContextTokenSnapshot, TokenUsage};
+use zevria_presentation::status::StatusSnapshot;
 
-use crate::text::{display_width, truncate_display_width};
 use crate::theme::theme;
 
-const DIVIDER: &str = " │ ";
-const DIV_W: usize = 3;
 const SEPARATOR: &str = " · ";
-const JOBS_W: usize = 7;
-const SUBTASKS_W: usize = 11;
-const SIDE_CHATS_W: usize = 12;
-const COUNT_GAP: usize = 2;
-const TELEMETRY_GAP: usize = 1;
-const CACHE_W: usize = 11;
-const CONTEXT_W: usize = 20;
-const ACP_CONTEXT_W: usize = 21; // "context 128.0k/200.0k"
+const GROUP_GAP: &str = "  ";
+const DOT: &str = "● ";
+const MIN_MODEL_CELLS: usize = 3;
 
 /// Provider-neutral context accounting supplied by an external ACP worker.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -90,271 +86,465 @@ pub(crate) struct StatusBarView {
     pub(crate) external_context: Option<ExternalContextUsage>,
 }
 
-struct TuiStatusLayout {
-    status_w: usize,
-    model_w: usize,
-    context_w: usize,
-    allow_cached: bool,
-}
-
-impl TuiStatusLayout {
-    fn compute(width: usize) -> Self {
-        let (status_w, model_w, context_w, allow_cached) = match width {
-            150.. => (26, 40, CONTEXT_W, true),
-            114.. => (22, 32, CONTEXT_W, true),
-            92.. => (20, 26, CONTEXT_W, true),
-            76.. => (18, 22, CONTEXT_W, true),
-            60.. => (14, 22, CONTEXT_W, false),
-            34.. => (12, width - 12 - DIV_W, 0, false),
-            _ => (width, 0, 0, false),
+fn rendered_graphemes(text: &str) -> impl Iterator<Item = (&str, usize)> {
+    // Match Buffer::set_line: measure per grapheme, use Ratatui's terminal
+    // width adjustments, and don't charge cells for skipped controls.
+    text.graphemes(true).map(|grapheme| {
+        let cells = if grapheme.contains(char::is_control) {
+            0
+        } else {
+            usize::from(grapheme.cell_width())
         };
-        Self {
-            status_w,
-            model_w,
-            context_w,
-            allow_cached,
-        }
-    }
+        (grapheme, cells)
+    })
 }
 
-#[derive(Default)]
-struct RenderedStatus {
-    spans: Vec<Span<'static>>,
-    column: usize,
+fn rendered_width(text: &str) -> usize {
+    rendered_graphemes(text)
+        .map(|(_, cells)| cells)
+        .fold(0, usize::saturating_add)
 }
 
-impl RenderedStatus {
-    fn push(&mut self, text: impl Into<std::borrow::Cow<'static, str>>, style: Style) {
+/// Shorten text already known to overflow, segmenting each styled part separately.
+fn elide_to_fit<'a>(parts: impl IntoIterator<Item = &'a str>, width: usize) -> String {
+    let ellipsis = "…";
+    let Some(mut remaining) = width.checked_sub(usize::from(ellipsis.cell_width())) else {
+        return String::new();
+    };
+    let mut shortened: String = parts
+        .into_iter()
+        .flat_map(rendered_graphemes)
+        .map_while(|(grapheme, cells)| {
+            remaining = remaining.checked_sub(cells)?;
+            Some(grapheme)
+        })
+        .collect();
+    shortened.push_str(ellipsis);
+    shortened
+}
+
+struct Label<'a> {
+    text: Cow<'a, str>,
+    cells: usize,
+}
+
+impl<'a> Label<'a> {
+    fn new(text: impl Into<Cow<'a, str>>) -> Self {
         let text = text.into();
-        if !text.is_empty() {
-            self.column += display_width(&text);
-            self.spans.push(Span::styled(text, style));
-        }
+        let cells = rendered_width(&text);
+        Self { text, cells }
     }
 
-    fn pad_to(&mut self, column: usize) {
-        if column > self.column {
-            self.push(" ".repeat(column - self.column), Style::default());
-        }
-    }
-
-    fn divider(&mut self) {
-        self.push(DIVIDER, Style::new().fg(theme().surfaces.border));
-    }
-
-    fn push_right_aligned(&mut self, label: &str, end: usize, style: Style) {
-        let text = truncate_display_width(label, end - self.column);
-        self.pad_to(end - display_width(&text));
-        self.push(text, style);
+    fn span(self, style: Style) -> Span<'a> {
+        Span::styled(self.text, style)
     }
 }
 
-/// Draw a compact status line on Zevria's explicit canvas without wrapping.
+struct RowBudget {
+    remaining: usize,
+    left: bool,
+    right: bool,
+}
+
+impl RowBudget {
+    fn spend(&mut self, cells: usize) -> bool {
+        let Some(remaining) = self.remaining.checked_sub(cells) else {
+            return false;
+        };
+        self.remaining = remaining;
+        true
+    }
+
+    fn add_left(&mut self, cells: usize, separator: usize) -> bool {
+        let gap = if self.left {
+            separator
+        } else if self.right {
+            GROUP_GAP.len()
+        } else {
+            0
+        };
+        let fits = cells > 0 && self.spend(cells.saturating_add(gap));
+        self.left |= fits;
+        fits
+    }
+
+    fn add_right(&mut self, cells: usize, separator: usize) -> bool {
+        let gap = if self.right {
+            separator
+        } else if self.left {
+            GROUP_GAP.len()
+        } else {
+            0
+        };
+        let fits = self.spend(cells.saturating_add(gap));
+        self.right |= fits;
+        fits
+    }
+
+    fn padding_before_telemetry(&self) -> usize {
+        // The minimum center gap is already reserved when both zones exist.
+        self.remaining.saturating_add(if self.left && self.right {
+            GROUP_GAP.len()
+        } else {
+            0
+        })
+    }
+}
+
+struct ModelLabel<'a> {
+    provider: Option<Label<'a>>,
+    name: Label<'a>,
+    reasoning: Option<Label<'static>>,
+    tier: Option<Label<'static>>,
+}
+
+impl<'a> ModelLabel<'a> {
+    fn new(view: &'a StatusBarView) -> Option<Self> {
+        let profile = view.profile.as_ref()?;
+        let name = Label::new(profile.model.as_str());
+        (name.cells > 0).then(|| Self {
+            provider: (!profile.provider.is_empty())
+                .then(|| Label::new(format!("{}/", profile.provider))),
+            name,
+            reasoning: view.reasoning.map(|level| Label::new(level.as_str())),
+            tier: view.service_tier.map(|tier| Label::new(tier.as_str())),
+        })
+    }
+
+    fn has_settings(&self) -> bool {
+        self.reasoning.is_some() || self.tier.is_some()
+    }
+
+    fn minimum_name_cells(&self) -> usize {
+        self.name.cells.min(MIN_MODEL_CELLS)
+    }
+
+    fn minimum_cells(&self, separator: usize) -> usize {
+        self.reasoning
+            .iter()
+            .chain(&self.tier)
+            .fold(self.minimum_name_cells(), |cells, setting| {
+                cells
+                    .saturating_add(separator)
+                    .saturating_add(setting.cells)
+            })
+    }
+
+    fn expand(mut self, budget: &mut RowBudget) -> Self {
+        let available = self.minimum_name_cells().saturating_add(budget.remaining);
+        if self.name.cells > available {
+            self.name = Label::new(elide_to_fit([self.name.text.as_ref()], available));
+            self.provider = None;
+        }
+        // A wide grapheme at the truncation boundary may leave unused cells.
+        budget.remaining = available.saturating_sub(self.name.cells);
+        self.provider = self.provider.filter(|label| budget.spend(label.cells));
+        self
+    }
+}
+
+struct ContextLabel {
+    prefix: Label<'static>,
+    value: Label<'static>,
+    warning: bool,
+    media: Option<Label<'static>>,
+}
+
+impl ContextLabel {
+    fn new(view: &StatusBarView) -> Option<Self> {
+        if let Some(context) = view.external_context {
+            return Some(Self::ratio("context ", context.used, context.size, false));
+        }
+        let context = view.context.as_ref()?;
+        if let Some(used) = context.projected_input_tokens {
+            // Native TUI telemetry uses the admission limit, not the physical window.
+            let limit = if context.input_token_limit > 0 {
+                context.input_token_limit
+            } else {
+                context.context_window_tokens
+            };
+            Some(Self::ratio(
+                "next ",
+                used,
+                limit,
+                context.source.is_estimated(),
+            ))
+        } else {
+            Some(Self {
+                prefix: Label::new("next known "),
+                value: Label::new(format!(
+                    "~{}",
+                    format_token_count(context.known_input_tokens)
+                )),
+                warning: false,
+                media: Some(Label::new(format!(
+                    "; {}",
+                    context.unresolved_media.description()
+                ))),
+            })
+        }
+    }
+
+    fn ratio(prefix: &'static str, used: u64, limit: u64, estimated: bool) -> Self {
+        let fraction = StatusSnapshot::context_fraction(used, limit);
+        // Resolve an f32 tie from the raw counts so even very large limits are strict.
+        let warning =
+            fraction > 0.8 || (fraction == 0.8 && u128::from(used) * 5 > u128::from(limit) * 4);
+        let marker = if estimated { "~" } else { "" };
+        Self {
+            prefix: Label::new(prefix),
+            value: Label::new(format!(
+                "{marker}{}/{}",
+                format_token_count(used),
+                format_token_count(limit)
+            )),
+            warning,
+            media: None,
+        }
+    }
+
+    fn cells(&self) -> usize {
+        self.prefix.cells.saturating_add(self.value.cells)
+    }
+}
+
+/// Draw exactly one line, fitting to the clipped inset row.
 pub(crate) fn render_status_bar(frame: &mut Frame, area: Rect, view: &StatusBarView) {
-    if area.width == 0 || area.height == 0 {
+    let row = Rect {
+        height: area.height.min(1),
+        ..area
+    }
+    .intersection(frame.area());
+    if row.is_empty() {
         return;
     }
-    let rendered = build_status(view, usize::from(area.width));
-    frame.render_widget(
-        Paragraph::new(Line::from(rendered.spans)).style(
-            Style::new()
-                .fg(theme().text.primary)
-                .bg(theme().surfaces.canvas),
-        ),
-        area,
-    );
+    let line = build_status(view, usize::from(row.width));
+    let buffer = frame.buffer_mut();
+    buffer.set_style(row, Style::new().fg(theme().text.primary));
+
+    // Buffer::set_line resets wide-grapheme continuation cells. Clear only
+    // their symbols so the footer leaves the existing background untouched.
+    let mut x = row.x;
+    for span in &line {
+        let style = line.style.patch(span.style);
+        for (grapheme, cells) in rendered_graphemes(&span.content) {
+            if cells == 0 {
+                continue;
+            }
+            if cells > usize::from(row.right() - x) {
+                return;
+            }
+            let end = x + cells as u16;
+            buffer[(x, row.y)].set_symbol(grapheme).set_style(style);
+            for continuation in x + 1..end {
+                buffer[(continuation, row.y)].set_symbol(" ");
+            }
+            x = end;
+        }
+    }
 }
 
-fn build_status(view: &StatusBarView, width: usize) -> RenderedStatus {
-    let layout = TuiStatusLayout::compute(width);
-    let primary_color = match view.tone {
-        StatusTone::Normal => view.accent.color(),
-        StatusTone::Warning => theme().feedback.warning,
-    };
-    let primary = Style::new().fg(primary_color).add_modifier(Modifier::BOLD);
-    let secondary = Style::new().fg(theme().text.muted);
-    let mut rendered = RenderedStatus::default();
-    rendered.push(
-        truncate_display_width(&view.primary, layout.status_w),
-        primary,
-    );
-    rendered.pad_to(layout.status_w);
-    let model_end = if view.profile.is_some() && layout.model_w > 0 {
-        if let Some((label, tier)) = format_model_slot(view, layout.model_w) {
-            rendered.divider();
-            rendered.push(label, secondary);
-            if let Some(tier) = tier {
-                rendered.push(
-                    tier,
-                    Style::new()
-                        .fg(theme().text.primary)
-                        .add_modifier(Modifier::BOLD),
-                );
-            }
-        }
-        // Even if the settings need too many cells to show the model, keep
-        // its column reserved so they can't shift the work counts.
-        layout.status_w + DIV_W + layout.model_w
+fn build_status(view: &StatusBarView, width: usize) -> Line<'_> {
+    let primary = view.primary.as_str();
+    let primary_parts = if view.tone == StatusTone::Normal
+        && let Some((role, state)) = primary.split_once(SEPARATOR)
+    {
+        [role, SEPARATOR, state]
     } else {
-        layout.status_w
+        [primary, "", ""]
     };
-    rendered.pad_to(model_end);
-
-    let context_slot_w = if layout.context_w > 0 && view.external_context.is_some() {
-        ACP_CONTEXT_W
-    } else {
-        layout.context_w
-    };
-    let counts = [
-        (view.jobs, JOBS_W, "job", "jobs"),
-        (view.subtasks, SUBTASKS_W, "subtask", "subtasks"),
-        (view.side_chats, SIDE_CHATS_W, "side chat", "side chats"),
-    ]
-    .into_iter()
-    .filter(|&(count, ..)| count > 0);
-    // Fit counts before deciding whether to show cache. Reserve Context
-    // even before the first snapshot, so its arrival can't evict a count.
-    let counts_end = if context_slot_w > 0 {
-        width - context_slot_w - TELEMETRY_GAP
-    } else {
-        width
-    };
-    for (count, cells, singular, plural) in counts {
-        let first = rendered.column == model_end;
-        let start = rendered.column + if first { DIV_W } else { COUNT_GAP };
-        if start + cells > counts_end {
-            break;
+    let primary_cells = primary_parts
+        .into_iter()
+        .map(rendered_width)
+        .fold(0, usize::saturating_add);
+    let mut spans = Vec::new();
+    if primary_cells > width {
+        let mut text = elide_to_fit(primary_parts, width);
+        // Truncation can land within a state separator, just before the ellipsis.
+        if let Some(end) = text.strip_suffix('…').and_then(|text| {
+            text.strip_suffix(SEPARATOR)
+                .or_else(|| text.strip_suffix(" ·"))
+                .map(str::len)
+        }) {
+            text.truncate(end);
+            text.push('…');
         }
-        if first {
-            rendered.divider();
-        } else {
-            rendered.pad_to(start);
-        }
-        let noun = if count == 1 { singular } else { plural };
-        rendered.push(
-            truncate_display_width(&format!("{count} {noun}"), cells),
-            secondary,
-        );
-        rendered.pad_to(start + cells);
+        push_primary(&mut spans, text.into(), view, false);
+        return Line::from(spans);
     }
-
-    let context = (context_slot_w > 0)
-        .then(|| context_summary(view))
-        .flatten();
-    let context_w = if context.is_some() { context_slot_w } else { 0 };
-    let cached_w = CACHE_W + if context_w > 0 { DIV_W } else { 0 };
-    let cache = view.response.filter(|_| {
-        layout.allow_cached && rendered.column + TELEMETRY_GAP + cached_w + context_w <= width
+    if width == 0 {
+        return Line::default();
+    }
+    let mut budget = RowBudget {
+        remaining: width.saturating_sub(primary_cells),
+        left: primary_cells > 0,
+        right: false,
+    };
+    let separator = rendered_width(SEPARATOR);
+    let mut context = ContextLabel::new(view);
+    let mut model = ModelLabel::new(view);
+    let has_context = context.is_some();
+    // Reserve the meaningful groups at their minimums before restoring any decoration.
+    let warning =
+        context.take_if(|label| label.warning && budget.add_right(label.cells(), separator));
+    let configured = model.take_if(|label| {
+        label.has_settings() && budget.add_left(label.minimum_cells(separator), GROUP_GAP.len())
     });
-    let telemetry_start = width - context_w - if cache.is_some() { cached_w } else { 0 };
-    let middle_end = if telemetry_start < width {
-        telemetry_start - TELEMETRY_GAP
-    } else {
-        width
-    };
-    if let Some(detail) = view.detail.as_deref().filter(|detail| !detail.is_empty()) {
-        let no_counts = rendered.column == model_end;
-        let gap = if no_counts { DIV_W } else { COUNT_GAP };
-        if rendered.column + gap + 3 <= middle_end {
-            if no_counts {
-                rendered.divider();
+    let context = warning.or_else(|| {
+        context.filter(|label| !label.warning && budget.add_right(label.cells(), separator))
+    });
+    let model = configured.or_else(|| {
+        model.filter(|label| {
+            !label.has_settings()
+                && budget.add_left(label.minimum_cells(separator), GROUP_GAP.len())
+        })
+    });
+
+    let mut counts = Vec::new();
+    for (count, singular, plural) in [
+        (view.jobs, "job", "jobs"),
+        (view.subtasks, "subtask", "subtasks"),
+        (view.side_chats, "side chat", "side chats"),
+    ] {
+        if count > 0 {
+            let noun = if count == 1 { singular } else { plural };
+            let label = Label::new(format!("{count} {noun}"));
+            let gap = if counts.is_empty() {
+                GROUP_GAP.len()
             } else {
-                rendered.pad_to(rendered.column + gap);
+                separator
+            };
+            if budget.add_left(label.cells, gap) {
+                counts.push(label);
             }
-            rendered.push_right_aligned(detail, middle_end, secondary);
         }
     }
+    let cache = view
+        .response
+        .filter(|_| view.external_context.is_none() && (!has_context || context.is_some()))
+        .map(|usage| Label::new(format!("cached {:.0}%", usage.cached_percent())))
+        .filter(|label| budget.add_right(label.cells, separator));
+    let detail = view
+        .detail
+        .as_deref()
+        .filter(|_| view.tone == StatusTone::Warning)
+        .map(Label::new)
+        .filter(|label| budget.add_left(label.cells, GROUP_GAP.len()));
 
-    if let Some(usage) = cache {
-        rendered.pad_to(telemetry_start);
-        rendered.push_right_aligned(
-            &format!("cached {:.0}%", usage.cached_percent()),
-            telemetry_start + CACHE_W,
-            secondary,
-        );
-        if context_w > 0 {
-            rendered.divider();
+    let dot = primary_cells != 0 && budget.spend(rendered_width(DOT));
+    let model = model.map(|label| label.expand(&mut budget));
+    let show_media = context
+        .as_ref()
+        .and_then(|label| label.media.as_ref())
+        .is_some_and(|media| budget.spend(media.cells));
+
+    let muted = Style::new().fg(theme().text.muted);
+    let secondary = Style::new().fg(theme().text.secondary);
+    if primary_cells > 0 {
+        push_primary(&mut spans, primary.into(), view, dot);
+    }
+    if let Some(detail) = detail {
+        push_group_gap(&mut spans);
+        spans.push(detail.span(muted));
+    }
+    if let Some(model) = model {
+        push_group_gap(&mut spans);
+        if let Some(provider) = model.provider {
+            spans.push(provider.span(muted));
+        }
+        spans.push(model.name.span(secondary));
+        let tier = Style::new()
+            .fg(theme().text.primary)
+            .add_modifier(Modifier::BOLD);
+        for (setting, style) in [(model.reasoning, muted), (model.tier, tier)] {
+            if let Some(setting) = setting {
+                spans.push(Span::styled(SEPARATOR, muted));
+                spans.push(setting.span(style));
+            }
+        }
+    }
+    if !counts.is_empty() {
+        push_group_gap(&mut spans);
+        for (i, count) in counts.into_iter().enumerate() {
+            if i > 0 {
+                spans.push(Span::styled(SEPARATOR, muted));
+            }
+            spans.push(count.span(secondary));
+        }
+    }
+    if budget.right {
+        spans.push(Span::raw(" ".repeat(budget.padding_before_telemetry())));
+    }
+    if let Some(cache) = cache {
+        spans.push(cache.span(muted));
+        if context.is_some() {
+            spans.push(Span::styled(SEPARATOR, muted));
         }
     }
     if let Some(context) = context {
-        let incomplete = view.external_context.is_none()
-            && view
-                .context
-                .as_ref()
-                .is_some_and(|ctx| ctx.projected_input_tokens.is_none());
-        if cache.is_none() && incomplete {
-            // Only unoccupied middle cells can be borrowed; never displace a
-            // warning, a count, or the cache slot to fit a media description.
-            let extra = display_width(&context)
-                .saturating_sub(context_w)
-                .min(middle_end - rendered.column);
-            rendered.pad_to(telemetry_start - extra);
+        let label_style = if context.warning {
+            Style::new().fg(theme().feedback.warning)
         } else {
-            rendered.pad_to(width - context_w);
+            muted
+        };
+        let value_style = if context.warning || context.media.is_some() {
+            label_style
+        } else {
+            secondary
+        };
+        spans.push(context.prefix.span(label_style));
+        spans.push(context.value.span(value_style));
+        if show_media && let Some(media) = context.media {
+            spans.push(media.span(muted));
         }
-        rendered.push_right_aligned(&context, width, secondary);
     }
-    rendered.pad_to(width);
-    rendered
+    Line::from(spans)
 }
 
-/// Preserve explicit request settings as a unit. Drop the provider prefix,
-/// then elide the model name; if even that won't fit, omit the whole label.
-fn format_model_slot(view: &StatusBarView, width: usize) -> Option<(String, Option<&'static str>)> {
-    let profile = view.profile.as_ref()?;
-    let reasoning = view.reasoning.map(|level| level.as_str());
-    let tier = view.service_tier.map(|tier| tier.as_str());
-    let settings_w: usize = reasoning
-        .into_iter()
-        .chain(tier)
-        .map(|setting| display_width(SEPARATOR) + display_width(setting))
-        .sum();
-    let available = width.checked_sub(settings_w)?;
-    if available < display_width(&profile.model).min(3) {
-        return None;
+fn push_group_gap(spans: &mut Vec<Span<'_>>) {
+    if !spans.is_empty() {
+        spans.push(Span::raw(GROUP_GAP));
     }
-    let full = profile.to_string();
-    let mut label = if display_width(&full) <= available {
-        full
-    } else {
-        truncate_display_width(&profile.model, available)
+}
+
+fn push_primary<'a>(
+    spans: &mut Vec<Span<'a>>,
+    text: Cow<'a, str>,
+    view: &StatusBarView,
+    dot: bool,
+) {
+    if text.is_empty() {
+        return;
+    }
+    let color = match view.tone {
+        StatusTone::Normal => view.accent.color(),
+        StatusTone::Warning => theme().feedback.warning,
     };
-    if let Some(reasoning) = reasoning {
-        label.push_str(SEPARATOR);
-        label.push_str(reasoning);
+    let headline = Style::new().fg(color).add_modifier(Modifier::BOLD);
+    if dot {
+        spans.push(Span::styled(DOT, headline));
     }
-    if tier.is_some() {
-        label.push_str(SEPARATOR);
+    if view.tone == StatusTone::Normal
+        && let Some(separator) = text.find(SEPARATOR)
+    {
+        let state_start = separator.saturating_add(SEPARATOR.len());
+        let (role, state) = match text {
+            Cow::Borrowed(text) => (
+                Cow::Borrowed(&text[..separator]),
+                Cow::Borrowed(&text[state_start..]),
+            ),
+            Cow::Owned(mut text) => {
+                let state = text.split_off(state_start);
+                text.truncate(separator);
+                (Cow::Owned(text), Cow::Owned(state))
+            }
+        };
+        spans.push(Span::styled(role, headline));
+        spans.push(Span::styled(SEPARATOR, Style::new().fg(theme().text.muted)));
+        spans.push(Span::styled(state, Style::new().fg(theme().text.primary)));
+    } else {
+        spans.push(Span::styled(text, headline));
     }
-    Some((label, tier))
-}
-
-fn context_summary(view: &StatusBarView) -> Option<String> {
-    if let Some(context) = view.external_context {
-        return Some(format!(
-            "context {}/{}",
-            format_token_count(context.used),
-            format_token_count(context.size)
-        ));
-    }
-    let context = view.context.as_ref()?;
-    Some(match context.projected_input_tokens {
-        Some(tokens) => format!(
-            "next {}{}/{}",
-            if context.source.is_estimated() {
-                "~"
-            } else {
-                ""
-            },
-            format_token_count(tokens),
-            format_token_count(context.input_token_limit)
-        ),
-        None => format!(
-            "next known ~{}; {}",
-            format_token_count(context.known_input_tokens),
-            context.unresolved_media.description()
-        ),
-    })
 }
 
 /// Compact token count: raw below one thousand, then `12.3k`, then `1.2M`.
@@ -370,17 +560,17 @@ pub(crate) fn format_token_count(count: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use ratatui::{Terminal, backend::TestBackend};
+    use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
     use zevria_foundation::{ReasoningLevel, ServiceTier};
     use zevria_model::ContextTokenSource;
 
     use super::*;
+    use crate::frame_layout::{FrameLayout, LowerSurface};
 
     fn complete_view() -> StatusBarView {
         StatusBarView {
-            primary: "Explore · running 🧭".to_string(),
+            primary: "Explore · running 🧭".into(),
             accent: StatusAccent::Explore,
-            detail: Some("secondary".to_string()),
             profile: Some(ModelProfileRef::new("provider", "model-wide")),
             context: Some(ContextTokenSnapshot {
                 profile: ModelProfileRef::new("provider", "model-wide"),
@@ -403,107 +593,165 @@ mod tests {
         }
     }
 
-    fn status_text(view: &StatusBarView, width: usize) -> String {
-        build_status(view, width)
-            .spans
-            .iter()
-            .map(|span| span.content.as_ref())
-            .collect()
-    }
-
-    fn column(row: &str, text: &str) -> usize {
-        let index = row
-            .find(text)
-            .unwrap_or_else(|| panic!("missing {text:?} in {row:?}"));
-        display_width(&row[..index])
-    }
-
-    #[test]
-    fn layout_tiers_fit_the_minimum_width_of_each_tier() {
-        for (width, expected) in [
-            (0, (0, 0, 0, false)),
-            (33, (33, 0, 0, false)),
-            (34, (12, 19, 0, false)),
-            (59, (12, 44, 0, false)),
-            (60, (14, 22, 20, false)),
-            (76, (18, 22, 20, true)),
-            (92, (20, 26, 20, true)),
-            (114, (22, 32, 20, true)),
-            (150, (26, 40, 20, true)),
-        ] {
-            let l = TuiStatusLayout::compute(width);
-            assert_eq!(
-                (l.status_w, l.model_w, l.context_w, l.allow_cached),
-                expected
-            );
-            assert!(
-                l.status_w
-                    + l.model_w
-                    + DIV_W * usize::from(l.model_w > 0)
-                    + l.context_w
-                    + TELEMETRY_GAP * usize::from(l.context_w > 0)
-                    <= width
-            );
+    fn build_view() -> StatusBarView {
+        StatusBarView {
+            primary: "Build · Normal".into(),
+            accent: StatusAccent::Build,
+            profile: Some(ModelProfileRef::new("test", "model")),
+            ..complete_view()
         }
+    }
+
+    fn render(view: &StatusBarView, width: u16) -> Buffer {
+        let mut terminal = Terminal::new(TestBackend::new(width, 1)).unwrap();
+        terminal
+            .draw(|frame| render_status_bar(frame, frame.area(), view))
+            .unwrap()
+            .buffer
+            .clone()
+    }
+
+    fn row_text(buffer: &Buffer, row: Rect) -> String {
+        let mut text = String::new();
+        let mut x = row.x;
+        while x < row.right() {
+            let cell = &buffer[(x, row.y)];
+            text.push_str(cell.symbol());
+            x += cell.cell_width().max(1);
+        }
+        text
+    }
+
+    fn column(row: &str, text: &str) -> u16 {
+        let (before, _) = row
+            .split_once(text)
+            .unwrap_or_else(|| panic!("missing {text:?} in {row:?}"));
+        rendered_width(before) as u16
+    }
+
+    fn assert_style(buffer: &Buffer, row: &str, label: &str, color: Color, modifier: Modifier) {
+        let start = column(row, label);
+        for x in start..start + rendered_width(label) as u16 {
+            let cell = &buffer[(x, 0)];
+            assert_eq!(cell.fg, color, "{label:?} at {x} in {row:?}");
+            assert_eq!(cell.modifier, modifier, "{label:?} at {x} in {row:?}");
+            assert_eq!(cell.bg, Color::Reset);
+        }
+    }
+
+    fn assert_context_style(buffer: &Buffer, row: &str, prefix: &str, value: &str, warning: bool) {
+        let (label_fg, value_fg) = if warning {
+            (theme().feedback.warning, theme().feedback.warning)
+        } else {
+            (theme().text.muted, theme().text.secondary)
+        };
+        assert!(row.ends_with(&format!("{prefix}{value}")), "{row}");
+        assert_style(buffer, row, prefix, label_fg, Modifier::empty());
+        assert_style(buffer, row, value, value_fg, Modifier::empty());
     }
 
     #[test]
     fn context_labels_only_mark_estimates() {
         let mut view = complete_view();
-        view.response = None;
-        for (source, expected) in [
-            (ContextTokenSource::Exact, "next 17.8k/100.0k"),
-            (ContextTokenSource::UsagePlusDelta, "next ~17.8k/100.0k"),
-            (ContextTokenSource::LocalEstimate, "next ~17.8k/100.0k"),
-            (ContextTokenSource::ProviderEstimate, "next ~17.8k/100.0k"),
+        for (source, value) in [
+            (ContextTokenSource::Exact, "17.8k/100.0k"),
+            (ContextTokenSource::UsagePlusDelta, "~17.8k/100.0k"),
+            (ContextTokenSource::LocalEstimate, "~17.8k/100.0k"),
+            (ContextTokenSource::ProviderEstimate, "~17.8k/100.0k"),
         ] {
             view.context.as_mut().unwrap().source = source;
-            assert!(status_text(&view, 90).ends_with(expected), "{source:?}");
+            let buffer = render(&view, 90);
+            let row = row_text(&buffer, buffer.area);
+            assert_context_style(&buffer, &row, "next ", value, false);
         }
     }
 
     #[test]
-    fn acp_context_fits_both_token_counts_without_truncation() {
-        let view = StatusBarView {
-            primary: "ACP · Normal".into(),
-            accent: StatusAccent::Inspect,
-            external_context: Some(ExternalContextUsage {
-                used: 128_000,
-                size: 200_000,
-            }),
-            ..StatusBarView::default()
-        };
-        for width in [60, 78, 98] {
-            let row = status_text(&view, width);
-            assert_eq!(display_width(&row), width);
-            assert!(row.ends_with("context 128.0k/200.0k"), "{row}");
+    fn native_context_uses_the_displayed_limit_and_a_strict_warning_threshold() {
+        let mut view = build_view();
+        for (used, input_limit, window, value, warn) in [
+            (80_000, 100_000, 128_000, "~80.0k/100.0k", false),
+            (80_001, 100_000, 128_000, "~80.0k/100.0k", true),
+            // Only the TUI's admission limit, not the desktop's window, warns at 85k.
+            (85_000, 100_000, 128_000, "~85.0k/100.0k", true),
+            (85_000, 0, 128_000, "~85.0k/128.0k", false),
+            (102_401, 0, 128_000, "~102.4k/128.0k", true),
+            (85_000, 0, 0, "~85.0k/0", false),
+            (80_000_001, 100_000_000, 128_000_000, "~80.0M/100.0M", true),
+        ] {
+            let context = view.context.as_mut().unwrap();
+            context.projected_input_tokens = Some(used);
+            context.input_token_limit = input_limit;
+            context.context_window_tokens = window;
+            let buffer = render(&view, 90);
+            let row = row_text(&buffer, buffer.area);
+            assert_context_style(&buffer, &row, "next ", value, warn);
+            assert_style(
+                &buffer,
+                &row,
+                "cached 83% · ",
+                theme().text.muted,
+                Modifier::empty(),
+            );
         }
     }
 
     #[test]
-    fn incomplete_context_borrows_only_empty_middle_cells_and_never_looks_like_a_total() {
-        let mut view = complete_view();
-        view.detail = None;
+    fn acp_context_never_mixes_with_native_telemetry() {
+        let mut view = build_view();
+        view.primary = "ACP · Normal".into();
+        view.accent = StatusAccent::Inspect;
+        for (used, size, value, warn) in [
+            (128_000, 200_000, "128.0k/200.0k", false),
+            (80_000, 100_000, "80.0k/100.0k", false),
+            (80_001, 100_000, "80.0k/100.0k", true),
+            (85_000, 0, "85.0k/0", false),
+        ] {
+            view.external_context = Some(ExternalContextUsage { used, size });
+            let buffer = render(&view, 60);
+            let row = row_text(&buffer, buffer.area);
+            assert_context_style(&buffer, &row, "context ", value, warn);
+            assert!(!row.contains("cached") && !row.contains("next"), "{row}");
+        }
+        // Even when the ACP ratio cannot fit, do not substitute native cache data.
+        view.external_context = Some(ExternalContextUsage {
+            used: 128_000,
+            size: 200_000,
+        });
+        let buffer = render(&view, 29);
+        let row = row_text(&buffer, buffer.area);
+        assert!(!row.contains("cached") && !row.contains("context"), "{row}");
+    }
+
+    #[test]
+    fn incomplete_context_borrows_only_remaining_cells_and_never_looks_like_a_total() {
+        let mut view = build_view();
         view.jobs = 1;
-        let complete = status_text(&view, 150);
         let context = view.context.as_mut().unwrap();
         context.projected_input_tokens = None;
         context.source = ContextTokenSource::IncompleteEstimate;
+        context.input_token_limit = 15_000;
         context.unresolved_media.images = 3;
-        let with_cache = status_text(&view, 150);
-        assert_eq!(
-            column(&with_cache, "cached 83%"),
-            column(&complete, "cached 83%")
-        );
-        assert!(with_cache.contains("next known ~17.8k"));
-        assert!(!with_cache.contains("17.8k/100.0k"));
-
-        view.response = None;
-        let without_cache = status_text(&view, 150);
-        let label = "next known ~17.8k; 3 unmeasured images";
-        assert_eq!(column(&without_cache, "1 job"), column(&complete, "1 job"));
-        assert_eq!(column(&without_cache, label), 150 - display_width(label));
-        assert!(without_cache.ends_with(label));
+        for (width, label) in [
+            (70, "next known ~17.8k"),
+            (100, "next known ~17.8k; 3 unmeasured images"),
+        ] {
+            let buffer = render(&view, width);
+            let row = row_text(&buffer, buffer.area);
+            assert!(
+                row.starts_with("● Build · Normal  test/model  1 job"),
+                "{row}"
+            );
+            let telemetry = format!("cached 83% · {label}");
+            assert!(row.ends_with(&telemetry), "{row}");
+            assert_style(
+                &buffer,
+                &row,
+                &telemetry,
+                theme().text.muted,
+                Modifier::empty(),
+            );
+        }
     }
 
     #[test]
@@ -511,30 +759,36 @@ mod tests {
         let mut view = complete_view();
         view.reasoning = Some(ReasoningLevel::High);
         view.service_tier = Some(ServiceTier::Priority);
-        for (width, expected) in [
+        for (width, model) in [
+            (55, "model-wide · high · priority"),
+            (62, "provider/model-wide · high · priority"),
+            (114, "provider/model-wide · high · priority"),
             (150, "provider/model-wide · high · priority"),
-            (114, "model-wide · high · priority"),
-            (62, "mod… · high · priority"),
         ] {
-            let text = status_text(&view, width);
-            assert!(text.contains(expected), "{width}: {text}");
-        }
-        for width in 1..160 {
-            let text = status_text(&view, width);
-            assert_eq!(
-                text.contains(" · high"),
-                text.contains(" · priority"),
-                "{width}: {text}"
+            let buffer = render(&view, width);
+            let row = row_text(&buffer, buffer.area);
+            assert!(
+                row.starts_with(&format!("● Explore · running 🧭  {model}")),
+                "{width}: {row}"
+            );
+            assert_style(
+                &buffer,
+                &row,
+                "priority",
+                theme().text.primary,
+                Modifier::BOLD,
             );
         }
         view.service_tier = None;
-        let text = status_text(&view, 100);
-        assert!(!text.contains("priority") && !text.contains("unset"));
+        let buffer = render(&view, 100);
+        let row = row_text(&buffer, buffer.area);
+        assert!(row.contains("provider/model-wide · high"), "{row}");
+        assert!(!row.contains("priority") && !row.contains("unset"));
     }
 
     #[test]
     fn long_model_names_leave_room_for_an_emphasized_tier_at_narrow_widths() {
-        let mut view = complete_view();
+        let mut view = build_view();
         view.primary = "Build · idle".into();
         view.profile = Some(ModelProfileRef::new(
             "configured-provider",
@@ -542,213 +796,337 @@ mod tests {
         ));
         view.reasoning = Some(ReasoningLevel::High);
         view.service_tier = Some(ServiceTier::Priority);
-        for width in [36, 38, 48, 62] {
-            let text = status_text(&view, width);
-            assert!(text.contains("… · high · priority"), "{width}: {text}");
-            let start = column(&text, "priority") as u16;
-            let mut terminal = Terminal::new(TestBackend::new(width as u16, 1)).unwrap();
-            terminal
-                .draw(|frame| render_status_bar(frame, frame.area(), &view))
-                .unwrap();
-            let buffer = terminal.backend().buffer();
-            assert_eq!(buffer[(start - 1, 0)].fg, theme().text.muted);
-            for (offset, ch) in "priority".char_indices() {
-                let cell = &buffer[(start + offset as u16, 0)];
-                assert_eq!(cell.symbol(), ch.to_string());
-                assert_eq!(cell.fg, theme().text.primary);
-                assert!(cell.modifier.contains(Modifier::BOLD));
-            }
-        }
-    }
-
-    #[test]
-    fn work_counts_use_singular_plural_and_omit_zero() {
-        let mut view = complete_view();
-        view.jobs = 1;
-        view.subtasks = 1;
-        view.side_chats = 1;
-        let singular = status_text(&view, 150);
-        view.jobs = 2;
-        view.subtasks = 2;
-        view.side_chats = 2;
-        let plural = status_text(&view, 150);
-        for noun in ["job", "subtask", "side chat"] {
-            assert!(singular.contains(&format!("1 {noun} ")), "{singular}");
-            assert!(plural.contains(&format!("2 {noun}s")), "{plural}");
-        }
-        view.jobs = 0;
-        view.subtasks = 0;
-        view.side_chats = 0;
-        let row = status_text(&view, 150);
-        for noun in ["job", "subtask", "side chat"] {
-            assert!(!row.contains(noun), "{row}");
-        }
-    }
-
-    #[test]
-    fn cache_rate_does_not_require_a_context_snapshot() {
-        let mut view = complete_view();
-        view.context = None;
-        let row = status_text(&view, 78);
-        assert!(row.ends_with("cached 83%"), "{row}");
-    }
-
-    #[test]
-    fn an_unfitted_count_does_not_hide_cache_at_eighty_columns() {
-        let width = 78; // An 80-column terminal minus the two pane insets.
-        let mut view = complete_view();
-        view.detail = None;
-        let without_counts = status_text(&view, width);
-        assert!(without_counts.contains("cached 83% │"), "{without_counts}");
-
-        view.side_chats = 1;
-        assert_eq!(status_text(&view, width), without_counts);
-
-        view.jobs = 1;
-        let with_fitted_count = status_text(&view, width);
-        assert!(with_fitted_count.contains("1 job"), "{with_fitted_count}");
-        assert!(!with_fitted_count.contains("cached"), "{with_fitted_count}");
-        assert!(with_fitted_count.ends_with("next ~17.8k/100.0k"));
-    }
-
-    #[test]
-    fn status_bar_columns_stay_anchored_across_state_changes() {
-        let width = 160;
-        let mut view = complete_view();
-        view.detail = None;
-        view.jobs = 1;
-        view.subtasks = 1;
-        view.side_chats = 1;
-        let model_start = 29;
-        let jobs_start = 72;
-        let subtasks_start = 81;
-        let side_chats_start = 94;
-        let cache_end = 137;
-        let cache_divider = 138;
-        for (i, primary) in [
-            "Build · Normal",
-            "Build · Waiting",
-            "Plan · Streaming",
-            "Explore · Compacting",
-            "Build · Reconnecting · attempt 10",
-            "Persistence degraded",
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            view.primary = primary.into();
-            let provider = if i % 2 == 0 { "fixture" } else { "provider" };
-            view.profile = Some(ModelProfileRef::new(
-                provider,
-                if i == 0 {
-                    "short"
-                } else {
-                    "much-longer-profile"
-                },
-            ));
-            view.reasoning = (i % 2 == 0).then_some(ReasoningLevel::High);
-            view.service_tier = (i == 0).then_some(ServiceTier::Priority);
-            view.jobs = if i == 0 { 1 } else { 99 };
-            view.subtasks = if i == 0 { 1 } else { 12 };
-            view.side_chats = if i == 0 { 1 } else { 9 };
-            let cached = [0, 10_200, 12_300][i % 3];
-            view.response.as_mut().unwrap().cached_tokens = cached;
-            let cache = format!("cached {:.0}%", view.response.unwrap().cached_percent());
-            let context = view.context.as_mut().unwrap();
-            context.projected_input_tokens = Some([980, 17_800, 128_000][i % 3]);
-            context.source = if i == 0 {
-                ContextTokenSource::Exact
+        for (width, prefix) in [
+            (35, "Build · idle  mo…"),
+            (36, "Build · idle  mod…"),
+            (37, "● Build · idle  mo…"),
+            (38, "● Build · idle  mod…"),
+            (48, "● Build · idle  model-界"),
+            (62, "● Build · idle  model-…"),
+        ] {
+            let buffer = render(&view, width);
+            let row = row_text(&buffer, buffer.area);
+            assert!(row.starts_with(prefix), "{width}: {row}");
+            assert!(row.contains("… · high · priority"), "{width}: {row}");
+            assert!(!row.contains("configured-provider/"), "{row}");
+            assert_style(
+                &buffer,
+                &row,
+                " · high · ",
+                theme().text.muted,
+                Modifier::empty(),
+            );
+            assert_style(
+                &buffer,
+                &row,
+                "priority",
+                theme().text.primary,
+                Modifier::BOLD,
+            );
+            if width == 62 {
+                assert_context_style(&buffer, &row, "next ", "~17.8k/100.0k", false);
             } else {
-                ContextTokenSource::UsagePlusDelta
-            };
-            view.detail = (i == 5).then(|| "Build · Normal".into());
-            let row = status_text(&view, width);
-            assert_eq!(display_width(&row), width);
-            assert_eq!(column(&row, provider), model_start);
-            assert_eq!(column(&row, &format!("{} job", view.jobs)), jobs_start);
-            assert_eq!(
-                column(&row, &format!("{} subtask", view.subtasks)),
-                subtasks_start
-            );
-            assert_eq!(
-                column(&row, &format!("{} side chat", view.side_chats)),
-                side_chats_start
-            );
-            assert_eq!(column(&row, &cache) + display_width(&cache), cache_end);
-            assert_eq!(
-                column(&row, &format!("{cache} │")) + display_width(&cache) + 1,
-                cache_divider
-            );
-            let context = context_summary(&view).unwrap();
-            assert_eq!(column(&row, &context) + display_width(&context), width);
-            if let Some(detail) = &view.detail {
-                assert_eq!(
-                    column(&row, detail) + display_width(detail),
-                    width - CONTEXT_W - DIV_W - CACHE_W - TELEMETRY_GAP
-                );
-                assert!(column(&row, detail) >= side_chats_start + SIDE_CHATS_W + COUNT_GAP);
+                assert!(!row.contains("next") && !row.contains("cached"), "{row}");
             }
         }
-        view.response = None;
-        let context = context_summary(&view).unwrap();
-        let row = status_text(&view, width);
-        assert!(row.ends_with(&context));
-        assert_eq!(column(&row, "provider"), model_start);
-        assert_eq!(column(&row, "9 side chats"), side_chats_start);
-        view.context = None;
-        view.jobs = 0;
-        view.subtasks = 0;
-        view.side_chats = 0;
-        let row = status_text(&view, width);
-        assert_eq!(column(&row, "provider"), model_start);
-        assert!(!row.contains("cached") && !row.contains("next"));
+        view.context.as_mut().unwrap().projected_input_tokens = Some(85_000);
+        let buffer = render(&view, 36);
+        let row = row_text(&buffer, buffer.area);
+        assert_eq!(row, "● Build · idle    next ~85.0k/100.0k");
+        assert_context_style(&buffer, &row, "next ", "~85.0k/100.0k", true);
     }
 
     #[test]
-    fn cache_yields_to_fixed_work_count_reserves_not_primary_length() {
-        let mut view = complete_view();
-        view.detail = None;
-        let width = 98;
-        let context = "next ~17.8k/100.0k";
-        for primary in ["Build · Normal", "Build · Reconnecting · attempt 10"] {
-            view.primary = primary.into();
-            view.jobs = 0;
-            view.subtasks = 0;
-            let no_counts = status_text(&view, width);
-            assert!(no_counts.ends_with(context) && no_counts.contains("cached 83% │"));
-            assert_eq!(no_counts.matches('│').count(), 2, "{no_counts}");
-            view.jobs = 99;
-            view.subtasks = 12;
-            let with_counts = status_text(&view, width);
-            assert!(!with_counts.contains("cached"), "{with_counts}");
-            assert_eq!(column(&with_counts, "provider/"), 23);
-            assert_eq!(column(&with_counts, "99 jobs"), 52);
-            assert_eq!(column(&with_counts, "12 subtasks"), 61);
-            assert!(with_counts.ends_with(context));
-        }
-    }
-
-    #[test]
-    fn zero_one_cell_and_unicode_rows_never_overflow() {
-        let mut view = complete_view();
-        view.primary = "e\u{301}界🧑🏽‍💻 pane".to_string();
-        view.profile = Some(ModelProfileRef::new("configured", "界🧑🏽‍💻model"));
+    fn halfwidth_katakana_model_and_provider_do_not_clip_telemetry() {
+        let mut view = build_view();
+        view.profile = Some(ModelProfileRef::new("ﾊﾟ", "ｶﾞﾊﾟx"));
         view.reasoning = Some(ReasoningLevel::High);
         view.service_tier = Some(ServiceTier::Priority);
-        view.jobs = 101;
-        view.subtasks = 99;
-        view.side_chats = 12;
-        for width in 0..=160 {
-            let row = status_text(&view, width);
-            assert_eq!(display_width(&row), width, "width {width}");
+        view.context.as_mut().unwrap().projected_input_tokens = Some(85_000);
+
+        for (width, model, gap) in [
+            (77, "ﾊﾟ/ｶﾞﾊﾟx", "  "),
+            (74, "ｶﾞﾊﾟx", "  "),
+            (73, "ｶﾞ…", "   "),
+            (72, "ｶﾞ…", "  "),
+        ] {
+            let buffer = render(&view, width);
+            let row = row_text(&buffer, buffer.area);
+            assert_eq!(
+                row,
+                format!(
+                    "● Build · Normal  {model} · high · priority{gap}cached 83% · next ~85.0k/100.0k"
+                ),
+                "{width} cells"
+            );
+            assert_eq!(buffer[(width - 1, 0)].symbol(), "k");
+            assert_context_style(&buffer, &row, "next ", "~85.0k/100.0k", true);
         }
-        assert_eq!(status_text(&view, 0), "");
-        assert_eq!(status_text(&view, 1), "…");
-        assert!(status_text(&view, 6).starts_with("e\u{301}界"));
     }
 
     #[test]
-    fn primary_uses_semantic_accents_and_warning_override_without_reverse() {
+    fn halfwidth_katakana_primary_is_elided_only_when_it_cannot_fit() {
+        let view = StatusBarView {
+            primary: "Build · ｶﾞﾊﾟ".into(),
+            ..StatusBarView::default()
+        };
+        for (width, headline) in [(14, "● Build · ｶﾞﾊﾟ"), (12, "Build · ｶﾞﾊﾟ"), (11, "Build · ｶﾞ…")]
+        {
+            let buffer = render(&view, width);
+            assert_eq!(row_text(&buffer, buffer.area), headline, "{width} cells");
+        }
+    }
+
+    #[test]
+    fn provider_drops_before_the_full_name_at_the_exact_fit_boundaries() {
+        let view = StatusBarView {
+            primary: "Plan · Insert".into(),
+            accent: StatusAccent::Plan,
+            profile: Some(ModelProfileRef::new("openai", "gpt-6.3-astra")),
+            reasoning: Some(ReasoningLevel::Max),
+            service_tier: Some(ServiceTier::Fast),
+            context: Some(ContextTokenSnapshot {
+                projected_input_tokens: Some(11_700),
+                input_token_limit: 500_000,
+                ..complete_view().context.unwrap()
+            }),
+            ..complete_view()
+        };
+        let left = "● Plan · Insert  gpt-6.3-astra · max · fast";
+        let buffer = render(&view, 43);
+        let row = row_text(&buffer, buffer.area);
+        assert_eq!(row, left);
+        assert_style(
+            &buffer,
+            &row,
+            "● Plan",
+            theme().workflow.plan,
+            Modifier::BOLD,
+        );
+        assert_style(
+            &buffer,
+            &row,
+            "Insert",
+            theme().text.primary,
+            Modifier::empty(),
+        );
+        assert_style(&buffer, &row, "fast", theme().text.primary, Modifier::BOLD);
+
+        let telemetry = "cached 83% · next ~11.7k/500.0k";
+        let full_left = "● Plan · Insert  openai/gpt-6.3-astra · max · fast";
+        for (width, height, cells, expected_left, gap) in [
+            (80, 24, 76, left, "  "),
+            (80, 20, 78, left, "    "),
+            (87, 24, 83, full_left, "  "),
+        ] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            let mut status = Rect::default();
+            let buffer = terminal
+                .draw(|frame| {
+                    status =
+                        FrameLayout::compute(frame.area(), false, LowerSurface::None, false).status;
+                    render_status_bar(frame, status, &view);
+                })
+                .unwrap()
+                .buffer;
+            assert_eq!(status.width, cells);
+            assert_eq!(
+                row_text(buffer, status),
+                format!("{expected_left}{gap}{telemetry}")
+            );
+            assert_eq!(
+                buffer[(status.right() - 1, status.y)].fg,
+                theme().text.secondary
+            );
+        }
+    }
+
+    #[test]
+    fn cache_arrival_and_departure_never_displace_context() {
+        let mut view = build_view();
+        view.primary = "Plan · Insert".into();
+        view.accent = StatusAccent::Plan;
+        let usage = view.response;
+        for (used, value, warn) in [
+            (85_000, "~85.0k/100.0k", true),
+            (17_800, "~17.8k/100.0k", false),
+        ] {
+            view.context.as_mut().unwrap().projected_input_tokens = Some(used);
+            for width in [50, 53, 54] {
+                let mut terminal = Terminal::new(TestBackend::new(width, 1)).unwrap();
+                for response in [None, usage, None] {
+                    view.response = response;
+                    let buffer = terminal
+                        .draw(|frame| render_status_bar(frame, frame.area(), &view))
+                        .unwrap()
+                        .buffer;
+                    let row = row_text(buffer, buffer.area);
+                    assert_context_style(buffer, &row, "next ", value, warn);
+                    let expect_cache = response.is_some() && width != 50;
+                    assert_eq!(row.contains("cached 83% · next "), expect_cache, "{row}");
+                    let name = match (expect_cache, width) {
+                        (true, 53) => "mo…",
+                        (true, _) => "mod…",
+                        _ => "test/model",
+                    };
+                    assert!(
+                        row.starts_with(&format!("● Plan · Insert  {name}  ")),
+                        "{row}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn role_state_transitions_keep_both_metrics_anchored_to_the_right_inset() {
+        let mut view = build_view();
+        view.jobs = 1;
+        let telemetry = "cached 83% · next ~17.8k/100.0k";
+        for width in [80, 96] {
+            let area = Rect::new(2, 1, width, 1);
+            let mut terminal = Terminal::new(TestBackend::new(width + 4, 3)).unwrap();
+            for state in [
+                "Normal",
+                "Insert",
+                "Waiting",
+                "Streaming",
+                "Reconnecting · attempt 10",
+            ] {
+                view.primary = format!("Build · {state}");
+                let buffer = terminal
+                    .draw(|frame| render_status_bar(frame, area, &view))
+                    .unwrap()
+                    .buffer;
+                let row = row_text(buffer, area);
+                assert!(row.ends_with(telemetry), "{width}: {row}");
+                assert_eq!(buffer[(area.right() - 1, area.y)].symbol(), "k");
+                assert_eq!(
+                    buffer[(area.right() - 1, area.y)].fg,
+                    theme().text.secondary
+                );
+                let name = if width == 80 && state.starts_with("Reconnecting") {
+                    "mo…"
+                } else {
+                    "test/model"
+                };
+                assert!(
+                    row.starts_with(&format!("● Build · {state}  {name}  1 job  ")),
+                    "{row}"
+                );
+                let state_x = area.x + column(&row, state);
+                for x in state_x..state_x + rendered_width(state) as u16 {
+                    assert_eq!(buffer[(x, area.y)].fg, theme().text.primary);
+                    assert_eq!(buffer[(x, area.y)].modifier, Modifier::empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn work_counts_are_whole_ordered_and_prioritized_before_cache() {
+        let mut view = StatusBarView {
+            primary: "Build".into(),
+            jobs: 1,
+            subtasks: 2,
+            side_chats: 1,
+            response: complete_view().response,
+            ..StatusBarView::default()
+        };
+        for (width, expected) in [
+            (37, "Build  1 job · 2 subtasks  cached 83%"),
+            (39, "Build  1 job · 2 subtasks · 1 side chat"),
+        ] {
+            let buffer = render(&view, width);
+            assert_eq!(row_text(&buffer, buffer.area), expected);
+        }
+        view.response = None;
+        view.jobs = 2;
+        view.subtasks = 1;
+        view.side_chats = 2;
+        let buffer = render(&view, 60);
+        let row = row_text(&buffer, buffer.area);
+        assert_eq!(row.trim_end(), "● Build  2 jobs · 1 subtask · 2 side chats");
+        for label in ["2 jobs", "1 subtask", "2 side chats"] {
+            assert_style(
+                &buffer,
+                &row,
+                label,
+                theme().text.secondary,
+                Modifier::empty(),
+            );
+        }
+        assert_style(&buffer, &row, " · ", theme().text.muted, Modifier::empty());
+
+        view.jobs = usize::MAX;
+        view.side_chats = 0;
+        let buffer = render(&view, 16);
+        assert_eq!(row_text(&buffer, buffer.area), "Build  1 subtask");
+        view.jobs = 0;
+        view.subtasks = 0;
+        let buffer = render(&view, 60);
+        assert_eq!(row_text(&buffer, buffer.area).trim_end(), "● Build");
+    }
+
+    #[test]
+    fn cache_only_fits_when_there_is_no_context_snapshot() {
+        let mut view = build_view();
+        // At 31 cells cache alone could fit, but the context ratio cannot.
+        let buffer = render(&view, 31);
+        let row = row_text(&buffer, buffer.area);
+        assert_eq!(row.trim_end(), "● Build · Normal  test/model");
+        view.context = None;
+        let buffer = render(&view, 31);
+        let row = row_text(&buffer, buffer.area);
+        assert!(row.ends_with("cached 83%"), "{row}");
+        assert_style(
+            &buffer,
+            &row,
+            "cached 83%",
+            theme().text.muted,
+            Modifier::empty(),
+        );
+    }
+
+    #[test]
+    fn warning_detail_is_selected_last_but_follows_the_headline() {
+        let view = StatusBarView {
+            primary: "Persistence degraded".into(),
+            tone: StatusTone::Warning,
+            detail: Some("Build · Normal".into()),
+            jobs: 1,
+            ..build_view()
+        };
+        let buffer = render(&view, 65);
+        let row = row_text(&buffer, buffer.area);
+        assert_eq!(
+            row,
+            "Persistence degraded  mo…  1 job  cached 83% · next ~17.8k/100.0k"
+        );
+        let buffer = render(&view, 100);
+        let row = row_text(&buffer, buffer.area);
+        assert!(
+            row.starts_with("● Persistence degraded  Build · Normal  test/model  1 job"),
+            "{row}"
+        );
+        assert_style(
+            &buffer,
+            &row,
+            "● Persistence degraded",
+            theme().feedback.warning,
+            Modifier::BOLD,
+        );
+        assert_style(
+            &buffer,
+            &row,
+            "Build · Normal",
+            theme().text.muted,
+            Modifier::empty(),
+        );
+    }
+
+    #[test]
+    fn single_part_primaries_use_the_semantic_accents() {
         for (accent, expected) in [
             (StatusAccent::Build, theme().workflow.build),
             (StatusAccent::Plan, theme().workflow.plan),
@@ -757,133 +1135,190 @@ mod tests {
             (StatusAccent::Inspect, theme().roles.tools),
         ] {
             let view = StatusBarView {
-                primary: "State".to_string(),
+                primary: "State".into(),
                 accent,
                 ..StatusBarView::default()
             };
-            let mut terminal = Terminal::new(TestBackend::new(10, 1)).expect("terminal");
-            terminal
-                .draw(|frame| render_status_bar(frame, frame.area(), &view))
-                .expect("render status");
-            let buffer = terminal.backend().buffer();
-            for x in 0..5 {
-                let cell = &buffer[(x, 0)];
-                assert_eq!(cell.fg, expected, "accent {accent:?} at {x}");
-                assert_eq!(cell.bg, theme().surfaces.canvas);
-                assert!(cell.modifier.contains(Modifier::BOLD));
-                assert!(!cell.modifier.contains(Modifier::REVERSED));
-            }
-            for x in 5..10 {
-                let cell = &buffer[(x, 0)];
-                assert_eq!(cell.symbol(), " ");
-                assert_eq!(cell.fg, theme().text.primary);
-                assert_eq!(cell.bg, theme().surfaces.canvas);
-                assert_eq!(cell.modifier, Modifier::empty());
-            }
+            let buffer = render(&view, 10);
+            let row = row_text(&buffer, buffer.area);
+            assert_eq!(row, "● State   ");
+            assert_style(&buffer, &row, "● State", expected, Modifier::BOLD);
+            assert_style(
+                &buffer,
+                &row,
+                "   ",
+                theme().text.primary,
+                Modifier::empty(),
+            );
         }
-
-        let warning = StatusBarView {
-            primary: "Warning".to_string(),
-            accent: StatusAccent::Plan,
-            tone: StatusTone::Warning,
-            ..StatusBarView::default()
-        };
-        let mut terminal = Terminal::new(TestBackend::new(12, 1)).expect("terminal");
-        terminal
-            .draw(|frame| render_status_bar(frame, frame.area(), &warning))
-            .expect("render warning status");
-        let cell = &terminal.backend().buffer()[(0, 0)];
-        assert_eq!(cell.fg, theme().feedback.warning);
-        assert_eq!(cell.bg, theme().surfaces.canvas);
-        assert!(cell.modifier.contains(Modifier::BOLD));
-        assert!(!cell.modifier.contains(Modifier::REVERSED));
     }
 
     #[test]
-    fn a_model_free_idle_pane_has_no_dividers() {
+    fn role_separator_and_model_components_have_independent_styles() {
+        let view = StatusBarView {
+            profile: Some(ModelProfileRef::new("proxy/vendor", "owner/model")),
+            reasoning: Some(ReasoningLevel::High),
+            service_tier: Some(ServiceTier::Priority),
+            ..build_view()
+        };
+        let buffer = render(&view, 120);
+        let row = row_text(&buffer, buffer.area);
+        assert!(
+            row.starts_with("● Build · Normal  proxy/vendor/owner/model · high · priority"),
+            "{row}"
+        );
+        for (label, color, modifier) in [
+            ("● Build", theme().workflow.build, Modifier::BOLD),
+            (" · ", theme().text.muted, Modifier::empty()),
+            ("Normal", theme().text.primary, Modifier::empty()),
+            ("proxy/vendor/", theme().text.muted, Modifier::empty()),
+            ("owner/model", theme().text.secondary, Modifier::empty()),
+            (" · high · ", theme().text.muted, Modifier::empty()),
+            ("priority", theme().text.primary, Modifier::BOLD),
+        ] {
+            assert_style(&buffer, &row, label, color, modifier);
+        }
+    }
+
+    #[test]
+    fn a_model_free_idle_pane_has_no_separators_between_groups() {
         let view = StatusBarView {
             primary: "ACP · Normal".into(),
             accent: StatusAccent::Inspect,
             ..StatusBarView::default()
         };
-        assert_eq!(status_text(&view, 160).trim_end(), "ACP · Normal");
+        let buffer = render(&view, 160);
+        assert_eq!(row_text(&buffer, buffer.area).trim_end(), "● ACP · Normal");
     }
 
     #[test]
-    fn fixed_slots_keep_semantic_styles_within_the_status_row() {
-        let mut view = complete_view();
-        view.primary = "Explore running".to_string();
-        view.jobs = 1;
-        let area = Rect::new(3, 1, 150, 1);
-        let sentinels = [
-            (area.x - 1, area.y),
-            (area.right(), area.y),
-            (area.x, area.y - 1),
-            (area.x, area.bottom()),
-        ];
+    fn zero_to_wide_rows_fit_unicode_without_changing_backgrounds_or_writing_outside() {
+        let mut view = StatusBarView {
+            profile: Some(ModelProfileRef::new("provider", "e\u{301}界🧑🏽‍💻model")),
+            reasoning: Some(ReasoningLevel::High),
+            service_tier: Some(ServiceTier::Priority),
+            jobs: usize::MAX,
+            subtasks: 99,
+            side_chats: 12,
+            ..build_view()
+        };
+        let mut terminal = Terminal::new(TestBackend::new(166, 3)).unwrap();
         let sentinel = Style::new()
             .fg(Color::Yellow)
             .bg(Color::Blue)
             .add_modifier(Modifier::ITALIC);
-        let mut terminal = Terminal::new(TestBackend::new(area.width + 6, 3)).expect("terminal");
-        terminal
-            .draw(|frame| {
-                for position in sentinels {
-                    frame
-                        .buffer_mut()
-                        .cell_mut(position)
-                        .unwrap()
-                        .set_symbol("X")
-                        .set_style(sentinel);
-                }
-                render_status_bar(frame, area, &view);
-            })
-            .expect("render offset status");
-        let buffer = terminal.backend().buffer();
-        for (x, symbol, color, modifier) in [
-            (0, "E", theme().workflow.explore, Modifier::BOLD),
-            (20, " ", theme().text.primary, Modifier::empty()),
-            (27, "│", theme().surfaces.border, Modifier::empty()),
-            (29, "p", theme().text.muted, Modifier::empty()),
-            (70, "│", theme().surfaces.border, Modifier::empty()),
-            (72, "1", theme().text.muted, Modifier::empty()),
-            (95, " ", theme().text.primary, Modifier::empty()),
-            (114, "y", theme().text.muted, Modifier::empty()),
-            (116, " ", theme().text.primary, Modifier::empty()),
-            (117, "c", theme().text.muted, Modifier::empty()),
-            (128, "│", theme().surfaces.border, Modifier::empty()),
-            (149, "k", theme().text.muted, Modifier::empty()),
+        for (primary, tone) in [
+            ("", StatusTone::Normal),
+            ("Plan ready", StatusTone::Normal),
+            ("e\u{301}界🧑🏽‍💻 pane", StatusTone::Normal),
+            ("Build · Reconnecting · attempt 10", StatusTone::Normal),
+            ("Persistence degraded", StatusTone::Warning),
         ] {
-            let cell = &buffer[(area.x + x, area.y)];
-            assert_eq!(cell.symbol(), symbol, "column {x}");
-            assert_eq!(cell.fg, color, "column {x}");
-            assert_eq!(cell.modifier, modifier, "column {x}");
-            assert_eq!(cell.bg, theme().surfaces.canvas, "column {x}");
-        }
-        for position in sentinels {
-            let cell = &buffer[position];
-            assert_eq!(cell.symbol(), "X");
-            assert_eq!(cell.fg, Color::Yellow);
-            assert_eq!(cell.bg, Color::Blue);
-            assert!(cell.modifier.contains(Modifier::ITALIC));
+            view.primary = primary.into();
+            view.tone = tone;
+            view.detail = (tone == StatusTone::Warning).then(|| "Build · Normal".into());
+            for width in 0..=160 {
+                let area = Rect::new(3, 1, width, 1);
+                let sentinels = [(2, 1), (area.right(), 1), (3, 0), (3, 2)];
+                let buffer = terminal
+                    .draw(|frame| {
+                        frame
+                            .buffer_mut()
+                            .set_style(area, Style::new().bg(Color::Magenta));
+                        for position in sentinels {
+                            frame.buffer_mut()[position]
+                                .set_symbol("X")
+                                .set_style(sentinel);
+                        }
+                        render_status_bar(frame, area, &view);
+                    })
+                    .unwrap()
+                    .buffer;
+                let row = row_text(buffer, area);
+                let fitted: String = build_status(&view, width as usize)
+                    .spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect();
+                assert_eq!(row.trim_end(), fitted.trim_end(), "{width}: {row:?}");
+                assert_eq!(rendered_width(&row), width as usize);
+                assert!(!row.contains(['│', '|']));
+                assert!(!row.trim_start().starts_with('·') && !row.trim_end().ends_with('·'));
+                assert!(!row.contains("·…") && !row.contains("· …") && !row.contains(" ·  · "));
+                assert_eq!(
+                    row.contains(" · high"),
+                    row.contains(" · priority"),
+                    "{row}"
+                );
+                if row.contains("next ") {
+                    assert!(row.ends_with("next ~17.8k/100.0k"), "{row}");
+                }
+                if primary.is_empty() {
+                    assert!(!row.contains('●'), "{row}");
+                } else if rendered_width(primary) <= width as usize {
+                    assert!(
+                        row.strip_prefix(DOT).unwrap_or(&row).starts_with(primary),
+                        "{row}"
+                    );
+                } else {
+                    assert!(
+                        !row.contains('●') && !row.contains("priority") && !row.contains("next "),
+                        "{row}"
+                    );
+                    if width == 1 {
+                        assert_eq!(row, "…");
+                    }
+                }
+                for x in area.x..area.right() {
+                    let cell = &buffer[(x, area.y)];
+                    assert_eq!(cell.bg, Color::Magenta, "{width}: {row:?} at {x}");
+                    assert!(!cell.modifier.contains(Modifier::REVERSED));
+                }
+                for position in sentinels {
+                    let cell = &buffer[position];
+                    assert_eq!(cell.symbol(), "X");
+                    assert_eq!(cell.fg, Color::Yellow);
+                    assert_eq!(cell.bg, Color::Blue);
+                    assert_eq!(cell.modifier, Modifier::ITALIC);
+                }
+            }
         }
     }
 
     #[test]
-    fn zero_sized_render_areas_are_ignored() {
-        let view = complete_view();
-        let mut terminal = Terminal::new(TestBackend::new(3, 2)).expect("terminal");
+    fn only_one_row_is_drawn_and_fitting_uses_its_clipped_width() {
+        let view = build_view();
+        let mut terminal = Terminal::new(TestBackend::new(50, 3)).unwrap();
+        let area = Rect::new(5, 1, 60, 2);
+        let buffer = terminal
+            .draw(|frame| render_status_bar(frame, area, &view))
+            .unwrap()
+            .buffer;
+        let row = row_text(buffer, Rect::new(5, 1, 45, 1));
+        assert_eq!(row, "● Build · Normal  model    next ~17.8k/100.0k");
+        assert_eq!(buffer[(49, 1)].symbol(), "k");
+        assert_eq!(buffer[(4, 1)].bg, Color::Reset);
+        assert!((0..50).all(|x| buffer[(x, 2)].bg == Color::Reset));
+    }
+
+    #[test]
+    fn empty_and_out_of_bounds_render_areas_are_ignored() {
+        let view = build_view();
+        let mut terminal = Terminal::new(TestBackend::new(3, 2)).unwrap();
         terminal
             .draw(|frame| {
-                frame
-                    .buffer_mut()
-                    .cell_mut((1, 1))
-                    .expect("sentinel cell")
-                    .set_symbol("X");
-                render_status_bar(frame, Rect::new(1, 1, 0, 1), &view);
-                render_status_bar(frame, Rect::new(1, 1, 1, 0), &view);
+                frame.buffer_mut()[(1, 1)].set_symbol("X");
+                for area in [
+                    Rect::new(1, 1, 0, 1),
+                    Rect::new(1, 1, 1, 0),
+                    Rect::new(3, 2, 5, 1),
+                ] {
+                    render_status_bar(frame, area, &view);
+                }
             })
-            .expect("render zero-sized status");
-        assert_eq!(terminal.backend().buffer()[(1, 1)].symbol(), "X");
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(1, 1)].symbol(), "X");
+        assert!(buffer.content().iter().all(|cell| cell.bg == Color::Reset));
     }
 }

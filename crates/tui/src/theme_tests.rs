@@ -117,6 +117,41 @@ fn assert_status_tokens_and_selection() {
     }
 }
 
+fn assert_footer_palette() {
+    let t = theme::theme();
+    for (mut app, role, accent) in [
+        (App::new(), "Build", t.workflow.build),
+        (
+            App::subtask_inspect("Explore child"),
+            "Explore",
+            t.workflow.explore,
+        ),
+    ] {
+        for (height, inset) in [(20, 1), (24, 2)] {
+            let mut terminal = Terminal::new(TestBackend::new(80, height)).unwrap();
+            terminal.draw(|frame| app.render(frame)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let y = height - 1;
+            let row = &buffer.content()[usize::from(y) * 80..];
+            assert!(row.iter().all(|cell| {
+                cell.bg == t.surfaces.canvas && !cell.modifier.contains(Modifier::REVERSED)
+            }));
+            assert!(
+                row[..inset]
+                    .iter()
+                    .chain(&row[80 - inset..])
+                    .all(|cell| { cell.symbol() == " " && cell.fg == t.text.primary })
+            );
+            let headline = format!("● {role}");
+            for (cell, symbol) in row[inset..].iter().zip(headline.chars()) {
+                assert_eq!(cell.symbol(), symbol.to_string());
+                assert_eq!(cell.fg, accent);
+                assert_eq!(cell.modifier, Modifier::BOLD);
+            }
+        }
+    }
+}
+
 #[test]
 fn installed_palette_child() {
     let Ok(mode) = std::env::var("ZEVRIA_TEST_THEME") else {
@@ -127,12 +162,15 @@ fn installed_palette_child() {
     if mode == "fallback" {
         assert_eq!(*theme::theme(), theme::ZEVRIA_DARK);
         assert!(install_theme(&definition).is_err());
-        assert_status_tokens_and_selection();
+    } else {
+        install_theme(&definition).unwrap();
+    }
+    assert_status_tokens_and_selection();
+    assert_footer_palette();
+    if mode == "fallback" {
         return;
     }
-    install_theme(&definition).unwrap();
     let t = *theme::theme();
-    assert_status_tokens_and_selection();
     assert_ne!(t, theme::ZEVRIA_DARK);
     let HexRgb(r, g, b) = definition.palette.canvas;
     assert_eq!(t.surfaces.canvas, Color::Rgb(r, g, b));

@@ -4503,10 +4503,9 @@ fn explore_panes_inherit_profiles_and_override_nominal_build_turns() {
     assert!(rows[0].contains("◂ Explore · inspect routing"));
     assert!(rows[0].trim_end().ends_with("◐ starting · inspect"));
     assert!(
-        rows[11].trim_start().starts_with(&format!(
-            "{:<26} │ runtime-explore/explore-v2",
-            "Explore · Compacting"
-        )),
+        rows[11]
+            .trim_start()
+            .starts_with("● Explore · Compacting  runtime-explore/explore-v2"),
         "{}",
         rows[11]
     );
@@ -4526,10 +4525,11 @@ fn explore_panes_inherit_profiles_and_override_nominal_build_turns() {
     let rows = rendered_views_rows(&mut restored, 180, 10);
     assert!(rows[0].contains("◂ Explore · restored routing"));
     assert!(rows[0].trim_end().ends_with("historical · inspect"));
-    assert!(rows[9].trim_start().starts_with(&format!(
-        "{:<26} │ provider-explore/explore-model",
-        "Explore · Normal"
-    )));
+    assert!(
+        rows[9]
+            .trim_start()
+            .starts_with("● Explore · Normal  provider-explore/explore-model")
+    );
 }
 
 #[test]

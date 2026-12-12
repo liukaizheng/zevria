@@ -226,7 +226,7 @@ fn live_worker_chrome_tracks_idle_popup_busy_and_frozen_composer_availability() 
             "{hint} is duplicated"
         );
     }
-    assert!(rows[19].trim_start().starts_with("ACP · Normal"));
+    assert!(rows[19].trim_start().starts_with("● ACP · Normal"));
     assert!(rows[19].trim_end().ends_with("context 1.2k/8.0k"));
     let normal = format!("{}{}", rows.concat(), context_help(&app));
     for hint in [
@@ -373,7 +373,7 @@ fn live_worker_chrome_tracks_idle_popup_busy_and_frozen_composer_availability() 
     assert!(!app.can_submit_work());
     assert!(rows[18].contains("Ctrl+O root"));
     assert!(rows[18].contains("d hide diagnostics"));
-    assert!(rows[19].trim_start().starts_with("ACP · Normal"));
+    assert!(rows[19].trim_start().starts_with("● ACP · Normal"));
     assert!(rows[19].trim_end().ends_with("context 1.2k/8.0k"));
     let frozen = rows.concat();
     assert_eq!(frozen.matches("Ctrl+O root").count(), 1);
@@ -1496,8 +1496,14 @@ fn resumed_fresh_resolution_returns_to_build_and_exposes_typed_retry() {
     }));
 
     assert_eq!(app.next_mode(), SessionMode::Build);
-    assert!(rendered_text(&mut app, 120, 12).contains("Fresh Plan handoff pe…"));
-    assert!(rendered_text(&mut app, 160, 12).contains("Fresh Plan handoff pending"));
+    for width in [120, 160] {
+        let rows = rendered_rows(&mut app, width, 12);
+        assert!(
+            rows[11]
+                .trim_start()
+                .starts_with("● Fresh Plan handoff pending  Build · Normal")
+        );
+    }
     assert_eq!(
         app.handle_event(key(KeyCode::Enter)),
         Some(UiAction::Session(zevria_session_api::SessionCommand::Turn(
@@ -1634,7 +1640,7 @@ fn projected_and_last_response_usage_render_separately_and_survive_failure() {
             }),
         }),
     );
-    let summary = "cached 83% │   next ~17.8k/100.0k";
+    let summary = "cached 83% · next ~17.8k/100.0k";
     let rows = rendered_rows(&mut app, 100, 8);
     assert!(rows[7].trim_end().ends_with(summary));
     assert!(!rows[7].contains("total "));
@@ -1647,7 +1653,11 @@ fn projected_and_last_response_usage_render_separately_and_survive_failure() {
         }),
     );
     assert!(rendered_text(&mut app, 100, 8).contains(summary));
-    assert!(rendered_text(&mut app, 80, 8).contains("next ~17.8k/100.0k"));
+    assert!(
+        rendered_rows(&mut app, 80, 8)[7]
+            .trim_end()
+            .ends_with(summary)
+    );
 }
 
 #[test]

@@ -203,7 +203,7 @@ fn build_restore_and_all_terminal_outcomes_keep_workspace_correlation() {
         assert!(
             rows[13]
                 .trim_start()
-                .starts_with(&format!("{:<26} │ configured/builder", "Build · Normal"))
+                .starts_with("● Build · Normal  configured/builder")
         );
     }
 }

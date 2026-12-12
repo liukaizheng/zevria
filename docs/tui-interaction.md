@@ -94,19 +94,29 @@ The row fits whole bindings; `?` opens the full context help where offered.
 Modal overlays stay within the body so the header, rule, hints, and status rows
 remain visible.
 
-The footer follows a fixed-column order: `Status │ Model │ Work counts … Detail`
-on the left and middle, then `cached │ context` on the right. The status and
-model columns are sized for the terminal width, not the current label. In the
-root pane, counts for running jobs, active subtasks, and Side Chats appear after
-the model. Each visible count has a fixed width, and warning detail sits on the
-right of the middle column without moving the model or counts.
+The footer shares the canvas background. Inside the pane insets, the role and
+state (or a headline) sit on the left, followed by any warning detail, the model
+and its settings, then nonzero work counts. Related items use ` · `; groups use
+two spaces with no fixed columns or dividers. Telemetry ends at the right inset,
+with any spare space between the two zones. The footer appears from five rows in
+interactive panes and four in inspect panes.
 
-Native panes show the last response's `cached N%` to the left of projected `next`
-context (`~` marks an estimate). The cache rate yields when the width budget
-for the fixed columns and visible counts is too small, not when the status text
-gets longer. Context stays right-aligned whether or not a cache rate is shown.
-ACP panes show reported `context used/limit` instead, and panes without a model
-or other metadata have no trailing divider.
+The full headline takes precedence over metadata. Its accented `●` appears
+only if there is room after the content is fitted. The model can drop its
+provider prefix or shorten its name, but shown reasoning and an explicit tier
+stay attached to the model. Whole work counts fit in jobs, subtasks, then Side
+Chats order. A context warning takes priority over model settings, which in
+turn take priority over ordinary context when they can't both fit.
+
+Native panes show projected input as `next used/limit` (`~` marks an estimate),
+using the input admission limit when available and the context window otherwise.
+An incomplete estimate says `next known` and adds unmeasured-media details only
+when there is room. The last response's `cached N%` comes before the context
+label if both fit; cache can appear alone only when there is no context snapshot.
+ACP panes show reported `context used/size` instead of native telemetry. A
+complete context label uses the warning color only when the raw usage is
+strictly above 80% of the displayed limit. Zero limits and incomplete estimates
+don't warn.
 
 ## Transactions and activation
 
@@ -179,9 +189,9 @@ Type `/` to filter. Enter or Escape leaves the filter input without applying or
 clearing the query. Then Enter applies the staged model, effort, and tier; a
 filter with no matches cannot be applied. Only a required context conversion
 opens a separate confirmation. `?` shows the bindings from the picker. The
-status bar emphasizes the active tier only when explicitly set. In narrow
-model columns it drops the provider prefix, then shortens the model name to
-keep thinking effort and the tier together. If even the short name and settings
+status bar emphasizes the active tier only when explicitly set. When space is
+limited, it drops the provider prefix, then shortens the model name to keep
+thinking effort and the tier together. If even the short name and settings
 can't fit, the model label is omitted.
 Same-profile effort and tier changes preserve all history and telemetry
 without counting, compaction or a synthetic waiting-for-model row. Ordinary next

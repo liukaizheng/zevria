@@ -2164,7 +2164,7 @@ mod side_chat_tests {
         assert!(
             status
                 .trim_start()
-                .starts_with(&format!("{:<20} │ fixture/profile", "Plan · Normal"))
+                .starts_with("● Plan · Normal  fixture/profile")
         );
         assert!(!status.contains("side chat"));
 
