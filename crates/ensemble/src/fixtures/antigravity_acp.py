@@ -4,6 +4,9 @@ import os
 from pathlib import Path
 import sys
 
+# ACP uses UTF-8; redirected stdin on Windows can use a legacy code page.
+sys.stdin.reconfigure(encoding="utf-8")
+
 scenario = os.environ["SCENARIO"]
 fixture = Path(os.environ["FIXTURE"])
 trace = fixture / "trace"
