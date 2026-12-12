@@ -63,7 +63,48 @@ fn help_version_and_offline_commands_need_no_shell_or_model_configuration() {
     }
     let output = run(&["skills", "list", "--json"]);
     let view: serde_json::Value = serde_json::from_str(plain_success(&output)).unwrap();
-    assert_eq!(view["entries"], serde_json::json!([]));
+    let entries = view["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        view["counts"],
+        serde_json::json!({"candidates":1,"enabled_names":1,"active":0,"diagnostics":0})
+    );
+    let creator = entries
+        .iter()
+        .find(|e| e["name"] == "skill-creator")
+        .unwrap();
+    assert_eq!(creator["scope"], "builtin");
+    assert_eq!(creator["manifest"], serde_json::Value::Null);
+    assert_eq!(creator["status"], "selected");
+    assert_eq!(creator["enabled"], true);
+    assert_eq!(creator["resources"], "body_only");
+    assert_eq!(creator["metadata"]["invocation_policy"], "model_allowed");
+    assert_eq!(view["completions"].as_array().unwrap().len(), 1);
+    assert!(
+        view["completions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["name"] == "skill-creator")
+    );
+    let inspected: serde_json::Value = serde_json::from_str(plain_success(&run(&[
+        "skills",
+        "inspect",
+        "skill-creator",
+        "--json",
+    ])))
+    .unwrap();
+    assert_eq!(inspected["entries"], view["entries"]);
+    assert_eq!(inspected["counts"], view["counts"]);
+    let human = run(&["skills", "inspect", "skill-creator"]);
+    assert!(
+        plain_success(&human)
+            .lines()
+            .any(|line| line == "skill-creator [selected] builtin")
+    );
+    assert!(!plain_success(&output).contains("Author a Zevria skill"));
+    assert_empty(home.path());
+    assert_empty(workspace.path());
     assert_eq!(
         Path::new(view["global_location"].as_str().unwrap()),
         home.path().join(".zevria/skills")

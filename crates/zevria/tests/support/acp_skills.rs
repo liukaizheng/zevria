@@ -14,7 +14,7 @@ pub(super) struct Rpc {
     input: Option<ChildStdin>,
     output: mpsc::Receiver<Value>,
     next_id: u64,
-    changes: Vec<Value>,
+    pub(super) changes: Vec<Value>,
     pub(super) notifications: Vec<Value>,
     pub(super) questions: Vec<Value>,
 }
@@ -129,7 +129,7 @@ impl Rpc {
             }
         }
     }
-    fn list(&mut self, session: &Value) -> Value {
+    pub(super) fn list(&mut self, session: &Value) -> Value {
         let result = self.request(
             "_zevria/skills/list",
             json!({"version":1,"sessionId":session}),
@@ -145,6 +145,15 @@ impl Drop for Rpc {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+pub(super) fn candidate<'a>(view: &'a Value, name: &str, scope: &str) -> &'a Value {
+    view["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["name"] == name && e["scope"] == scope)
+        .unwrap_or_else(|| panic!("missing {scope} {name} in {view}"))
 }
 
 #[test]
@@ -167,31 +176,56 @@ fn actual_acp_skills_reload_is_explicit_atomic_and_isolated_from_offline_writes(
     );
     assert!(created.get("error").is_none(), "{created}");
     let first_id = created["result"]["sessionId"].clone();
-    let empty = rpc.list(&first_id);
-    assert_eq!(empty["counts"]["candidates"], 0);
+    let empty_roots = rpc.list(&first_id);
+    assert_eq!(
+        empty_roots["counts"],
+        json!({"candidates":1,"enabled_names":1,"active":0,"diagnostics":0})
+    );
+    assert_eq!(empty_roots["entries"].as_array().unwrap().len(), 1);
+    let builtin = candidate(&empty_roots, "skill-creator", "builtin");
+    assert_eq!(builtin["status"], "selected");
+    assert_eq!(builtin["manifest"], Value::Null);
+    assert_eq!(builtin["enabled"], true);
+    assert_eq!(builtin["resources"], "body_only");
     let root = workspace.path().join(".zevria/skills");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(
-        root.join("review.md"),
-        "---\ndescription: Review code\n---\nPRIVATE SKILL BODY\n",
+        root.join("skill-creator.md"),
+        "---\ndescription: Local skill authoring conventions\n---\nPRIVATE SKILL BODY\n",
     )
     .unwrap();
     assert_eq!(
         rpc.list(&first_id)["revision"],
-        empty["revision"],
+        empty_roots["revision"],
         "filesystem edits are not implicit reloads"
     );
     let reload = rpc.request(
         "_zevria/skills/reload",
-        json!({"version":1,"sessionId":first_id,"expectedRevision":empty["revision"]}),
+        json!({"version":1,"sessionId":first_id,"expectedRevision":empty_roots["revision"]}),
     );
     assert_eq!(reload["result"]["version"], 1);
     assert_eq!(reload["result"]["result"]["kind"], "changed", "{reload}");
     let first = rpc.list(&first_id);
-    assert_eq!(first["counts"]["candidates"], 1);
+    assert_eq!(
+        first["counts"],
+        json!({"candidates":2,"enabled_names":1,"active":0,"diagnostics":0})
+    );
+    assert_eq!(first["entries"].as_array().unwrap().len(), 2);
+    let winner = candidate(&first, "skill-creator", "project");
+    assert_eq!(winner["manifest"], "skill-creator.md");
+    assert_eq!(winner["status"], "selected");
+    assert_eq!(
+        candidate(&first, "skill-creator", "builtin")["status"],
+        "shadowed"
+    );
+    let stale = rpc.request(
+        "_zevria/skills/reload",
+        json!({"version":1,"sessionId":first_id,"expectedRevision":empty_roots["revision"]}),
+    );
+    assert_eq!(stale["result"]["result"]["code"], "stale_revision");
     let inspected = rpc.request(
         "_zevria/skills/inspect",
-        json!({"version":1,"sessionId":first_id,"name":"review"}),
+        json!({"version":1,"sessionId":first_id,"name":"skill-creator"}),
     );
     assert_eq!(inspected["result"]["version"], 1);
     assert_eq!(
@@ -199,8 +233,17 @@ fn actual_acp_skills_reload_is_explicit_atomic_and_isolated_from_offline_writes(
         first["entries"]
     );
     assert!(!first.to_string().contains("PRIVATE SKILL BODY"));
-    assert_eq!(first["completions"][0]["name"], "review");
-    assert!(first["entries"][0].get("binding").is_none());
+    assert_eq!(
+        first["completions"],
+        json!([{"name":"skill-creator","description":"Local skill authoring conventions"}])
+    );
+    assert!(
+        first["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e.get("binding").is_none())
+    );
     let second_id = rpc.request(
         "session/new",
         json!({"cwd":workspace.path(),"mcpServers":[]}),
@@ -208,7 +251,7 @@ fn actual_acp_skills_reload_is_explicit_atomic_and_isolated_from_offline_writes(
         .clone();
     assert_eq!(rpc.list(&second_id)["revision"], first["revision"]);
     let offline = Command::new(env!("CARGO_BIN_EXE_zevria"))
-        .args(["skills", "disable", "review"])
+        .args(["skills", "disable", "skill-creator"])
         .env("HOME", home.path())
         .env_remove("ZEVRIA_CONFIG")
         .current_dir(workspace.path())
@@ -227,12 +270,31 @@ fn actual_acp_skills_reload_is_explicit_atomic_and_isolated_from_offline_writes(
     );
     assert_eq!(reload["result"]["result"]["kind"], "changed");
     let disabled = rpc.list(&first_id);
-    assert_eq!(disabled["entries"][0]["enabled"], false);
-    assert_eq!(rpc.list(&second_id)["entries"][0]["enabled"], true);
+    assert_eq!(
+        disabled["counts"],
+        json!({"candidates":2,"enabled_names":0,"active":0,"diagnostics":0})
+    );
+    assert_eq!(disabled["entries"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        candidate(&disabled, "skill-creator", "project")["status"],
+        "selected"
+    );
+    assert_eq!(
+        candidate(&disabled, "skill-creator", "builtin")["status"],
+        "shadowed"
+    );
+    assert!(
+        disabled["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["enabled"] == false && e["resources"] == "disabled")
+    );
+    assert_eq!(rpc.list(&second_id), first);
     // Name-only invocations resolve against the installed context before provider I/O.
     let rejected = rpc.request(
         "_zevria/skills/invoke",
-        json!({"version":1,"sessionId":first_id,"name":"review","args":[]}),
+        json!({"version":1,"sessionId":first_id,"name":"skill-creator","args":[]}),
     );
     assert!(rejected.get("error").is_some(), "{rejected}");
     assert!(rejected.to_string().contains("disabled"));
@@ -243,17 +305,53 @@ fn actual_acp_skills_reload_is_explicit_atomic_and_isolated_from_offline_writes(
     assert_eq!(old_version["error"]["code"], -32602);
     assert!(old_version.to_string().contains("expected 1"));
     let config = home.path().join(".zevria/config.toml");
-    let before = std::fs::read_to_string(&config).unwrap();
+    let before = std::fs::read(&config).unwrap();
     // A fatal discovery failure cannot commit a config edit or replace the
     // installed catalog. The root path is fixed, not replaced by the request.
     let saved = workspace.path().join("saved-skills");
     std::fs::rename(&root, &saved).unwrap();
     std::fs::write(&root, "not a directory").unwrap();
-    let failed = rpc.request("_zevria/skills/config/write", json!({"version":1,"sessionId":first_id,"expectedRevision":disabled["revision"],"name":"review","enabled":true}));
-    assert_eq!(failed["result"]["version"], 1);
-    assert_eq!(failed["result"]["result"]["kind"], "error", "{failed}");
-    assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
-    assert_eq!(rpc.list(&first_id)["revision"], disabled["revision"]);
+    let invalidations = rpc.changes.len();
+    for method in ["_zevria/skills/reload", "_zevria/skills/config/write"] {
+        let mut params =
+            json!({"version":1,"sessionId":first_id,"expectedRevision":disabled["revision"]});
+        if method.ends_with("/write") {
+            params["name"] = json!("skill-creator");
+            params["enabled"] = json!(true);
+        }
+        let failed = rpc.request(method, params);
+        assert_eq!(failed["result"]["version"], 1);
+        assert_eq!(failed["result"]["result"]["kind"], "error", "{failed}");
+        assert_eq!(failed["result"]["result"]["code"], "update_failed");
+        assert!(
+            failed.to_string().contains("discovery is incomplete"),
+            "{failed}"
+        );
+        assert_eq!(std::fs::read(&config).unwrap(), before);
+        assert_eq!(
+            rpc.list(&first_id),
+            disabled,
+            "failed preparation keeps revision, winner and enablement"
+        );
+        assert_eq!(rpc.changes.len(), invalidations);
+    }
+    // Initial discovery is deliberately non-strict, unlike both updates above.
+    let fallback = rpc.request(
+        "session/new",
+        json!({"cwd":workspace.path(),"mcpServers":[]}),
+    );
+    assert!(fallback.get("error").is_none(), "{fallback}");
+    let fallback_id = &fallback["result"]["sessionId"];
+    let fallback_view = rpc.list(fallback_id);
+    assert_eq!(fallback_view["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(fallback_view["counts"]["candidates"], 1);
+    assert_eq!(
+        candidate(&fallback_view, "skill-creator", "builtin")["status"],
+        "selected"
+    );
+    assert!(!fallback_view["diagnostics"].as_array().unwrap().is_empty());
+    assert_ne!(fallback_view["revision"], disabled["revision"]);
+    rpc.request("session/close", json!({"sessionId":fallback_id}));
     std::fs::remove_file(&root).unwrap();
     std::fs::rename(saved, &root).unwrap();
     let unchanged = rpc.request(

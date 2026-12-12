@@ -16,6 +16,9 @@ use std::{
 };
 use zevria_transcript::transcript;
 
+pub(super) const CREATOR_MODEL: &str = "builtin-creator-fixture";
+pub(super) const CREATOR_REPLY: &str = "Synthetic creator fixture; no skill files authored.";
+
 const MARKDOWN: &str = "# Inspect The Worker Fixture\n\n## Goal\nInspect source.txt.  \n\n## Decisions\n- Preserve compatibility.\n\n## Implementation\n1. Leave the source unchanged.\n\n## Validation\n- Inspect the persisted proof.\n\n## Risks\n- Behavioral shell restrictions are not a sandbox.\n";
 
 pub(super) struct ResponsesFixture {
@@ -116,6 +119,12 @@ impl ResponsesFixture {
                     ("automatic-skill-fixture", _) => {
                         message("Synthetic skill application test; no Git action performed.")
                     }
+                    (CREATOR_MODEL, 0 | 2 | 5 | 8 | 10) => function(
+                        &format!("creator-{step}"),
+                        "skill",
+                        json!({"skill":"skill-creator"}),
+                    ),
+                    (CREATOR_MODEL, _) => message(CREATOR_REPLY),
                     ("guidance-fixture", _)
                         if request["input"]
                             .as_array()
@@ -264,7 +273,7 @@ fn inspection_response(
     function(&id, "command", json!({"command": command}))
 }
 
-fn result_text(request: &Value, id: &str) -> String {
+pub(super) fn result_text(request: &Value, id: &str) -> String {
     let output = request["input"]
         .as_array()
         .unwrap()
@@ -281,7 +290,7 @@ fn result_text(request: &Value, id: &str) -> String {
 fn function(id: &str, name: &str, arguments: Value) -> Value {
     json!({"type":"function_call","id":format!("fc-{id}"),"call_id":id,"name":name,"arguments":arguments.to_string(),"status":"completed"})
 }
-fn message(text: &str) -> Value {
+pub(super) fn message(text: &str) -> Value {
     json!({"type":"message","id":"message-fixture","role":"assistant","status":"completed","content":[{"type":"output_text","text":text}]})
 }
 fn config(path: &Path, url: &str) {
@@ -440,6 +449,8 @@ fn actual_worker_external_reads_and_private_scratch_survive_plan_review_load_and
     for request in requests.iter() {
         let authoritative = request["instructions"].as_str().unwrap();
         assert!(authoritative.starts_with("Zevria engine instructions."));
+        assert!(authoritative.ends_with(zevria_instructions::prompts::SKILL_SELECTION_UNAVAILABLE));
+        assert!(!authoritative.contains("skill-creator"));
         assert!(
             !request["input"]
                 .as_array()

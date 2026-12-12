@@ -166,6 +166,33 @@ pub enum FixedSkillScope {
     Global,
     Project,
 }
+
+/// Catalog and display scope, not filesystem provenance or resource authority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillEntryScope {
+    Builtin,
+    Global,
+    Project,
+}
+impl SkillEntryScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Builtin => "builtin",
+            Self::Global => "global",
+            Self::Project => "project",
+        }
+    }
+}
+impl From<FixedSkillScope> for SkillEntryScope {
+    fn from(scope: FixedSkillScope) -> Self {
+        match scope {
+            FixedSkillScope::Global => Self::Global,
+            FixedSkillScope::Project => Self::Project,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SkillLayout {
@@ -449,6 +476,7 @@ impl SkillSnapshot {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SkillSource {
+    Builtin,
     File(PathBuf),
     PersistedSession,
     Programmatic(String),
@@ -456,6 +484,7 @@ pub enum SkillSource {
 impl fmt::Display for SkillSource {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Builtin => f.write_str("builtin"),
             Self::File(p) => p.display().fmt(f),
             Self::PersistedSession => f.write_str("persisted session snapshot"),
             Self::Programmatic(s) => f.write_str(s),
@@ -517,6 +546,10 @@ impl SkillDefinition {
         metadata: SkillMetadata,
         origin: Option<SkillOrigin>,
     ) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            origin.is_none() || !matches!(self.source, SkillSource::Builtin),
+            "built-in skills cannot have filesystem provenance"
+        );
         self.snapshot = SkillSnapshot::from_content(
             self.snapshot.name,
             self.snapshot.body,

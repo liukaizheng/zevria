@@ -58,7 +58,7 @@ pub enum SkillSelectionStatus {
 pub struct SkillCatalogEntry {
     pub name: SkillName,
     pub metadata: SkillMetadata,
-    pub scope: Option<FixedSkillScope>,
+    pub scope: Option<SkillEntryScope>,
     pub manifest: Option<SkillRelativePath>,
     pub selection: SkillSelectionStatus,
     pub enabled: bool,
@@ -165,7 +165,7 @@ impl SkillCatalog {
                     .or_insert(0usize) += 1;
             }
         }
-        let entries = discovery
+        let mut entries: Vec<_> = discovery
             .definitions
             .iter()
             .map(|definition| {
@@ -190,9 +190,23 @@ impl SkillCatalog {
                 entry(definition, status, &config)
             })
             .collect();
+        let mut selected = discovery.selected;
+        for definition in builtin::definitions()? {
+            // Only a filesystem winner can shadow a built-in, independent of
+            // either candidate's enablement or model eligibility.
+            let status = if let std::collections::btree_map::Entry::Vacant(slot) =
+                selected.entry(definition.name().clone())
+            {
+                slot.insert(definition.clone());
+                SkillSelectionStatus::Selected
+            } else {
+                SkillSelectionStatus::Shadowed
+            };
+            entries.push(entry(definition, status, &config));
+        }
         let mut catalog = Self {
             revision: String::new(),
-            definitions: discovery.selected,
+            definitions: selected,
             config,
             canonical_roots: discovery.canonical_roots,
             roots: Some(discovery.roots),
@@ -286,7 +300,10 @@ fn entry(
     SkillCatalogEntry {
         name: definition.name().clone(),
         metadata: definition.metadata().clone(),
-        scope: provenance.map(|p| p.scope),
+        scope: match definition.source() {
+            SkillSource::Builtin => Some(SkillEntryScope::Builtin),
+            _ => provenance.map(|p| p.scope.into()),
+        },
         manifest: provenance.map(|p| p.manifest.clone()),
         selection,
         enabled: config.name_enabled(definition.name()),

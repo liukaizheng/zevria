@@ -8,6 +8,18 @@ checklist, or release procedure. The engine owns one application workflow:
 Instructions are local configuration, not sandboxed plugins. Reading a resource
 is a separate, contained operation: it never activates a skill or grants tools.
 
+## Get started with `skill-creator`
+
+Zevria ships `skill-creator` in the binary. Ask for a reusable skill in ordinary
+language, for example, “Create a project skill for reviewing migrations.” The
+model can select it when skills are permitted; no installed files are needed.
+Or invoke `$skill-creator` in the TUI or `_zevria/skills/invoke` with
+`name: "skill-creator"` in ACP. The `skill` tool uses the same name resolver.
+The built-in covers creation, refinement, validation, and migration, and reports
+document validity separately from whether the intended definition is selected
+and enabled for fresh use. It doesn't change configuration or reload a session
+for you.
+
 ## Four core concepts
 
 | Concept | Responsibility |
@@ -39,7 +51,7 @@ per-file cap is 128 KiB; skill main sources remain capped at 64 KiB.
 
 ## Fixed discovery locations
 
-Zevria searches **only**:
+Zevria has **two physical discovery roots**:
 
 - global: `~/.zevria/skills`
 - project: `${startup_workspace}/.zevria/skills`
@@ -48,8 +60,9 @@ The startup workspace is not a Git ancestor or a later shell working directory.
 `ZEVRIA_CONFIG` selects the ordinary TOML configuration and its sibling
 `models.jsonc` for session routing; its directory cannot move skill discovery.
 Offline skill commands need neither providers nor the model file, but reject
-stale `[providers]`/`[modes]` TOML tables with a pointer to `models.jsonc`. Missing directories are empty. An unavailable runtime home produces a bounded
-diagnostic and project-only discovery. On Windows, a valid absolute `HOME` takes
+stale `[providers]`/`[modes]` TOML tables with a pointer to `models.jsonc`.
+Missing directories are empty. An unavailable runtime home produces a bounded
+diagnostic and only the project root is searched. Built-ins have no disk root. On Windows, a valid absolute `HOME` takes
 precedence over the user profile. Project skills stay in `<workspace>/.zevria/skills/`
 on every platform. They are a shared input, not one of the five workspace state
 directories removed by [`zevria clean`](architecture.md#offline-workspace-cleanup).
@@ -76,21 +89,24 @@ skills. Hidden descendant directories are skipped.
 
 ### Selection and aliases
 
-One validated name selects at most one definition:
+One validated name selects at most one definition. The precedence is
+**project > global > builtin**; a selected same-name file shadows the built-in.
+An explicit-only override is the winner even though it isn't advertised to the
+model for fresh activation. Use a typed invocation, not the shadowed built-in.
 
-1. A valid project definition overrides a valid global definition.
-2. Canonical manifest aliases are deduplicated before ambiguity checks. Aliased
-   native roots retain project provenance when fully resolved.
-3. Distinct valid same-name definitions within one scope are ambiguous; none
-   wins there. A valid global definition may still be selected.
-4. Malformed main documents do not shadow a valid lower definition.
-5. Disabling a name never promotes a shadowed alternative.
+- Canonical manifest aliases are deduplicated before ambiguity checks. Aliased
+  native roots retain project provenance when fully resolved.
+- Distinct valid same-name definitions within one scope are ambiguous; none
+  wins there. A valid lower-scope definition, including a built-in, can win.
+- Malformed main documents do not shadow a valid lower definition.
+- Disabling a name never promotes a shadowed alternative.
 
 Directory aliases must stay within the canonical fixed root. Outside-root
 candidates are rejected with diagnostics. Canonical targets are identities,
 not additional search roots; a canonical source supplies the derived name.
-An incomplete scope cannot certify an unambiguous winner; only a fully
-resolved lower scope may supply a fallback.
+An incomplete filesystem scope cannot certify an unambiguous winner. Initial
+(non-strict) discovery can fall back to a resolved lower scope or a built-in;
+strict reload and config mutations fail instead and retain the installed view.
 
 ### Discovery bounds
 
@@ -100,7 +116,7 @@ resolved lower scope may supply a fallback.
 | Directory depth within a root | 6 |
 | Directories per root | 2,000 |
 | Entries per root | 20,000 |
-| Retained candidates | 2,048 |
+| Retained filesystem candidates | 2,048 |
 | Complete main source | 64 KiB |
 | Each auxiliary metadata source | 32 KiB |
 | Aggregate main/metadata source bytes | 32 MiB |
@@ -170,7 +186,8 @@ dependencies:
 ```
 
 Explicit fields merge in order: frontmatter, OpenAI sidecar, Zevria sidecar.
-Missing fields do not erase lower values; explicit `false` is preserved.
+Missing fields do not erase lower values. A later valid `true` overrides an
+earlier `false`, so review all three sources when preserving a migration opt-out.
 Invalid cosmetic fields degrade individually. An unreadable or malformed
 policy-bearing sidecar or invalid policy makes fresh activation explicit-only,
 even if another sidecar contains an affirmative value.
@@ -198,8 +215,9 @@ Rules are ordered and name-based; the last matching rule wins, with at most
 are rejected by both full and skill-only configuration parsing.
 
 Name disabling affects fresh activation, reapplication and materialization,
-including historical pins and both scopes. Historical records remain intact;
-re-enabling restores the same snapshot. Package policy cannot override user
+including historical pins and every scope (`project`, `global`, `builtin`).
+Historical records remain intact; re-enabling restores the same snapshot.
+Skill metadata cannot override user
 disabling, workflow restrictions or the actual activation tool capability.
 Build's root skill capability is unchanged by request-local orchestration. Skills,
 including a skill named `orchestrate`, cannot activate it. Direct skill invocations
@@ -243,7 +261,7 @@ Admission and explicit completions share one resolver:
 1. Check workflow/tool capability and name enablement.
 2. Prefer an existing historical pin.
 3. Otherwise resolve the selected installed definition.
-4. For a fresh model-origin application, enforce explicit-only package policy.
+4. For a fresh model-origin application, enforce explicit-only invocation policy.
 
 Consequently, enabled historical pins keep their original descriptions in explicit
 completions after source change/removal. The prompt catalog resolves installed
@@ -464,8 +482,9 @@ message strings/tool arguments are data, not searched for lifecycle markers.
 
 ## Live resources and containment
 
-`skill_read` requires an active, enabled, package-backed pin. Flat and
-programmatic body-only definitions gain no resource authority. Provenance binds
+`skill_read` requires an active, enabled, package-backed pin. Built-in, flat and
+programmatic body-only definitions gain no resource authority. A built-in pin
+stays body-only even if a package later takes precedence. Provenance binds
 the package to a fixed scope and relative manifest with a private engine-generated
 source binding. It is not a public selector. The reader verifies that binding
 against the current fixed root, including its opened-handle identity; a root
@@ -502,7 +521,7 @@ or arbitrary-path activation.
 
 - Up/Down or `j`/`k`: select a candidate.
 - Enter: inspect **all candidates for that name**.
-- Space: enable/disable the selected name across both scopes.
+- Space: enable/disable the name across all scopes.
 - `r`: reload captured roots and skill configuration.
 - `/`: enter a lexical filter; Enter applies it, Esc cancels it.
 - `b`: return to the unfiltered list.
@@ -527,11 +546,14 @@ zevria skills disable <name>
 
 List/inspect use defaults if config is absent and do not create a first-run
 skeleton. `--json` emits **one complete metadata view**, with no main body,
-continuation cursor or public source ID. Inspect takes a validated name.
-Validation accepts only a native root-level `.md`, package directory or its
-`SKILL.md`; containment is checked before reading, and nested auxiliary/outside
-paths are rejected. It emits a bounded valid/diagnostics report and returns
-nonzero for invalid sources or diagnostics. Mutations require existing config
+continuation cursor or public source ID. A built-in row has `scope: "builtin"`,
+no manifest, and `body_only` resources when enabled. Inspect takes a validated
+name. Validation accepts only a native root-level `.md`, package directory or
+its `SKILL.md`; containment is checked before reading, and nested
+auxiliary/outside paths are rejected. It reports only the target and returns
+nonzero for invalid sources or diagnostics. A valid document isn't necessarily
+installed, selected, or enabled: inspect by name and verify the exact scope,
+manifest, status, enablement, and effective invocation policy. Mutations require existing config
 and share the transactional writer. Root flags, unknown flags and combinations
 with `--acp` or `--continue` are rejected.
 
@@ -544,7 +566,9 @@ Queries use the captured installed context, including while busy. Mutations
 require an idle, writable root and the expected revision; busy work is rejected,
 not queued. Fatal preparation retains the old catalog. An unchanged revision
 is a no-op. Successful changes install first, then emit bounded `SkillsChanged`
-invalidation and the correlated result. Reload never replaces pins.
+invalidation and the correlated result. After an authorized edit, use `/skills`
+→ `r` or ACP `_zevria/skills/reload` to see the installed changes in a running
+session. Reload never replaces pins; a new session uses the new winner.
 
 ACP advertises **version 1** in `agentCapabilities._meta["zevria.skills"]` for
 `_zevria/skills/list`, `/inspect`, `/invoke`, `/reload`, `/config/write` and the

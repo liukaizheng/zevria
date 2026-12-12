@@ -180,16 +180,11 @@ fn print_view(page: &SkillManagementView, json: bool) -> anyhow::Result<()> {
     );
     for entry in &page.entries {
         println!(
-            "{} [{}{}] {:?}: {}\n  {}\n  policy={:?} resources={}",
+            "{} [{}{}] {}\n  {}\n  policy={:?} resources={}",
             entry.name,
             entry.status,
             if entry.enabled { "" } else { ", disabled" },
-            entry.scope,
-            entry
-                .manifest
-                .as_ref()
-                .map(|p| p.as_str())
-                .unwrap_or("body-only"),
+            entry.source_label(),
             terminal_text(&entry.metadata.description),
             entry.metadata.invocation_policy,
             entry.resources

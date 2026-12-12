@@ -655,15 +655,19 @@ ancestor or nested-directory discovery, and edits require opening or resuming a
 session to take effect. See [guidance](docs/guidance.md) for platform and file-safety
 constraints.
 
-Skills package reusable instructions in either of these locations:
+Zevria ships `skill-creator` in the binary. Ask to create, improve, validate, or
+migrate a skill in ordinary language, or invoke it with `$skill-creator` in the
+TUI or `_zevria/skills/invoke` in ACP. No skill installation is needed.
 
-- `~/.zevria/skills/` for global skills.
-- `<workspace>/.zevria/skills/` for project skills.
-
-Use `/skills` in the UI or `zevria skills list` from the command line to inspect
-them. Invoke a skill with `$name` rather than `/name`. See the
-[skills guide](docs/skills.md) for flat Markdown files, `SKILL.md` packages, metadata,
-and management commands.
+Installed skills live in `~/.zevria/skills/` (global) or
+`<workspace>/.zevria/skills/` (project). Precedence is **project > global >
+builtin**. An explicit-only override still shadows the built-in but isn't
+advertised for fresh model selection. `/skills` and `zevria skills list` show
+candidates; toggles apply to the entire name and require an existing config.
+Reloads reject incomplete scans and keep the installed view. A session keeps
+its first activated snapshot, so use a new session for an updated pinned skill.
+The built-in is body-only: `skill_read` requires an active, enabled package pin.
+See the [skills guide](docs/skills.md) for layouts, validation, and management.
 
 ## Editor integration
 

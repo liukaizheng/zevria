@@ -55,7 +55,7 @@ pub struct SkillCatalogCounts {
 pub struct SkillManagementEntry {
     pub name: SkillName,
     pub digest: SkillDigest,
-    pub scope: Option<FixedSkillScope>,
+    pub scope: Option<SkillEntryScope>,
     pub manifest: Option<SkillRelativePath>,
     pub status: String,
     pub enabled: bool,
@@ -64,6 +64,15 @@ pub struct SkillManagementEntry {
     pub resources: String,
     pub metadata: SkillMetadata,
     pub metadata_shortened: bool,
+}
+impl SkillManagementEntry {
+    pub fn source_label(&self) -> String {
+        let scope = self.scope.map_or("body-only", SkillEntryScope::as_str);
+        match &self.manifest {
+            Some(manifest) => format!("{scope}: {}", manifest.as_str()),
+            None => scope.into(),
+        }
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillManagementView {
@@ -166,7 +175,7 @@ impl SkillContext {
                 SkillCatalogEntry {
                     name: snapshot.name().clone(),
                     metadata: snapshot.metadata().clone(),
-                    scope: p.map(|p| p.scope),
+                    scope: p.map(|p| p.scope.into()),
                     manifest: p.map(|p| p.manifest.clone()),
                     selection: SkillSelectionStatus::Unavailable,
                     enabled: self.catalog.config().name_enabled(snapshot.name()),
@@ -185,8 +194,7 @@ impl SkillContext {
                     || e.manifest
                         .as_ref()
                         .is_some_and(|p| p.as_str().to_lowercase().contains(&query))
-                    || e.scope
-                        .is_some_and(|s| format!("{s:?}").to_lowercase().contains(&query))
+                    || e.scope.is_some_and(|s| s.as_str().contains(&query))
             }
         });
         let pin_diagnostics = self.pin_diagnostics();

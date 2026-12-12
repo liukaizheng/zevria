@@ -377,12 +377,9 @@ zevria -c
 
 将共享项目指令放在 `<workspace>/AGENTS.md`，将个人默认设置放在 `~/.zevria/AGENTS.md`。Zevria 会在打开或恢复会话时读取这些文件；项目指导优先于冲突的全局指导。它不会搜索祖先目录或嵌套目录；修改指导文件后，需要重新打开或恢复会话才会生效。平台和文件安全限制请参阅[指导文件说明](docs/guidance.md)。
 
-技能将可复用的指令打包到以下任一位置：
+Zevria 内置 `skill-creator`，无需安装。用自然语言请求创建、改进、验证或迁移技能，也可以在 TUI 中用 `$skill-creator` 或在 ACP 中用 `_zevria/skills/invoke` 显式调用。
 
-- `~/.zevria/skills/`：全局技能。
-- `<workspace>/.zevria/skills/`：项目技能。
-
-使用 UI 中的 `/skills` 或命令行中的 `zevria skills list` 查看技能。使用 `$name` 而不是 `/name` 调用技能。关于普通 Markdown 文件、`SKILL.md` 包、元数据和管理命令，请参阅[技能指南](docs/skills.md)。
+安装的技能存放在 `~/.zevria/skills/`（全局）或 `<workspace>/.zevria/skills/`（项目）。同名技能的优先级为**项目 > 全局 > 内置**。仅允许显式调用的自定义技能仍会覆盖内置版本，但不会作为可由模型首次选择的技能展示。用 `/skills` 或 `zevria skills list` 查看候选项；启用或禁用按名称作用于所有来源，并且需要已有配置文件。重新加载遇到不完整扫描时会失败并保留原目录视图。技能首次激活后，会话会保留该快照；要使用更新后的版本，请开启新会话。内置技能只有正文；`skill_read` 需要已激活且启用的包技能。布局、验证和管理命令见[技能指南](docs/skills.md)。
 
 ## 编辑器集成
 

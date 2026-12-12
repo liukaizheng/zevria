@@ -110,8 +110,18 @@ fn management_inspects_all_same_name_candidates_and_lists_nameless_failures() {
     let mut ctx = context(
         SkillCatalog::from_discovery(discover_skills(&roots), SkillsConfig::default()).unwrap(),
     );
-    ctx.pins =
-        ActiveSkills::from_snapshots([definition("review", "Old description").snapshot()]).unwrap();
+    let old_creator = ctx
+        .catalog
+        .get("skill-creator")
+        .unwrap()
+        .clone()
+        .with_metadata(SkillMetadata::new("Earlier authoring description"), None)
+        .unwrap();
+    ctx.pins = ActiveSkills::from_snapshots([
+        definition("review", "Old description").snapshot(),
+        old_creator.snapshot(),
+    ])
+    .unwrap();
     let view = ctx
         .management_view(&SkillManagementRequest::List {
             query: String::new(),
@@ -125,12 +135,49 @@ fn management_inspects_all_same_name_candidates_and_lists_nameless_failures() {
             .any(|e| e.status == "historical" && e.active && e.pinned)
     );
     assert_eq!(view.invalid_entries.len(), 1);
+    assert_eq!(view.entries.len(), 7);
+    assert_eq!(view.counts.candidates, 6);
+    assert_eq!(view.counts.active, 2);
     assert_eq!(
-        view.completions.len(),
-        1,
-        "ambiguous enabled candidates are not invocable"
+        view.completions,
+        [
+            SkillMeta {
+                name: "review".parse().unwrap(),
+                description: "Old description".into()
+            },
+            SkillMeta {
+                name: "skill-creator".parse().unwrap(),
+                description: "Earlier authoring description".into()
+            },
+        ],
+        "completions are unique by name and exclude ambiguous candidates"
     );
-    assert_eq!(view.completions[0].description, "Old description");
+    let builtins = ctx
+        .management_view(&SkillManagementRequest::List {
+            query: "BUILTIN".into(),
+        })
+        .unwrap();
+    assert_eq!(builtins.completions, view.completions);
+    assert_eq!(builtins.counts, view.counts);
+    assert_eq!(builtins.entries.len(), 1);
+    let installed = builtins
+        .entries
+        .iter()
+        .find(|e| e.name.as_str() == "skill-creator")
+        .unwrap();
+    assert_eq!(installed.scope, Some(SkillEntryScope::Builtin));
+    assert_eq!(installed.source_label(), "builtin");
+    assert_eq!(installed.status, "selected");
+    assert!(!installed.active && installed.manifest.is_none());
+    let historical = view
+        .entries
+        .iter()
+        .find(|e| e.name.as_str() == "skill-creator" && e.pinned)
+        .unwrap();
+    assert_eq!(historical.digest, old_creator.digest());
+    assert_eq!(historical.status, "historical");
+    assert_eq!(historical.resources, "body_only");
+    assert!(historical.scope.is_none() && historical.manifest.is_none());
     let inspect = ctx
         .management_view(&SkillManagementRequest::Inspect {
             name: "review".parse().unwrap(),

@@ -200,13 +200,8 @@ impl SkillManager {
                 )));
                 if self.inspector.inspecting() {
                     lines.push(Line::from(format!(
-                        "  Source: {:?} {} · resources: {} · policy: {:?}",
-                        entry.scope,
-                        entry
-                            .manifest
-                            .as_ref()
-                            .map(|p| p.as_str())
-                            .unwrap_or("body-only"),
+                        "  Source: {} · resources: {} · policy: {:?}",
+                        entry.source_label(),
                         entry.resources,
                         entry.metadata.invocation_policy
                     )));

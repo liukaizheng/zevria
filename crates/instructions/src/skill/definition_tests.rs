@@ -32,6 +32,11 @@ fn names_and_locators_revalidate_when_deserialized() {
         assert!(SkillRelativePath::new(path).is_err(), "{path:?}");
     }
     assert!(serde_json::from_str::<FixedSkillScope>("\"imported\"").is_err());
+    assert!(serde_json::from_str::<FixedSkillScope>("\"builtin\"").is_err());
+    assert_eq!(
+        serde_json::from_str::<SkillEntryScope>("\"builtin\"").unwrap(),
+        SkillEntryScope::Builtin
+    );
 }
 #[test]
 fn complete_snapshot_roundtrips_and_rejects_all_tampering() {
@@ -166,7 +171,7 @@ fn catalog_rejects_duplicates_and_invalid_config_and_orders_names() {
 }
 #[cfg(unix)]
 #[test]
-fn catalog_revision_tracks_canonical_root_changes_even_without_candidates() {
+fn catalog_revision_tracks_canonical_root_changes_with_identical_builtin_rows() {
     use std::os::unix::fs::symlink;
     let directory = tempfile::tempdir().unwrap();
     let roots = FixedSkillRoots::fixture(None, directory.path());
@@ -182,7 +187,14 @@ fn catalog_revision_tracks_canonical_root_changes_even_without_candidates() {
     symlink(&second, roots.project()).unwrap();
     let after =
         SkillCatalog::from_discovery(discover_skills(&roots), SkillsConfig::default()).unwrap();
-    assert!(before.entries.is_empty() && after.entries.is_empty());
+    assert!(!before.entries.is_empty());
+    assert!(
+        before
+            .entries
+            .iter()
+            .all(|entry| entry.scope == Some(SkillEntryScope::Builtin))
+    );
+    assert_eq!(before.entries, after.entries);
     assert_eq!(before.diagnostics, after.diagnostics);
     assert_ne!(before.revision(), after.revision());
 }

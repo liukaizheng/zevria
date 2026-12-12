@@ -4,6 +4,7 @@
 //! view; [`ActiveSkills`] retains historical session pins; [`SkillContext`] resolves
 //! and projects their effective guidance under captured permissions.
 mod active;
+mod builtin;
 mod catalog;
 mod context;
 mod definition;
@@ -13,6 +14,7 @@ mod parser;
 mod resource;
 
 pub use active::*;
+pub use builtin::BUILTIN_SKILL_DOCUMENTS;
 pub use catalog::*;
 pub use context::*;
 pub use definition::*;
@@ -24,6 +26,8 @@ pub use resource::*;
 /// Definitions are rejected rather than truncated.
 pub const MAX_SKILL_BYTES: u64 = 64 * 1024;
 
+#[cfg(test)]
+mod catalog_tests;
 #[cfg(test)]
 mod context_tests;
 #[cfg(test)]

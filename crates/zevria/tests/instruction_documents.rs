@@ -1,6 +1,7 @@
 //! Embedded instruction documents stay separate from human-facing documentation.
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 use zevria_instructions::prompts;
+use zevria_instructions::skill::BUILTIN_SKILL_DOCUMENTS;
 use zevria_model::compaction::{SUMMARIZATION_PROMPT, SUMMARY_PREFIX, SUMMARY_REQUEST_PREFACE};
 
 #[test]
@@ -30,6 +31,26 @@ fn search_guidance_is_a_capability_module_not_a_workflow_permission() {
         );
         assert_eq!(instructions.contains("## Web search"), enabled);
     }
+}
+
+#[test]
+fn built_in_skill_documents_match_the_embedded_registry_one_to_one() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/builtin-skills");
+    let documents: BTreeMap<_, _> = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
+        .map(|path| {
+            let stem = path.file_stem().unwrap().to_str().unwrap().to_owned();
+            (stem, std::fs::read_to_string(path).unwrap())
+        })
+        .collect();
+    let embedded: BTreeMap<_, _> = BUILTIN_SKILL_DOCUMENTS
+        .iter()
+        .map(|&(stem, source)| (stem.to_owned(), source.to_owned()))
+        .collect();
+    assert_eq!(embedded.len(), BUILTIN_SKILL_DOCUMENTS.len());
+    assert_eq!(documents, embedded);
 }
 
 #[test]
