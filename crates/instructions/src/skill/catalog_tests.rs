@@ -1,6 +1,7 @@
 use super::*;
 use std::{path::Path, sync::Arc};
 
+const MCP_SETUP: &str = "mcp-setup";
 const CREATOR: &str = "skill-creator";
 const FLAT: &str = "skill-creator.md";
 const PACKAGE: &str = "skill-creator/SKILL.md";
@@ -54,39 +55,63 @@ fn only_discovery_catalogs_install_builtin_definitions_and_workflow_can_hide_the
         assert!(context(c).completions().is_empty());
     }
     let ctx = context(SkillCatalog::from_discovery(discovery, SkillsConfig::default()).unwrap());
+    let expected_names = [MCP_SETUP, CREATOR];
     assert_eq!(
-        rows(&ctx.catalog),
-        [(
-            SkillEntryScope::Builtin,
-            None,
-            SkillSelectionStatus::Selected
-        )]
+        ctx.catalog
+            .entries
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect::<Vec<_>>(),
+        expected_names
     );
-    let name = CREATOR.parse().unwrap();
+    assert!(
+        ctx.catalog
+            .entries
+            .iter()
+            .all(|e| e.scope == Some(SkillEntryScope::Builtin)
+                && e.manifest.is_none()
+                && e.selection == SkillSelectionStatus::Selected
+                && e.enabled)
+    );
     let prompt = ctx.prompt_catalog();
     prompt.validate().unwrap();
     assert!(prompt.enabled);
+    assert!(
+        prompt
+            .entries
+            .iter()
+            .map(|e| (&e.name, &e.description))
+            .eq(ctx.completions().iter().map(|e| (&e.name, &e.description)))
+    );
     assert_eq!(
         prompt
             .entries
             .iter()
-            .find(|e| e.name == name)
-            .unwrap()
-            .description,
-        ctx.catalog.get(CREATOR).unwrap().description()
+            .map(|e| e.name.as_str())
+            .collect::<Vec<_>>(),
+        expected_names
     );
     assert!(ctx.pins.is_empty());
     let restricted = SkillContext {
+        catalog: Arc::clone(&ctx.catalog),
+        pins: ActiveSkills::default(),
         mode_enabled: false,
-        ..ctx
     };
     assert!(!restricted.prompt_catalog().enabled);
     assert!(restricted.prompt_catalog().entries.is_empty() && restricted.completions().is_empty());
-    for origin in [
-        SkillInvocationOrigin::Model,
-        SkillInvocationOrigin::Explicit,
-    ] {
-        assert!(restricted.resolve(&name, origin).is_err());
+    for meta in prompt.entries {
+        let definition = ctx.catalog.get(meta.name.as_str()).unwrap();
+        assert_eq!(meta.description, definition.description());
+        for origin in [
+            SkillInvocationOrigin::Model,
+            SkillInvocationOrigin::Explicit,
+        ] {
+            assert_eq!(
+                ctx.resolve(&meta.name, origin).unwrap(),
+                definition.snapshot()
+            );
+            assert!(restricted.resolve(&meta.name, origin).is_err());
+        }
     }
     assert!(!roots.global().unwrap().exists() && !roots.project().exists());
 }
@@ -127,7 +152,21 @@ fn filesystem_winners_shadow_builtin_regardless_of_policy_and_enablement() {
     assert_ne!(selected.revision(), global_catalog.revision());
     let ctx = context(selected.clone());
     let name = CREATOR.parse().unwrap();
-    assert!(ctx.prompt_catalog().entries.iter().all(|e| e.name != name));
+    assert_eq!(
+        ctx.prompt_catalog()
+            .entries
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect::<Vec<_>>(),
+        [MCP_SETUP]
+    );
+    assert_eq!(
+        ctx.completions()
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect::<Vec<_>>(),
+        [MCP_SETUP, CREATOR]
+    );
     assert!(
         ctx.resolve(&name, SkillInvocationOrigin::Model)
             .unwrap_err()
@@ -166,7 +205,18 @@ fn filesystem_winners_shadow_builtin_regardless_of_policy_and_enablement() {
                 .filter(|e| e.name == name)
                 .all(|e| !e.enabled)
         );
-        assert!(disabled.completions().iter().all(|e| e.name != name));
+        assert_eq!(
+            disabled
+                .completions()
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect::<Vec<_>>(),
+            if disabled.catalog.config().enabled {
+                &[MCP_SETUP][..]
+            } else {
+                &[]
+            }
+        );
         assert!(
             disabled
                 .prompt_catalog()

@@ -4,6 +4,9 @@ use std::{
     process::{Command, Output},
 };
 
+const BUILTINS: [&str; 2] = ["mcp-setup", "skill-creator"];
+const WITH_REVIEW: [&str; 3] = ["mcp-setup", "review", "skill-creator"];
+
 fn cli(home: &Path, workspace: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_zevria"))
         .args(args)
@@ -81,12 +84,12 @@ fn skills_offline_read_commands_need_no_config_providers_or_network() {
     let run = |args: &[&str]| cli(home.path(), workspace.path(), args);
     let output = run(&["skills", "list", "--json"]);
     let listed = view(&output);
-    assert_eq!(entries(&listed).len(), 3);
+    assert_eq!(entries(&listed).len(), BUILTINS.len() + 2);
     assert_eq!(
         listed["counts"],
-        json!({"candidates":3,"enabled_names":2,"active":0,"diagnostics":0})
+        json!({"candidates":BUILTINS.len()+2,"enabled_names":WITH_REVIEW.len(),"active":0,"diagnostics":0})
     );
-    assert_eq!(completion_names(&listed), ["review", "skill-creator"]);
+    assert_eq!(completion_names(&listed), WITH_REVIEW);
     assert!(!String::from_utf8_lossy(&output.stdout).contains("BODY SECRET"));
     assert!(!home.path().join(".zevria/config.toml").exists());
     assert!(
@@ -94,12 +97,13 @@ fn skills_offline_read_commands_need_no_config_providers_or_network() {
             .iter()
             .all(|e| e.get("source_id").is_none())
     );
-    assert_eq!(
-        candidate(&listed, "skill-creator", "builtin")["status"],
-        "selected"
-    );
+    for name in BUILTINS {
+        assert_eq!(candidate(&listed, name, "builtin")["status"], "selected");
+    }
     let inspected = view(&run(&["skills", "inspect", "review", "--json"]));
     assert_eq!(entries(&inspected).len(), 2);
+    assert_eq!(inspected["counts"], listed["counts"]);
+    assert_eq!(inspected["completions"], listed["completions"]);
     assert_eq!(
         candidate(&inspected, "review", "project")["status"],
         "selected"
@@ -146,16 +150,19 @@ fn skills_json_listing_returns_one_complete_view_beyond_old_page_limits() {
     }
     let output = cli(home.path(), workspace.path(), &["skills", "list", "--json"]);
     let listed = view(&output);
-    assert_eq!(entries(&listed).len(), 41);
-    assert_eq!(completion_names(&listed).len(), 41);
+    let count = 40 + BUILTINS.len();
+    assert_eq!(entries(&listed).len(), count);
+    let completions = completion_names(&listed);
+    assert_eq!(completions.len(), count);
+    assert!(completions.windows(2).all(|pair| pair[0] < pair[1]));
+    assert_eq!(completions[40..], BUILTINS);
     assert_eq!(
         listed["counts"],
-        json!({"candidates":41,"enabled_names":41,"active":0,"diagnostics":0})
+        json!({"candidates":count,"enabled_names":count,"active":0,"diagnostics":0})
     );
-    assert_eq!(
-        candidate(&listed, "skill-creator", "builtin")["status"],
-        "selected"
-    );
+    for name in BUILTINS {
+        assert_eq!(candidate(&listed, name, "builtin")["status"], "selected");
+    }
     assert!(
         output.stdout.len() > 32 * 1024,
         "management has no page-byte ceiling"
@@ -191,8 +198,8 @@ fn skills_config_path_does_not_change_roots_and_writes_preserve_unrelated_settin
             .unwrap()
     };
     let initial = view(&run(&["skills", "list", "--json"]));
-    assert_eq!(entries(&initial).len(), 2);
-    assert_eq!(completion_names(&initial), ["review", "skill-creator"]);
+    assert_eq!(entries(&initial).len(), WITH_REVIEW.len());
+    assert_eq!(completion_names(&initial), WITH_REVIEW);
     assert_eq!(candidate(&initial, "review", "project")["enabled"], true);
     let disabled = run(&["skills", "disable", "review"]);
     assert!(
@@ -206,82 +213,113 @@ fn skills_config_path_does_not_change_roots_and_writes_preserve_unrelated_settin
     let disabled = view(&run(&["skills", "inspect", "review", "--json"]));
     assert_eq!(entries(&disabled).len(), 1);
     assert_eq!(candidate(&disabled, "review", "project")["enabled"], false);
-    assert_eq!(completion_names(&disabled), ["skill-creator"]);
+    assert_eq!(completion_names(&disabled), BUILTINS);
     assert_ne!(disabled["revision"], initial["revision"]);
     assert!(run(&["skills", "enable", "review"]).status.success());
     let reenabled = view(&run(&["skills", "list", "--json"]));
-    assert_eq!(entries(&reenabled).len(), 2);
+    assert_eq!(entries(&reenabled).len(), WITH_REVIEW.len());
     assert_eq!(candidate(&reenabled, "review", "project")["enabled"], true);
-    assert_eq!(completion_names(&reenabled), ["review", "skill-creator"]);
+    assert_eq!(completion_names(&reenabled), WITH_REVIEW);
     assert!(!home.path().join(".zevria/config.toml").exists());
 }
 
 #[test]
-fn skills_cli_toggles_builtin_name_with_and_without_an_override() {
-    let home = tempfile::tempdir().unwrap();
-    let workspace = tempfile::tempdir().unwrap();
-    let run = |args: &[&str]| cli(home.path(), workspace.path(), args);
-    let config = home.path().join(".zevria/config.toml");
-    assert!(
-        !run(&["skills", "disable", "skill-creator"])
-            .status
-            .success()
-    );
-    assert!(!config.parent().unwrap().exists());
-    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
-    std::fs::write(&config, "# existing configuration\n").unwrap();
-    for override_installed in [false, true] {
-        let winner = if override_installed {
-            install(
-                &workspace.path().join(".zevria/skills"),
-                "skill-creator",
-                "OVERRIDE BODY",
-            );
-            "project"
-        } else {
-            "builtin"
-        };
-        for (command, enabled) in [("disable", false), ("enable", true)] {
-            let output = run(&["skills", command, "skill-creator"]);
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let inspected = view(&run(&["skills", "inspect", "skill-creator", "--json"]));
-            let count = if override_installed { 2 } else { 1 };
-            assert_eq!(entries(&inspected).len(), count);
-            assert_eq!(
-                inspected["counts"],
-                json!({"candidates":count,"enabled_names":usize::from(enabled),"active":0,"diagnostics":0})
-            );
-            assert_eq!(
-                completion_names(&inspected),
-                if enabled {
-                    vec!["skill-creator"]
-                } else {
-                    vec![]
+fn skills_cli_toggles_each_builtin_name_independently_of_its_overrides() {
+    for (index, name) in BUILTINS.into_iter().enumerate() {
+        let other = BUILTINS[1 - index];
+        let home = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let run = |args: &[&str]| cli(home.path(), workspace.path(), args);
+        let config = home.path().join(".zevria/config.toml");
+        assert!(!run(&["skills", "disable", name]).status.success());
+        assert!(!config.parent().unwrap().exists());
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(&config, "# existing configuration\n").unwrap();
+        for (index, (winner, root)) in [
+            ("builtin", None),
+            ("global", Some(home.path().join(".zevria/skills"))),
+            ("project", Some(workspace.path().join(".zevria/skills"))),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if let Some(root) = root {
+                install(&root, name, "OVERRIDE BODY");
+            }
+            for (command, enabled) in [("disable", false), ("enable", true)] {
+                let output = run(&["skills", command, name]);
+                assert!(
+                    output.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                let inspected = view(&run(&["skills", "inspect", name, "--json"]));
+                assert_eq!(entries(&inspected).len(), index + 1);
+                assert_eq!(
+                    inspected["counts"],
+                    json!({"candidates":BUILTINS.len()+index,"enabled_names":1+usize::from(enabled),"active":0,"diagnostics":0})
+                );
+                assert_eq!(
+                    completion_names(&inspected),
+                    if enabled {
+                        &BUILTINS[..]
+                    } else {
+                        std::slice::from_ref(&other)
+                    }
+                );
+                assert_eq!(
+                    candidate(&inspected, name, "builtin")["manifest"],
+                    Value::Null
+                );
+                for row in entries(&inspected) {
+                    assert_eq!(row["name"], name);
+                    assert_eq!(
+                        row["status"],
+                        if row["scope"] == winner {
+                            "selected"
+                        } else {
+                            "shadowed"
+                        }
+                    );
+                    assert_eq!(row["enabled"], enabled);
+                    assert_eq!(
+                        row["resources"],
+                        if enabled { "body_only" } else { "disabled" }
+                    );
                 }
-            );
-            assert_eq!(
-                candidate(&inspected, "skill-creator", winner)["status"],
-                "selected"
-            );
-            let builtin = candidate(&inspected, "skill-creator", "builtin");
-            assert_eq!(builtin["manifest"], Value::Null);
-            assert_eq!(
-                builtin["status"],
-                if override_installed {
-                    "shadowed"
-                } else {
-                    "selected"
-                }
-            );
-            assert!(entries(&inspected).iter().all(|e| e["enabled"] == enabled
-                && e["resources"] == if enabled { "body_only" } else { "disabled" }));
-            assert!(!inspected.to_string().contains("OVERRIDE BODY"));
+                let listed = view(&run(&["skills", "list", "--json"]));
+                let untouched = candidate(&listed, other, "builtin");
+                assert_eq!(untouched["status"], "selected");
+                assert_eq!(untouched["enabled"], true);
+                assert_eq!(untouched["resources"], "body_only");
+                assert!(!listed.to_string().contains("OVERRIDE BODY"));
+            }
         }
     }
+}
+
+#[test]
+fn invalid_mcp_setup_override_does_not_hide_builtin() {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path().join(".zevria/skills");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("mcp-setup.md"), "NO FRONTMATTER").unwrap();
+    let run = |args: &[&str]| cli(home.path(), workspace.path(), args);
+    let listed = view(&run(&["skills", "list", "--json"]));
+    let invalid = &listed["invalid_entries"][0];
+    assert_eq!(invalid["scope"], "project");
+    assert_eq!(invalid["manifest"], "mcp-setup.md");
+    assert_eq!(listed["counts"]["diagnostics"], 1);
+    let inspected = view(&run(&["skills", "inspect", "mcp-setup", "--json"]));
+    assert_eq!(entries(&inspected).len(), 1);
+    assert_eq!(
+        candidate(&inspected, "mcp-setup", "builtin")["status"],
+        "selected"
+    );
+    assert_eq!(inspected["counts"], listed["counts"]);
+    assert_eq!(completion_names(&inspected), BUILTINS);
+    assert!(!listed.to_string().contains("NO FRONTMATTER"));
 }
 
 #[test]
@@ -316,9 +354,9 @@ fn skills_validation_of_each_document_does_not_certify_installed_selection() {
     }
     assert_eq!(
         installed["counts"],
-        json!({"candidates":3,"enabled_names":1,"active":0,"diagnostics":1})
+        json!({"candidates":BUILTINS.len()+2,"enabled_names":BUILTINS.len(),"active":0,"diagnostics":1})
     );
-    assert_eq!(completion_names(&installed), ["skill-creator"]);
+    assert_eq!(completion_names(&installed), BUILTINS);
     assert!(
         installed["diagnostics"]
             .as_array()

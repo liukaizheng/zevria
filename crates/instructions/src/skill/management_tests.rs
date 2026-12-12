@@ -135,12 +135,17 @@ fn management_inspects_all_same_name_candidates_and_lists_nameless_failures() {
             .any(|e| e.status == "historical" && e.active && e.pinned)
     );
     assert_eq!(view.invalid_entries.len(), 1);
-    assert_eq!(view.entries.len(), 7);
-    assert_eq!(view.counts.candidates, 6);
+    assert_eq!(view.entries.len(), 6 + BUILTIN_SKILL_DOCUMENTS.len());
+    assert_eq!(view.counts.candidates, 5 + BUILTIN_SKILL_DOCUMENTS.len());
     assert_eq!(view.counts.active, 2);
+    let setup = ctx.catalog.get("mcp-setup").unwrap();
     assert_eq!(
         view.completions,
         [
+            SkillMeta {
+                name: setup.name().clone(),
+                description: setup.description().into()
+            },
             SkillMeta {
                 name: "review".parse().unwrap(),
                 description: "Old description".into()
@@ -159,16 +164,28 @@ fn management_inspects_all_same_name_candidates_and_lists_nameless_failures() {
         .unwrap();
     assert_eq!(builtins.completions, view.completions);
     assert_eq!(builtins.counts, view.counts);
-    assert_eq!(builtins.entries.len(), 1);
-    let installed = builtins
-        .entries
-        .iter()
-        .find(|e| e.name.as_str() == "skill-creator")
-        .unwrap();
-    assert_eq!(installed.scope, Some(SkillEntryScope::Builtin));
-    assert_eq!(installed.source_label(), "builtin");
-    assert_eq!(installed.status, "selected");
-    assert!(!installed.active && installed.manifest.is_none());
+    assert_eq!(
+        builtins
+            .entries
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect::<Vec<_>>(),
+        ["mcp-setup", "skill-creator"]
+    );
+    let encoded = serde_json::to_string(&view).unwrap();
+    for installed in builtins.entries {
+        assert_eq!(installed.scope, Some(SkillEntryScope::Builtin));
+        assert_eq!(installed.source_label(), "builtin");
+        assert_eq!(installed.status, "selected");
+        assert_eq!(installed.resources, "body_only");
+        assert_eq!(
+            installed.metadata.invocation_policy,
+            SkillInvocationPolicy::ModelAllowed
+        );
+        assert!(installed.enabled && !installed.active && installed.manifest.is_none());
+        let definition = ctx.catalog.get(installed.name.as_str()).unwrap();
+        assert!(!encoded.contains(definition.body().lines().next().unwrap()));
+    }
     let historical = view
         .entries
         .iter()

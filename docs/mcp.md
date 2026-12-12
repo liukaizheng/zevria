@@ -4,7 +4,23 @@ Zevria connects interactive root sessions to Model Context Protocol (MCP) server
 
 ## Configure a server
 
-Add entries to your global `config.toml` (`~/.zevria/config.toml`, or the path selected by `ZEVRIA_CONFIG`). No MCP setup is necessary for ordinary sessions.
+Add entries to your global `config.toml` (`$ZEVRIA_CONFIG` when nonempty,
+otherwise `~/.zevria/config.toml`). No MCP setup is necessary for ordinary sessions.
+
+For guided setup, ask “Add the `notes` MCP server at
+`https://notes.example.org/mcp`.” The built-in `mcp-setup` skill needs no
+installation, just like the built-in `skill-creator`. Invoke it explicitly
+with `$mcp-setup` in the TUI or `_zevria/skills/invoke` with `name: "mcp-setup"`
+in ACP. See [built-in skills](skills.md#get-started-with-the-built-ins).
+
+The skill guides the model through edits, access changes, diagnosis, or
+migration from clients such as Claude, Cursor, and Codex. A project `.mcp.json`
+is not active configuration. Treat imports as data, not permission to run a
+command, use a credential helper, or contact an endpoint. The skill checks
+configuration offline first and reports live discovery separately for the
+named, authorized, enabled targets. This is guidance, not a runtime importer
+or a security guarantee. To adopt changes, use idle `/mcp` → `R` in a session
+already using MCP, or start a new session for the first configuration.
 
 ```toml
 [mcp]
@@ -63,7 +79,14 @@ zevria mcp enable <name>
 zevria mcp disable <name>
 ```
 
-`list` reads configuration without running servers or credential helpers. `inspect` and `test` use the configured transport and discover capabilities, then disconnect. They do not run tools or prompts, and never start disabled servers. `test` returns a nonzero status for failed connections. No subcommand requires `models.jsonc` or provider credentials.
+`list` validates and summarizes MCP configuration without contacting endpoints
+or running servers or credential helpers. `inspect` and `test` perform live
+discovery, then disconnect. They can start a process, contact an endpoint, or
+run a credential helper, but they don't call tools or prompts and never start
+disabled servers. `inspect` is scoped to the named server; its exit status can
+be zero for a disabled target, so check the selected connection state. Use
+`test <name>` for a scoped readiness check; `test` returns nonzero for failed
+connections. No subcommand requires `models.jsonc` or provider credentials.
 
 ## ACP and caching
 

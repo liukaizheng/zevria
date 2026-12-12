@@ -655,9 +655,20 @@ ancestor or nested-directory discovery, and edits require opening or resuming a
 session to take effect. See [guidance](docs/guidance.md) for platform and file-safety
 constraints.
 
-Zevria ships `skill-creator` in the binary. Ask to create, improve, validate, or
-migrate a skill in ordinary language, or invoke it with `$skill-creator` in the
-TUI or `_zevria/skills/invoke` in ACP. No skill installation is needed.
+Zevria ships two built-in skills; no installation is needed. Ask in ordinary
+language:
+
+- `skill-creator`: “Create a project skill for reviewing migrations.”
+- `mcp-setup`: “Add the `notes` MCP server at `https://notes.example.org/mcp`.”
+
+Or invoke `$skill-creator` or `$mcp-setup` in the TUI, or pass the name to
+`_zevria/skills/invoke` in ACP. [`mcp-setup`](docs/mcp.md) also guides migration,
+access changes, and troubleshooting. Imports are data, not permission to run a
+command or helper or contact an endpoint. The skill checks configuration offline
+first and reports live discovery separately for authorized, enabled targets. It
+is model guidance, not an automatic importer or a security boundary. To adopt
+changes in a session already using MCP, use idle `/mcp` → `R`; start a new
+session for the first configuration.
 
 Installed skills live in `~/.zevria/skills/` (global) or
 `<workspace>/.zevria/skills/` (project). Precedence is **project > global >
@@ -666,7 +677,7 @@ advertised for fresh model selection. `/skills` and `zevria skills list` show
 candidates; toggles apply to the entire name and require an existing config.
 Reloads reject incomplete scans and keep the installed view. A session keeps
 its first activated snapshot, so use a new session for an updated pinned skill.
-The built-in is body-only: `skill_read` requires an active, enabled package pin.
+Both built-ins are body-only: `skill_read` requires an active, enabled package pin.
 See the [skills guide](docs/skills.md) for layouts, validation, and management.
 
 ## Editor integration

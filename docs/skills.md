@@ -8,17 +8,29 @@ checklist, or release procedure. The engine owns one application workflow:
 Instructions are local configuration, not sandboxed plugins. Reading a resource
 is a separate, contained operation: it never activates a skill or grants tools.
 
-## Get started with `skill-creator`
+## Get started with the built-ins
 
-Zevria ships `skill-creator` in the binary. Ask for a reusable skill in ordinary
-language, for example, “Create a project skill for reviewing migrations.” The
-model can select it when skills are permitted; no installed files are needed.
-Or invoke `$skill-creator` in the TUI or `_zevria/skills/invoke` with
-`name: "skill-creator"` in ACP. The `skill` tool uses the same name resolver.
-The built-in covers creation, refinement, validation, and migration, and reports
-document validity separately from whether the intended definition is selected
-and enabled for fresh use. It doesn't change configuration or reload a session
-for you.
+Zevria ships two body-only skills in the binary; no installation is needed.
+Ask in ordinary language, or invoke one by name:
+
+| Skill | Example request | TUI |
+| --- | --- | --- |
+| `skill-creator` | “Create a project skill for reviewing migrations.” | `$skill-creator` |
+| `mcp-setup` | “Add the `notes` MCP server at `https://notes.example.org/mcp`.” | `$mcp-setup` |
+
+In ACP, use `_zevria/skills/invoke` with `name: "skill-creator"` or
+`name: "mcp-setup"`. The model can select either skill when permitted; the
+`skill` tool uses the same name resolver. `skill-creator` also refines, migrates,
+and validates skills, reporting document validity separately from installed
+selection. It doesn't change configuration or reload a session for you.
+
+`mcp-setup` guides the model through setup, migration, access changes, and
+troubleshooting for [MCP servers](mcp.md). An import is data, not authorization
+to run a command, use a helper, or contact an endpoint. The skill checks MCP
+configuration offline first and reports live discovery separately for authorized,
+enabled targets. Adopt changes with idle `/mcp` → `R` in a session already using
+MCP, or start a new session for the first configuration. This is model guidance,
+not an automatic importer or a security boundary.
 
 ## Four core concepts
 
@@ -293,8 +305,11 @@ An enabled empty catalog means no currently eligible skills, not no files.
    in-memory bundle and blocks generation until recovery; it is not silently undone.
 5. **Project instructions:** emit only changed effective bodies or revocations as
    hidden ordered skill directives. Resume reloads their recorded positions and
-   effective state. Unchanged reapplication or reconciliation repeats no body and
-   never changes the catalog or rendered `instructions`.
+   effective state. With unchanged fixed inputs, activation, reapplication,
+   retry, and resume preserve byte-identical `instructions`. Only sorted,
+   eligible names and descriptions enter the catalog in that fixed prefix;
+   adding a built-in, changing an eligible description, disabling a name, or
+   changing modes can change the prefix.
 
 | Event | Historical ledger | Effective instructions |
 |---|---|---|

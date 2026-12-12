@@ -1,5 +1,5 @@
 //! Actual worker binary against a deterministic local Responses endpoint.
-use super::acp_skills::Rpc;
+use super::acp_skills::{MCP_SETUP, MCP_SETUP_HEADING, Rpc};
 #[path = "../../../tools/tests/support/inspection.rs"]
 mod inspection;
 use serde_json::{Value, json};
@@ -18,6 +18,7 @@ use zevria_transcript::transcript;
 
 pub(super) const CREATOR_MODEL: &str = "builtin-creator-fixture";
 pub(super) const CREATOR_REPLY: &str = "Synthetic creator fixture; no skill files authored.";
+pub(super) const MCP_SETUP_MODEL: &str = "builtin-mcp-setup-fixture";
 
 const MARKDOWN: &str = "# Inspect The Worker Fixture\n\n## Goal\nInspect source.txt.  \n\n## Decisions\n- Preserve compatibility.\n\n## Implementation\n1. Leave the source unchanged.\n\n## Validation\n- Inspect the persisted proof.\n\n## Risks\n- Behavioral shell restrictions are not a sandbox.\n";
 
@@ -125,6 +126,14 @@ impl ResponsesFixture {
                         json!({"skill":"skill-creator"}),
                     ),
                     (CREATOR_MODEL, _) => message(CREATOR_REPLY),
+                    (MCP_SETUP_MODEL, 0 | 2) => function(
+                        &format!("mcp-setup-{step}"),
+                        "skill",
+                        json!({"skill":MCP_SETUP}),
+                    ),
+                    (MCP_SETUP_MODEL, _) => {
+                        message("Synthetic MCP setup fixture; no servers configured or contacted.")
+                    }
                     ("guidance-fixture", _)
                         if request["input"]
                             .as_array()
@@ -450,7 +459,14 @@ fn actual_worker_external_reads_and_private_scratch_survive_plan_review_load_and
         let authoritative = request["instructions"].as_str().unwrap();
         assert!(authoritative.starts_with("Zevria engine instructions."));
         assert!(authoritative.ends_with(zevria_instructions::prompts::SKILL_SELECTION_UNAVAILABLE));
-        assert!(!authoritative.contains("skill-creator"));
+        for private in [
+            "skill-creator",
+            "# Author a Zevria skill",
+            MCP_SETUP,
+            MCP_SETUP_HEADING,
+        ] {
+            assert!(!request.to_string().contains(private));
+        }
         assert!(
             !request["input"]
                 .as_array()

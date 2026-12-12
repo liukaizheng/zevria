@@ -8,10 +8,16 @@ use super::{SKILL_CATALOG_DESCRIPTION_BYTES, SkillDefinition, SkillLayout, Skill
 
 /// Embedded native sources keyed by their flat filename stem.
 #[doc(hidden)]
-pub const BUILTIN_SKILL_DOCUMENTS: &[(&str, &str)] = &[(
-    "skill-creator",
-    include_str!("../../../../docs/builtin-skills/skill-creator.md"),
-)];
+pub const BUILTIN_SKILL_DOCUMENTS: &[(&str, &str)] = &[
+    (
+        "mcp-setup",
+        include_str!("../../../../docs/builtin-skills/mcp-setup.md"),
+    ),
+    (
+        "skill-creator",
+        include_str!("../../../../docs/builtin-skills/skill-creator.md"),
+    ),
+];
 
 pub(super) fn definitions() -> anyhow::Result<&'static [SkillDefinition]> {
     static REGISTRY: OnceLock<anyhow::Result<Vec<SkillDefinition>>> = OnceLock::new();
@@ -66,10 +72,12 @@ mod tests {
     fn embedded_documents_are_clean_valid_body_only_skills() {
         let registry = definitions().unwrap();
         assert_eq!(registry.len(), BUILTIN_SKILL_DOCUMENTS.len());
-        assert!(
+        assert_eq!(
             registry
                 .iter()
-                .any(|d| d.name().as_str() == "skill-creator")
+                .map(|d| d.name().as_str())
+                .collect::<Vec<_>>(),
+            ["mcp-setup", "skill-creator"]
         );
         let mut names = BTreeSet::new();
         for &(stem, source) in BUILTIN_SKILL_DOCUMENTS {
@@ -91,7 +99,17 @@ mod tests {
             let snapshot = definition.snapshot();
             snapshot.validate().unwrap();
             assert!(snapshot.provenance().is_none());
+            assert_eq!(
+                snapshot.body(),
+                source.split_once("\n---\n").unwrap().1.trim()
+            );
         }
+        assert!(
+            registry[0]
+                .body()
+                .starts_with("# Configure a Zevria MCP server")
+        );
+        assert!(registry[1].body().starts_with("# Author a Zevria skill"));
     }
 
     #[test]

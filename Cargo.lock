@@ -11218,9 +11218,11 @@ name = "zevria"
 version = "0.7.0"
 dependencies = [
  "anyhow",
+ "axum",
  "crossterm",
  "ratatui",
  "rig-core",
+ "rmcp",
  "serde_json",
  "tempfile",
  "tokio",

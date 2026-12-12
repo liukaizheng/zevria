@@ -1,14 +1,16 @@
 //! The real CLI/ACP composition uses the same core disclosure as ordinary TUI
-//! turns. All provider I/O is scripted on loopback; no Git actions are executed.
+//! turns. All provider I/O is scripted on loopback; no Git or MCP actions run.
 use super::{
-    acp_skills::{Rpc, candidate},
-    acp_worker::{CREATOR_MODEL, CREATOR_REPLY, ResponsesFixture, message, result_text},
+    acp_skills::{MCP_SETUP, MCP_SETUP_HEADING, Rpc, candidate},
+    acp_worker::{
+        CREATOR_MODEL, CREATOR_REPLY, MCP_SETUP_MODEL, ResponsesFixture, message, result_text,
+    },
 };
 use serde_json::{Value, json};
 use std::path::Path;
 use zevria_instructions::{
-    DirectivePayload,
-    skill::{BUILTIN_SKILL_DOCUMENTS, SkillApplication},
+    DirectiveContent, DirectivePayload,
+    skill::{BUILTIN_SKILL_DOCUMENTS, SkillApplication, SkillSnapshot},
 };
 use zevria_transcript::transcript::{self, TranscriptItem};
 
@@ -18,12 +20,17 @@ const OVERRIDE_BODY: &str = "LOCAL_CREATOR_OVERRIDE_BODY";
 const OVERRIDE_DESCRIPTION: &str = "Apply the project-specific skill authoring conventions";
 const OVERRIDE_MANIFEST: &str = "skill-creator/SKILL.md";
 
-fn creator_body() -> &'static str {
+fn embedded_snapshot(name: &str) -> SkillSnapshot {
     let (_, source) = BUILTIN_SKILL_DOCUMENTS
         .iter()
-        .find(|(name, _)| *name == CREATOR)
+        .find(|(stem, _)| *stem == name)
         .unwrap();
-    source.split_once("\n---\n").unwrap().1.trim()
+    let (frontmatter, body) = source.split_once("\n---\n").unwrap();
+    let description = frontmatter
+        .lines()
+        .find_map(|line| line.strip_prefix("description: "))
+        .unwrap();
+    SkillSnapshot::new(name.parse().unwrap(), description, body).unwrap()
 }
 
 fn success(response: Value) -> Value {
@@ -74,14 +81,15 @@ fn open_session(rpc: &mut Rpc, workspace: &Path) -> Value {
 fn close_session(rpc: &mut Rpc, id: &Value) {
     success(rpc.request("session/close", json!({"sessionId":id})));
 }
-fn creator_view(rpc: &mut Rpc, id: &Value) -> Value {
+fn skill_view(rpc: &mut Rpc, id: &Value) -> Value {
     let view = rpc.list(id);
     assert_no_bodies(&view.to_string());
     view
 }
 fn assert_no_bodies(serialized: &str) {
-    assert!(!serialized.contains(CREATOR_HEADING));
-    assert!(!serialized.contains(OVERRIDE_BODY));
+    for private in [CREATOR_HEADING, MCP_SETUP_HEADING, OVERRIDE_BODY] {
+        assert!(!serialized.contains(private));
+    }
 }
 fn update(rpc: &mut Rpc, method: &str, params: Value) {
     let result = success(rpc.request(method, params));
@@ -113,8 +121,17 @@ fn history(workspace: &Path, id: &Value) -> Vec<TranscriptItem> {
     .unwrap()
 }
 fn assert_installed_override(view: &Value) {
-    assert_eq!(view["entries"].as_array().unwrap().len(), 2);
-    assert_eq!(view["counts"]["candidates"], 2);
+    assert_eq!(
+        view["entries"].as_array().unwrap().len(),
+        BUILTIN_SKILL_DOCUMENTS.len() + 1
+    );
+    assert_eq!(
+        view["counts"]["candidates"],
+        BUILTIN_SKILL_DOCUMENTS.len() + 1
+    );
+    let unaffected = candidate(view, MCP_SETUP, "builtin");
+    assert_eq!(unaffected["status"], "selected");
+    assert_eq!(unaffected["enabled"], true);
     let selected = candidate(view, CREATOR, "project");
     assert_eq!(selected["status"], "selected");
     assert_eq!(selected["manifest"], OVERRIDE_MANIFEST);
@@ -140,27 +157,29 @@ fn actual_builtin_lifecycle_preserves_prefix_and_pins_across_override_disable_an
     let mut rpc = start();
     let original = open_session(&mut rpc, cwd);
     assert!(!skill_root.exists() && !home.path().join(".zevria/skills").exists());
-    let initial = creator_view(&mut rpc, &original);
+    let initial = skill_view(&mut rpc, &original);
     assert_eq!(
         initial["counts"],
-        json!({"candidates":1,"enabled_names":1,"active":0,"diagnostics":0})
+        json!({"candidates":2,"enabled_names":2,"active":0,"diagnostics":0})
     );
-    assert_eq!(initial["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(initial["entries"].as_array().unwrap().len(), 2);
     let builtin = candidate(&initial, CREATOR, "builtin");
     assert_eq!(builtin["status"], "selected");
     assert_eq!(builtin["manifest"], Value::Null);
     assert_eq!(builtin["resources"], "body_only");
     assert_eq!(builtin["enabled"], true);
     assert_eq!(builtin["pinned"], false);
+    let setup = candidate(&initial, MCP_SETUP, "builtin");
+    let setup_meta = json!({"name":MCP_SETUP,"description":setup["metadata"]["description"]});
     let builtin_catalog =
-        json!([{"name":CREATOR,"description":builtin["metadata"]["description"]}]);
+        json!([setup_meta, {"name":CREATOR,"description":builtin["metadata"]["description"]}]);
 
     prompt(
         &mut rpc,
         &original,
         "Make a reusable review workflow for future Zevria sessions",
     ); // 0, 1: activate
-    let activated = creator_view(&mut rpc, &original);
+    let activated = skill_view(&mut rpc, &original);
     let pinned = candidate(&activated, CREATOR, "builtin");
     assert_eq!(activated["revision"], initial["revision"]);
     assert_eq!(activated["counts"]["active"], 1);
@@ -174,18 +193,13 @@ fn actual_builtin_lifecycle_preserves_prefix_and_pins_across_override_disable_an
     let pins = transcript::replay_active_skills(&committed).unwrap();
     assert_eq!(pins.len(), 1);
     let pin = pins.snapshots().next().unwrap();
-    assert_eq!(pin.name().as_str(), CREATOR);
-    assert_eq!(pin.body(), creator_body());
-    assert!(pin.provenance().is_none());
+    assert_eq!(pin, &embedded_snapshot(CREATOR));
     assert_eq!(builtin["digest"], pin.digest().to_string());
     let enables = committed.iter().filter_map(|item| match item {
         TranscriptItem::Directive(d) if matches!(&d.payload, DirectivePayload::SkillBody { name, .. } if name.as_str() == CREATOR) => Some(d.as_ref()),
         _ => None,
     }).collect::<Vec<_>>();
-    assert_eq!(
-        enables,
-        [&zevria_instructions::DirectiveContent::skill(pin)]
-    );
+    assert_eq!(enables, [&DirectiveContent::skill(pin)]);
     let applications = committed
         .iter()
         .flat_map(|item| match item {
@@ -215,7 +229,7 @@ fn actual_builtin_lifecycle_preserves_prefix_and_pins_across_override_disable_an
         4,
         "restoration does not call the provider"
     );
-    assert_eq!(creator_view(&mut rpc, &original), activated);
+    assert_eq!(skill_view(&mut rpc, &original), activated);
     prompt(&mut rpc, &original, "Continue our discussion"); // 4: unchanged resume
 
     let package = skill_root.join("skill-creator");
@@ -227,9 +241,9 @@ fn actual_builtin_lifecycle_preserves_prefix_and_pins_across_override_disable_an
         ),
     )
     .unwrap();
-    assert_eq!(creator_view(&mut rpc, &original), activated);
+    assert_eq!(skill_view(&mut rpc, &original), activated);
     reload(&mut rpc, &original, &activated);
-    let reloaded = creator_view(&mut rpc, &original);
+    let reloaded = skill_view(&mut rpc, &original);
     assert_installed_override(&reloaded);
     assert_ne!(reloaded["revision"], initial["revision"]);
     let shadowed = candidate(&reloaded, CREATOR, "builtin");
@@ -247,15 +261,15 @@ fn actual_builtin_lifecycle_preserves_prefix_and_pins_across_override_disable_an
     ); // 5, 6: changed catalog + reapply original
 
     let project = open_session(&mut rpc, cwd);
-    let fresh = creator_view(&mut rpc, &project);
+    let fresh = skill_view(&mut rpc, &project);
     assert_installed_override(&fresh);
     assert_eq!(fresh["counts"]["active"], 0);
     assert_eq!(
         fresh["completions"],
-        json!([{"name":CREATOR,"description":OVERRIDE_DESCRIPTION}])
+        json!([setup_meta, {"name":CREATOR,"description":OVERRIDE_DESCRIPTION}])
     );
     assert_eq!(success(invoke(&mut rpc, &project))["version"], 1); // 7: explicit override
-    let project_pin = creator_view(&mut rpc, &project);
+    let project_pin = skill_view(&mut rpc, &project);
     let project_row = candidate(&project_pin, CREATOR, "project");
     assert_eq!(project_row["pinned"], true);
     assert_ne!(project_row["digest"], builtin["digest"]);
@@ -265,16 +279,17 @@ fn actual_builtin_lifecycle_preserves_prefix_and_pins_across_override_disable_an
     reload(&mut rpc, &project, &project_pin);
     let unpinned = open_session(&mut rpc, cwd);
     for (session, active) in [(&original, 1), (&project, 1), (&unpinned, 0)] {
-        let disabled = creator_view(&mut rpc, session);
+        let disabled = skill_view(&mut rpc, session);
         assert_installed_override(&disabled);
         assert_eq!(disabled["counts"]["active"], active);
-        assert_eq!(disabled["counts"]["enabled_names"], 0);
-        assert_eq!(disabled["completions"], json!([]));
+        assert_eq!(disabled["counts"]["enabled_names"], 1);
+        assert_eq!(disabled["completions"], json!([setup_meta]));
         assert!(
             disabled["entries"]
                 .as_array()
                 .unwrap()
                 .iter()
+                .filter(|e| e["name"] == CREATOR)
                 .all(|e| e["enabled"] == false && e["resources"] == "disabled")
         );
         let denied = invoke(&mut rpc, session);
@@ -296,15 +311,15 @@ fn actual_builtin_lifecycle_preserves_prefix_and_pins_across_override_disable_an
     prompt(&mut rpc, &unpinned, "Can you make a reusable workflow?"); // 10, 11: fresh model denial
     close_session(&mut rpc, &unpinned);
 
-    let disabled_original = creator_view(&mut rpc, &original);
-    let disabled_project = creator_view(&mut rpc, &project);
+    let disabled_original = skill_view(&mut rpc, &original);
+    let disabled_project = skill_view(&mut rpc, &project);
     set_creator(&mut rpc, &original, &disabled_original, true);
     reload(&mut rpc, &project, &disabled_project);
     for (session, pinned_scope, expected) in [
         (&original, "builtin", pinned),
         (&project, "project", project_row),
     ] {
-        let restored = creator_view(&mut rpc, session);
+        let restored = skill_view(&mut rpc, session);
         let restored_pin = candidate(&restored, CREATOR, pinned_scope);
         assert_eq!(restored_pin["enabled"], true);
         assert_eq!(restored_pin["pinned"], true);
@@ -338,7 +353,7 @@ fn actual_builtin_lifecycle_preserves_prefix_and_pins_across_override_disable_an
                 }
             })
             .collect::<Vec<_>>();
-        let restored_body = zevria_instructions::DirectiveContent::skill(restored);
+        let restored_body = DirectiveContent::skill(restored);
         assert_eq!(
             transitions.len(),
             3,
@@ -392,12 +407,12 @@ fn actual_builtin_lifecycle_preserves_prefix_and_pins_across_override_disable_an
         properties(&requests[4]),
         "a new description cannot reuse the old instructions prefix"
     );
-    let override_catalog = json!([{"name":CREATOR,"description":OVERRIDE_DESCRIPTION}]);
+    let override_catalog = json!([setup_meta, {"name":CREATOR,"description":OVERRIDE_DESCRIPTION}]);
     for index in [5, 6, 7, 12, 13] {
         assert_eq!(effective_catalog(&requests[index]), override_catalog);
     }
     for index in [8, 9, 10, 11] {
-        assert_eq!(effective_catalog(&requests[index]), json!([]));
+        assert_eq!(effective_catalog(&requests[index]), json!([setup_meta]));
     }
     for (step, output_request) in [(8, 9), (10, 11)] {
         assert!(
@@ -417,12 +432,163 @@ fn actual_builtin_lifecycle_preserves_prefix_and_pins_across_override_disable_an
         assert!(requests[index]["input"].to_string().contains(OVERRIDE_BODY));
         assert!(!requests[index].to_string().contains(CREATOR_HEADING));
     }
-    assert!(requests.iter().all(|request| {
-        !request["instructions"]
-            .to_string()
-            .contains(CREATOR_HEADING)
-            && !request["instructions"].to_string().contains(OVERRIDE_BODY)
-    }));
+    for request in requests.iter() {
+        assert_no_bodies(request["instructions"].as_str().unwrap());
+        assert!(!request["input"].to_string().contains(MCP_SETUP_HEADING));
+    }
+}
+
+#[test]
+fn actual_mcp_setup_is_pinned_by_model_and_explicit_invocations_in_separate_sessions() {
+    let fixture = ResponsesFixture::start();
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let cwd = workspace.path();
+    configure(home.path(), &fixture, MCP_SETUP_MODEL);
+    let config = home.path().join(".zevria/config.toml");
+    let before = std::fs::read(&config).unwrap();
+    let start = || {
+        let mut rpc = Rpc::start(home.path(), cwd);
+        initialize(&mut rpc);
+        rpc
+    };
+    let mut rpc = start();
+    let scripted = open_session(&mut rpc, cwd);
+    let initial = skill_view(&mut rpc, &scripted);
+    assert_eq!(initial["counts"]["active"], 0);
+    prompt(&mut rpc, &scripted, "Add my notes MCP server"); // 0, 1: activate
+    let pinned = skill_view(&mut rpc, &scripted);
+    assert_eq!(pinned["counts"]["active"], 1);
+    assert_eq!(pinned["revision"], initial["revision"]);
+    prompt(&mut rpc, &scripted, "Verify the same MCP server"); // 2, 3: reapply
+    assert_eq!(skill_view(&mut rpc, &scripted), pinned);
+    close_session(&mut rpc, &scripted);
+    assert_no_bodies(&json!([rpc.notifications, rpc.changes]).to_string());
+    rpc.eof_and_reap();
+
+    let mut rpc = start();
+    success(rpc.request(
+        "session/resume",
+        json!({"sessionId":scripted,"cwd":cwd,"mcpServers":[]}),
+    ));
+    assert_eq!(skill_view(&mut rpc, &scripted), pinned);
+    prompt(&mut rpc, &scripted, "Summarize the prior request"); // 4: unchanged resume
+    close_session(&mut rpc, &scripted);
+
+    let explicit = open_session(&mut rpc, cwd);
+    assert_eq!(skill_view(&mut rpc, &explicit), initial);
+    prompt(&mut rpc, &explicit, "Say hello"); // 5: no activation in fresh session
+    const ARG: &str = "Review the named MCP server without making changes";
+    for _ in 0..2 {
+        let invoked = success(rpc.request(
+            "_zevria/skills/invoke",
+            json!({"version":1,"sessionId":explicit,"name":MCP_SETUP,"args":[{"type":"text","text":ARG}]}),
+        )); // 6, 7: explicit activation and reapplication
+        assert_eq!(invoked["version"], 1);
+        assert_no_bodies(&invoked.to_string());
+        let view = skill_view(&mut rpc, &explicit);
+        assert_eq!(view, pinned);
+    }
+    let inspection = success(rpc.request(
+        "_zevria/skills/inspect",
+        json!({"version":1,"sessionId":explicit,"name":MCP_SETUP}),
+    ));
+    assert_no_bodies(&inspection.to_string());
+    assert_eq!(
+        inspection["result"]["view"]["entries"],
+        json!([candidate(&pinned, MCP_SETUP, "builtin")])
+    );
+    close_session(&mut rpc, &explicit);
+    assert_no_bodies(&json!([rpc.notifications, rpc.changes]).to_string());
+    rpc.eof_and_reap();
+
+    assert_eq!(std::fs::read(&config).unwrap(), before);
+    assert!(!cwd.join(".zevria/skills").exists() && !home.path().join(".zevria/skills").exists());
+    let snapshot = embedded_snapshot(MCP_SETUP);
+    let creator = embedded_snapshot(CREATOR);
+    let directive = DirectiveContent::skill(&snapshot);
+    assert_eq!(
+        candidate(&pinned, MCP_SETUP, "builtin")["digest"],
+        snapshot.digest().to_string()
+    );
+    assert_eq!(candidate(&pinned, MCP_SETUP, "builtin")["pinned"], true);
+    for session in [&scripted, &explicit] {
+        let records = history(cwd, session);
+        let pins = transcript::replay_active_skills(&records).unwrap();
+        assert_eq!(pins.snapshots().collect::<Vec<_>>(), [&snapshot]);
+        let directives = records
+            .iter()
+            .filter_map(|item| match item {
+                TranscriptItem::Directive(d) => Some(d.as_ref()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(directives, [&directive]);
+        let applications = records
+            .iter()
+            .flat_map(|item| match item {
+                TranscriptItem::SkillInvocation(invocation) if session == &explicit => {
+                    vec![invocation.application()]
+                }
+                TranscriptItem::ToolResults {
+                    skill_applications, ..
+                } if session == &scripted => skill_applications
+                    .iter()
+                    .map(|call| &call.application)
+                    .collect(),
+                _ => Vec::new(),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            applications,
+            [
+                &SkillApplication::Activate(snapshot.clone()),
+                &SkillApplication::Reapply(snapshot.name().clone()),
+            ]
+        );
+    }
+
+    let requests = fixture.requests.lock().unwrap();
+    assert_eq!(requests.len(), 8);
+    let catalog = json!([
+        {"name":MCP_SETUP,"description":snapshot.metadata().description},
+        {"name":CREATOR,"description":creator.metadata().description},
+    ]);
+    for (index, request) in requests.iter().enumerate() {
+        assert_eq!(effective_catalog(request), catalog);
+        assert_eq!(request["instructions"], requests[0]["instructions"]);
+        assert_no_bodies(request["instructions"].as_str().unwrap());
+        let input = request["input"].as_array().unwrap();
+        let positions = input
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| {
+                (item["content"][0]["text"].as_str() == Some(directive.text.as_str())).then_some(i)
+            })
+            .collect::<Vec<_>>();
+        let expected_count = usize::from(!matches!(index, 0 | 5));
+        assert_eq!(positions.len(), expected_count);
+        assert_eq!(
+            request.to_string().matches(MCP_SETUP_HEADING).count(),
+            expected_count
+        );
+        assert!(!request.to_string().contains(CREATOR_HEADING));
+        if index == 1 {
+            let output = &input[positions[0] - 1];
+            assert_eq!(output["type"], "function_call_output");
+            assert_eq!(output["call_id"], "mcp-setup-0");
+        } else if index == 6 {
+            assert!(
+                input[..positions[0]].iter().any(|item| {
+                    item["role"] == "user"
+                        && item["content"][0]["text"]
+                            .as_str()
+                            .is_some_and(|text| text.contains(ARG))
+                }),
+                "the body must follow the explicit user invocation"
+            );
+        }
+    }
 }
 
 #[test]
@@ -500,7 +666,7 @@ fn actual_plain_acp_requests_disclose_activate_reapply_and_respect_disable_and_e
             .map(|e| e["name"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>()
     };
-    assert_eq!(by_name(&first), ["commit", CREATOR]);
+    assert_eq!(by_name(&first), ["commit", MCP_SETUP, CREATOR]);
     let commit = first
         .as_array()
         .unwrap()
@@ -517,11 +683,20 @@ fn actual_plain_acp_requests_disclose_activate_reapply_and_respect_disable_and_e
     assert!(!requests[0].to_string().contains("Fixture commit procedure"));
     assert!(requests[1].to_string().contains("Fixture commit procedure"));
     assert_eq!(requests[0]["instructions"], requests[1]["instructions"]);
-    assert_eq!(by_name(&effective_catalog(&requests[5])), [CREATOR]);
-    assert_eq!(by_name(&effective_catalog(&requests[6])), [CREATOR]);
+    assert_eq!(
+        by_name(&effective_catalog(&requests[5])),
+        [MCP_SETUP, CREATOR]
+    );
+    assert_eq!(
+        by_name(&effective_catalog(&requests[6])),
+        [MCP_SETUP, CREATOR]
+    );
     assert!(!requests[6].to_string().contains("Fixture commit procedure"));
     assert_eq!(requests[6]["instructions"], requests[7]["instructions"]);
-    assert_eq!(by_name(&effective_catalog(&requests[7])), [CREATOR]);
+    assert_eq!(
+        by_name(&effective_catalog(&requests[7])),
+        [MCP_SETUP, CREATOR]
+    );
     for session in [&id, &explicit] {
         let items = transcript::load(
             &workspace

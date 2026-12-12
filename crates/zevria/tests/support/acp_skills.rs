@@ -9,6 +9,9 @@ use std::{
     time::Duration,
 };
 
+pub(super) const MCP_SETUP: &str = "mcp-setup";
+pub(super) const MCP_SETUP_HEADING: &str = "# Configure a Zevria MCP server";
+
 pub(super) struct Rpc {
     child: Child,
     input: Option<ChildStdin>,
@@ -179,19 +182,25 @@ fn actual_acp_skills_reload_is_explicit_atomic_and_isolated_from_offline_writes(
     let empty_roots = rpc.list(&first_id);
     assert_eq!(
         empty_roots["counts"],
-        json!({"candidates":1,"enabled_names":1,"active":0,"diagnostics":0})
+        json!({"candidates":2,"enabled_names":2,"active":0,"diagnostics":0})
     );
-    assert_eq!(empty_roots["entries"].as_array().unwrap().len(), 1);
-    let builtin = candidate(&empty_roots, "skill-creator", "builtin");
-    assert_eq!(builtin["status"], "selected");
-    assert_eq!(builtin["manifest"], Value::Null);
-    assert_eq!(builtin["enabled"], true);
-    assert_eq!(builtin["resources"], "body_only");
+    assert_eq!(empty_roots["entries"].as_array().unwrap().len(), 2);
+    for name in [MCP_SETUP, "skill-creator"] {
+        let builtin = candidate(&empty_roots, name, "builtin");
+        assert_eq!(builtin["status"], "selected");
+        assert_eq!(builtin["manifest"], Value::Null);
+        assert_eq!(builtin["enabled"], true);
+        assert_eq!(builtin["resources"], "body_only");
+        assert_eq!(builtin["metadata"]["invocation_policy"], "model_allowed");
+    }
+    let creator_meta = &empty_roots["completions"][1];
+    assert_eq!(creator_meta["name"], "skill-creator");
+    assert_eq!(empty_roots["completions"][0]["name"], MCP_SETUP);
     let root = workspace.path().join(".zevria/skills");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(
-        root.join("skill-creator.md"),
-        "---\ndescription: Local skill authoring conventions\n---\nPRIVATE SKILL BODY\n",
+        root.join("mcp-setup.md"),
+        "---\ndescription: Local MCP setup conventions\n---\nPRIVATE SKILL BODY\n",
     )
     .unwrap();
     assert_eq!(
@@ -208,16 +217,14 @@ fn actual_acp_skills_reload_is_explicit_atomic_and_isolated_from_offline_writes(
     let first = rpc.list(&first_id);
     assert_eq!(
         first["counts"],
-        json!({"candidates":2,"enabled_names":1,"active":0,"diagnostics":0})
+        json!({"candidates":3,"enabled_names":2,"active":0,"diagnostics":0})
     );
-    assert_eq!(first["entries"].as_array().unwrap().len(), 2);
-    let winner = candidate(&first, "skill-creator", "project");
-    assert_eq!(winner["manifest"], "skill-creator.md");
+    assert_eq!(first["entries"].as_array().unwrap().len(), 3);
+    let winner = candidate(&first, MCP_SETUP, "project");
+    assert_eq!(winner["manifest"], "mcp-setup.md");
     assert_eq!(winner["status"], "selected");
-    assert_eq!(
-        candidate(&first, "skill-creator", "builtin")["status"],
-        "shadowed"
-    );
+    let shadowed = candidate(&first, MCP_SETUP, "builtin");
+    assert_eq!(shadowed["status"], "shadowed");
     let stale = rpc.request(
         "_zevria/skills/reload",
         json!({"version":1,"sessionId":first_id,"expectedRevision":empty_roots["revision"]}),
@@ -225,17 +232,24 @@ fn actual_acp_skills_reload_is_explicit_atomic_and_isolated_from_offline_writes(
     assert_eq!(stale["result"]["result"]["code"], "stale_revision");
     let inspected = rpc.request(
         "_zevria/skills/inspect",
-        json!({"version":1,"sessionId":first_id,"name":"skill-creator"}),
+        json!({"version":1,"sessionId":first_id,"name":MCP_SETUP}),
     );
     assert_eq!(inspected["result"]["version"], 1);
-    assert_eq!(
-        inspected["result"]["result"]["view"]["entries"],
-        first["entries"]
-    );
-    assert!(!first.to_string().contains("PRIVATE SKILL BODY"));
+    let inspected = &inspected["result"]["result"]["view"];
+    assert_eq!(inspected["entries"], json!([shadowed, winner]));
+    assert_eq!(inspected["counts"], first["counts"]);
+    assert_eq!(inspected["completions"], first["completions"]);
+    for private in [
+        "PRIVATE SKILL BODY",
+        MCP_SETUP_HEADING,
+        "# Author a Zevria skill",
+    ] {
+        assert!(!first.to_string().contains(private));
+        assert!(!inspected.to_string().contains(private));
+    }
     assert_eq!(
         first["completions"],
-        json!([{"name":"skill-creator","description":"Local skill authoring conventions"}])
+        json!([{"name":MCP_SETUP,"description":"Local MCP setup conventions"},creator_meta])
     );
     assert!(
         first["entries"]
@@ -251,7 +265,7 @@ fn actual_acp_skills_reload_is_explicit_atomic_and_isolated_from_offline_writes(
         .clone();
     assert_eq!(rpc.list(&second_id)["revision"], first["revision"]);
     let offline = Command::new(env!("CARGO_BIN_EXE_zevria"))
-        .args(["skills", "disable", "skill-creator"])
+        .args(["skills", "disable", MCP_SETUP])
         .env("HOME", home.path())
         .env_remove("ZEVRIA_CONFIG")
         .current_dir(workspace.path())
@@ -272,29 +286,23 @@ fn actual_acp_skills_reload_is_explicit_atomic_and_isolated_from_offline_writes(
     let disabled = rpc.list(&first_id);
     assert_eq!(
         disabled["counts"],
-        json!({"candidates":2,"enabled_names":0,"active":0,"diagnostics":0})
+        json!({"candidates":3,"enabled_names":1,"active":0,"diagnostics":0})
     );
-    assert_eq!(disabled["entries"].as_array().unwrap().len(), 2);
-    assert_eq!(
-        candidate(&disabled, "skill-creator", "project")["status"],
-        "selected"
-    );
-    assert_eq!(
-        candidate(&disabled, "skill-creator", "builtin")["status"],
-        "shadowed"
-    );
-    assert!(
-        disabled["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|e| e["enabled"] == false && e["resources"] == "disabled")
-    );
+    assert_eq!(disabled["entries"].as_array().unwrap().len(), 3);
+    let disabled_winner = candidate(&disabled, MCP_SETUP, "project");
+    let disabled_builtin = candidate(&disabled, MCP_SETUP, "builtin");
+    assert_eq!(disabled_winner["status"], "selected");
+    assert_eq!(disabled_builtin["status"], "shadowed");
+    for row in [disabled_winner, disabled_builtin] {
+        assert_eq!(row["enabled"], false);
+        assert_eq!(row["resources"], "disabled");
+    }
+    assert_eq!(disabled["completions"], json!([creator_meta]));
     assert_eq!(rpc.list(&second_id), first);
     // Name-only invocations resolve against the installed context before provider I/O.
     let rejected = rpc.request(
         "_zevria/skills/invoke",
-        json!({"version":1,"sessionId":first_id,"name":"skill-creator","args":[]}),
+        json!({"version":1,"sessionId":first_id,"name":MCP_SETUP,"args":[]}),
     );
     assert!(rejected.get("error").is_some(), "{rejected}");
     assert!(rejected.to_string().contains("disabled"));
@@ -316,7 +324,7 @@ fn actual_acp_skills_reload_is_explicit_atomic_and_isolated_from_offline_writes(
         let mut params =
             json!({"version":1,"sessionId":first_id,"expectedRevision":disabled["revision"]});
         if method.ends_with("/write") {
-            params["name"] = json!("skill-creator");
+            params["name"] = json!(MCP_SETUP);
             params["enabled"] = json!(true);
         }
         let failed = rpc.request(method, params);
@@ -343,12 +351,13 @@ fn actual_acp_skills_reload_is_explicit_atomic_and_isolated_from_offline_writes(
     assert!(fallback.get("error").is_none(), "{fallback}");
     let fallback_id = &fallback["result"]["sessionId"];
     let fallback_view = rpc.list(fallback_id);
-    assert_eq!(fallback_view["entries"].as_array().unwrap().len(), 1);
-    assert_eq!(fallback_view["counts"]["candidates"], 1);
-    assert_eq!(
-        candidate(&fallback_view, "skill-creator", "builtin")["status"],
-        "selected"
-    );
+    assert_eq!(fallback_view["entries"].as_array().unwrap().len(), 2);
+    assert_eq!(fallback_view["counts"]["enabled_names"], 1);
+    assert_eq!(fallback_view["counts"]["candidates"], 2);
+    let fallback_builtin = candidate(&fallback_view, MCP_SETUP, "builtin");
+    assert_eq!(fallback_builtin["status"], "selected");
+    assert_eq!(fallback_builtin["enabled"], false);
+    assert_eq!(fallback_view["completions"], json!([creator_meta]));
     assert!(!fallback_view["diagnostics"].as_array().unwrap().is_empty());
     assert_ne!(fallback_view["revision"], disabled["revision"]);
     rpc.request("session/close", json!({"sessionId":fallback_id}));

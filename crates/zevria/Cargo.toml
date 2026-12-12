@@ -26,6 +26,8 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+axum = "0.8"
+rmcp = { workspace = true, features = ["server", "transport-streamable-http-server", "transport-streamable-http-server-session"] }
 zevria-ensemble = { workspace = true }
 zevria-content = { workspace = true }
 zevria-model = { workspace = true }
