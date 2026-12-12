@@ -1114,6 +1114,15 @@ fn saved_plan_record(id: PlanId, markdown: &str) -> TranscriptItem {
     }))
 }
 
+fn draft_tools() -> ToolServerHandle {
+    ToolServer::new()
+        .tool(CreatePlanStubTool)
+        .tool(UpdatePlanStubTool)
+        .tool(ReadPlanStubTool)
+        .tool(SubmitPlanStubTool)
+        .run()
+}
+
 fn valid_plan_markdown(title: &str, goal: &str) -> String {
     format!(
         "# {title}\n\n## Goal\n{goal}\n\n## Decisions\nUse typed state.\n\n\
@@ -1126,12 +1135,20 @@ fn submit_plan_call() -> Message {
         named_tool_call("submit-plan", SUBMIT_PLAN_TOOL_NAME, json!({})),
     ]))
 }
+fn read_plan_call() -> Message {
+    Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+        named_tool_call("read-plan", READ_PLAN_TOOL_NAME, json!({})),
+    ]))
+}
 fn create_plan_call(markdown: &str) -> Message {
+    create_plan_call_with_replace(markdown, false)
+}
+fn create_plan_call_with_replace(markdown: &str, replace: bool) -> Message {
     Message::Assistant(rig_core::message::AssistantMessage::new(vec![
         named_tool_call(
             "create-plan",
             CREATE_PLAN_TOOL_NAME,
-            json!({"markdown": markdown, "replace": false}),
+            json!({"markdown": markdown, "replace": replace}),
         ),
     ]))
 }
@@ -1159,6 +1176,39 @@ fn command_call(id: &str, command: &str) -> Message {
     Message::Assistant(rig_core::message::AssistantMessage::new(vec![
         named_tool_call(id, "command", json!({"value": command})),
     ]))
+}
+
+fn assert_read_plan_results(item: &TranscriptItem, expected: &[&str]) {
+    let TranscriptItem::ToolResults {
+        message: Message::User { content },
+        metadata,
+        ..
+    } = item
+    else {
+        panic!("expected tool results, got {item:?}");
+    };
+    assert_eq!(metadata.len(), content.len());
+    let reads = metadata
+        .iter()
+        .zip(content)
+        .filter(|(meta, _)| meta.tool_name == READ_PLAN_TOOL_NAME)
+        .collect::<Vec<_>>();
+    assert_eq!(reads.len(), expected.len());
+    for ((meta, content), expected) in reads.into_iter().zip(expected) {
+        let UserContent::ToolResult(result) = content else {
+            panic!("missing read_plan result")
+        };
+        assert_eq!(meta.outcome, ToolCallOutcome::Success);
+        assert_eq!(result.content, vec![ToolResultContent::text(*expected)]);
+        assert!(!result.is_error);
+    }
+}
+
+fn validated_durable_items<P: ModelProvider>(engine: &SessionEngine<P>) -> Vec<TranscriptItem> {
+    let items = zevria_transcript::transcript::load(engine.conversation.path()).unwrap();
+    zevria_transcript::validate_session_replay(&items).unwrap();
+    assert_eq!(items, engine.conversation.items());
+    items
 }
 
 fn successful_tool_result(id: &str, tool_name: &str, output: &str) -> TranscriptItem {

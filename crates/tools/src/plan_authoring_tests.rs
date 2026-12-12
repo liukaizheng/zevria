@@ -2,7 +2,8 @@ use super::*;
 use rig_agent::tool::{Tool, ToolContext};
 use zevria_foundation::{ToolContextRuntimeExt, ToolResultDetail, TurnId};
 use zevria_workflow::{
-    PlanCandidate, PlanDraft, PlanEdit, PlanId, PlanRecord, PlanWorkflowState, apply_plan_record,
+    DirectWorkerPlan, PlanCandidate, PlanDraft, PlanEdit, PlanId, PlanRecord, PlanVersion,
+    PlanWorkflowState, apply_plan_record,
 };
 
 fn markdown() -> String {
@@ -145,6 +146,124 @@ async fn lifecycle_and_scope_contract() {
     assert_eq!(candidate.title(), updated_title);
     assert_eq!(candidate.markdown(), expected);
 }
+#[tokio::test]
+async fn loose_worker_markdown_is_read_exactly_and_validated_only_on_edit_or_submit() {
+    let source = "\r\nNo H1 — worker notes.  \r\n- Keep these bytes  ";
+    let version = PlanVersion {
+        id: PlanId::new(),
+        revision: 1,
+    };
+    let artifact = DirectWorkerPlan::validate(source.into())
+        .unwrap()
+        .into_artifact(version, TurnId::new(1));
+    let state = apply_plan_record(
+        PlanWorkflowState::Published {
+            artifact: artifact.clone(),
+        },
+        &PlanRecord::RevisionRequested { artifact },
+    )
+    .unwrap();
+    let mut context = scoped(&state);
+    let expected = format!(
+        "Plan submitted revision 1 ({} bytes).\n{source}",
+        source.len()
+    );
+    assert_eq!(
+        ReadPlanTool
+            .call(&mut context, ReadPlanArgs {})
+            .await
+            .unwrap(),
+        expected
+    );
+    assert!(context.result::<ToolResultDetail>().unwrap().is_none());
+    let submit = SubmitPlanTool::new(1024);
+    assert!(
+        submit
+            .call(&mut context, SubmitPlanArgs {})
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("# <title>")
+    );
+    assert!(context.result::<PlanCandidate>().unwrap().is_none());
+    let replace = |old: &str, new: &str| UpdatePlanArgs {
+        edits: vec![PlanEdit::Replace {
+            old_string: old.into(),
+            new_string: new.into(),
+            replace_all: false,
+        }],
+    };
+    let update = UpdatePlanTool::new(1024);
+    assert!(
+        update
+            .call(&mut context, replace("Keep", "Preserve"))
+            .await
+            .is_err()
+    );
+    assert!(context.result::<PlanDraft>().unwrap().is_none());
+    assert_eq!(
+        ReadPlanTool
+            .call(&mut context, ReadPlanArgs {})
+            .await
+            .unwrap(),
+        expected
+    );
+
+    let repaired = format!("# Repaired title{source}");
+    update
+        .call(&mut context, replace(source, &repaired))
+        .await
+        .unwrap();
+    let draft = context.result::<PlanDraft>().unwrap().unwrap();
+    assert_eq!(
+        draft.target,
+        PlanVersion {
+            revision: 2,
+            ..version
+        }
+    );
+    assert_eq!(
+        (draft.sequence, draft.markdown.as_str()),
+        (1, repaired.as_str())
+    );
+    let state = apply_plan_record(state, &PlanRecord::DraftSaved { draft }).unwrap();
+    let mut context = scoped(&state);
+    let missing = submit
+        .call(&mut context, SubmitPlanArgs {})
+        .await
+        .unwrap_err()
+        .to_string();
+    for section in ["Goal", "Decisions", "Implementation", "Validation", "Risks"] {
+        assert!(missing.contains(section));
+    }
+    assert!(context.result::<PlanCandidate>().unwrap().is_none());
+
+    let canonical = markdown().replace('\n', "\r\n") + "  \r\n";
+    update
+        .call(&mut context, replace(&repaired, &canonical))
+        .await
+        .unwrap();
+    let draft = context.result::<PlanDraft>().unwrap().unwrap();
+    let state = apply_plan_record(state, &PlanRecord::DraftSaved { draft }).unwrap();
+    let mut context = scoped(&state);
+    assert!(
+        SubmitPlanTool::new(canonical.len() - 1)
+            .call(&mut context, SubmitPlanArgs {})
+            .await
+            .is_err()
+    );
+    assert!(context.result::<PlanCandidate>().unwrap().is_none());
+    submit.call(&mut context, SubmitPlanArgs {}).await.unwrap();
+    assert_eq!(
+        context
+            .result::<PlanCandidate>()
+            .unwrap()
+            .unwrap()
+            .markdown(),
+        canonical
+    );
+}
+
 #[tokio::test]
 async fn incomplete_drafts_and_submission_checks() {
     let mut context = scoped(&initial());

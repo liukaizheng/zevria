@@ -3472,11 +3472,22 @@ reduction failure is terminal. Successful replacement invalidates provider
 continuation and prepared counts, refreshes skill policies and live queries,
 re-estimates context usage, and recomputes automatic-compaction arming.
 
-The first accepted Plan prompt appends `PlanRecord::Started` and enters `Planning { id, previous, draft }`. The working copy is the saved draft, otherwise the retained submitted artifact after Revise, otherwise absent. `create_plan { markdown, replace }` saves an initial draft early; an existing working copy requires explicit replacement. `update_plan { edits }` applies 1–32 ordered, atomic literal replacements or fence-aware exact ATX section-body edits. A failed edit changes nothing and points to `read_plan {}`, which returns a one-line label/byte count followed by the exact stored text. Only reading returns the body; save acknowledgements are deterministic and contain no mirror path. The first line must be exactly `# <title>`, with a nonblank title and no leading or trailing whitespace in the title. Prefer 3–8 words for the title; the range is advisory. Draft sections may be incomplete; submission reports every missing or empty canonical section together.
+An accepted Plan prompt from Idle or Resolved appends `PlanRecord::Started` and enters `Planning { id, previous, draft }`. The working copy is the saved draft, otherwise the retained submitted artifact under revision, otherwise absent. In active Planning, `create_plan { markdown, replace }` saves an initial draft; an existing working copy requires explicit replacement. `update_plan { edits }` applies 1–32 ordered, atomic literal replacements or fence-aware exact ATX section-body edits. A failed edit changes nothing and points to `read_plan {}`, which returns a one-line label/byte count followed by the exact stored text. Save acknowledgements contain no mirror path. Reading does not validate the title. An edit's result must start with exactly `# <title>`, with a nonblank title and no leading or trailing whitespace in the title. Prefer 3–8 words for the title; the range is advisory. Draft sections may be incomplete, but submission requires nonempty Goal, Decisions, Implementation, Validation and Risks sections and enforces the configured byte limit.
 
-Each successful save stores a full `PlanRecord::DraftSaved { draft }` snapshot: target `PlanVersion`, cycle-local sequence starting at 1, exact Markdown and source turn. `[ToolResults, DraftSaved…, directive updates…]` is one atomic transcript rewrite. Saves survive turns, restart, compaction and feedback but neither open approval nor anchor compaction. The engine emits `ToolResults`, then a draft-changing `PlanStateChanged`, and writes the latest draft once per batch. RevisionRequested clears the draft and retains the artifact as the working copy for the next revision. Ready, Published, resolution and abandonment discard draft state.
+A direct prompt uses the workflow state at its append or replacement anchor. From `Published(P1@r)`, the accepted operation, not the prompt or earlier reads, determines the transition:
 
-Only no-argument `submit_plan {}` completes planning; it validates and submits the stored text unchanged. Unchanged resubmission is allowed. After its short final confirmation succeeds, the engine appends `PlanRecord::Ready`, emits `TurnCompleted`, then `PlanStateChanged::Ready`. Ready and synthesized Published records must equal the cycle's saved draft in target and text; legacy cycles without drafts still replay, and confirmed-worker publication is exempt. A failed or cancelled provider confirmation leaves the durable draft available for later resubmission.
+| Action | Effect from `Published(P1@r)` |
+| --- | --- |
+| Plan prompt, `$skill`, discussion, `read_plan {}` | Stay Published; a read returns the submitted-revision label, byte count and exact Markdown. No Plan record, approval dialog or mirror write. |
+| Successful `update_plan` | Open `RevisionRequested` with P1 retained; first save is draft 1 for `P1@(r+1)` on P1's original path. |
+| Accepted `submit_plan {}` without edits | Open the same revision with no fabricated draft. Noncanonical text is rejected unchanged. |
+| Successful `create_plan`, either value of `replace` | Open a new ID, with draft 1 for `P2@1` and its own mirror. |
+| `/ensemble-plan <task>` | Start a new ID at admission, with no inherited working copy. Ensembles admitted during active Planning still use that active thread. |
+| Mode selection (`/plan` or `/build`), direct Build prompt | Leave P1 Published and eligible for explicit `/implement`. Build has no Plan authoring scope. No automatic Plan continuation is offered from Published. |
+
+For a Published Plan call, the engine derives a temporary Planning scope by reducing `RevisionRequested` (read/update/submit) or `Started` (create). A read, denial, failure or cancellation before acceptance cannot retain that opening. A successful save must reduce against the same scope, and submission must match the working copy byte for byte. Each save stores a `PlanRecord::DraftSaved { draft }` snapshot: target `PlanVersion`, cycle-local sequence starting at 1, exact Markdown and source turn. The engine persists `[ToolResults, optional Started or RevisionRequested, DraftSaved… in call order, directive updates…]` in one atomic transcript rewrite. It emits `ToolResults`, then one `PlanStateChanged` if changed, and mirrors only the last draft in the batch. The opening record and saves are not model input. Saves survive turns, restart and compaction, but neither open approval nor anchor compaction.
+
+Only no-argument `submit_plan {}` completes ordinary planning; it validates and submits the stored text unchanged. After its short final confirmation succeeds, the engine appends `PlanRecord::Ready`, emits `TurnCompleted`, then `PlanStateChanged::Ready`. Ready and synthesized Published records must equal the cycle's saved draft in target and text when there is one; confirmed-worker publication is exempt. A failed or cancelled confirmation leaves the durable revision base or saved draft available for retry, not Ready or approved. Ready, Published, resolution and abandonment discard draft state.
 
 After a persisted draft batch or artifact publication, the engine atomically
 writes `.zevria/plans/<plan-session-id>/<plan-id>-<first-title-slug>.md`. The
@@ -3595,11 +3606,14 @@ do not override a later explicit selection. Startup never scans or repairs
 Markdown projections: edited or stale files remain untouched and deleted files
 remain absent, including after a crash between Ready persistence and projection.
 Manual Markdown changes never become approval, revision, or handoff input; the
-transcript artifact remains authoritative. A subsequent accepted Ready revision
-can overwrite the same projection path with canonical artifact content.
-Editing any prompt or ensemble row atomically truncates later workflow records
-and installs state reduced from only the retained prefix, so workflow records
-in the discarded tail cannot gate or alter the replacement.
+transcript artifact remains authoritative. An accepted revision can overwrite
+its original first-title path with canonical text (adding a final newline only
+if missing). Editing a prompt or ensemble row atomically truncates its tail,
+including any tool-batch Plan records, and installs state from only the retained
+prefix and the replacement. A resumed session still at Published can review or
+revise that artifact. Historical `Published → Started` records retain their
+original IDs and meaning; there is no automatic merge, deletion, or recovery
+from the mirror after a different plan already started.
 
 `[session.plan]` configures `max_artifact_bytes` (default and hard ceiling
 131072, also enforced on drafts and at the hard ceiling during replay), `allow_subtasks`, and `allow_skills`. The authoring tools change engine state, not workspace source. These settings can only narrow

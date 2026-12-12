@@ -528,6 +528,14 @@ impl<P: ModelProvider> SessionEngine<P> {
             metadata: batch.metadata.clone(),
             skill_applications: batch.skill_applications.clone(),
         }];
+        // An opening from Published is durable only together with the result
+        // that justified it (including a submit with no saved draft).
+        records.extend(
+            batch
+                .plan_opening
+                .take()
+                .map(|record| TranscriptItem::Plan(Box::new(record))),
+        );
         records.extend(
             batch
                 .drafts

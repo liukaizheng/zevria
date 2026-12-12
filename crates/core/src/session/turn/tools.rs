@@ -27,7 +27,8 @@ use zevria_session_api::provider::ModelProvider;
 use zevria_session_api::{SessionEventSender, WebSearchProgress, turn::TurnContext};
 use zevria_workflow::ensemble::{ReportReconciliationCatalog, ValidatedReportReconciliation};
 use zevria_workflow::plan::{
-    PlanCandidate, PlanDraft, PlanDraftScope, PlanRecord, PlanWorkflowState, apply_plan_record,
+    PlanCandidate, PlanDraft, PlanDraftScope, PlanId, PlanRecord, PlanWorkflowState,
+    apply_plan_record,
 };
 
 use zevria_foundation::ToolContextRuntimeExt;
@@ -169,6 +170,8 @@ pub(in crate::session) struct ToolResultBatch {
     pub(in crate::session) message: Message,
     pub(in crate::session) metadata: Vec<ToolResultMetadata>,
     pub(in crate::session) candidate: Option<PlanCandidate>,
+    /// Opens a plan from Published, justified by an accepted draft or candidate in this batch.
+    pub(in crate::session) plan_opening: Option<PlanRecord>,
     pub(in crate::session) drafts: Vec<PlanDraft>,
     pub(in crate::session) reconciliation: Option<ValidatedReportReconciliation>,
     pub(in crate::session) question_disposition: Option<QuestionTerminalDisposition>,
@@ -369,19 +372,11 @@ pub(in crate::session) async fn dispatch_tool_call(
     } else if turn.is_cancelled() && !outcome.is_success() {
         outcome = ToolCallOutcome::Cancelled;
     }
-    let candidate = (successful && call.tool == EngineTool::SubmitPlan)
-        .then(|| {
-            context
-                .result::<PlanCandidate>()
-                .expect("published Plan candidates must validate")
-        })
+    let candidate = (outcome.is_success() && call.tool == EngineTool::SubmitPlan)
+        .then(|| context.result::<PlanCandidate>().ok().flatten())
         .flatten();
-    let draft = (successful && call.tool.authors_draft())
-        .then(|| {
-            context
-                .result::<PlanDraft>()
-                .expect("published Plan drafts must decode")
-        })
+    let draft = (outcome.is_success() && call.tool.authors_draft())
+        .then(|| context.result::<PlanDraft>().ok().flatten())
         .flatten();
     let reconciliation = (successful && call.tool == EngineTool::ReconcileReports)
         .then(|| {
@@ -443,7 +438,7 @@ pub(in crate::session) struct ToolExecutionScope<'a> {
     pub(in crate::session) turn: &'a TurnContext,
     pub(in crate::session) events: Option<&'a SessionEventSender>,
     pub(in crate::session) reconciliation_catalog: Option<&'a ReportReconciliationCatalog>,
-    pub(in crate::session) planning: Option<PlanWorkflowState>,
+    plan_state: Option<PlanWorkflowState>,
     pub(in crate::session) implementation_review_mode: bool,
 }
 
@@ -744,6 +739,29 @@ fn ensemble_gate_decision(
     }
 }
 
+/// Speculate using the same reducer as commit/replay. Only an accepted save or
+/// submission can take this opening record out of the call and into the batch.
+fn prepare_published_plan_call(
+    state: Option<&PlanWorkflowState>,
+    tool: EngineTool,
+) -> Option<(PlanRecord, PlanWorkflowState)> {
+    let state @ PlanWorkflowState::Published { artifact } = state? else {
+        return None;
+    };
+    let opening = match tool {
+        EngineTool::CreatePlan => PlanRecord::Started { id: PlanId::new() },
+        EngineTool::ReadPlan | EngineTool::UpdatePlan | EngineTool::SubmitPlan => {
+            PlanRecord::RevisionRequested {
+                artifact: artifact.clone(),
+            }
+        }
+        _ => return None,
+    };
+    let planning = apply_plan_record(state.clone(), &opening)
+        .expect("opening record matches the published Plan state");
+    Some((opening, planning))
+}
+
 /// Execute one assistant call batch. Each `launch_subtasks` call internally
 /// enqueues all its entries before collecting reports, even under serialized
 /// dispatch. Launch batches and independent web searches run concurrently
@@ -805,12 +823,11 @@ pub(in crate::session) async fn execute_planned_tool_calls(
         let mut candidate = None;
         let mut active = active_skills;
         let mut slots = Vec::with_capacity(calls.len());
-        let mut prospective = scope.planning.clone();
+        let mut prospective = scope.plan_state.clone();
+        let mut plan_opening = None;
         let mut edit_failed = false;
         for call in calls {
-            let draft_scope = prospective
-                .as_ref()
-                .and_then(|state| state.draft_scope(scope.turn.id));
+            let mut prepared = None;
             let mut slot = if scope.turn.is_cancelled() {
                 cancelled_slot(call)
             } else if accepted {
@@ -820,15 +837,48 @@ pub(in crate::session) async fn execute_planned_tool_calls(
             } else if call.tool == EngineTool::SubmitPlan && edit_failed {
                 ToolCallSlot::local_diagnostic(call, ToolCallOutcome::Denied, "status: denied\nreason: ", "submit_plan cannot follow a failed create_plan or update_plan in the same response; call read_plan and fix the draft first".into())
             } else {
-                execute_ordinary_tool_call(scope, call, &mut active, draft_scope.as_ref()).await
+                let draft_scope = if call.tool.is_plan() {
+                    prepared = prepare_published_plan_call(prospective.as_ref(), call.tool);
+                    prepared
+                        .as_ref()
+                        .map(|(_, state)| state)
+                        .or(prospective.as_ref())
+                        .and_then(|state| state.draft_scope(scope.turn.id))
+                } else {
+                    None
+                };
+                let slot =
+                    execute_ordinary_tool_call(scope, call, &mut active, draft_scope.as_ref())
+                        .await;
+                if prepared.is_some()
+                    && slot.metadata.outcome.is_success()
+                    && scope.turn.is_cancelled()
+                {
+                    ToolCallSlot::local_diagnostic(
+                        call,
+                        ToolCallOutcome::Cancelled,
+                        "status: cancelled\nreason: ",
+                        "the parent turn was cancelled before this Plan result was accepted".into(),
+                    )
+                } else {
+                    slot
+                }
             };
+            let call_state = prepared
+                .as_ref()
+                .map(|(_, state)| state)
+                .or(prospective.as_ref());
             if let Some(draft) = slot.effect.draft() {
-                let validated = prospective
-                    .clone()
+                let validated = call_state
+                    .cloned()
                     .ok_or_else(|| {
                         anyhow::anyhow!("Plan draft was returned without a Planning scope")
                     })
                     .and_then(|state| {
+                        anyhow::ensure!(
+                            draft.source_turn_id == scope.turn.id,
+                            "Plan draft must come from the current turn"
+                        );
                         apply_plan_record(
                             state,
                             &PlanRecord::DraftSaved {
@@ -837,7 +887,12 @@ pub(in crate::session) async fn execute_planned_tool_calls(
                         )
                     });
                 match validated {
-                    Ok(state) => prospective = Some(state),
+                    Ok(state) => {
+                        prospective = Some(state);
+                        if let Some((record, _)) = prepared.take() {
+                            plan_opening = Some(record);
+                        }
+                    }
                     Err(error) => {
                         slot = ToolCallSlot::local_diagnostic(
                             call,
@@ -854,33 +909,37 @@ pub(in crate::session) async fn execute_planned_tool_calls(
                     "status: error\nerror: ",
                     "Plan authoring tool did not return a stored draft".into(),
                 );
-            }
-            if call.tool == EngineTool::SubmitPlan
-                && slot.metadata.outcome.is_success()
-                && !slot.effect.candidate().is_some_and(|candidate| {
-                    prospective
-                        .as_ref()
+            } else if call.tool == EngineTool::SubmitPlan && slot.metadata.outcome.is_success() {
+                let submitted = slot.effect.candidate().filter(|candidate| {
+                    call_state
                         .and_then(PlanWorkflowState::working_copy)
                         .is_some_and(|copy| copy.markdown() == candidate.markdown())
-                })
-            {
-                slot = ToolCallSlot::local_diagnostic(
-                    call,
-                    ToolCallOutcome::Error,
-                    "status: error\nerror: ",
-                    "submitted candidate must match the stored Plan working copy unchanged".into(),
-                );
+                });
+                if let Some(submitted) = submitted {
+                    accepted = true;
+                    candidate = Some(submitted.clone());
+                    if let Some((record, state)) = prepared {
+                        prospective = Some(state);
+                        plan_opening = Some(record);
+                    }
+                } else {
+                    slot = ToolCallSlot::local_diagnostic(
+                        call,
+                        ToolCallOutcome::Error,
+                        "status: error\nerror: ",
+                        "submitted candidate must match the stored Plan working copy unchanged"
+                            .into(),
+                    );
+                }
             }
             if call.tool.authors_draft() && !slot.metadata.outcome.is_success() {
                 edit_failed = true;
             }
-            if let Some(submitted) = slot.effect.candidate() {
-                accepted = true;
-                candidate = Some(submitted.clone());
-            }
             slots.push(slot);
         }
-        return assemble_tool_result_batch(slots, candidate);
+        let mut batch = assemble_tool_result_batch(slots, candidate);
+        batch.plan_opening = plan_opening;
+        return batch;
     }
 
     let permits = &tokio::sync::Semaphore::new(6);
@@ -969,6 +1028,7 @@ pub(in crate::session) fn assemble_tool_result_batch(
         message: Message::User { content: results },
         metadata,
         candidate,
+        plan_opening: None,
         drafts,
         reconciliation,
         question_disposition,
@@ -1087,10 +1147,15 @@ impl<'a> ToolExecutionScope<'a> {
             events: None,
             reconciliation_catalog: gate.reconciliation_catalog(),
             implementation_review_mode: false,
-            planning: match (mode, engine.plan_state()) {
-                (SessionMode::Plan, Ok(state @ PlanWorkflowState::Planning { .. })) => {
-                    Some(state.clone())
-                }
+            plan_state: match (mode, &engine.side_chat, engine.plan_state()) {
+                (
+                    SessionMode::Plan,
+                    None,
+                    Ok(
+                        state @ (PlanWorkflowState::Planning { .. }
+                        | PlanWorkflowState::Published { .. }),
+                    ),
+                ) => Some(state.clone()),
                 _ => None,
             },
         }

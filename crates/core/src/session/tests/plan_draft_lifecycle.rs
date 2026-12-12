@@ -1,6 +1,861 @@
 use super::*;
 use zevria_session_api::{PlanEvent, TurnEvent};
 
+fn synthesized_plan(
+    provider: ScriptedProvider,
+    tools: ToolServerHandle,
+) -> (
+    tempfile::TempDir,
+    SessionEngine<ScriptedProvider>,
+    PlanArtifact,
+    PathBuf,
+) {
+    let artifact = PlanCandidate::from_markdown(
+        valid_plan_markdown("Original synthesized plan", "Original goal.  "),
+        MAX_PLAN_ARTIFACT_BYTES,
+    )
+    .unwrap()
+    .into_artifact(
+        PlanVersion {
+            id: PlanId::new(),
+            revision: 1,
+        },
+        TurnId::new(1),
+    );
+    let (directory, mut writer) = test_transcript();
+    persist_fixture(
+        &mut writer,
+        &super::super::mode::published_history(&artifact),
+    );
+    let engine = SessionEngine::new(
+        provider,
+        tools,
+        plan_submission_policies(),
+        writer,
+        test_skills(),
+    )
+    .unwrap()
+    .with_plans_dir(directory.path().join("plans"));
+    engine.project_plan(&artifact).unwrap();
+    let mirror = engine
+        .plan_projection_path(artifact.version.id, &artifact.title)
+        .unwrap();
+    (directory, engine, artifact, mirror)
+}
+
+#[tokio::test]
+async fn synthesized_plan_review_reload_and_ordered_revision_keep_the_same_id() {
+    let provider =
+        ScriptedProvider::new([Ok(read_plan_call()), Ok(Message::assistant("Reviewed."))]);
+    let (_directory, mut engine, artifact, mirror) = synthesized_plan(provider, draft_tools());
+    let published = engine.conversation.items().to_vec();
+    let previous_bytes = std::fs::read(&mirror).unwrap();
+    let (events, mut receiver) = session_event_channel(128);
+    prompt(&mut engine, &events, "review the synthesized plan").await;
+    assert_eq!(std::fs::read(&mirror).unwrap(), previous_bytes);
+    let reviewed = validated_durable_items(&engine);
+    let tail = reviewed.strip_prefix(&published[..]).unwrap();
+    assert!(!tail.iter().any(|item| item.plan_record().is_some()));
+    assert_read_plan_results(
+        tail.iter()
+            .find(|item| matches!(item, TranscriptItem::ToolResults { .. }))
+            .unwrap(),
+        &[&artifact.markdown],
+    );
+    assert_eq!(
+        engine.plan_state().unwrap(),
+        &PlanWorkflowState::Published {
+            artifact: artifact.clone()
+        }
+    );
+    collect_events(&mut receiver).await;
+
+    let path = engine.conversation.path().to_owned();
+    let plans = mirror.parent().unwrap().parent().unwrap().to_owned();
+    drop(engine);
+    let revised_title = "Revised synthesized plan title";
+    let first = artifact.markdown.replace(&artifact.title, revised_title);
+    let second = first.replace("Original goal.", "Updated goal.") + "\n";
+    let provider = ScriptedProvider::new([
+        Ok(batch(vec![
+            read_plan_call(),
+            update_plan_call(&artifact.title, revised_title),
+            read_plan_call(),
+            update_plan_call(&first, &second),
+            update_plan_call("missing", "not saved"),
+        ])),
+        Ok(Message::assistant("Saved changes.")),
+        Ok(submit_plan_call()),
+        Ok(Message::assistant("Submitted.")),
+    ]);
+    let requests = provider.requests.clone();
+    let mut engine = SessionEngine::new(
+        provider,
+        draft_tools(),
+        plan_submission_policies(),
+        TranscriptWriter::append_to(path.clone()).unwrap(),
+        test_skills(),
+    )
+    .unwrap()
+    .with_plans_dir(plans);
+    assert_eq!(engine.conversation.items(), reviewed);
+    assert_eq!(
+        engine.plan_state().unwrap(),
+        &PlanWorkflowState::Published {
+            artifact: artifact.clone()
+        }
+    );
+    prompt(&mut engine, &events, "update the synthesized plan").await;
+    let editing = validated_durable_items(&engine);
+    let tail = editing.strip_prefix(&reviewed[..]).unwrap();
+    let result = tail
+        .iter()
+        .position(|item| matches!(item, TranscriptItem::ToolResults { .. }))
+        .unwrap();
+    assert_read_plan_results(&tail[result], &[&artifact.markdown, &first]);
+    let TranscriptItem::ToolResults { metadata, .. } = &tail[result] else {
+        unreachable!()
+    };
+    assert_eq!(
+        metadata.iter().map(|meta| meta.outcome).collect::<Vec<_>>(),
+        [
+            ToolCallOutcome::Success,
+            ToolCallOutcome::Success,
+            ToolCallOutcome::Success,
+            ToolCallOutcome::Success,
+            ToolCallOutcome::Error,
+        ]
+    );
+    let version = PlanVersion {
+        revision: 2,
+        ..artifact.version
+    };
+    let plan_records = tail
+        .iter()
+        .filter_map(TranscriptItem::plan_record)
+        .collect::<Vec<_>>();
+    assert_eq!(plan_records.len(), 3);
+    assert_eq!(
+        tail[result + 1].plan_record(),
+        Some(&PlanRecord::RevisionRequested {
+            artifact: artifact.clone()
+        })
+    );
+    for (index, markdown) in [first, second.clone()].iter().enumerate() {
+        assert!(
+            matches!(tail[result + 2 + index].plan_record(), Some(PlanRecord::DraftSaved { draft })
+            if draft.target == version && draft.sequence == (index as u32 + 1) && &draft.markdown == markdown)
+        );
+    }
+    assert!(
+        matches!(engine.plan_state().unwrap(), PlanWorkflowState::Planning { previous: Some(previous), draft: Some(draft), .. }
+        if previous == &artifact && draft.markdown == second)
+    );
+    assert_eq!(std::fs::read_to_string(&mirror).unwrap(), second);
+    let updates = collect_events(&mut receiver).await;
+    let result = updates
+        .iter()
+        .position(|event| matches!(event, SessionEvent::Turn(TurnEvent::ToolResults { .. })))
+        .unwrap();
+    let plan_events = updates
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| matches!(event, SessionEvent::Plan(PlanEvent::StateChanged { .. })))
+        .collect::<Vec<_>>();
+    assert_eq!(plan_events.len(), 1);
+    assert_eq!(plan_events[0].0, result + 1);
+    {
+        let requests = requests.lock().unwrap();
+        let (before, after) = (&requests[0], &requests[1]);
+        assert_eq!(before.instructions, after.instructions);
+        assert_eq!(before.tools, after.tools);
+        assert!(after.input.starts_with(&before.input));
+        assert_eq!(after.input.len(), before.input.len() + 2);
+    }
+    prompt(&mut engine, &events, "submit the synthesized revision").await;
+    assert!(
+        matches!(engine.plan_state().unwrap(), PlanWorkflowState::Ready { artifact }
+        if artifact.version == version && artifact.title == revised_title && artifact.markdown == second)
+    );
+    assert_eq!(std::fs::read_to_string(&mirror).unwrap(), second);
+    assert_eq!(
+        std::fs::read_dir(mirror.parent().unwrap()).unwrap().count(),
+        1
+    );
+    let ready = validated_durable_items(&engine);
+    engine
+        .handle_command(
+            SessionCommand::Turn(TurnCommand::ResolvePlan {
+                expected: artifact.version,
+                decision: PlanDecision::Implement,
+            }),
+            &events,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        validated_durable_items(&engine),
+        ready,
+        "stale implementation cannot commit"
+    );
+    let restored = SessionEngine::new(
+        ScriptedProvider::new([]),
+        draft_tools(),
+        plan_submission_policies(),
+        TranscriptWriter::append_to(path).unwrap(),
+        test_skills(),
+    )
+    .unwrap();
+    assert_eq!(restored.plan_state().unwrap(), engine.plan_state().unwrap());
+}
+
+#[tokio::test]
+async fn read_then_create_always_starts_fresh_from_publication() {
+    for same_response in [false, true] {
+        for replace in [false, true] {
+            let new = valid_plan_markdown("Independent task", "Plan something else.");
+            let create = create_plan_call_with_replace(&new, replace);
+            let mut responses = if same_response {
+                vec![Ok(batch(vec![read_plan_call(), create]))]
+            } else {
+                vec![
+                    Ok(read_plan_call()),
+                    Ok(Message::assistant("Reviewed.")),
+                    Ok(create),
+                ]
+            };
+            responses.push(Ok(Message::assistant("Drafted a new plan.")));
+            let (_directory, mut engine, artifact, mirror) =
+                synthesized_plan(ScriptedProvider::new(responses), draft_tools());
+            let before = engine.conversation.items().to_vec();
+            let bytes = std::fs::read(&mirror).unwrap();
+            let (events, _receiver) = session_event_channel(128);
+            prompt(&mut engine, &events, "read the plan").await;
+            if !same_response {
+                assert!(matches!(
+                    engine.plan_state().unwrap(),
+                    PlanWorkflowState::Published { .. }
+                ));
+                prompt(&mut engine, &events, "new work").await;
+            }
+            let PlanWorkflowState::Planning {
+                id,
+                previous: None,
+                draft: Some(draft),
+            } = engine.plan_state().unwrap()
+            else {
+                panic!("expected a fresh draft")
+            };
+            assert_ne!(*id, artifact.version.id);
+            assert_eq!(
+                draft.target,
+                PlanVersion {
+                    id: *id,
+                    revision: 1
+                }
+            );
+            assert_eq!((draft.sequence, draft.markdown.as_str()), (1, new.as_str()));
+            let items = validated_durable_items(&engine);
+            let tail = items.strip_prefix(&before[..]).unwrap();
+            let records = tail
+                .iter()
+                .filter_map(TranscriptItem::plan_record)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                records,
+                [
+                    &PlanRecord::Started { id: *id },
+                    &PlanRecord::DraftSaved {
+                        draft: draft.clone()
+                    }
+                ]
+            );
+            let start = tail
+                .iter()
+                .position(|item| item.plan_record() == Some(records[0]))
+                .unwrap();
+            assert!(
+                matches!(&tail[start - 1], TranscriptItem::ToolResults { metadata, .. }
+                if metadata.last().is_some_and(|meta| meta.tool_name == CREATE_PLAN_TOOL_NAME && meta.outcome.is_success()))
+            );
+            assert_read_plan_results(
+                tail.iter()
+                    .find(|item| matches!(item, TranscriptItem::ToolResults { .. }))
+                    .unwrap(),
+                &[&artifact.markdown],
+            );
+            assert_eq!(std::fs::read(&mirror).unwrap(), bytes);
+            assert_eq!(
+                std::fs::read_dir(mirror.parent().unwrap()).unwrap().count(),
+                2
+            );
+            assert_eq!(
+                std::fs::read_to_string(
+                    engine
+                        .plan_projection_path(*id, "Independent task")
+                        .unwrap()
+                )
+                .unwrap(),
+                format!("{new}\n")
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn unchanged_publication_submission_commits_no_draft_and_can_retry_after_failed_confirmation()
+{
+    for confirmation_fails in [false, true] {
+        let provider = ScriptedProvider::new([
+            Ok(batch(vec![
+                submit_plan_call(),
+                update_plan_call("Original goal.", "Do not save."),
+                submit_plan_call(),
+            ])),
+            if confirmation_fails {
+                Err(anyhow::anyhow!("confirmation failed"))
+            } else {
+                Ok(Message::assistant("Submitted."))
+            },
+        ]);
+        let (_directory, mut engine, artifact, mirror) = synthesized_plan(provider, draft_tools());
+        let (events, mut receiver) = session_event_channel(128);
+        let length = engine.conversation.items().len();
+        prompt(&mut engine, &events, "resubmit the existing plan").await;
+        let items = validated_durable_items(&engine);
+        let results = items[length..]
+            .iter()
+            .position(|item| matches!(item, TranscriptItem::ToolResults { .. }))
+            .unwrap()
+            + length;
+        let TranscriptItem::ToolResults { metadata, .. } = &items[results] else {
+            unreachable!()
+        };
+        assert_eq!(
+            metadata.iter().map(|meta| meta.outcome).collect::<Vec<_>>(),
+            [
+                ToolCallOutcome::Success,
+                ToolCallOutcome::Denied,
+                ToolCallOutcome::Denied
+            ]
+        );
+        assert_eq!(
+            items[results + 1].plan_record(),
+            Some(&PlanRecord::RevisionRequested {
+                artifact: artifact.clone()
+            })
+        );
+        assert!(!items[length..].iter().any(|item| matches!(
+            item.plan_record(),
+            Some(
+                PlanRecord::DraftSaved { .. }
+                    | PlanRecord::Resolved { .. }
+                    | PlanRecord::Handoff { .. }
+            )
+        )));
+        if confirmation_fails {
+            assert!(
+                matches!(engine.plan_state().unwrap(), PlanWorkflowState::Planning { previous: Some(previous), draft: None, .. } if previous == &artifact)
+            );
+            assert!(
+                collect_events(&mut receiver)
+                    .await
+                    .iter()
+                    .any(|event| matches!(event, SessionEvent::Turn(TurnEvent::Failed { .. })))
+            );
+            let path = engine.conversation.path().to_owned();
+            drop(engine);
+            let provider = ScriptedProvider::new([
+                Ok(submit_plan_call()),
+                Ok(Message::assistant("Submitted after retry.")),
+            ]);
+            engine = SessionEngine::new(
+                provider,
+                draft_tools(),
+                plan_submission_policies(),
+                TranscriptWriter::append_to(path).unwrap(),
+                test_skills(),
+            )
+            .unwrap();
+            assert_eq!(engine.conversation.items(), items);
+            prompt(&mut engine, &events, "retry the unchanged submission").await;
+        }
+        assert!(
+            matches!(engine.plan_state().unwrap(), PlanWorkflowState::Ready { artifact: ready }
+            if ready.version == (PlanVersion { revision: 2, ..artifact.version }) && ready.markdown == artifact.markdown)
+        );
+        let ready = validated_durable_items(&engine);
+        assert_eq!(
+            ready[length..]
+                .iter()
+                .filter_map(TranscriptItem::plan_record)
+                .count(),
+            2
+        );
+        assert_eq!(
+            std::fs::read_to_string(mirror).unwrap(),
+            format!("{}\n", artifact.markdown)
+        );
+    }
+}
+
+#[tokio::test]
+async fn rejected_plan_calls_cannot_open_a_published_plan() {
+    let provider = ScriptedProvider::new([
+        Ok(batch(vec![
+            create_plan_call("## Not a title"),
+            read_plan_call(),
+        ])),
+        Ok(batch(vec![
+            update_plan_call("# Original synthesized plan", "## Invalid"),
+            submit_plan_call(),
+        ])),
+        Ok(Message::assistant("No changes saved.")),
+    ]);
+    let (_directory, mut engine, artifact, mirror) = synthesized_plan(provider, draft_tools());
+    let before = engine.conversation.items().len();
+    std::fs::remove_file(&mirror).unwrap();
+    let (events, _receiver) = session_event_channel(128);
+    prompt(&mut engine, &events, "attempt invalid edits").await;
+    let items = validated_durable_items(&engine);
+    let tail = &items[before..];
+    assert!(!tail.iter().any(|item| item.plan_record().is_some()));
+    let results = tail
+        .iter()
+        .filter(|item| matches!(item, TranscriptItem::ToolResults { .. }))
+        .collect::<Vec<_>>();
+    assert_read_plan_results(results[0], &[&artifact.markdown]);
+    for (result, expected) in results.into_iter().zip([
+        [ToolCallOutcome::Error, ToolCallOutcome::Success],
+        [ToolCallOutcome::Error, ToolCallOutcome::Denied],
+    ]) {
+        let TranscriptItem::ToolResults { metadata, .. } = result else {
+            unreachable!()
+        };
+        assert_eq!(
+            metadata.iter().map(|meta| meta.outcome).collect::<Vec<_>>(),
+            expected
+        );
+    }
+    assert_eq!(
+        engine.plan_state().unwrap(),
+        &PlanWorkflowState::Published { artifact }
+    );
+    assert!(!mirror.exists());
+}
+
+#[derive(Clone, Copy)]
+enum BadOpeningEffect {
+    Missing,
+    WrongTarget,
+    Cancelled,
+}
+impl Tool for BadOpeningEffect {
+    const NAME: &'static str = CREATE_PLAN_TOOL_NAME;
+    type Args = CreatePlanStubArgs;
+    type Error = zevria_workflow::PlanValidationError;
+    type Output = String;
+    fn description(&self) -> String {
+        "test invalid opening effects".into()
+    }
+    fn parameters(&self) -> serde_json::Value {
+        json!({"type":"object"})
+    }
+    async fn call(
+        &self,
+        context: &mut ToolContext,
+        args: Self::Args,
+    ) -> Result<String, Self::Error> {
+        let scope = test_plan_scope(context)?;
+        match self {
+            Self::Missing => {}
+            Self::WrongTarget => {
+                let mut scope = (*scope).clone();
+                scope.target.id = PlanId::new();
+                test_save_draft(context, &scope, args.markdown);
+            }
+            Self::Cancelled => {
+                context
+                    .scope::<TurnContext>()
+                    .unwrap()
+                    .cancellation()
+                    .cancel();
+                test_save_draft(context, &scope, args.markdown);
+            }
+        }
+        Ok("purported save".into())
+    }
+}
+
+#[tokio::test]
+async fn speculative_create_requires_a_valid_uncancelled_effect() {
+    for effect in [
+        BadOpeningEffect::Missing,
+        BadOpeningEffect::WrongTarget,
+        BadOpeningEffect::Cancelled,
+    ] {
+        let provider = ScriptedProvider::new([
+            Ok(create_plan_call(&valid_plan_markdown(
+                "Discarded plan",
+                "Do not save.",
+            ))),
+            Ok(Message::assistant("No changes saved.")),
+        ]);
+        let tools = ToolServer::new().tool(effect).run();
+        let (_directory, mut engine, artifact, mirror) = synthesized_plan(provider, tools);
+        let before = engine.conversation.items().len();
+        let original = std::fs::read(&mirror).unwrap();
+        let (events, _receiver) = session_event_channel(128);
+        prompt(&mut engine, &events, "start a new plan").await;
+        let items = validated_durable_items(&engine);
+        let tail = &items[before..];
+        assert!(!tail.iter().any(|item| item.plan_record().is_some()));
+        let metadata = tail
+            .iter()
+            .find_map(|item| match item {
+                TranscriptItem::ToolResults { metadata, .. } => Some(metadata),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            metadata[0].outcome,
+            if matches!(effect, BadOpeningEffect::Cancelled) {
+                ToolCallOutcome::Cancelled
+            } else {
+                ToolCallOutcome::Error
+            }
+        );
+        assert_eq!(std::fs::read(&mirror).unwrap(), original);
+        assert_eq!(
+            std::fs::read_dir(mirror.parent().unwrap()).unwrap().count(),
+            1
+        );
+        assert_eq!(
+            engine.plan_state().unwrap(),
+            &PlanWorkflowState::Published { artifact }
+        );
+    }
+}
+
+#[tokio::test]
+async fn review_preserves_explicit_implementation_authority_and_drafts_are_never_handed_off() {
+    for after in ["review", "build", "edit"] {
+        let mut responses = vec![Ok(read_plan_call()), Ok(Message::assistant("Reviewed."))];
+        match after {
+            "build" => responses.extend([
+                Ok(read_plan_call()),
+                Ok(Message::assistant("Build discussion only.")),
+            ]),
+            "edit" => responses.extend([
+                Ok(batch(vec![
+                    update_plan_call("Original goal.", "Draft only."),
+                    create_plan_call("# Replacement denied"),
+                ])),
+                Ok(Message::assistant("Saved revision draft.")),
+            ]),
+            _ => {}
+        }
+        let (_directory, mut engine, artifact, _) =
+            synthesized_plan(ScriptedProvider::new(responses), draft_tools());
+        engine = engine.with_mode_management();
+        let requests = engine.provider.requests.clone();
+        let (events, mut receiver) = session_event_channel(128);
+        prompt(&mut engine, &events, "review this plan").await;
+        assert_eq!(
+            engine.plan_state().unwrap(),
+            &PlanWorkflowState::Published {
+                artifact: artifact.clone()
+            }
+        );
+        match after {
+            "build" => {
+                engine
+                    .handle_command(
+                        SessionCommand::Manage(ManagementCommand::SetMode {
+                            request_id: "mode-build".into(),
+                            mode: SessionMode::Build,
+                        }),
+                        &events,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(engine.selected_mode(), SessionMode::Build);
+                assert!(matches!(
+                    engine.plan_state().unwrap(),
+                    PlanWorkflowState::Published { .. }
+                ));
+                engine
+                    .handle_command(
+                        SessionCommand::Turn(TurnCommand::Submit {
+                            behavior: zevria_foundation::RequestBehavior::Standard,
+                            text: "discuss implementation without a handoff".into(),
+                            mode: SessionMode::Build,
+                            references: Vec::new(),
+                        }),
+                        &events,
+                    )
+                    .await
+                    .unwrap();
+                let requests = requests.lock().unwrap();
+                assert_eq!(requests[2].model_role, ModelRole::Build);
+                assert!(
+                    requests[2]
+                        .allowed_tool_names
+                        .as_ref()
+                        .unwrap()
+                        .iter()
+                        .all(|name| !PLAN_AUTHORING_TOOL_NAMES.contains(&name.as_str()))
+                );
+                assert_eq!(
+                    engine.plan_state().unwrap(),
+                    &PlanWorkflowState::Published {
+                        artifact: artifact.clone()
+                    }
+                );
+            }
+            "edit" => {
+                prompt(&mut engine, &events, "edit without submitting").await;
+                assert!(
+                    matches!(engine.plan_state().unwrap(), PlanWorkflowState::Planning { previous: Some(previous), draft: Some(draft), .. }
+                    if previous == &artifact && draft.sequence == 1 && draft.markdown.contains("Draft only."))
+                );
+            }
+            _ => {}
+        }
+        let emitted = collect_events(&mut receiver).await;
+        let latest = emitted
+            .iter()
+            .filter_map(|event| match event {
+                SessionEvent::Turn(TurnEvent::ToolResults { metadata, .. }) => Some(metadata),
+                _ => None,
+            })
+            .next_back()
+            .unwrap();
+        match after {
+            "build" => assert_eq!(latest[0].outcome, ToolCallOutcome::Denied),
+            "edit" => assert_eq!(
+                latest[1].outcome,
+                ToolCallOutcome::Error,
+                "replacement protection once Planning"
+            ),
+            _ => {}
+        }
+        assert!(!emitted.iter().any(|event| matches!(
+            event,
+            SessionEvent::Plan(PlanEvent::FreshHandoffRequested { .. })
+        )));
+        engine
+            .handle_command(
+                SessionCommand::Turn(TurnCommand::ResolvePlan {
+                    expected: artifact.version,
+                    decision: PlanDecision::Implement,
+                }),
+                &events,
+            )
+            .await
+            .unwrap();
+        assert!(collect_events(&mut receiver).await.iter().any(|event| matches!(event,
+            SessionEvent::Plan(PlanEvent::FreshHandoffRequested { handoff }) if handoff.artifact == artifact)));
+        assert!(
+            matches!(engine.plan_state().unwrap(), PlanWorkflowState::Resolved { artifact: resolved, .. } if resolved == &artifact)
+        );
+        validated_durable_items(&engine);
+    }
+}
+
+fn new_ensemble_command(prompt: &str) -> SessionCommand {
+    SessionCommand::Turn(TurnCommand::RunEnsemble {
+        workflow: EnsembleWorkflow::Plan,
+        prompt: prompt.into(),
+    })
+}
+
+#[tokio::test]
+async fn another_synthesis_gets_a_fresh_working_copy_before_or_after_review() {
+    for review in [false, true] {
+        let new = valid_plan_markdown(
+            "Separate synthesized task",
+            "Start without the published plan.",
+        );
+        let mut responses = if review {
+            vec![Ok(read_plan_call()), Ok(Message::assistant("Reviewed."))]
+        } else {
+            Vec::new()
+        };
+        responses.extend([
+            Ok(read_plan_call()),
+            Ok(command_call("inspect-new-task", "inspect")),
+            Ok(reconciliation_call(
+                "reconcile-new-task",
+                no_disagreement_reconciliation(),
+            )),
+            Ok(batch(vec![create_plan_call(&new), submit_plan_call()])),
+            Ok(Message::assistant("Published a different plan.")),
+        ]);
+        let tools = ToolServer::new()
+            .tool(CommandTestTool {
+                calls: Default::default(),
+            })
+            .tool(ReconcileReportsStubTool)
+            .tool(CreatePlanStubTool)
+            .tool(ReadPlanStubTool)
+            .tool(SubmitPlanStubTool)
+            .run();
+        let (_directory, mut engine, original, mirror) =
+            synthesized_plan(ScriptedProvider::new(responses), tools);
+        engine = engine.with_ensemble_launcher(Arc::new(StubEnsembleLauncher::successful([
+            "first worker",
+            "second worker",
+        ])));
+        let bytes = std::fs::read(&mirror).unwrap();
+        let (events, mut receiver) = session_event_channel(128);
+        if review {
+            prompt(&mut engine, &events, "review the original plan").await;
+            assert!(
+                matches!(engine.plan_state().unwrap(), PlanWorkflowState::Published { artifact } if artifact == &original)
+            );
+        }
+        collect_events(&mut receiver).await;
+        let before = engine.conversation.items().len();
+        explicitly_review_proposals(
+            &mut engine,
+            new_ensemble_command("plan a separate task"),
+            &events,
+            false,
+        )
+        .await
+        .unwrap();
+        let PlanWorkflowState::Published { artifact } = engine.plan_state().unwrap() else {
+            panic!("new plan not published")
+        };
+        assert_ne!(artifact.version.id, original.version.id);
+        assert_eq!(
+            (artifact.version.revision, artifact.markdown.as_str()),
+            (1, new.as_str())
+        );
+        let items = validated_durable_items(&engine);
+        let tail = &items[before..];
+        assert!(
+            matches!(tail.iter().filter_map(TranscriptItem::plan_record).collect::<Vec<_>>().as_slice(), [
+            PlanRecord::Started { id }, PlanRecord::DraftSaved { draft }, PlanRecord::Published { provenance: PlanPublicationProvenance::Synthesized, .. }
+        ] if *id == artifact.version.id && draft.target == artifact.version && draft.sequence == 1)
+        );
+        let outcomes = tail
+            .iter()
+            .find_map(|item| match item {
+                TranscriptItem::ToolResults { metadata, .. } => Some(metadata),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(outcomes[0].tool_name, READ_PLAN_TOOL_NAME);
+        assert_eq!(
+            outcomes[0].outcome,
+            ToolCallOutcome::Error,
+            "synthesis sees no inherited working copy"
+        );
+        assert_eq!(std::fs::read(&mirror).unwrap(), bytes);
+        assert_eq!(
+            std::fs::read_dir(mirror.parent().unwrap()).unwrap().count(),
+            2
+        );
+    }
+}
+
+#[tokio::test]
+async fn replacing_review_or_edit_uses_only_the_retained_published_prefix() {
+    for initial_edit in [false, true] {
+        for replacement in ["plan", "build", "ensemble"] {
+            let first = if initial_edit {
+                update_plan_call("Original goal.", "Discarded draft.")
+            } else {
+                read_plan_call()
+            };
+            let mut responses = vec![
+                Ok(first),
+                Ok(Message::assistant("Discard this assistant message.")),
+            ];
+            responses.extend(match replacement {
+                "plan" => vec![
+                    Ok(read_plan_call()),
+                    Ok(Message::assistant("Reviewed again.")),
+                ],
+                "build" => vec![Ok(Message::assistant("Build discussion."))],
+                _ => Vec::new(),
+            });
+            let (_directory, mut engine, artifact, mirror) =
+                synthesized_plan(ScriptedProvider::new(responses), draft_tools());
+            engine = engine.with_ensemble_launcher(Arc::new(StubEnsembleLauncher::successful([
+                "one new proposal",
+            ])));
+            let (events, mut receiver) = session_event_channel(128);
+            prompt(&mut engine, &events, "replace this prompt").await;
+            let index = engine.conversation.prompt_position(0).unwrap();
+            let before = engine.conversation.items()[..index].to_vec();
+            let command = match replacement {
+                "plan" => prompt_message_edit(0, "review instead", SessionMode::Plan),
+                "build" => prompt_message_edit(0, "discuss Build instead", SessionMode::Build),
+                _ => SessionCommand::Turn(TurnCommand::EditTranscript(TranscriptEdit {
+                    target: TranscriptEditTarget::PromptOrdinal(0),
+                    replacement: TranscriptEditReplacement::Ensemble {
+                        workflow: EnsembleWorkflow::Plan,
+                        prompt: "plan a different task".into(),
+                    },
+                })),
+            };
+            let bytes = std::fs::read(&mirror).unwrap();
+            collect_events(&mut receiver).await;
+            if replacement == "ensemble" {
+                explicitly_review_proposals(&mut engine, command, &events, false)
+                    .await
+                    .unwrap();
+            } else {
+                engine.handle_command(command, &events).await.unwrap();
+            }
+            let items = validated_durable_items(&engine);
+            let tail = items.strip_prefix(&before[..]).unwrap();
+            let records = tail
+                .iter()
+                .filter_map(TranscriptItem::plan_record)
+                .collect::<Vec<_>>();
+            assert!(!tail.iter().any(|item| item.message()
+                == Some(&Message::assistant("Discard this assistant message."))));
+            if replacement == "ensemble" {
+                let PlanWorkflowState::Published { artifact: new } = engine.plan_state().unwrap()
+                else {
+                    panic!("replacement ensemble did not publish")
+                };
+                assert_ne!(new.version.id, artifact.version.id);
+                assert_eq!(new.version.revision, 1);
+                assert!(
+                    matches!(records.as_slice(), [PlanRecord::Started { id }, PlanRecord::Published { artifact, .. }]
+                    if *id == new.version.id && artifact == new)
+                );
+            } else {
+                assert!(records.is_empty());
+                assert_eq!(
+                    engine.plan_state().unwrap(),
+                    &PlanWorkflowState::Published {
+                        artifact: artifact.clone()
+                    }
+                );
+                if replacement == "plan" {
+                    assert_read_plan_results(
+                        tail.iter()
+                            .find(|item| matches!(item, TranscriptItem::ToolResults { .. }))
+                            .unwrap(),
+                        &[&artifact.markdown],
+                    );
+                }
+            }
+            assert_eq!(
+                std::fs::read(&mirror).unwrap(),
+                bytes,
+                "replacing transcript history does not repair the write-only mirror"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn failed_confirmation_keeps_a_durable_draft_that_can_be_resubmitted_without_text() {
     let text = valid_plan_markdown("Recoverable stored plan submission", "Do not regenerate.");
@@ -348,8 +1203,17 @@ async fn checkpoints_preserve_ready_and_published_but_not_idle_or_resolved_plans
                 })));
             }
         }
-        let provider = ScriptedProvider::new([Ok(Message::assistant("summary"))]);
-        let (_directory, writer) = test_transcript();
+        let mut responses = vec![Ok(Message::assistant("summary"))];
+        if phase == "published" {
+            responses.extend([
+                Ok(read_plan_call()),
+                Ok(Message::assistant("Reviewed after compaction.")),
+            ]);
+        }
+        let provider = ScriptedProvider::new(responses);
+        let (directory, mut writer) = test_transcript();
+        persist_fixture(&mut writer, &items);
+        let plans = directory.path().join("missing-plans");
         let mut engine = SessionEngine::new(
             provider,
             draft_tools(),
@@ -358,8 +1222,7 @@ async fn checkpoints_preserve_ready_and_published_but_not_idle_or_resolved_plans
             Arc::new(SkillCatalog::default()),
         )
         .unwrap()
-        .with_fixture(items)
-        .unwrap();
+        .with_plans_dir(plans.clone());
         let (events, _receiver) = session_event_channel(128);
         let turn = TurnContext::new(TurnId::new(2), SessionMode::Plan, CancellationToken::new());
         engine
@@ -396,7 +1259,49 @@ async fn checkpoints_preserve_ready_and_published_but_not_idle_or_resolved_plans
             matches!(phase, "ready" | "published"),
             "{phase}"
         );
+        if phase == "published" {
+            prompt(&mut engine, &events, "review after compaction").await;
+            let items = validated_durable_items(&engine);
+            assert_read_plan_results(
+                items
+                    .iter()
+                    .find(|item| matches!(item, TranscriptItem::ToolResults { .. }))
+                    .unwrap(),
+                &[&markdown],
+            );
+            assert!(
+                matches!(engine.plan_state().unwrap(), PlanWorkflowState::Published { artifact } if artifact.markdown == markdown)
+            );
+            assert!(!plans.exists());
+        }
     }
+}
+
+#[tokio::test]
+async fn a_legacy_started_record_after_publication_keeps_its_own_plan_id() {
+    let (_directory, mut engine, artifact, _) =
+        synthesized_plan(ScriptedProvider::new([]), draft_tools());
+    let legacy_id = PlanId::new();
+    engine
+        .commit(TranscriptItem::Plan(Box::new(PlanRecord::Started {
+            id: legacy_id,
+        })))
+        .unwrap();
+    let items = validated_durable_items(&engine);
+    let path = engine.conversation.path().to_owned();
+    drop(engine);
+    let restored = SessionEngine::new(
+        ScriptedProvider::new([]),
+        draft_tools(),
+        plan_submission_policies(),
+        TranscriptWriter::append_to(path).unwrap(),
+        test_skills(),
+    )
+    .unwrap();
+    assert_eq!(restored.conversation.items(), items);
+    assert!(
+        matches!(restored.plan_state().unwrap(), PlanWorkflowState::Planning { id, previous: None, draft: None } if *id == legacy_id && *id != artifact.version.id)
+    );
 }
 
 #[cfg(all(unix, feature = "test-support"))]
@@ -430,10 +1335,15 @@ mod failed_persistence {
         }
     }
     #[tokio::test]
-    async fn a_failed_batch_rewrite_never_projects_or_splits_results_from_drafts() {
+    async fn a_failed_batch_rewrite_never_projects_or_splits_opening_results_and_drafts() {
         let text = valid_plan_markdown("Atomic durable draft storage", "All or none.");
         let provider = ScriptedProvider::new([Ok(create_plan_call(&text))]);
-        let (_directory, writer) = test_transcript();
+        let (_directory, mut writer) = test_transcript();
+        let (artifact, _) = ready_plan_fixture();
+        persist_fixture(
+            &mut writer,
+            &super::super::super::mode::published_history(&artifact),
+        );
         let workspace = tempfile::tempdir().unwrap();
         let plans = workspace.path().join("plans");
         let blocker = Arc::new(Mutex::new(None));
@@ -457,12 +1367,29 @@ mod failed_persistence {
         assert!(!plans.exists());
         let mut blocker = blocker.lock().unwrap().take().unwrap();
         let durable = zevria_transcript::transcript::load(blocker.backup_path()).unwrap();
+        zevria_transcript::validate_session_replay(&durable).unwrap();
+        assert_eq!(
+            replay_plan_state(durable.iter().filter_map(TranscriptItem::plan_record)).unwrap(),
+            PlanWorkflowState::Published { artifact }
+        );
         assert!(
             !durable
                 .iter()
-                .any(|item| matches!(item, TranscriptItem::ToolResults { .. })
-                    || matches!(item.plan_record(), Some(PlanRecord::DraftSaved { .. })))
+                .any(|item| matches!(item, TranscriptItem::ToolResults { .. }))
         );
+        let live = engine
+            .conversation
+            .items()
+            .strip_prefix(&durable[..])
+            .unwrap();
+        // Degradation retains the complete result batch, then records the turn failure.
+        assert!(
+            matches!(live, [TranscriptItem::ToolResults { .. }, opening, saved, TranscriptItem::Error { .. }]
+                if matches!((opening.plan_record(), saved.plan_record()),
+                    (Some(PlanRecord::Started { id }), Some(PlanRecord::DraftSaved { draft })) if *id == draft.target.id)),
+            "unexpected degraded tail: {live:?}"
+        );
+        assert!(engine.conversation.persistence_error().is_some());
         assert!(
             !collect_events(&mut receiver)
                 .await
@@ -470,5 +1397,8 @@ mod failed_persistence {
                 .any(|event| matches!(event, SessionEvent::Turn(TurnEvent::ToolResults { .. })))
         );
         blocker.restore().unwrap();
+        assert!(engine.conversation.ensure_durable().unwrap());
+        validated_durable_items(&engine);
+        assert!(!plans.exists());
     }
 }

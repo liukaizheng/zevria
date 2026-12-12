@@ -529,6 +529,15 @@ impl<P: ModelProvider> SessionEngine<P> {
         plan: &PlanWorkflowState,
         mode: SessionMode,
     ) -> Result<Option<PlanRecord>, String> {
+        // A direct Plan prompt (including a skill or transcript replacement)
+        // may only review the publication. The first accepted Plan mutation
+        // decides whether to revise it or open a fresh plan.
+        if matches!(
+            (plan, mode),
+            (PlanWorkflowState::Published { .. }, SessionMode::Plan)
+        ) {
+            return Ok(None);
+        }
         let transition = workflow_transition_for_mode(plan, mode)?;
         if let Some(record) = &transition {
             apply_plan_record(plan.clone(), record)

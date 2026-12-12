@@ -360,21 +360,30 @@ async fn plan_job_results_are_not_sent_through_fresh_implementation_approval() {
 
 #[tokio::test]
 async fn mode_selection_cannot_implicitly_change_plan_workflow() {
-    for planning in [true, false] {
+    for phase in ["planning", "idle", "published"] {
         let (_directory, transcript) = test_transcript();
         let jobs = jobs();
         let completed = job(&jobs, 0, b"mode-output").await;
         finish(&completed).await;
         let (provider, _) = GatedProvider::new();
         let mut engine = job_engine(provider, transcript, &jobs, 3);
-        if planning {
-            engine
-                .commit(TranscriptItem::Plan(Box::new(PlanRecord::Started {
-                    id: PlanId::new(),
-                })))
-                .unwrap();
+        match phase {
+            "planning" => {
+                engine
+                    .commit(TranscriptItem::Plan(Box::new(PlanRecord::Started {
+                        id: PlanId::new(),
+                    })))
+                    .unwrap();
+            }
+            "published" => {
+                let (artifact, _) = ready_plan_fixture();
+                engine = engine
+                    .with_fixture(super::mode::published_history(&artifact))
+                    .unwrap();
+            }
+            _ => {}
         }
-        let mode = if planning {
+        let mode = if phase == "planning" {
             SessionMode::Build
         } else {
             SessionMode::Plan

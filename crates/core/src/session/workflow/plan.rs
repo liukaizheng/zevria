@@ -51,9 +51,11 @@ pub(in crate::session) fn slug_words(source: &str) -> Option<String> {
     Some(slug.trim_end_matches('-').to_string())
 }
 
-/// Determine the durable workflow record paired with a direct prompt. Ready
-/// artifacts are modal; Planning can be explicitly abandoned only by a Build
-/// submission, and a new Plan turn after Idle/Resolved starts a fresh id.
+/// Default admission rules for starting work in a mode. A fresh Plan task
+/// (including an ensemble) starts a new id after Idle, Resolved or Published.
+/// Direct prompts exempt Published in Plan mode so they can review it without
+/// starting work; automatic continuation still requires no default transition.
+/// Ready artifacts stay modal, and a Build submission abandons active Planning.
 pub(in crate::session) fn workflow_transition_for_mode(
     state: &PlanWorkflowState,
     mode: SessionMode,

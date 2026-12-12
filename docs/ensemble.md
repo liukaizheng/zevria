@@ -59,6 +59,31 @@ There is no root model call, root token-count admission, command inspection, rec
 
 Empty or oversized final Markdown is not publishable. The final artifact ceiling remains **128 KiB**, alongside per-worker evidence, image serialization and transcript-record limits. An unpublishable proposal reports a review error while feedback remains possible, before sealing; it is never truncated to fit. Ordinary `submit_plan` and multi-worker synthesis still enforce the canonical title and sections. The direct artifact is `Published`, not `Ready`, and does not open an approval modal or authorize implementation.
 
+### After publication
+
+The same rules apply to confirmed-worker and synthesized `Published` plans:
+
+| Root action | Result |
+| --- | --- |
+| `/plan`, then a message or `$skill` to review the plan | The publication stays active. `read_plan` returns its exact Markdown, submitted revision and byte count, without saving or prompting for approval. |
+| Successful `update_plan` | Draft 1 targets the next revision of the same plan. Use this for edits, including to the title. |
+| Accepted `submit_plan` with no edits | A canonical publication can be resubmitted with the same ID and next revision, without a draft. Loose worker Markdown must first be edited to meet the normal submission requirements. |
+| Successful `create_plan` (even with `replace: true`) | A separate plan starts at revision 1. It has its own file and does not overwrite the published plan's file. |
+| `/ensemble-plan <task>` immediately or after review | Starts a separate plan at admission; workers and synthesis do not inherit the publication as a working copy. An ensemble during active drafting or revision follows the existing active Plan workflow. |
+| Direct Build prompt after review | Does not consume the publication or approve an implementation. Only an explicit version-checked `/implement` hands off the last submitted artifact, not an unfinished edit. |
+
+Plan tool results, any opening `Started` or `RevisionRequested` record, and
+any `DraftSaved` snapshots commit atomically in that order. Review opens no
+thread; rejected calls leave the publication intact. A normal root submission
+becomes `Ready` only after final confirmation. Failure or cancellation at that
+point leaves the accepted revision base or draft available for retry.
+
+Reopening the session uses its transcript, never the Markdown mirror. Revisions
+retain the first-title path; the engine does not repair missing or edited mirrors
+on load. If an older session already recorded a new plan after publication, the
+engine replays both IDs as recorded. It does not merge threads or restore an old
+publication as the active `/implement` target.
+
 ### Optional synthesis baseline
 
 During live, unsealed Plan review, `/baseline` confirms the displayed eligible proposal and selects it as the one baseline. It is not a provisional mark while planning. Marking another worker moves the selection without withdrawing the previous worker's confirmation. `/unbaseline` removes only the selection and explicitly retains confirmation. Marking an already-confirmed worker preserves its original receipt and separately records the exact marking control, even after resuming on a different root turn.

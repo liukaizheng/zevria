@@ -6,15 +6,7 @@ mod lifecycle;
 #[path = "plan_draft_validation.rs"]
 mod validation;
 
-fn draft_tools() -> ToolServerHandle {
-    ToolServer::new()
-        .tool(CreatePlanStubTool)
-        .tool(UpdatePlanStubTool)
-        .tool(ReadPlanStubTool)
-        .tool(SubmitPlanStubTool)
-        .run()
-}
-async fn prompt<P: ModelProvider>(
+pub(super) async fn prompt<P: ModelProvider>(
     engine: &mut SessionEngine<P>,
     events: &SessionEventSender,
     text: &str,
