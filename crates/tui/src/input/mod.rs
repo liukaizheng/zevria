@@ -40,6 +40,7 @@ pub(crate) enum SurfaceKind {
     Mcp,
     Subtasks,
     SideChats,
+    FileQuotes,
     Question,
     Help,
 }
@@ -51,7 +52,7 @@ impl SurfaceKind {
             Self::Completion | Self::PlanReview => 1,
             Self::Skills => 2,
             Self::Sessions => 3,
-            Self::Jobs | Self::Subtasks | Self::Mcp | Self::SideChats => 4,
+            Self::Jobs | Self::Subtasks | Self::Mcp | Self::SideChats | Self::FileQuotes => 4,
             Self::Models => 5,
             Self::Question => 6,
             Self::Help => 7,
@@ -95,7 +96,9 @@ impl Surface {
             PlanReview => (false, true, ScrollTarget::Transcript, false),
             Skills => (true, false, ScrollTarget::List, false),
             Sessions => (true, false, ScrollTarget::List, false),
-            Models | Jobs | Subtasks | Mcp | SideChats => (true, false, ScrollTarget::List, false),
+            Models | Jobs | Subtasks | Mcp | SideChats | FileQuotes => {
+                (true, false, ScrollTarget::List, false)
+            }
             Question => (true, false, ScrollTarget::Form, true),
             Help => (true, false, ScrollTarget::List, false),
         };
@@ -123,7 +126,9 @@ impl Surface {
             SurfaceKind::Jobs => KeyContext::JobsList,
             SurfaceKind::Subtasks => KeyContext::SubtasksList,
             SurfaceKind::SideChats => KeyContext::SideChatsList,
-            SurfaceKind::Sessions | SurfaceKind::Mcp => KeyContext::OverlayList,
+            SurfaceKind::FileQuotes | SurfaceKind::Sessions | SurfaceKind::Mcp => {
+                KeyContext::OverlayList
+            }
             SurfaceKind::Help => KeyContext::Help,
         }
     }

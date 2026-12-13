@@ -7,11 +7,30 @@ const RECALL_COMMAND_NOTICE: &str =
 
 impl App {
     pub(super) fn submit(&mut self) -> Option<UiAction> {
-        if self.pane.is_worker() {
-            return self.submit_worker();
-        }
         if self.composer.is_paste_pending() {
             return None;
+        }
+        if zevria_presentation::file_view::open_command(self.composer.text()).is_some() {
+            self.show_quotes(true);
+            return None;
+        }
+        if !self.composer.file_selections().is_empty() {
+            if self.pane.is_worker()
+                || !(self.pane.is_root()
+                    || matches!(self.model.scope(), PaneScope::SideChat { .. }))
+            {
+                self.push_error(
+                    "This destination cannot send file quotes. Remove them first.".into(),
+                );
+                return None;
+            }
+            if self.composer.prompt().is_blank() {
+                self.push_error("Add a question or image to send your quotes.".into());
+                return None;
+            }
+        }
+        if self.pane.is_worker() {
+            return self.submit_worker();
         }
         if let PaneScope::SideChat { id, role } = self.model.scope() {
             if self.side_starting {

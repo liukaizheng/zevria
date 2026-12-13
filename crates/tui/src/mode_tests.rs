@@ -197,6 +197,7 @@ fn pending_mode_selection_locks_input_management_and_unrelated_turn_events() {
             turn_id: TEST_TURN_ID,
             mode: SessionMode::Plan,
             message: Message::user("stale turn"),
+            file_selections: Default::default(),
             references: Vec::new(),
         }),
         SessionEvent::Turn(TurnEvent::CompactionStarted {

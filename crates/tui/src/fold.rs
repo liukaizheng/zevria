@@ -1557,6 +1557,7 @@ mod tests {
                 turn_id,
                 message: prompt.clone(),
                 mode: SessionMode::Build,
+                file_selections: Default::default(),
                 references: Vec::new(),
             }));
             live.reduce(E::Turn(TurnEvent::ModelCallStarted { turn_id, call: 1 }));

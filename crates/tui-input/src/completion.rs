@@ -23,16 +23,7 @@ pub struct FileCompletionRequest {
     pub identity: FileQueryIdentity,
 }
 
-/// Bounded diagnostics: no filesystem errors or paths are accumulated here.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct FileSearchStatus {
-    pub loading: bool,
-    pub unavailable: bool,
-    pub incomplete: bool,
-    pub omitted: usize,
-    pub errors: usize,
-}
-
+pub use zevria_presentation::workspace_files::FileSearchStatus;
 #[derive(Debug, Default)]
 pub(crate) struct FileCompletionState {
     pub active: Option<FileCompletionRequest>,

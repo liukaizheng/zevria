@@ -104,7 +104,7 @@ pub(super) fn compute_side_chat_layout(
     }
 }
 
-struct SideChatResize;
+pub(super) struct SideChatResize;
 
 impl Render for SideChatResize {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -115,7 +115,7 @@ impl Render for SideChatResize {
 #[derive(Default)]
 pub(super) struct SideChatPanelView {
     selected: Option<(SlotId, SideChatId)>,
-    input: Option<Entity<TextareaState>>,
+    pub(super) input: Option<Entity<TextareaState>>,
     focus: Option<FocusHandle>,
     transcripts: std::collections::HashMap<(SlotId, SideChatId), Entity<TranscriptView>>,
     input_subscription: Option<Subscription>,
@@ -138,7 +138,7 @@ impl DesktopWindow {
                     .selected_side_chat
                     .map(|side| (slot.id, side))
             });
-        if !controller.model().controls.side_chat_open {
+        if !controller.model().controls.side_chat_open && self.files.viewer.is_none() {
             self.side_ui.expanded = false;
         }
         self.side_ui
@@ -205,7 +205,7 @@ impl DesktopWindow {
         let watch = cx.subscribe_in(
             &input,
             window,
-            move |this, input, event: &InputEvent, _, cx| {
+            move |this, input, event: &InputEvent, window, cx| {
                 if this.controller.read(cx).active_slot_id() != Some(slot) {
                     return;
                 }
@@ -219,8 +219,7 @@ impl DesktopWindow {
                         shift: false,
                         secondary: false,
                     } => {
-                        this.controller
-                            .update(cx, |this, cx| this.submit_side_chat(id, cx));
+                        this.send_side_draft(id, window, cx);
                     }
                     _ => {}
                 }
@@ -236,6 +235,24 @@ impl DesktopWindow {
             });
         self.side_ui.input = Some(input);
         self.side_ui.input_subscription = Some(watch);
+    }
+
+    fn send_side_draft(&mut self, id: SideChatId, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = self
+            .side_ui
+            .input
+            .as_ref()
+            .map(|input| input.read(cx).value().to_string())
+            .unwrap_or_default();
+        if let Some(path) = zevria_presentation::file_view::open_command(&draft) {
+            if self.open_workspace_file(Some(id), path.map(str::to_owned), window, cx) {
+                self.controller
+                    .update(cx, |c, cx| c.update_side_draft(id, String::new(), cx));
+            }
+            return;
+        }
+        self.controller
+            .update(cx, |c, cx| c.submit_side_chat(id, cx));
     }
 
     pub(super) fn active_transcript_selection(
@@ -283,7 +300,7 @@ impl DesktopWindow {
         }
     }
 
-    fn toggle_expanded_side_chat(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn toggle_expanded_side_chat(&mut self, cx: &mut Context<Self>) {
         if self.restore_expanded_side_chat(cx) {
             return;
         }
@@ -301,7 +318,7 @@ impl DesktopWindow {
         cx.notify();
     }
 
-    fn resize_side_chat(&mut self, pointer_from_right: Pixels, cx: &mut Context<Self>) {
+    pub(super) fn resize_side_chat(&mut self, pointer_from_right: Pixels, cx: &mut Context<Self>) {
         let layout = self.side_ui.layout;
         let desired = f32::from(pointer_from_right + self.side_ui.drag_grab_offset);
         let width = desired.clamp(layout.min_drag, layout.max_drag);
@@ -656,14 +673,13 @@ impl DesktopWindow {
             };
             let send = send
                 .disabled(capturing || (!running && empty))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.controller.update(cx, |controller, cx| {
-                        if running {
-                            controller.cancel_side_chat(id, cx);
-                        } else {
-                            controller.submit_side_chat(id, cx);
-                        }
-                    })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if running {
+                        this.controller
+                            .update(cx, |c, cx| c.cancel_side_chat(id, cx));
+                    } else {
+                        this.send_side_draft(id, window, cx);
+                    }
                 }));
             let drop_target = self.controller.clone();
             let paste_target = self.controller.clone();
@@ -690,6 +706,7 @@ impl DesktopWindow {
                     .rounded(px(style::RADIUS_L))
                     .border_1()
                     .border_color(t.surfaces.border)
+                    .children(self.draft_quotes(Some(id), editable, cx))
                     .when(!draft_images.is_empty(), |d| {
                         d.child(div().mx(px(1.)).child(attachments(
                             &self.controller,
@@ -732,35 +749,36 @@ impl DesktopWindow {
                     ),
             );
         }
-        let view = cx.entity().downgrade();
-        // The panel is flush with the viewport's right edge. If it moves inward,
-        // use its actual right edge for press and drag start, as on_drag_move does.
-        panel = panel.child(
-            resize_handle("side-chat-resize", Axis::Horizontal)
-                .inside(HandleEdge::Leading)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                        GlobalState::suppress_text_selection(cx);
-                        // GPUI's on_drag offset is sampled only after the drag threshold.
-                        let left = window.viewport_size().width - px(layout.width);
-                        this.side_ui.drag_grab_offset = event.position.x - left;
-                    }),
-                )
-                .on_drag(SideChatResize, move |_, _, window, cx| {
-                    // This first move starts the drag; on_drag_move sees later moves.
-                    let pointer_from_right =
-                        window.viewport_size().width - window.mouse_position().x;
-                    let _ =
-                        view.update(cx, |this, cx| this.resize_side_chat(pointer_from_right, cx));
-                    cx.new(|_| SideChatResize)
-                })
-                .on_double_click(cx.listener(|this, _, _, cx| this.reset_side_chat_width(cx))),
-        );
+        panel = panel.child(self.inspector_resize_handle(cx));
         Some(
             panel
                 .text_selection_scope(self.selection.scope_for(SelectionPane::SideChat))
                 .into_any_element(),
         )
+    }
+    pub(super) fn inspector_resize_handle(&self, cx: &mut Context<Self>) -> AnyElement {
+        let layout = self.side_ui.layout;
+        let view = cx.entity().downgrade();
+        // The panel is flush with the viewport's right edge. If it moves inward,
+        // use its actual right edge for press and drag start, as on_drag_move does.
+        resize_handle("side-chat-resize", Axis::Horizontal)
+            .inside(HandleEdge::Leading)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    GlobalState::suppress_text_selection(cx);
+                    // GPUI's on_drag offset is sampled only after the drag threshold.
+                    let left = window.viewport_size().width - px(layout.width);
+                    this.side_ui.drag_grab_offset = event.position.x - left;
+                }),
+            )
+            .on_drag(SideChatResize, move |_, _, window, cx| {
+                // This first move starts the drag; on_drag_move sees later moves.
+                let pointer_from_right = window.viewport_size().width - window.mouse_position().x;
+                let _ = view.update(cx, |this, cx| this.resize_side_chat(pointer_from_right, cx));
+                cx.new(|_| SideChatResize)
+            })
+            .on_double_click(cx.listener(|this, _, _, cx| this.reset_side_chat_width(cx)))
+            .into_any_element()
     }
 }

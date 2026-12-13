@@ -5,6 +5,7 @@ mod app;
 mod clipboard;
 mod fold;
 mod frame_layout;
+mod helix;
 mod hints;
 mod input;
 mod jobs;

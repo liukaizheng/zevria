@@ -213,6 +213,7 @@ fn running_read_only_child_shows_live_activity_above_the_status_bar(cx: &mut Tes
             turn_id: TURN,
             mode: SessionMode::Build,
             message: Message::user("Inspect the parser"),
+            file_selections: Default::default(),
             references: vec![],
         }),
         cx,
@@ -271,6 +272,7 @@ fn child_cache_is_isolated_and_title_return_restores_the_root_draft(cx: &mut Tes
         turn_id: TURN,
         mode: SessionMode::Build,
         message: Message::user("Measure response cache"),
+        file_selections: Default::default(),
         references: vec![],
     };
     let usage = |model_role, cached_tokens| TurnEvent::UsageUpdated {
@@ -344,6 +346,7 @@ fn shortcut_and_slash_open_subtasks_while_busy_and_escape_closes(cx: &mut TestAp
             turn_id: TURN,
             mode: SessionMode::Build,
             message: Message::user("Run checks"),
+            file_selections: Default::default(),
             references: Vec::new(),
         }),
         cx,

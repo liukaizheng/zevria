@@ -126,6 +126,7 @@ fn slash_subtasks_runs_during_a_turn_and_replaces_the_jobs_overlay() {
         turn_id: TEST_TURN_ID,
         mode: SessionMode::Build,
         message: Message::user("Run checks"),
+        file_selections: Default::default(),
         references: Vec::new(),
     }));
     let child = launch_listed_subtask(&mut views, "Inspect checks");
@@ -539,6 +540,7 @@ fn turn_completed_alone_never_opens_plan_approval() {
             turn_id: TEST_TURN_ID,
             message: Message::user("plan this"),
             mode: SessionMode::Plan,
+            file_selections: Default::default(),
             references: Vec::new(),
         }),
     );
@@ -843,6 +845,7 @@ fn dismissed_ready_plan_composer_feedback_is_a_revision_not_a_decision() {
                 turn_id: TEST_TURN_ID,
                 message: Message::user("next draft"),
                 mode: SessionMode::Plan,
+                file_selections: Default::default(),
                 references: Vec::new(),
             }));
             app.reduce_without_effects(SessionEvent::Plan(PlanEvent::StateChanged {
@@ -977,6 +980,7 @@ fn revision_state_reopens_input_and_partial_completion_stays_planning() {
             turn_id: TEST_TURN_ID,
             message: Message::user("revise"),
             mode: SessionMode::Plan,
+            file_selections: Default::default(),
             references: Vec::new(),
         }),
     );
@@ -2703,6 +2707,7 @@ fn completion_enter_opens_bare_side_chats_while_idle_or_busy() {
                     turn_id: TEST_TURN_ID,
                     mode: SessionMode::Build,
                     message: Message::user("Root turn"),
+                    file_selections: Default::default(),
                     references: Vec::new(),
                 }));
             }
@@ -3462,6 +3467,7 @@ fn typed_skill_invocation_returns_to_normal_and_carries_the_mode() {
             turn_id: TEST_TURN_ID,
             message: Message::user("$commit ship it"),
             mode: SessionMode::Build,
+            file_selections: Default::default(),
             references: Vec::new(),
         }),
     );

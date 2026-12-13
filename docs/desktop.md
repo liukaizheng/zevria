@@ -373,6 +373,46 @@ and job notices also remain exact, as do agent-supplied titles in TUI ACP worker
 rows. Native terminal mouse selection naturally copies rendered, stripped text;
 the TUI's own copy actions are the exact-source route.
 
+### Quote workspace code
+
+**New file quotes are Desktop-only.** The [terminal inspector](tui-interaction.md#inspecting-file-quotes)
+can inspect and recall saved quotes, but Helix capture is unavailable.
+
+Use **File → Quick Open**, `Cmd+P` (`Ctrl+P` on Windows), or `/open`. Filter
+by name or directory; use the arrows and Enter, or click a result. Append a
+positive line number to jump, e.g. `/open src/retry.rs:12`. Escape cancels the
+picker. The read-only viewer accepts regular UTF-8 text files up to 2 MiB
+inside the workspace. Drag the divider to resize, or expand and restore the
+viewer. It overlays the conversation when there isn't room for both panes.
+
+**Reload** reopens the resolved file at the requested line. On Unix, if `x:12`
+is an existing filename, opening it and then reloading it will never switch to
+line 12 of `x`, even if `x:12` has been deleted. Saved quotes remain readable
+on systems where their filenames cannot be opened.
+
+Select text and choose **Quote selection** in the toolbar or context menu,
+or press `Cmd+L` (`Ctrl+L` on Windows) with the viewer focused. Repeat to add
+another selection. Open from the Side Chat follow-up field to target that
+branch, then return to the branch to send. Opening a file, highlighting code,
+closing the viewer and typing an `@file` path do **not** attach code. Neither
+does Send itself.
+
+Expand `src/retry.rs:12–28` to inspect the snapshot. **Open current file** is a
+separate disk read; it only highlights an exact match at the saved location.
+The viewer keeps the original conversation as its destination. For example,
+opening a main-chat snapshot while Side Chat is visible still sends new
+quotes to the main draft. If you return to typing before a file loads, the
+viewer leaves focus in the composer.
+Use × to remove a draft quote. Sent snapshots persist with the turn and are
+sent to the configured model, so check for sensitive text before submitting.
+Editing a message restores its quotes, not a fresh copy of the files.
+
+A draft can hold eight distinct quotes, 32 KiB each and 64 KiB total, with
+workspace-relative paths up to 1,024 bytes. Add a question or image to send.
+Quotes accompany ordinary Build and Plan messages, revisions, `/orchestrate`
+and existing Side Chat messages. Remove them before invoking a skill, ensemble,
+MCP prompt, worker feedback or a command that creates a new destination.
+
 ### Side Chat: follow a branch without leaving the root
 
 The resizable Side Chat pane is about 474 px at a 1440 px window with the

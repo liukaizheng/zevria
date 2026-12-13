@@ -60,6 +60,7 @@ pub enum TurnEvent {
         message: Message,
         mode: SessionMode,
         references: Vec<SideChatReferenceAttachment>,
+        file_selections: zevria_foundation::FileSelections,
     },
     /// The final assistant response for the user turn.
     Completed {

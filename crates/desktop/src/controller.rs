@@ -54,6 +54,36 @@ pub(crate) struct ImageAttachmentTarget {
     side: Option<SideChatId>,
 }
 
+/// Bound at the source, not inferred from whichever inspector is visible
+/// when a click, load or selection command is delivered.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct FileQuoteTarget {
+    pub slot: SlotId,
+    pub side: Option<SideChatId>,
+    pub root: PathBuf,
+    switch: u64,
+}
+
+impl FileQuoteTarget {
+    pub fn current(&self, controller: &SessionController) -> bool {
+        self.switch == controller.active_switch_generation
+            && controller.active().is_some_and(|slot| {
+                slot.id == self.slot
+                    && slot.workspace == self.root
+                    && slot.model.controls.selected_child.is_none()
+                    && self.side.is_none_or(|id| {
+                        slot.model.controls.side_chat_open
+                            && slot.model.controls.selected_side_chat == Some(id)
+                            && slot
+                                .model
+                                .side_chats
+                                .iter()
+                                .any(|pane| pane.descriptor.id == id)
+                    })
+            })
+    }
+}
+
 pub struct ActiveWorkSummary {
     pub active_sessions: usize,
     pub side_chats_running: bool,
@@ -353,6 +383,44 @@ impl SessionController {
         self.dispatch_active_job_continuation(cx);
         cx.notify();
         true
+    }
+
+    pub(crate) fn file_quote_target(&self, side: Option<SideChatId>) -> Option<FileQuoteTarget> {
+        let slot = self.active()?;
+        let target = FileQuoteTarget {
+            slot: slot.id,
+            side,
+            root: slot.workspace.clone(),
+            switch: self.active_switch_generation,
+        };
+        target.current(self).then_some(target)
+    }
+
+    pub(crate) fn change_file_quote(
+        &mut self,
+        target: &FileQuoteTarget,
+        change: impl FnOnce(&mut zevria_foundation::FileSelections) -> Result<(), String>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if !target.current(self) || self.image_attachment_target(target.side).is_none() {
+            return Err("The destination changed. Reopen the file from the intended draft.".into());
+        }
+        let slot = self.active_mut().ok_or("No active draft")?;
+        if let Some(id) = target.side {
+            let pane = slot
+                .model
+                .side_chats
+                .iter_mut()
+                .find(|p| p.descriptor.id == id)
+                .ok_or("Side Chat closed")?;
+            change(&mut pane.file_selections)?;
+        } else {
+            change(&mut slot.file_selections)?;
+            slot.draft_generation += 1;
+            self.dispatch_active_job_continuation(cx);
+        }
+        cx.notify();
+        Ok(())
     }
 
     pub(crate) fn image_attachment_target(
@@ -1144,6 +1212,12 @@ impl SessionController {
         ) else {
             return;
         };
+        let text = text.with_file_selections(pane.file_selections.clone());
+        if text.is_blank() && !pane.file_selections.is_empty() {
+            pane.error = Some("Add a question or image to send your quotes.".into());
+            cx.notify();
+            return;
+        }
         if pane
             .model
             .submit_in_mode(
@@ -1190,6 +1264,14 @@ impl SessionController {
         }
         let draft = slot.draft_content();
         let prompt = draft.to_user_prompt(slot.recalled_origin.as_ref());
+        if prompt.is_blank() && !draft.file_selections.is_empty() {
+            slot.model
+                .root
+                .conversation
+                .push_error("Add a question or image to send your quotes.".into());
+            cx.notify();
+            return;
+        }
         let route = if let Some((target, target_index)) = slot.edit.recalled_target() {
             slot.model.route_edit_input(&prompt, target, target_index)
         } else {

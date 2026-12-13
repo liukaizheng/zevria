@@ -204,6 +204,7 @@ fn seed_disclosure_rows(controller: &Entity<SessionController>, cx: &mut TestApp
         turn_id,
         mode: SessionMode::Build,
         message: Message::user("Check the worktree and documentation"),
+        file_selections: Default::default(),
         references: Vec::new(),
     }));
     emit(E::Turn(TurnEvent::ModelCallStarted { turn_id, call: 1 }));
@@ -460,6 +461,7 @@ fn begin_command_turn(controller: &Entity<SessionController>, cx: &mut TestAppCo
             turn_id,
             mode: SessionMode::Build,
             message: Message::user("Check the worktree"),
+            file_selections: Default::default(),
             references: Vec::new(),
         }),
         cx,

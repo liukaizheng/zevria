@@ -219,6 +219,7 @@ impl SessionRuntimeFactory for PairFactory {
                                 turn_id,
                                 mode,
                                 message: Message::user("wait"),
+                                file_selections: Default::default(),
                                 references: vec![],
                             }))
                             .await;

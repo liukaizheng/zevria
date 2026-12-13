@@ -34,6 +34,7 @@ impl SideChatFork {
 pub struct ReferencedPrompt {
     attachments: Vec<SideChatReferenceAttachment>,
     quoted_excerpt: Option<String>,
+    file_selections: zevria_foundation::FileSelections,
     model_message: Message,
 }
 
@@ -50,7 +51,17 @@ impl ReferencedPrompt {
         attachments: Vec<SideChatReferenceAttachment>,
         quoted_excerpt: Option<String>,
     ) -> anyhow::Result<Option<Box<Self>>> {
-        if attachments.is_empty() && quoted_excerpt.is_none() {
+        Self::with_files(message, attachments, quoted_excerpt, Default::default())
+    }
+
+    pub fn with_files(
+        message: &Message,
+        attachments: Vec<SideChatReferenceAttachment>,
+        quoted_excerpt: Option<String>,
+        file_selections: zevria_foundation::FileSelections,
+    ) -> anyhow::Result<Option<Box<Self>>> {
+        file_selections.validate()?;
+        if attachments.is_empty() && quoted_excerpt.is_none() && file_selections.is_empty() {
             return Ok(None);
         }
         SideChatReferenceAttachment::validate_all(&attachments)?;
@@ -83,6 +94,24 @@ impl ReferencedPrompt {
                 escape_side_chat_text(&item.excerpt)
             )?;
         }
+        for file in file_selections.iter() {
+            use std::fmt::Write as _;
+            let path = escape_side_chat_text(&file.path).replace('"', "&quot;");
+            write!(
+                suffix,
+                "\n\n<file_selection path=\"{path}\" start_line=\"{}\" end_line=\"{}\"",
+                file.start_line, file.end_line
+            )?;
+            if let (Some(start), Some(end)) = (file.start_column, file.end_column) {
+                write!(suffix, " start_column=\"{start}\" end_column=\"{end}\"")?;
+            }
+            // Do not add indentation or a trailing newline to the selected data.
+            write!(
+                suffix,
+                ">{}</file_selection>",
+                escape_side_chat_text(&file.excerpt).replace('\r', "&#13;")
+            )?;
+        }
         if !suffix.is_empty() {
             if let Some(PromptBlock::Text(text)) = blocks.last_mut() {
                 text.push_str(&suffix);
@@ -93,12 +122,17 @@ impl ReferencedPrompt {
         Ok(Some(Box::new(Self {
             attachments,
             quoted_excerpt,
+            file_selections,
             model_message: UserPrompt::new(blocks)?.to_message(),
         })))
     }
 
     pub fn attachments(&self) -> &[SideChatReferenceAttachment] {
         &self.attachments
+    }
+
+    pub fn file_selections(&self) -> &zevria_foundation::FileSelections {
+        &self.file_selections
     }
 
     pub fn quoted_excerpt(&self) -> Option<&str> {
@@ -111,14 +145,15 @@ impl ReferencedPrompt {
 
     pub(crate) fn validate_projection(&self, message: &Message) -> anyhow::Result<()> {
         anyhow::ensure!(
-            Self::with_excerpt(
+            Self::with_files(
                 message,
                 self.attachments.clone(),
-                self.quoted_excerpt.clone()
+                self.quoted_excerpt.clone(),
+                self.file_selections.clone()
             )?
             .as_deref()
                 == Some(self),
-            "Side Chat references do not match their owning user message"
+            "References do not match their owning user message"
         );
         Ok(())
     }

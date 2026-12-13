@@ -21,6 +21,7 @@ fn start(controller: &Entity<SessionController>, id: TurnId, cx: &mut TestAppCon
             turn_id: id,
             mode: SessionMode::Build,
             message: Message::user("Trace the source"),
+            file_selections: Default::default(),
             references: Vec::new(),
         }),
         cx,

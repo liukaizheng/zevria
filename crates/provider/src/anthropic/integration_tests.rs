@@ -666,7 +666,7 @@ async fn side_chat_wire_preserves_signed_anthropic_prefix() {
     }
     let server = tokio::spawn(async move {
         let mut bodies = Vec::new();
-        for index in 0..3 {
+        for index in 0..4 {
             let (mut stream, _) = listener.accept().await.unwrap();
             bodies.push(receive_http_json(&mut stream).await.body);
             let reply = if index == 0 {
@@ -723,7 +723,7 @@ async fn side_chat_wire_preserves_signed_anthropic_prefix() {
 
     async fn submit(
         engine: &mut SessionEngine<ProviderRouter>,
-        text: &str,
+        text: impl Into<zevria_content::UserPrompt>,
         behavior: RequestBehavior,
     ) {
         let (events, mut updates) = zevria_session_api::session_event_channel(128);
@@ -792,38 +792,46 @@ async fn side_chat_wire_preserves_signed_anthropic_prefix() {
     let mut items = vec![TranscriptItem::SideChatOrigin(Box::new(fork))];
     items.extend(inherited);
     items.push(TranscriptItem::SideChatForkBoundary);
-    let mut side = SessionEngine::builder(
-        router(&id.to_string()).with_prompt_cache_session_id(&root_id),
-        ToolServer::new().run(),
-        test_policies(),
-        TranscriptWriter::allocate(root_dir.path()).unwrap(),
-        skills,
-    )
-    .unwrap()
-    .with_transcript_items(items)
-    .unwrap()
-    .with_read_only_side_chat(zevria_core::SideChatReadOnlyConfig {
-        quoted_excerpt: None,
-        skills_enabled: meta.skills_enabled,
-        mode: SessionMode::Build,
-        instructions: meta.instructions.clone(),
-        frozen_tools: meta.initial_tools.clone(),
-        mcp: None,
-        mcp_tools: None,
-    })
-    .with_compaction_policy(policy)
-    .build()
-    .unwrap();
-    submit(
-        &mut side,
-        "Independent Side Chat question",
-        RequestBehavior::SideChat,
-    )
-    .await;
+    for files in [Default::default(), crate::tests::wire_file_quote()] {
+        let mut side = SessionEngine::builder(
+            router(&id.to_string()).with_prompt_cache_session_id(&root_id),
+            ToolServer::new().run(),
+            test_policies(),
+            TranscriptWriter::allocate(root_dir.path()).unwrap(),
+            skills.clone(),
+        )
+        .unwrap()
+        .with_transcript_items(items.clone())
+        .unwrap()
+        .with_read_only_side_chat(zevria_core::SideChatReadOnlyConfig {
+            quoted_excerpt: None,
+            skills_enabled: meta.skills_enabled,
+            mode: SessionMode::Build,
+            instructions: meta.instructions.clone(),
+            frozen_tools: meta.initial_tools.clone(),
+            mcp: None,
+            mcp_tools: None,
+        })
+        .with_compaction_policy(policy.clone())
+        .build()
+        .unwrap();
+        submit(
+            &mut side,
+            zevria_content::UserPrompt::from("Independent Side Chat question")
+                .with_file_selections(files),
+            RequestBehavior::SideChat,
+        )
+        .await;
+    }
     let bodies = server.await.unwrap();
-    let (root, side) = (&bodies[1], &bodies[2]);
+    let (root, side, quoted) = (&bodies[1], &bodies[2], &bodies[3]);
+    crate::tests::assert_quote_only_in_last_message(
+        side["messages"].as_array().unwrap(),
+        quoted["messages"].as_array().unwrap(),
+    );
     for key in ["system", "tools", "thinking", "output_config", "model"] {
         assert_eq!(root[key], side[key], "fork changed {key}");
+        assert_eq!(side[key], quoted[key], "file quote changed {key}");
     }
     let prefix_len = root["messages"].as_array().unwrap().len() - 1;
     assert_eq!(

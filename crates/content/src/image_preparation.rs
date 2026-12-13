@@ -241,6 +241,7 @@ pub fn prepare_prompt(prompt: UserPrompt) -> Result<UserPrompt, PromptError> {
         prompt.validate()?;
         return Ok(prompt);
     }
+    let files = prompt.file_selections().clone();
     let mut prepared = Vec::with_capacity(prompt.blocks().len());
     for block in prompt.into_blocks() {
         prepared.push(match block {
@@ -252,7 +253,7 @@ pub fn prepare_prompt(prompt: UserPrompt) -> Result<UserPrompt, PromptError> {
             other => other,
         });
     }
-    UserPrompt::new(prepared)
+    Ok(UserPrompt::new(prepared)?.with_file_selections(files))
 }
 
 fn decode_error() -> PromptError {

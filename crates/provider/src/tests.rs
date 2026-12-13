@@ -37,6 +37,46 @@ mod service_tiers;
 mod session_headers;
 #[path = "side_chat_wire_tests.rs"]
 mod side_chat_wire;
+
+pub(crate) fn wire_file_quote() -> zevria_foundation::FileSelections {
+    let mut files = zevria_foundation::FileSelections::default();
+    files
+        .push(zevria_foundation::FileSelectionReference {
+            path: "src/retry.rs".into(),
+            start_line: 12,
+            end_line: 12,
+            start_column: None,
+            end_column: None,
+            excerpt: "retry < limit".into(),
+        })
+        .unwrap();
+    files
+}
+
+/// Compare the actual serialized model input, including every preceding role,
+/// tool call, signature, boundary and cache marker.
+pub(crate) fn assert_quote_only_in_last_message(
+    plain: &[serde_json::Value],
+    quoted: &[serde_json::Value],
+) {
+    // Anthropic places the request directive after the authored turn, so
+    // compare the full sequence, not just the items before the last role.
+    let expected = "\n\n<file_selection path=\"src/retry.rs\" start_line=\"12\" end_line=\"12\">retry &lt; limit</file_selection>";
+    let encoded = serde_json::to_string(expected).unwrap();
+    let suffix = &encoded[1..encoded.len() - 1];
+    let wire = serde_json::to_string(quoted).unwrap();
+    assert_eq!(wire.matches(suffix).count(), 1);
+    let message = quoted
+        .iter()
+        .find(|item| item.to_string().contains(suffix))
+        .unwrap();
+    assert_eq!(message["role"], "user");
+    assert!(message.to_string().to_lowercase().contains("question"));
+    assert_eq!(
+        wire.replace(suffix, ""),
+        serde_json::to_string(plain).unwrap()
+    );
+}
 #[path = "subtask_batch_tests.rs"]
 mod subtask_batches;
 #[path = "summary_tests.rs"]

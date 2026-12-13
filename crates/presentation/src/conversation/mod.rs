@@ -287,6 +287,7 @@ impl HistoryEntry {
         }
         (!blocks.is_empty()).then_some(Self::Conversation(ConversationEntry {
             references: Vec::new(),
+            file_selections: Default::default(),
             header: None,
             blocks,
         }))
@@ -1032,7 +1033,7 @@ impl ConversationState {
     }
 
     pub fn push_user_turn(&mut self, message: Message, turn: DisplayTurn) {
-        self.push_referenced_user_turn(message, turn, Vec::new());
+        self.push_referenced_user_turn(message, turn, Vec::new(), Default::default());
     }
 
     pub fn push_referenced_user_turn(
@@ -1040,12 +1041,14 @@ impl ConversationState {
         message: Message,
         turn: DisplayTurn,
         references: Vec<zevria_foundation::SideChatReferenceAttachment>,
+        file_selections: zevria_foundation::FileSelections,
     ) {
         if let Some(HistoryEntry::Conversation(mut entry)) =
             HistoryEntry::from_message(message, ToolCallStatus::Finished)
         {
             entry.header = Some(NativeHeader::Prompt(turn));
             entry.references = references;
+            entry.file_selections = file_selections;
             self.push_entry(HistoryEntry::Conversation(entry));
         }
     }
@@ -1841,6 +1844,7 @@ mod tests {
                 header: None,
                 blocks: vec![block],
                 references: vec![],
+                file_selections: Default::default(),
             }));
         }
         conversation.finalize_restored_non_terminal_items();
@@ -1916,6 +1920,7 @@ mod tests {
             .unwrap();
         let empty = conversation.push_entry(HistoryEntry::Conversation(ConversationEntry {
             references: Vec::new(),
+            file_selections: Default::default(),
             header: Some(header),
             blocks: Vec::new(),
         }));

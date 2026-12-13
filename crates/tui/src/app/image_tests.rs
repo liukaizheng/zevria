@@ -646,6 +646,7 @@ fn image_only_submit_rejection_restores_complete_attempt_and_acceptance_discards
         turn_id: TurnId::new(2),
         message: text.to_message(),
         mode,
+        file_selections: Default::default(),
         references: Vec::new(),
     }));
     app.reduce(SessionEvent::Turn(TurnEvent::Failed {

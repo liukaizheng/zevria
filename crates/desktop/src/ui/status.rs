@@ -1206,6 +1206,7 @@ mod tests {
             turn_id: TURN,
             mode: SessionMode::Build,
             message: Message::user("Check cache usage"),
+            file_selections: Default::default(),
             references: Vec::new(),
         }));
         model

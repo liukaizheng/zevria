@@ -4,6 +4,11 @@ gpui_kit::actions!(
     [
         Quit,
         OpenWorkspace,
+        QuickOpen,
+        QuoteFileSelection,
+        FileNext,
+        FilePrevious,
+        FileCancel,
         NewSession,
         ToggleSidebar,
         ToggleJobs,
@@ -80,6 +85,8 @@ impl Shortcut {
     }
 
     pub const TOGGLE_SHORTCUTS: Self = Self::platform("cmd-/", "ctrl-/");
+    pub const QUICK_OPEN: Self = Self::platform("cmd-p", "ctrl-p");
+    pub const QUOTE_FILE: Self = Self::platform("cmd-l", "ctrl-l");
     pub const OPEN_WORKSPACE: Self = Self::platform("cmd-o", "ctrl-o");
     pub const NEW_SESSION: Self = Self::platform("cmd-n", "ctrl-n");
     pub const QUIT: Self = Self::platform("cmd-q", "ctrl-q");
@@ -214,6 +221,16 @@ fn bindings() -> impl IntoIterator<Item = (Shortcut, KeyBinding)> {
         Shortcut::TOGGLE_SHORTCUTS.bind(ToggleShortcuts, None),
         Shortcut::QUIT.bind(Quit, None),
         Shortcut::OPEN_WORKSPACE.bind(OpenWorkspace, None),
+        Shortcut::QUICK_OPEN.bind(QuickOpen, desktop),
+        Shortcut::QUICK_OPEN.bind(QuickOpen, input),
+        Shortcut::QUOTE_FILE.bind(QuoteFileSelection, Some("ZevriaFileViewer > Input")),
+        Shortcut::QUOTE_FILE.bind(QuoteFileSelection, Some("ZevriaFileViewer")),
+        Shortcut::UP.bind(FilePrevious, Some("ZevriaQuickOpen > Input")),
+        Shortcut::DOWN.bind(FileNext, Some("ZevriaQuickOpen > Input")),
+        Shortcut::ESCAPE.bind(FileCancel, Some("ZevriaQuickOpen > Input")),
+        Shortcut::ESCAPE.bind(FileCancel, Some("ZevriaQuickOpen")),
+        Shortcut::ESCAPE.bind(FileCancel, Some("ZevriaFileViewer > Input")),
+        Shortcut::ESCAPE.bind(FileCancel, Some("ZevriaFileViewer")),
         Shortcut::NEW_SESSION.bind(NewSession, None),
         Shortcut::TOGGLE_SIDEBAR.bind(ToggleSidebar, desktop),
         Shortcut::TOGGLE_JOBS.bind(ToggleJobs, desktop),
@@ -310,6 +327,18 @@ pub(crate) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 "Show or hide this shortcuts sheet",
                 &[Shortcut::TOGGLE_SHORTCUTS],
                 "help hotkeys cheat sheet /shortcuts",
+            ),
+            ShortcutEntry::new(
+                "Quick Open",
+                "Find a workspace file or jump to path:line",
+                &[Shortcut::QUICK_OPEN],
+                "file search /open",
+            ),
+            ShortcutEntry::new(
+                "Quote selection",
+                "Add selected code from the file viewer to the draft",
+                &[Shortcut::QUOTE_FILE],
+                "file snippet",
             ),
             ShortcutEntry::new(
                 "Open workspace",
@@ -587,6 +616,8 @@ pub fn menus() -> Vec<Menu> {
         ]),
         Menu::new("File").items([
             MenuItem::action("Open workspace…", OpenWorkspace),
+            MenuItem::action("Quick Open…", QuickOpen),
+            MenuItem::action("Quote selection", QuoteFileSelection),
             MenuItem::action("New session", NewSession),
         ]),
         Menu::new("Session").items([
@@ -643,7 +674,7 @@ mod tests {
             .iter()
             .flat_map(|group| group.entries)
             .collect::<Vec<_>>();
-        assert_eq!(entries.len(), 38);
+        assert_eq!(entries.len(), 40);
         for entry in entries {
             assert!(!entry.shortcuts.is_empty(), "{}", entry.title);
             for &shortcut in entry.shortcuts {

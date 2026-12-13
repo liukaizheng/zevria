@@ -24,6 +24,8 @@ use zevria_host::SessionStart;
 pub struct DesktopWindow {
     pub controller: Entity<SessionController>,
     pub(super) composer: Entity<TextareaState>,
+    pub(super) files: super::quick_open::Files,
+    _open_snapshot: Subscription,
     pub(super) side_ui: super::side_chat::SideChatPanelView,
     pub(super) selection: PaneSelection,
     composer_mode: zevria_foundation::SessionMode,
@@ -144,6 +146,14 @@ impl DesktopWindow {
             false
         });
         let mut this = Self {
+            files: Default::default(),
+            _open_snapshot: cx.subscribe_in(
+                &controller,
+                window,
+                |this, _, evt: &super::quick_open::OpenSnapshot, window, cx| {
+                    this.open_snapshot(evt, window, cx)
+                },
+            ),
             controller,
             composer,
             side_ui: Default::default(),
@@ -199,6 +209,7 @@ impl DesktopWindow {
         self.last_active_slot = active_slot;
         self.last_switch_generation = controller.active_switch_generation;
         if slot_changed {
+            self.files = Default::default();
             TextSelection::clear(window, cx);
             self.selection.cancel_pending();
             self.completion_dismissed = None;
@@ -210,6 +221,7 @@ impl DesktopWindow {
             self.subtasks_ui.list_scroll = ScrollHandle::new();
         }
         let controller = self.controller.read(cx);
+        self.files.reconcile(controller);
         let recall_changed = self.last_recall_generation != controller.recall_generation;
         self.last_recall_generation = controller.recall_generation;
         let rejected_edit_generation = controller
@@ -826,7 +838,10 @@ fn background_action<A: Action>(
     listener: impl Fn(&mut DesktopWindow, &A, &mut Window, &mut Context<DesktopWindow>) + 'static,
 ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
     cx.listener(move |this, action, window, cx| {
-        if !this.shortcuts_open() && !this.controller.read(cx).capturing_dialog() {
+        if this.files.picker.is_none()
+            && !this.shortcuts_open()
+            && !this.controller.read(cx).capturing_dialog()
+        {
             listener(this, action, window, cx);
         }
     })
@@ -843,7 +858,7 @@ impl Render for DesktopWindow {
         let visible = !full_screen && self.sidebar_visible(width);
         let main_width = width - if visible { style::SIDEBAR } else { 0. };
         let model = self.controller.read(cx).model();
-        let side_open = model.controls.side_chat_open;
+        let side_open = model.controls.side_chat_open || self.files.viewer.is_some();
         let other_panel_open = model.root.workflow.dialog().is_some()
             || model.jobs_panel_visible()
             || model.subtasks_panel_visible();
@@ -893,9 +908,16 @@ impl Render for DesktopWindow {
             }))
             .on_action(
                 cx.listener(|this, _: &actions::ToggleShortcuts, window, cx| {
+                    if this.files.picker.is_some() {
+                        return;
+                    }
                     this.toggle_shortcuts(window, cx);
                 }),
             )
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::QuickOpen, window, cx| this.quick_open(window, cx),
+            ))
             .on_action(background_action(
                 cx,
                 |this, _: &actions::OpenWorkspace, _, cx| {
@@ -1149,7 +1171,9 @@ impl Render for DesktopWindow {
                 body = body.child(self.sidebar(window, cx));
             }
             body = body.child(center);
-            if let Some(side) = self.side_chat_panel(cx) {
+            if let Some(file) = self.file_panel(cx) {
+                body = body.child(file);
+            } else if let Some(side) = self.side_chat_panel(cx) {
                 body = body.child(side);
             } else if let Some(plan) = self.plan_panel(cx) {
                 body = body.child(plan);
@@ -1161,6 +1185,9 @@ impl Render for DesktopWindow {
                 body = body.child(subtasks);
             }
             root = root.child(body.child(self.selection.tracker(cx.weak_entity())));
+        }
+        if let Some(picker) = self.file_picker(window, cx) {
+            root = root.child(picker);
         }
         if let Some(models) = self.model_picker(window, cx) {
             root = root.child(models);

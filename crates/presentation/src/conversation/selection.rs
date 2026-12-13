@@ -136,7 +136,7 @@ impl ConversationState {
                     .collect::<Option<Vec<_>>>()?;
                 let text = zevria_content::UserPrompt::new(blocks).ok()?;
                 Some((
-                    text,
+                    text.with_file_selections(entry.file_selections.clone()),
                     TranscriptEditTarget::PromptOrdinal(
                         self.prompt_ordinal(selection.history_index),
                     ),

@@ -66,6 +66,7 @@ fn start_replacement(
             turn_id: REPLACEMENT,
             mode: SessionMode::Build,
             message: prompt.to_message(),
+            file_selections: Default::default(),
             references: Vec::new(),
         }),
         cx,
@@ -500,6 +501,7 @@ fn builtin_completion_only_inserts_when_an_ordinary_draft_has_recovered_images(
             .unwrap()
             .draft_slot
             .retain(DraftContent {
+                file_selections: Default::default(),
                 text: String::new(),
                 images: vec![attachment.clone()],
             });
@@ -777,6 +779,7 @@ fn read_only_child_rows_never_offer_edit(cx: &mut TestAppContext) {
                 turn_id: REPLACEMENT,
                 mode: SessionMode::Build,
                 message: Message::user("child prompt"),
+                file_selections: Default::default(),
                 references: Vec::new(),
             })),
         }),

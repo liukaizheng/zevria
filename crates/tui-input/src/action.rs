@@ -1,6 +1,7 @@
 //! Semantic input vocabulary shared by routing, help, and reusable forms.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
+    FileQuotes,
     SideChatOverlay,
     NewSideChat,
     NewSideChatFromClipboard,

@@ -76,6 +76,7 @@ impl SessionRuntimeFactory for WorkerFactory {
                                 turn_id,
                                 mode,
                                 message: text.to_message(),
+                                file_selections: Default::default(),
                                 references: Vec::new(),
                             }))
                             .await

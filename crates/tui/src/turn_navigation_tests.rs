@@ -257,6 +257,7 @@ fn native_prompt_kinds_are_destinations_live_and_restored_but_metadata_is_not() 
                         turn_id,
                         message,
                         mode: SessionMode::Build,
+                        file_selections: Default::default(),
                         references: Vec::new(),
                     }));
                     app.reduce_without_effects(SessionEvent::Turn(TurnEvent::Completed {
@@ -289,6 +290,7 @@ fn native_prompt_kinds_are_destinations_live_and_restored_but_metadata_is_not() 
                     turn_id: TurnId::new(6),
                     message: image_prompt,
                     mode: SessionMode::Build,
+                    file_selections: Default::default(),
                     references: Vec::new(),
                 }));
             }
@@ -420,6 +422,7 @@ fn reflow_folding_and_streaming_preserve_a_turn_header_not_an_old_scroll_anchor(
         turn_id: TurnId::new(10),
         message: Message::user("latest"),
         mode: SessionMode::Build,
+        file_selections: Default::default(),
         references: Vec::new(),
     }));
     jump(&mut app, ']');

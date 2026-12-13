@@ -275,6 +275,7 @@ pub enum ClassificationError {
     MissingEnsemblePrompt(EnsembleWorkflow),
     MissingOrchestrationPrompt,
     ImagesOnControl,
+    UnsupportedFileQuotes,
     InvalidMcpPrompt(String),
 }
 
@@ -285,6 +286,7 @@ impl std::fmt::Display for ClassificationError {
             Self::MissingOrchestrationPrompt => {
                 formatter.write_str("/orchestrate requires a prompt; the draft was retained.")
             }
+            Self::UnsupportedFileQuotes => formatter.write_str("This action does not accept file quotes. Remove them first or send a message instead."),
             Self::ImagesOnControl => {
                 formatter.write_str("Host controls do not accept images; the draft was retained.")
             }
@@ -459,6 +461,9 @@ impl CommandRegistry {
         &self,
         prompt: &zevria_content::UserPrompt,
     ) -> Result<ClassifiedInput, ClassificationError> {
+        if self.worker && !prompt.file_selections().is_empty() {
+            return Err(ClassificationError::UnsupportedFileQuotes);
+        }
         let literal = || ClassifiedInput::Message(prompt.clone().trimmed());
         let Some(zevria_content::PromptBlock::Text(input)) = prompt.blocks().first() else {
             return Ok(literal());
@@ -479,12 +484,18 @@ impl CommandRegistry {
         let Some((sigil, name)) = typed_name(input) else {
             return Ok(literal());
         };
+        if !prompt.file_selections().is_empty()
+            && !matches!((sigil, name), (Sigil::Command, "orchestrate"))
+        {
+            return Err(ClassificationError::UnsupportedFileQuotes);
+        }
         let mut blocks = prompt.blocks().to_vec();
         if let zevria_content::PromptBlock::Text(prefix) = &mut blocks[0] {
             *prefix = prefix[1 + name.len()..].to_string();
         }
         let args = zevria_content::UserPrompt::new(blocks)
             .expect("validated prompt")
+            .with_file_selections(prompt.file_selections().clone())
             .trimmed();
         match sigil {
             Sigil::Command => {

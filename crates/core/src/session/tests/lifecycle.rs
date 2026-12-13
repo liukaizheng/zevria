@@ -657,6 +657,7 @@ async fn channel_closure_drains_both_sources_before_returning_none() {
             turn_id,
             message: Message::user("question"),
             mode: SessionMode::Build,
+            file_selections: Default::default(),
             references: Vec::new(),
         }))
         .await

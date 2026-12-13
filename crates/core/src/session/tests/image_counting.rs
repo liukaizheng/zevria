@@ -571,6 +571,72 @@ async fn image_flags_are_profile_local_and_reestimation_discards_measurement() {
 }
 
 #[tokio::test]
+async fn quoted_user_turn_survives_first_dispatch_window_rejection() {
+    let (_directory, transcript) = test_transcript();
+    let provider = ScriptedProvider::with_model_responses(vec![
+        response(Message::assistant("older reply"), true),
+        Err(zevria_model::ModelInputTooLarge::pre_execution(anyhow::anyhow!("test limit")).into()),
+        response(Message::assistant("older summary"), false),
+        response(Message::assistant("done"), true),
+    ]);
+    let mut engine = SessionEngine::new(
+        provider,
+        ToolServer::new().run(),
+        test_policies(),
+        transcript,
+        Arc::new(SkillCatalog::default()),
+    )
+    .unwrap()
+    .with_compaction_policy(test_compaction_policy(1_000_000, 90, 20_000));
+    let (events, mut receiver) = session_event_channel(256);
+    let mut files = zevria_foundation::FileSelections::default();
+    files
+        .push(zevria_foundation::FileSelectionReference {
+            path: "a.rs".into(),
+            start_line: 8,
+            end_line: 8,
+            start_column: None,
+            end_column: None,
+            excerpt: "original snapshot".into(),
+        })
+        .unwrap();
+    for text in [
+        "older request".into(),
+        image_prompt().with_file_selections(files),
+    ] {
+        engine
+            .handle_command(
+                SessionCommand::Turn(TurnCommand::Submit {
+                    behavior: zevria_foundation::RequestBehavior::Standard,
+                    text,
+                    mode: SessionMode::Build,
+                    references: vec![],
+                }),
+                &events,
+            )
+            .await
+            .unwrap();
+    }
+    let updates = collect_events(&mut receiver).await;
+    assert_eq!(
+        updates
+            .iter()
+            .filter(|event| matches!(event, SessionEvent::Turn(TurnEvent::Completed { .. })))
+            .count(),
+        2
+    );
+    let requests = engine.provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(requests[1].prompt, requests[3].prompt);
+    let text = zevria_content::UserPrompt::from_message(&requests[3].prompt).unwrap();
+    assert!(text.has_images());
+    assert_eq!(
+        text.text_projection().matches("original snapshot").count(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn safe_token_rejection_compacts_and_retries_only_the_pending_round() {
     for reject_again in [false, true] {
         let (_directory, transcript) = test_transcript();

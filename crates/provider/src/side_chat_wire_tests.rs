@@ -79,6 +79,21 @@ async fn side_chat_reuses_responses_affinity_on_a_separate_websocket() {
         )
         .await;
 
+        // Same isolated fork with only a file attachment added. Neither
+        // declarations nor any message before the last may change.
+        let mut quoted = accept().await;
+        let request = receive_json(&mut quoted).await;
+        assert_eq!(
+            wire_request_properties(&fork),
+            wire_request_properties(&request)
+        );
+        assert_quote_only_in_last_message(input, request["input"].as_array().unwrap());
+        send_json(
+            &mut quoted,
+            completed_event("resp_quote", "msg_quote", "answer"),
+        )
+        .await;
+
         let next = receive_json(&mut parent).await;
         assert_eq!(
             wire_request_properties(&next),
@@ -137,6 +152,28 @@ async fn side_chat_reuses_responses_affinity_on_a_separate_websocket() {
             ])
             .collect();
         side.complete(fork, discard_updates()).await.unwrap();
+
+        let mut quoted = router(SIDE).with_prompt_cache_session_id(ROOT);
+        let prompt = zevria_transcript::TranscriptItem::RequestPrompt {
+            references: zevria_transcript::ReferencedPrompt::with_files(
+                &side_prompt,
+                vec![],
+                None,
+                wire_file_quote(),
+            )
+            .unwrap(),
+            message: side_prompt,
+            request: RequestMetadata::new(RequestBehavior::SideChat),
+        };
+        let mut fork = initial.request();
+        fork.input = inherited
+            .into_iter()
+            .chain([
+                ModelRequestItem::RequestInstruction(&boundary),
+                prompt.model_request_item().unwrap(),
+            ])
+            .collect();
+        quoted.complete(fork, discard_updates()).await.unwrap();
 
         let follow_up = Message::user("parent follow-up");
         let mut next = initial.request();

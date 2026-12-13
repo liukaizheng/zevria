@@ -22,7 +22,6 @@ arboard = { workspace = true }
 # "event-stream" feature is unified in via this direct dependency.
 crossterm = { workspace = true, features = ["event-stream", "osc52"] }
 futures-util = { workspace = true }
-ignore = { workspace = true }
 ratatui = { workspace = true }
 rig-core = { workspace = true }
 serde_json = { workspace = true }

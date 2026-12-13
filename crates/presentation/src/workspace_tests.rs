@@ -229,6 +229,7 @@ fn start_child_turn(workspace: &mut WorkspaceModel, id: &str) {
                 turn_id: TURN,
                 mode: SessionMode::Build,
                 message: Message::user("Child work"),
+                file_selections: Default::default(),
                 references: vec![],
             })),
         },
@@ -243,6 +244,7 @@ fn workspace_with_unfinished_children() -> WorkspaceModel {
             turn_id: TURN,
             mode: SessionMode::Build,
             message: Message::user("Launch children"),
+            file_selections: Default::default(),
             references: vec![],
         }),
         SessionEvent::Turn(TurnEvent::ModelCallStarted {

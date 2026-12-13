@@ -501,6 +501,7 @@ fn start(turn_id: TurnId, prompt: &str, mut emit: impl FnMut(E)) {
         turn_id,
         mode: SessionMode::Build,
         message: Message::user(prompt),
+        file_selections: Default::default(),
         references: vec![],
     }));
     emit(E::Turn(TurnEvent::ModelCallStarted { turn_id, call: 1 }));

@@ -66,6 +66,7 @@ async fn blocked_lifecycle_is_sequenced_only_after_capacity_is_reserved() {
             turn_id,
             message: Message::user("question"),
             mode: SessionMode::Build,
+            file_selections: Default::default(),
             references: Vec::new(),
         }))
         .expect("queue starts available");

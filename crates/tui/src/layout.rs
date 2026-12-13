@@ -904,7 +904,7 @@ fn build_conversation_blocks(
     let mut activity_rows = None;
     let mut items = Vec::new();
     let mut rebuilt = 0;
-    let reference_target = (!entry.references.is_empty())
+    let reference_target = (!entry.references.is_empty() || !entry.file_selections.is_empty())
         .then(|| {
             entry
                 .blocks
@@ -938,6 +938,17 @@ fn build_conversation_blocks(
                     layout
                         .lines
                         .extend(prepare::side_reference_lines(&entry.references, width));
+                    layout
+                        .lines
+                        .extend(entry.file_selections.iter().map(|item| {
+                            ratatui::text::Line::styled(
+                                crate::text::truncate_display_width(
+                                    &format!("  ↳ {}  Ctrl+P", item.label()),
+                                    usize::from(width),
+                                ),
+                                ratatui::style::Style::new().fg(crate::theme::theme().text.muted),
+                            )
+                        }));
                     layout.ref_line_count = layout.lines.len() - count;
                     layout.height += layout.ref_line_count;
                     layout.decoration = RowRange::new(layout.decoration.start(), layout.height);
@@ -1951,6 +1962,7 @@ mod tests {
             conversation.push_entry(entry);
         }
         conversation.push_entry(HistoryEntry::Conversation(ConversationEntry {
+            file_selections: Default::default(),
             references: Vec::new(),
             header: Some(NativeHeader::Prompt(DisplayTurn(3))),
             blocks: Vec::new(),
@@ -2293,6 +2305,7 @@ mod tests {
         history.insert(
             1,
             HistoryEntry::Conversation(ConversationEntry {
+                file_selections: Default::default(),
                 references: Vec::new(),
                 header: None,
                 blocks: vec![],

@@ -221,6 +221,7 @@ fn streaming_updates_coalesce_while_lifecycle_events_stay_bounded() {
             turn_id,
             message: Message::user("question"),
             mode: SessionMode::Build,
+            file_selections: Default::default(),
             references: Vec::new(),
         }))
         .expect("the sole lifecycle slot is available");

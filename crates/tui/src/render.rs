@@ -52,6 +52,7 @@ impl App {
         let surface = self.surface();
         let context = self.key_context(surface);
         let eligibility = self.hint_eligibility();
+        let quote_strip = self.quote_strip();
         let mut parts = self.render_parts();
         let frame_area = frame.area();
         paint_surface(
@@ -110,6 +111,29 @@ impl App {
                     .fg(theme().surfaces.border)
                     .bg(theme().surfaces.canvas),
             );
+        }
+        if let Some(label) = quote_strip
+            && !inspect
+            && !plan_approval
+            && layout.conversation_content.height > 1
+        {
+            let content = layout.conversation_content;
+            frame.render_widget(
+                Paragraph::new(label).style(Style::new().fg(theme().text.secondary)),
+                Rect {
+                    height: 1,
+                    y: content.bottom() - 1,
+                    ..content
+                },
+            );
+            for area in [
+                &mut layout.conversation,
+                &mut layout.conversation_content,
+                &mut layout.conversation_scrollbar,
+                &mut layout.selection_band,
+            ] {
+                area.height = area.height.saturating_sub(1);
+            }
         }
         let banner_width = layout.conversation_content.width;
         let max_height = layout.conversation_content.height.saturating_sub(1);

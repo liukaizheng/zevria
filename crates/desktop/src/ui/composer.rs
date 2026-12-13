@@ -89,6 +89,14 @@ impl DesktopWindow {
             return;
         }
         let draft = self.composer.read(cx).value().to_string();
+        if let Some(path) = zevria_presentation::file_view::open_command(&draft) {
+            if self.open_workspace_file(None, path.map(str::to_owned), window, cx) {
+                self.controller
+                    .update(cx, |c, cx| c.edit_composer_draft(String::new(), cx));
+                self.sync_composer_draft(false, window, cx);
+            }
+            return;
+        }
         self.controller.update(cx, |this, cx| {
             if this.active().is_some_and(|slot| slot.draft != draft) {
                 this.edit_draft(draft, cx);
@@ -267,7 +275,7 @@ impl DesktopWindow {
         let has_images = !slot.draft_images.is_empty();
         let attachment_strip = has_images
             .then(|| attachments(&self.controller, None, &slot.draft_images, editable, cx));
-        let empty = slot.draft.is_empty() && !has_images;
+        let empty = slot.draft.is_empty() && !has_images && slot.file_selections.is_empty();
         let empty_send = !recalling && slot.draft.trim().is_empty() && !has_images;
         let send_label = if recalling { "Resend" } else { "Send" };
         let mut completions = div()
@@ -376,6 +384,7 @@ impl DesktopWindow {
                         .child(self.edit_banner(applying_edit, cx)),
                 )
             })
+            .children(self.draft_quotes(None, editable, cx))
             .children(attachment_strip.map(|strip| div().mx(px(EDITOR_INSET)).child(strip)))
             .child(
                 div().id("composer").test_support().child(

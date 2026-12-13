@@ -525,9 +525,22 @@ pub enum PromptBlock {
     Image(PromptImage),
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[serde(transparent)]
-pub struct UserPrompt(Vec<PromptBlock>);
+/// Authored blocks and the out-of-band snapshots travel as one value through
+/// queues and admission. `to_message` deliberately returns only authored blocks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UserPrompt(Vec<PromptBlock>, zevria_foundation::FileSelections);
+impl Serialize for UserPrompt {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // Only a typed RequestPrompt can persist attachments. Never flatten
+        // them into serialized skill arguments, ensemble inputs or commands.
+        if !self.1.is_empty() {
+            return Err(serde::ser::Error::custom(
+                "file selections require a request prompt",
+            ));
+        }
+        self.0.serialize(serializer)
+    }
+}
 impl<'de> Deserialize<'de> for UserPrompt {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct PromptVisitor;
@@ -557,7 +570,7 @@ impl<'de> Deserialize<'de> for UserPrompt {
                     }
                     blocks.push(block);
                 }
-                Ok(UserPrompt(blocks))
+                Ok(UserPrompt(blocks, Default::default()))
             }
         }
         deserializer.deserialize_seq(PromptVisitor)
@@ -575,10 +588,17 @@ impl From<&str> for UserPrompt {
 }
 impl UserPrompt {
     pub fn from_text(text: impl Into<String>) -> Self {
-        Self(vec![PromptBlock::Text(text.into())])
+        Self(vec![PromptBlock::Text(text.into())], Default::default())
+    }
+    pub fn file_selections(&self) -> &zevria_foundation::FileSelections {
+        &self.1
+    }
+    pub fn with_file_selections(mut self, files: zevria_foundation::FileSelections) -> Self {
+        self.1 = files;
+        self
     }
     pub fn new(blocks: Vec<PromptBlock>) -> Result<Self, PromptError> {
-        let prompt = Self(blocks);
+        let prompt = Self(blocks, Default::default());
         prompt.validate()?;
         Ok(prompt)
     }
@@ -657,7 +677,7 @@ impl UserPrompt {
         } else {
             blocks.insert(0, PromptBlock::Text(prefix));
         }
-        Self(blocks)
+        Self(blocks, self.1.clone())
     }
     pub fn validate(&self) -> Result<(), PromptError> {
         Self::validate_images(self.images())

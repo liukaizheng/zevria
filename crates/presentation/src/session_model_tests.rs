@@ -280,6 +280,7 @@ fn start(model: &mut SessionModel) -> crate::Reduction {
         turn_id: TURN,
         message: Message::user("hello"),
         mode: SessionMode::Build,
+        file_selections: Default::default(),
         references: Vec::new(),
     }))
 }
@@ -556,6 +557,7 @@ fn hidden_ready_revision_uses_prompt_operations_without_restoring_review() {
                     turn_id: TURN,
                     message: Message::user("feedback"),
                     mode: SessionMode::Plan,
+                    file_selections: Default::default(),
                     references: Vec::new(),
                 }));
                 assert_eq!(reduction.accepted, Some(kind));
@@ -626,6 +628,7 @@ fn pending_append_survives_preturn_compaction_until_the_matching_turn_starts() {
                 turn_id: stale,
                 message: Message::user("wrong"),
                 mode: SessionMode::Build,
+                file_selections: Default::default(),
                 references: Vec::new(),
             }))
             .accepted
@@ -635,6 +638,7 @@ fn pending_append_survives_preturn_compaction_until_the_matching_turn_starts() {
         turn_id: TURN,
         message: Message::user("canonical"),
         mode: SessionMode::Build,
+        file_selections: Default::default(),
         references: Vec::new(),
     }));
     assert_eq!(reduced.accepted, Some(OperationKind::Submit));
@@ -765,6 +769,7 @@ fn identical_submits_have_distinct_previews_and_commit_once_each() {
                 turn_id,
                 message: prompt.to_message(),
                 mode: SessionMode::Build,
+                file_selections: Default::default(),
                 references: Vec::new(),
             }));
         }

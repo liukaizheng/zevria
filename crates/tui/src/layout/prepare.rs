@@ -1007,6 +1007,15 @@ pub(super) fn render_pending_prompt(
     for block in preview.blocks() {
         render_presentation_block(block, &mut lines, width, false);
     }
+    for file in preview.file_selections.iter() {
+        lines.push(Line::styled(
+            crate::text::truncate_display_width(
+                &format!("  ↳ {}", file.label()),
+                usize::from(width),
+            ),
+            Style::new().fg(theme().text.muted),
+        ));
+    }
     lines
 }
 

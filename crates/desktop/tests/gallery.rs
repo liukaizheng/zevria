@@ -549,7 +549,8 @@ mod native {
                             turn_count: 0, status: SideChatStatus::Idle }), quoted_excerpt: Some("An edit replaces the selected tail before any new work starts.".into()), awaiting_initial_turn: false }), cx);
                     let turn_id = TurnId::new(1);
                     for event in [
-                        TurnEvent::Started { turn_id, mode: SessionMode::Build, message: Message::user("Does this branch keep the old conversation?"), references: Vec::new(), },
+                        TurnEvent::Started { turn_id, mode: SessionMode::Build, message: Message::user("Does this branch keep the old conversation?"), file_selections: Default::default(),
+references: Vec::new(), },
                         TurnEvent::ModelCallStarted { turn_id, call: 1 },
                         TurnEvent::Completed { turn_id, attempt_id: None, message: Message::assistant(
                             "Yes. The side thread saves a **self-contained prefix**. Editing or compacting the main conversation later doesn't change what this thread inherited.") },
@@ -603,7 +604,8 @@ mod native {
                 controller.update(cx, |c, cx| {
                     let turn_id = TurnId::new(8);
                     c.fixture_event(E::Turn(TurnEvent::Started { turn_id, mode: SessionMode::Plan,
-                        message: Message::user("Plan validation for the new question preview."), references: Vec::new(), }), cx);
+                        message: Message::user("Plan validation for the new question preview."), file_selections: Default::default(),
+references: Vec::new(), }), cx);
                     c.fixture_event(E::Question(QuestionEvent::Asked { turn_id, request: QuestionRequest {
                         id: QuestionRequestId::new("gallery-question-detail"), source_label: None,
                         dismissible: true,
@@ -626,7 +628,8 @@ mod native {
             if scene == Scene::QuestionNote {
                 controller.update(cx, |c, cx| {
                     let turn_id = TurnId::new(8);
-                    c.fixture_event(E::Turn(TurnEvent::Started { turn_id, mode: SessionMode::Plan, message: Message::user("Plan the transcript redesign."), references: Vec::new(), }), cx);
+                    c.fixture_event(E::Turn(TurnEvent::Started { turn_id, mode: SessionMode::Plan, message: Message::user("Plan the transcript redesign."), file_selections: Default::default(),
+references: Vec::new(), }), cx);
                     c.fixture_event(E::Question(QuestionEvent::Asked { turn_id, request: QuestionRequest {
                         id: QuestionRequestId::new("gallery-question-note"), source_label: None,
                         dismissible: true,
@@ -1215,7 +1218,8 @@ mod native {
     ) {
         controller.update(cx, |c, cx| {
             let turn_id = TurnId::new(31);
-            c.fixture_event(E::Turn(TurnEvent::Started { turn_id, mode: SessionMode::Build, message: Message::user("Fix the failing transcript preview test."), references: Vec::new(), }), cx);
+            c.fixture_event(E::Turn(TurnEvent::Started { turn_id, mode: SessionMode::Build, message: Message::user("Fix the failing transcript preview test."), file_selections: Default::default(),
+references: Vec::new(), }), cx);
             c.fixture_event(E::Turn(TurnEvent::ModelCallStarted { turn_id, call: 1 }), cx);
             if scene == Scene::ThinkingInterrupted {
                 let mut attempt = zevria_content::ResponseAttempt::new(zevria_foundation::ModelProfileRef::new("fixture", "fixture"));
@@ -1263,6 +1267,7 @@ mod native {
                         turn_id,
                         mode: SessionMode::Build,
                         message: prompt,
+                        file_selections: Default::default(),
                         references: Vec::new(),
                     }),
                     cx,
@@ -1319,7 +1324,8 @@ mod native {
         controller.update(cx, |c, cx| {
             let turn_id = TurnId::new(8);
             c.fixture_event(E::Turn(TurnEvent::Started { turn_id, mode: SessionMode::Build,
-                message: Message::user("Run the release checks and watch the trace while the tests finish."), references: Vec::new(), }), cx);
+                message: Message::user("Run the release checks and watch the trace while the tests finish."), file_selections: Default::default(),
+references: Vec::new(), }), cx);
             c.fixture_event(E::Turn(TurnEvent::ModelCallStarted { turn_id, call: 1 }), cx);
             c.fixture_event(E::Turn(TurnEvent::Intermediate { turn_id,
                 message: Message::assistant("The UI bundle built successfully. The release tests and trace are still running."), attempt_id: None }), cx);
@@ -1383,6 +1389,7 @@ mod native {
                     turn_id,
                     mode: SessionMode::Build,
                     message: Message::user("Fix the failing transcript preview test."),
+                    file_selections: Default::default(),
                     references: Vec::new(),
                 }),
                 cx,
@@ -1442,7 +1449,8 @@ mod native {
     fn working(controller: &Entity<SessionController>, cx: &mut gpui_kit::App) {
         controller.update(cx, |c,cx| {
             let turn_id = TurnId::new(8);
-            c.fixture_event(E::Turn(TurnEvent::Started { turn_id,mode: SessionMode::Build,message: Message::user("Fix the failing transcript preview test."), references: Vec::new(), }),cx);
+            c.fixture_event(E::Turn(TurnEvent::Started { turn_id,mode: SessionMode::Build,message: Message::user("Fix the failing transcript preview test."), file_selections: Default::default(),
+references: Vec::new(), }),cx);
             c.fixture_event(E::Turn(TurnEvent::ModelCallStarted { turn_id, call: 1 }), cx);
             c.fixture_event(E::Turn(TurnEvent::Intermediate { turn_id,message: Message::assistant("I'll reproduce the failure, then trace the restored prompt."),attempt_id: None }),cx);
             let profile = ModelProfileRef::new("fixture", "fixture");

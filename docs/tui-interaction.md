@@ -333,6 +333,33 @@ remain visible in idle panes with a queue, but never enter history, selection,
 copying, folding or turn-start targets. Contextual hints advertise `queue`,
 `send queued`, `e edit queued` and `clear queue` only when eligible.
 
+## Inspecting file quotes
+
+`Ctrl+P`, then `Tab` opens **Draft quotes**. Use the arrows to choose a
+snapshot, `Enter` to expand or collapse it, `Page Up`/`Page Down` to read it,
+`Delete` to remove it, and `Esc` to return. Select a sent user message and
+press `Ctrl+P` to inspect its saved quotes without modifying them. Recall
+restores the quoted text, even if the file no longer exists. Removing all the
+quotes and resending sends no excerpts. Add text or an image before sending a
+quote-only draft; `Ctrl+Enter` will not send a queued item instead.
+
+**Helix compatibility gate:** `Ctrl+P` and `/open [path[:line]]` do not start
+an editor on unverified builds. On macOS, Helix 25.07.1 (285a7440) allowed
+`:set-option shell` to redirect a live binding. Changing directory and using
+`:config-reload` also merged local shell options. In an isolated PTY test,
+the original handler denied a fixed `:quit-all %sh{ZEVRIA_V1_CHECK}` request.
+After a runtime shell change, a replacement handler received the same request
+and returned `--`. Helix exited normally without a capture receipt. Keeping
+the command text constant therefore does not authenticate a successful quote.
+
+This blocks release of combined Desktop and Helix capture. Both the data path
+and the quit decision need a transport that runtime changes cannot redirect.
+Zevria leaves the terminal, user configuration and buffers untouched. There is no enabled
+`helix_command` override or shell fallback. The proposed primary-range
+`Space Z` (append) and `Space z` (append and request normal quit, respecting
+dirty buffers) bindings are not installed. Use [Desktop](desktop.md) to add
+new snapshots. The picker notice is local; no command or quote is sent.
+
 ## Workspace file references
 
 `@` opens **Files** in editable Insert-mode root and live Plan-worker composers,

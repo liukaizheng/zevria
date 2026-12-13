@@ -580,6 +580,16 @@ const ASK_IN_SIDE: &[Binding] = &[b!(
 )];
 const OPEN_LISTS: &[Binding] = &[
     b!(
+        FileQuotes,
+        "file quotes",
+        0,
+        "Session",
+        Key {
+            modifiers: KeyModifiers::CONTROL,
+            ..key(Char('p'))
+        }
+    ),
+    b!(
         SideChatOverlay,
         "Side Chat",
         0,

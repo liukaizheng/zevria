@@ -19,3 +19,8 @@ serde_json = { workspace = true }
 unicode-segmentation = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
+
+ignore = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

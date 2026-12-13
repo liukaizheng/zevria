@@ -10,6 +10,7 @@ fn started(turn_id: TurnId, title: &str) -> E {
         turn_id,
         mode: SessionMode::Build,
         message: Message::user(title),
+        file_selections: Default::default(),
         references: Vec::new(),
     })
 }

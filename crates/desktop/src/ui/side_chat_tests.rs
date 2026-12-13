@@ -11,7 +11,7 @@ use zevria_foundation::{
 };
 use zevria_session_api::{SideChatCommand, SideChatEvent};
 
-fn created(id: SideChatId, request_id: String, awaiting_initial_turn: bool) -> E {
+pub(super) fn created(id: SideChatId, request_id: String, awaiting_initial_turn: bool) -> E {
     E::SideChat(SideChatEvent::Created {
         request_id,
         descriptor: Box::new(SideChatDescriptor {
@@ -772,6 +772,7 @@ fn side_live_activity_stays_above_its_composer_until_the_turn_finishes(cx: &mut 
                 turn_id,
                 message: Message::user("Explain the parser"),
                 mode: SessionMode::Build,
+                file_selections: Default::default(),
                 references: vec![],
             },
         ),
@@ -895,6 +896,7 @@ fn side_answer_actions_and_reference_preview_are_available_only_in_the_correct_p
                 turn_id,
                 message: Message::user("What does the parser do?"),
                 mode: SessionMode::Build,
+                file_selections: Default::default(),
                 references: Vec::new(),
             },
         ),
@@ -975,6 +977,7 @@ fn side_answer_actions_and_reference_preview_are_available_only_in_the_correct_p
     event(
         &controller,
         E::Turn(TurnEvent::Started {
+            file_selections: Default::default(),
             turn_id,
             message: text.to_message(),
             mode: SessionMode::Build,
@@ -1261,6 +1264,7 @@ fn multiline_transcript(
         let turn_id = TurnId::new(id);
         for turn in [
             TurnEvent::Started {
+                file_selections: Default::default(),
                 turn_id,
                 message: Message::user(format!("{pane} prompt {block}")),
                 mode: SessionMode::Build,

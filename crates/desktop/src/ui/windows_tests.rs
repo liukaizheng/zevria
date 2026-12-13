@@ -57,6 +57,7 @@ fn ctrl_enter_confirms_only_a_visible_unblocked_decision(cx: &mut TestAppContext
                 turn_id: TurnId::new(1),
                 mode: SessionMode::Build,
                 message: Message::user("Background work"),
+                file_selections: Default::default(),
                 references: Vec::new(),
             }),
             cx,

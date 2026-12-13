@@ -298,6 +298,7 @@ impl Serialize for TranscriptItem {
                 let count = references.as_ref().map_or(0, |r| {
                     usize::from(!r.attachments().is_empty())
                         + usize::from(r.quoted_excerpt().is_some())
+                        + usize::from(!r.file_selections().is_empty())
                 });
                 let mut map = serializer.serialize_map(Some(3 + count))?;
                 map.serialize_entry("type", &RecordType::RequestPrompt)?;
@@ -309,6 +310,9 @@ impl Serialize for TranscriptItem {
                         .map_err(serde::ser::Error::custom)?;
                     if !references.attachments().is_empty() {
                         map.serialize_entry("references", references.attachments())?;
+                    }
+                    if !references.file_selections().is_empty() {
+                        map.serialize_entry("file_selections", references.file_selections())?;
                     }
                     if let Some(excerpt) = references.quoted_excerpt() {
                         map.serialize_entry("quoted_excerpt", excerpt)?;
@@ -466,16 +470,23 @@ impl TranscriptItem {
                     references: Vec<zevria_foundation::SideChatReferenceAttachment>,
                     #[serde(default)]
                     quoted_excerpt: Option<String>,
+                    #[serde(default)]
+                    file_selections: zevria_foundation::FileSelections,
                 }
                 let Fields {
                     message,
                     request,
                     references,
                     quoted_excerpt,
+                    file_selections,
                 } = Fields::deserialize(fields)?;
-                let references =
-                    crate::ReferencedPrompt::with_excerpt(&message, references, quoted_excerpt)
-                        .map_err(A::Error::custom)?;
+                let references = crate::ReferencedPrompt::with_files(
+                    &message,
+                    references,
+                    quoted_excerpt,
+                    file_selections,
+                )
+                .map_err(A::Error::custom)?;
                 Self::RequestPrompt {
                     message,
                     request,

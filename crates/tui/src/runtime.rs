@@ -582,6 +582,7 @@ mod shortcuts_tests {
                     turn_id: TurnId::new(1),
                     mode: SessionMode::Build,
                     message: rig_core::message::Message::user("Run checks"),
+                    file_selections: Default::default(),
                     references: Vec::new(),
                 }));
             }

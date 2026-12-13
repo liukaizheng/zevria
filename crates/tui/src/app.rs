@@ -11,6 +11,7 @@ mod mode;
 pub(crate) mod overlays;
 mod pane;
 mod queue;
+mod quotes;
 pub(crate) mod text_select;
 pub(crate) use queue::QueueView;
 use queue::{FollowUpQueue, MAX_QUEUED_FOLLOW_UPS, QueuePause, QueuedFollowUp, QueuedWork};
@@ -168,6 +169,7 @@ pub struct App {
     pane_id: crate::input::PaneId,
     view: ViewState,
     help: Option<crate::hints::HelpOverlay>,
+    quotes: Option<quotes::Inspector>,
 }
 
 impl App {
@@ -697,6 +699,7 @@ impl App {
         self.mode_command_draft = None;
         self.worker = Default::default();
         self.help = None;
+        self.quotes = None;
         self.composer.clear();
         self.interaction.reset();
         self.edit.reset();
@@ -1109,12 +1112,16 @@ impl App {
     ) {
         if let Some(help) = &mut self.help {
             help.render(frame, bounds);
+        } else if let Some(inspector) = &mut self.quotes {
+            inspector.render(self.composer.file_selections(), frame, bounds);
         }
     }
 
     pub(crate) fn surface(&self) -> Surface {
         let kind = if self.help.is_some() {
             SurfaceKind::Help
+        } else if self.quotes.is_some() {
+            SurfaceKind::FileQuotes
         } else if self.model.workflow.dialog().is_some() {
             SurfaceKind::PlanReview
         } else if self.command_menu_active() {

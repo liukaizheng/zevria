@@ -153,7 +153,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                     )
                 })?;
             state.force_exact_recheck = false;
-            let pending_prompt = state.pending_implementation_prompt();
+            let pending_prompt = state.pending_prompt();
             let compaction_available = self.can_compact_context(pending_prompt);
             let over_limit = snapshot
                 .projected_input_tokens
@@ -587,7 +587,7 @@ impl<P: ModelProvider> SessionEngine<P> {
         let implementation_fix = matches!(accepted.kind, AcceptedKind::ImplementationFix);
         let mut state = DispatchState {
             compaction_attempted: accepted.compaction_attempted_for_first_dispatch,
-            implementation_prompt: (implementation_review_mode || implementation_fix).then(|| {
+            protected_prompt: (implementation_review_mode || implementation_fix).then(|| {
                 self.conversation
                     .items()
                     .iter()
@@ -604,6 +604,13 @@ impl<P: ModelProvider> SessionEngine<P> {
             }),
             ..DispatchState::default()
         };
+        // Reuse the implementation-task compaction fence. Only protect the
+        // current user turn, never the last quotation in an earlier turn.
+        if matches!(accepted.kind, AcceptedKind::Prompt { .. }) && accepted.request.is_some() {
+            let items = self.conversation.items();
+            state.protected_prompt = items.iter().rposition(zevria_transcript::transcript::is_compaction_prompt_item)
+                .filter(|&i| matches!(&items[i], TranscriptItem::RequestPrompt {references: Some(r), ..} if !r.file_selections().is_empty()));
+        }
         let mut gate = crate::session::turn::orchestration::OrchestrationGate::new(accepted);
         // Never inherit authorization from the caller's nominal mode/context.
         let effective_turn = progress.turn().clone().with_build_subtasks(
@@ -655,7 +662,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                         && usage.is_none()
                         && !state.compaction_attempted
                         && self.context.is_armed(policy.model_role)
-                        && self.can_compact_context(state.pending_implementation_prompt()) =>
+                        && self.can_compact_context(state.pending_prompt()) =>
                     {
                         if progress.turn().is_cancelled() {
                             return Err(Failure::Cancelled);
@@ -690,7 +697,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                             policy,
                             progress.events(),
                             progress.turn(),
-                            state.pending_implementation_prompt(),
+                            state.pending_prompt(),
                         )
                         .await?;
                         // Normal checkpoint installation resets continuation and measurements.
@@ -793,14 +800,14 @@ pub(in crate::session) struct DispatchState {
     compaction_attempted: bool,
     dispatched_once: bool,
     force_exact_recheck: bool,
-    implementation_prompt: Option<usize>,
+    protected_prompt: Option<usize>,
 }
 
 impl DispatchState {
-    fn pending_implementation_prompt(&self) -> Option<usize> {
+    fn pending_prompt(&self) -> Option<usize> {
         // A safe-to-replay rejection has not executed the request. Preserve
         // its task through retry as well as before the first dispatch.
-        self.implementation_prompt.filter(|_| !self.dispatched_once)
+        self.protected_prompt.filter(|_| !self.dispatched_once)
     }
 }
 

@@ -811,6 +811,7 @@ impl AgentTranscriptReducer {
         let history_index =
             conversation.push_entry(HistoryEntry::Conversation(ConversationEntry {
                 references: Vec::new(),
+                file_selections: Default::default(),
                 header: None,
                 blocks: Vec::new(),
             }));
@@ -1838,6 +1839,7 @@ impl AgentTranscriptReducer {
         }
         let index = conversation.push_entry(HistoryEntry::Conversation(ConversationEntry {
             references: Vec::new(),
+            file_selections: Default::default(),
             header: None,
             blocks: Vec::new(),
         }));

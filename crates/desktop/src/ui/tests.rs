@@ -9,6 +9,8 @@ mod jobs;
 mod models;
 #[path = "prompt_preview_tests.rs"]
 mod prompt_preview;
+#[path = "quick_open_tests.rs"]
+mod quick_open;
 #[path = "session_switch_tests.rs"]
 mod session_switch;
 #[path = "shortcuts_tests.rs"]
@@ -97,6 +99,40 @@ fn setup_at_size(
         )
     });
     (window, view, controller, receiver)
+}
+#[gpui_kit::test]
+fn quick_open_quotes_only_on_explicit_action(cx: &mut TestAppContext) {
+    let (window, view, controller, mut rx) = setup_at_size(cx, 720., 520.);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("sample.rs"), "fn example() {}\n").unwrap();
+    controller.update(cx, |c, cx| {
+        c.active_mut().unwrap().workspace = dir.path().into();
+        cx.notify();
+    });
+    interact(window, cx, |w, cx| w.input("Explain this", cx));
+    interact(window, cx, |w, cx| w.press(Shortcut::QUICK_OPEN.key(), cx));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.files.picker.is_some()));
+    interact(window, cx, |w, cx| w.press("enter", cx));
+    cx.run_until_parked();
+    let editor = view.read_with(cx, |v, _| v.file_editor().expect("opened editor"));
+    editor.update(cx, |e, cx| e.set_selected_range(3..10, cx));
+    cx.run_until_parked();
+    assert!(controller.read_with(cx, |c, _| c.active().unwrap().file_selections.is_empty()));
+    std::fs::write(dir.path().join("sample.rs"), "changed").unwrap();
+    interact(window, cx, |w, cx| w.press(Shortcut::QUOTE_FILE.key(), cx));
+    assert_eq!(
+        controller.read_with(cx, |c, _| c.active().unwrap().file_selections.len()),
+        1
+    );
+    interact(window, cx, |w, cx| w.press("escape", cx));
+    assert_composer(&view, "Explain this", cx);
+    interact(window, cx, |w, cx| w.press("enter", cx));
+    let SessionCommand::Turn(TurnCommand::Submit { text, .. }) = rx.try_recv().unwrap() else {
+        panic!("expected question")
+    };
+    assert_eq!(text.text_projection(), "Explain this");
+    assert_eq!(text.file_selections()[0].excerpt, "example");
 }
 #[gpui_kit::test]
 fn empty_transcript_offers_the_latest_and_three_other_sessions(cx: &mut TestAppContext) {
@@ -340,6 +376,7 @@ mod status {
                 turn_id: TURN,
                 mode: SessionMode::Build,
                 message: Message::user("Check cache usage"),
+                file_selections: Default::default(),
                 references: Vec::new(),
             }),
             cx,
@@ -1068,6 +1105,7 @@ fn busy_stop_and_escape_use_the_promoted_turn_id(cx: &mut TestAppContext) {
             turn_id: TurnId::new(8),
             mode: SessionMode::Build,
             message: Message::user("busy"),
+            file_selections: Default::default(),
             references: Vec::new(),
         }),
         cx,
@@ -1239,6 +1277,7 @@ fn dismissed_ready_plan_feedback_recovers_only_before_acceptance(cx: &mut TestAp
             turn_id,
             mode: SessionMode::Plan,
             message: Message::user("next draft"),
+            file_selections: Default::default(),
             references: Vec::new(),
         }),
         cx,
@@ -1471,6 +1510,7 @@ fn question_dialog_pauses_rail_and_clock_until_answer_is_sent(cx: &mut TestAppCo
             turn_id,
             mode: SessionMode::Build,
             message: Message::user("ask"),
+            file_selections: Default::default(),
             references: Vec::new(),
         }),
         cx,
@@ -1594,6 +1634,7 @@ fn native_choice_note_editor_keeps_drafts_and_sends_the_chosen_note(cx: &mut Tes
             turn_id,
             mode: SessionMode::Plan,
             message: Message::user("ask"),
+            file_selections: Default::default(),
             references: Vec::new(),
         }),
         cx,
@@ -1865,6 +1906,7 @@ fn shift_enter_never_submits_and_acceptance_does_not_overwrite_a_new_draft(
             turn_id: TurnId::new(11),
             mode: SessionMode::Build,
             message: Message::user("submitted"),
+            file_selections: Default::default(),
             references: Vec::new(),
         }),
         cx,
@@ -1933,6 +1975,7 @@ fn shared_palette_drives_syntax_and_native_diff_card_expansion(cx: &mut TestAppC
             turn_id,
             mode: SessionMode::Build,
             message: Message::user("edit file"),
+            file_selections: Default::default(),
             references: Vec::new(),
         }),
         cx,
@@ -2235,6 +2278,7 @@ fn editing_and_undoing_does_not_revive_a_submitted_draft_token(cx: &mut TestAppC
             .recovery()
             .to_vec()),
         vec![crate::session::DraftContent {
+            file_selections: Default::default(),
             text: "original".into(),
             images: vec![],
         }]
@@ -2266,6 +2310,7 @@ fn running_composer_keeps_the_review_layout_and_grows_with_the_draft(cx: &mut Te
             turn_id: TurnId::new(1),
             mode: SessionMode::Build,
             message: Message::user("Check the running composer"),
+            file_selections: Default::default(),
             references: vec![],
         }),
         cx,
@@ -2844,6 +2889,7 @@ fn ask_multi_select_with_previews(controller: &Entity<SessionController>, cx: &m
             turn_id,
             mode: SessionMode::Plan,
             message: Message::user("Plan validation"),
+            file_selections: Default::default(),
             references: Vec::new(),
         }),
         cx,
@@ -3070,6 +3116,7 @@ fn radio_question_options_other_and_optional_skip_keep_the_authoritative_form(
             turn_id,
             mode: SessionMode::Build,
             message: Message::user("choose"),
+            file_selections: Default::default(),
             references: Vec::new(),
         }),
         cx,

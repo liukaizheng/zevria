@@ -129,6 +129,7 @@ pub struct BlockView {
     data: Arc<BlockData>,
     owner: Option<WeakEntity<DesktopWindow>>,
     side_chat: Option<zevria_foundation::SideChatId>,
+    source_slot: Option<crate::controller::SlotId>,
     text: Entity<TextViewState>,
     text_source: String,
     plain: bool,
@@ -248,6 +249,7 @@ impl BlockView {
             data: row.data.clone(),
             owner,
             side_chat,
+            source_slot: controller.read(cx).active_slot_id(),
             attachments: Self::attachments(&row.data),
             row,
             text,
@@ -1913,16 +1915,55 @@ impl BlockView {
     }
 
     fn reference_chips(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let BlockKind::Prompt { references, .. } = &self.data.kind else {
+        let BlockKind::Prompt {
+            references,
+            file_selections,
+            ..
+        } = &self.data.kind
+        else {
             return None;
         };
-        if references.is_empty() {
+        if references.is_empty() && file_selections.is_empty() {
             return None;
         }
         let t = palette(cx);
         let hairline = tones(cx).hairline;
         let mut chips = div().flex().flex_wrap().gap(px(5.));
         let mut excerpts = Vec::new();
+        for (i, item) in file_selections.iter().enumerate() {
+            let index = references.len() + i;
+            let open = self.expanded_references.contains(&index);
+            chips = chips.child(
+                Button::new(("toggle-file-quote", index))
+                    .ghost()
+                    .xsmall()
+                    .max_w_full()
+                    .child(style::mono().truncate().child(format!(
+                        "{} {}",
+                        if open { "▾" } else { "▸" },
+                        item.label()
+                    )))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.expanded_references.remove(&index) {
+                            this.expanded_references.insert(index);
+                        }
+                        cx.emit(DetailResized);
+                        cx.notify();
+                    })),
+            );
+            if open {
+                // Parked rows may outlive the active pane. Never borrow the
+                // currently selected inspector as the origin of a history chip.
+                let target = self
+                    .controller
+                    .read(cx)
+                    .file_quote_target(self.side_chat)
+                    .filter(|target| Some(target.slot) == self.source_slot);
+                excerpts.push(div().id(("history-quote", index)).test_support().child(
+                    super::quick_open::snapshot_body(index, item, target, &self.controller, cx),
+                ));
+            }
+        }
         for (index, reference) in references.iter().enumerate() {
             let open = self.expanded_references.contains(&index);
             let token = match reference.turn_ordinal {

@@ -8,6 +8,7 @@ mod mcp;
 pub mod models;
 pub mod plan;
 pub mod question;
+mod quick_open;
 pub use crate::rows;
 pub mod screens;
 mod selection;

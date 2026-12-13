@@ -231,7 +231,7 @@ impl SessionModel {
                 turn_id,
                 message,
                 mode,
-                references,
+                references, file_selections,
             }) => {
                 let role = self
                     .scope
@@ -247,7 +247,7 @@ impl SessionModel {
                 let turn = self.conversation.allocate_turn();
                 self.session.bind_display_turn(turn);
                 let index = self.conversation.history().len();
-                self.conversation.push_referenced_user_turn(message, turn, references);
+                self.conversation.push_referenced_user_turn(message, turn, references, file_selections);
                 if start.operation() == OperationKind::Submit
                     && let Some(preview) = self.pending_prompt.take()
                 {

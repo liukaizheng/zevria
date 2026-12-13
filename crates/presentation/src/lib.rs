@@ -1,5 +1,5 @@
 //! Frontend-neutral transcript projection, interaction grammar and session reduction.
-//! No renderer, filesystem reads, provider, tools or engine ownership lives here.
+//! No renderer, provider, tools or engine ownership lives here.
 #[path = "agent_transcript.rs"]
 pub mod agents;
 pub mod blocks;
@@ -65,3 +65,6 @@ mod notice_tests {
 pub mod question;
 pub mod side_chats;
 pub mod workspace;
+
+pub mod file_view;
+pub mod workspace_files;

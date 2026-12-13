@@ -30,6 +30,10 @@ impl App {
             }
             return None;
         }
+        if self.quotes.is_some() {
+            self.handle_quotes(key.code);
+            return None;
+        }
         self.view.clear_pending_repin();
         if owner.id.kind == SurfaceKind::TextSelection
             && let Some(selection) = &mut self.text_selection
@@ -59,6 +63,10 @@ impl App {
             self.interaction.clear_yank();
         }
         let action = action?;
+        if action == Action::FileQuotes {
+            self.show_quotes(false);
+            return None;
+        }
         if action == Action::InsertToMain
             && matches!(self.model.scope(), PaneScope::SideChat { .. })
         {

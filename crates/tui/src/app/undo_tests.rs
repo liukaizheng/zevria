@@ -40,6 +40,97 @@ fn render(app: &mut App, width: u16, height: u16) -> String {
 }
 
 #[test]
+fn quotes_are_occupied_removable_and_restored_atomically() {
+    let mut app = editable();
+    let mut files = zevria_foundation::FileSelections::default();
+    files
+        .push(zevria_foundation::FileSelectionReference {
+            path: "a.rs".into(),
+            start_line: 2,
+            end_line: 2,
+            start_column: None,
+            end_column: None,
+            excerpt: "hello\u{1b}[31m".into(),
+        })
+        .unwrap();
+    app.composer
+        .replace_prompt(&zevria_content::UserPrompt::default().with_file_selections(files.clone()));
+    assert!(!app.composer.is_blank() && !app.composer.is_empty());
+    let send = || Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL));
+    assert_eq!(app.handle_event(send()), None);
+    assert_eq!(app.composer.file_selections(), &files);
+    app.handle_event(control('p'));
+    assert_eq!(app.surface().id.kind, SurfaceKind::FileQuotes);
+    app.handle_event(key(KeyCode::Delete));
+    assert_eq!(app.composer.file_selections(), &files);
+    app.handle_event(key(KeyCode::Tab));
+    app.handle_event(key(KeyCode::Enter));
+    let screen = render(&mut app, 42, 12);
+    assert!(screen.contains("hello") && !screen.contains('\u{1b}'));
+    assert!(app.can_edit_draft());
+    assert!(app.quotes.is_some());
+    app.handle_event(key(KeyCode::Delete));
+    assert!(app.composer.file_selections().is_empty());
+    app.handle_event(key(KeyCode::Esc));
+    assert_eq!(app.composer.text(), "");
+    assert!(app.composer.is_empty());
+    app.handle_event(control('z'));
+    type_text(&mut app, "Explain");
+    let Some(UiAction::Session(zevria_session_api::SessionCommand::Turn(
+        zevria_session_api::TurnCommand::Submit { text, .. },
+    ))) = app.handle_event(send())
+    else {
+        panic!("message not admitted")
+    };
+    assert_eq!(text.file_selections(), &files);
+    assert_eq!(text.text_projection(), "Explain");
+}
+
+#[test]
+fn viewer_snapshots_replay_in_terminal_after_source_removal() {
+    use zevria_foundation::{RequestBehavior, RequestMetadata};
+    use zevria_presentation::file_view::FileView;
+    use zevria_transcript::{ReferencedPrompt, TranscriptWriter};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x");
+    std::fs::write(&path, "before\n雪\n").unwrap();
+    let view = FileView::load(dir.path(), "x:2", None).unwrap();
+    let mut files = zevria_foundation::FileSelections::default();
+    files.push(view.selection(7..10).unwrap()).unwrap();
+    let message = Message::user("Explain");
+    let request = RequestMetadata::new(RequestBehavior::Standard);
+    let mut writer = TranscriptWriter::create(dir.path()).unwrap();
+    writer
+        .append(&TranscriptItem::RequestPrompt {
+            references: ReferencedPrompt::with_files(&message, vec![], None, files.clone())
+                .unwrap(),
+            message,
+            request: request.clone(),
+        })
+        .unwrap();
+    writer
+        .append(&TranscriptItem::RequestDirective(Box::new(
+            zevria_instructions::RequestDirective::boundary(request),
+        )))
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    let mut app = App::new();
+    app.restore(zevria_transcript::transcript::load(writer.path()).unwrap());
+    app.select_for_test(Some(Selection {
+        history_index: 0,
+        content_index: 0,
+    }));
+    app.handle_event(control('p'));
+    app.handle_event(key(KeyCode::Enter));
+    assert!(render(&mut app, 64, 16).contains("雪"));
+    app.handle_event(key(KeyCode::Delete));
+    app.handle_event(key(KeyCode::Esc));
+    app.handle_event(control('e'));
+    assert_eq!(app.composer.text(), "Explain");
+    assert_eq!(app.composer.file_selections(), &files);
+}
+
+#[test]
 fn exact_press_shortcuts_work_with_empty_drafts_and_open_menus() {
     let mut app = editable();
     for (undo, redo) in [('z', 'y'), ('Z', 'Y')] {
@@ -246,6 +337,7 @@ fn rejected_submissions_restore_history_but_acceptance_and_resets_discard_it() {
                 turn_id,
                 mode: SessionMode::Build,
                 message: Message::user("first second"),
+                file_selections: Default::default(),
                 references: Vec::new(),
             }));
             app.reduce(SessionEvent::Turn(TurnEvent::Cancelled { turn_id }));

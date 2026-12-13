@@ -4,6 +4,8 @@ pub mod command_job;
 pub mod config;
 pub mod contained_read;
 mod counting_writer;
+mod file_selection;
+pub use file_selection::*;
 pub mod image_accounting;
 mod lock_file;
 pub mod logging;

@@ -19,6 +19,7 @@ pub struct SideChatPane {
     pub quoted_excerpt: Option<String>,
     pub draft: String,
     pub draft_images: Vec<PromptImage>,
+    pub file_selections: zevria_foundation::FileSelections,
     pub awaiting_initial_turn: bool,
     pub error: Option<String>,
 }
@@ -56,6 +57,7 @@ impl SideChatPane {
             quoted_excerpt,
             draft: String::new(),
             draft_images: Vec::new(),
+            file_selections: Default::default(),
             awaiting_initial_turn: false,
             error: None,
         }
@@ -92,6 +94,7 @@ impl SideChatPane {
             && self.error.is_none()
             && self.draft.trim().is_empty()
             && self.draft_images.is_empty()
+            && self.file_selections.is_empty()
     }
 
     pub fn apply(&mut self, event: SessionEvent) {
@@ -101,6 +104,7 @@ impl SideChatPane {
                 if self.model.pending_prompt().is_some() {
                     self.draft.clear();
                     self.draft_images.clear();
+                    self.file_selections = Default::default();
                 }
                 self.descriptor.turn_count += 1;
                 self.descriptor.status = SideChatStatus::Running;
@@ -471,6 +475,7 @@ mod tests {
             turn_id: TurnId::new(1),
             message: message.clone(),
             mode: SessionMode::Build,
+            file_selections: Default::default(),
             references: vec![reference.clone()],
         }));
         let saved = TranscriptItem::RequestPrompt {

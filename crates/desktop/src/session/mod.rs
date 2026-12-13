@@ -15,6 +15,7 @@ pub use zevria_presentation::{
 pub struct DraftContent {
     pub text: String,
     pub images: Vec<PromptImage>,
+    pub file_selections: zevria_foundation::FileSelections,
 }
 
 /// The native textarea and attachment strip flatten a prompt for editing.
@@ -26,11 +27,11 @@ pub struct RecalledOrigin {
 
 impl DraftContent {
     pub fn is_empty(&self) -> bool {
-        self.text.is_empty() && self.images.is_empty()
+        self.text.is_empty() && self.images.is_empty() && self.file_selections.is_empty()
     }
 
     pub fn is_blank(&self) -> bool {
-        self.text.trim().is_empty() && self.images.is_empty()
+        self.text.trim().is_empty() && self.images.is_empty() && self.file_selections.is_empty()
     }
 
     pub fn from_user_prompt(prompt: &UserPrompt) -> (Self, RecalledOrigin) {
@@ -46,6 +47,7 @@ impl DraftContent {
         let draft = Self {
             text,
             images: prompt.images().cloned().collect(),
+            file_selections: prompt.file_selections().clone(),
         };
         let origin = RecalledOrigin {
             draft: draft.clone(),
@@ -55,8 +57,13 @@ impl DraftContent {
     }
 
     pub fn to_user_prompt(&self, origin: Option<&RecalledOrigin>) -> UserPrompt {
-        if let Some(origin) = origin.filter(|origin| origin.draft == *self) {
-            return origin.prompt.clone();
+        if let Some(origin) = origin
+            .filter(|origin| origin.draft.text == self.text && origin.draft.images == self.images)
+        {
+            return origin
+                .prompt
+                .clone()
+                .with_file_selections(self.file_selections.clone());
         }
         let text = (!self.text.is_empty()).then(|| PromptBlock::Text(self.text.clone()));
         UserPrompt::new(
@@ -65,6 +72,7 @@ impl DraftContent {
                 .collect(),
         )
         .expect("desktop draft images come from a validated prompt and can only be removed")
+        .with_file_selections(self.file_selections.clone())
     }
 }
 

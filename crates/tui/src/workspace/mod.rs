@@ -2181,6 +2181,7 @@ mod side_chat_tests {
                 turn_id,
                 mode: SessionMode::Plan,
                 message: Message::user("Follow-up"),
+                file_selections: Default::default(),
                 references: Vec::new(),
             },
             TurnEvent::ModelCallStarted { turn_id, call: 1 },
@@ -2411,6 +2412,7 @@ mod side_chat_tests {
             turn_id: zevria_foundation::TurnId::new(8),
             mode: zevria_foundation::SessionMode::Build,
             message: rig_core::message::Message::user("Main turn stays active"),
+            file_selections: Default::default(),
             references: Vec::new(),
         }));
         views.handle_event(key(KeyCode::Char('i'), KeyModifiers::NONE));

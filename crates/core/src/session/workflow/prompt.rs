@@ -138,6 +138,7 @@ pub(in crate::session) struct PreparedPrompt {
     pub(in crate::session) records: Vec<TranscriptItem>,
     pub(in crate::session) display: Message,
     pub(in crate::session) references: Vec<zevria_foundation::SideChatReferenceAttachment>,
+    pub(in crate::session) file_selections: zevria_foundation::FileSelections,
     pub(in crate::session) kind: PromptTurnKind,
     pub(in crate::session) request: Option<zevria_foundation::RequestMetadata>,
     pub(in crate::session) plan_transition: Option<PlanRecord>,
@@ -252,6 +253,18 @@ impl<P: ModelProvider> SessionEngine<P> {
         mode: SessionMode,
     ) -> Result<PromptPreflight, Rejection> {
         self.ensure_replay_valid()?;
+        match &input {
+            PromptTurnInput::Message { text, .. }
+            | PromptTurnInput::RevisionMessage { text, .. } => text.file_selections().validate()?,
+            PromptTurnInput::Skill { args, .. } | PromptTurnInput::RevisionSkill { args, .. }
+                if !args.file_selections().is_empty() =>
+            {
+                return Err(Rejection::Rejected(
+                    "Remove file quotes before invoking a skill".into(),
+                ));
+            }
+            _ => (),
+        }
         if let PromptTurnInput::Message {
             behavior,
             references,
@@ -355,6 +368,11 @@ impl<P: ModelProvider> SessionEngine<P> {
             PromptTurnInput::Message { references, .. } => references.clone(),
             _ => Vec::new(),
         };
+        let file_selections = match &input {
+            PromptTurnInput::Message { text, .. }
+            | PromptTurnInput::RevisionMessage { text, .. } => text.file_selections().clone(),
+            _ => Default::default(),
+        };
         let (display, kind, request) = match input {
             PromptTurnInput::Message { text, .. }
             | PromptTurnInput::RevisionMessage { text, .. } => {
@@ -366,8 +384,10 @@ impl<P: ModelProvider> SessionEngine<P> {
                 }
                 let prompt = text.trimmed();
                 let message = prompt.to_message();
-                let request = (context.request_boundaries || !references.is_empty())
-                    .then(|| zevria_foundation::RequestMetadata::new(behavior));
+                let request = (context.request_boundaries
+                    || !references.is_empty()
+                    || !file_selections.is_empty())
+                .then(|| zevria_foundation::RequestMetadata::new(behavior));
                 let display = if behavior == zevria_foundation::RequestBehavior::Orchestrate {
                     prompt.with_prefix("/orchestrate ").to_message()
                 } else if request.is_some()
@@ -383,10 +403,11 @@ impl<P: ModelProvider> SessionEngine<P> {
                         .as_ref()
                         .filter(|_| captured.instructions.side_prompt_count() == 0)
                         .and_then(|side| side.quoted_excerpt.clone());
-                    let references = zevria_transcript::ReferencedPrompt::with_excerpt(
+                    let references = zevria_transcript::ReferencedPrompt::with_files(
                         &message,
                         references.clone(),
                         excerpt,
+                        file_selections.clone(),
                     )?;
                     records.push(TranscriptItem::RequestPrompt {
                         message,
@@ -481,6 +502,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                 records,
                 display,
                 references,
+                file_selections,
                 kind,
                 request,
                 plan_transition,
@@ -967,6 +989,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                 message: prepared.display,
                 mode: context.mode,
                 references: prepared.references,
+                file_selections: prepared.file_selections,
             }))
             .await;
         self.emit_plan_state_if_changed(previous, events).await?;

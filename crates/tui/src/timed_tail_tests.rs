@@ -10,6 +10,7 @@ fn start_at(app: &mut App, now: Instant) {
     reduce_at(
         app,
         SessionEvent::Turn(TurnEvent::Started {
+            file_selections: Default::default(),
             turn_id: TEST_TURN_ID,
             message: Message::User {
                 content: Vec::new(),
@@ -372,6 +373,7 @@ fn child_network_warning_is_isolated_from_root_preview_and_cleared_on_completion
             turn_id: TEST_TURN_ID,
             message: Message::user("child"),
             mode: SessionMode::Build,
+            file_selections: Default::default(),
             references: Vec::new(),
         })
         .into(),
@@ -1320,6 +1322,7 @@ fn child_call_clocks_are_independent_across_switches_and_hidden_completion() {
             turn_id: TEST_TURN_ID,
             message: Message::user("child prompt"),
             mode: SessionMode::Build,
+            file_selections: Default::default(),
             references: Vec::new(),
         }),
         SessionEvent::Turn(TurnEvent::ModelCallStarted {
@@ -1394,6 +1397,7 @@ fn clock_redraws_follow_visible_native_lifecycle_not_hidden_root_or_acp_work() {
             turn_id: TEST_TURN_ID,
             message: Message::user("child prompt"),
             mode: SessionMode::Build,
+            file_selections: Default::default(),
             references: Vec::new(),
         })),
     }));

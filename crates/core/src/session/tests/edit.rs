@@ -150,6 +150,17 @@ async fn edit_references_survive_acceptance_and_replay_and_invalidate_the_old_fo
     );
     assert_eq!(plan.inherited_turn_count, 1);
 
+    let mut files = zevria_foundation::FileSelections::default();
+    files
+        .push(zevria_foundation::FileSelectionReference {
+            path: "missing & file.rs".into(),
+            start_line: 8,
+            end_line: 8,
+            start_column: Some(2),
+            end_column: Some(5),
+            excerpt: "a<b>".into(),
+        })
+        .unwrap();
     let id = SideChatId::random();
     let reference = SideChatReferenceAttachment {
         id,
@@ -165,7 +176,11 @@ async fn edit_references_survive_acceptance_and_replay_and_invalidate_the_old_fo
                 zevria_session_api::TranscriptEdit {
                     target: TranscriptEditTarget::PromptOrdinal(0),
                     replacement: TranscriptEditReplacement::Message {
-                        text: format!("Revisit @side:{}#1", id.short()).into(),
+                        text: zevria_content::UserPrompt::from(format!(
+                            "Revisit @side:{}#1",
+                            id.short()
+                        ))
+                        .with_file_selections(files.clone()),
                         mode: SessionMode::Plan,
                         behavior: RequestBehavior::Standard,
                         references: vec![reference.clone()],
@@ -186,18 +201,20 @@ async fn edit_references_survive_acceptance_and_replay_and_invalidate_the_old_fo
     assert_eq!(rewritten.safe_len, engine.conversation.items().len());
     let events = collect_events(&mut receiver).await;
     assert!(events.iter().any(|event| matches!(event,
-        SessionEvent::Turn(TurnEvent::Started { references, .. }) if references == std::slice::from_ref(&reference)
+        SessionEvent::Turn(TurnEvent::Started { references, file_selections, message, .. }) if references == std::slice::from_ref(&reference) && file_selections == &files && message == &Message::user(format!("Revisit @side:{}#1", id.short()))
     )));
     let items = zevria_transcript::transcript::load(engine.conversation.path()).unwrap();
     assert!(items.iter().any(|item| matches!(item,
         TranscriptItem::RequestPrompt { references: Some(references), .. }
-            if references.attachments() == std::slice::from_ref(&reference)
+            if references.attachments() == std::slice::from_ref(&reference) && references.file_selections() == &files
     )));
     let requests = requests.lock().unwrap();
     let sent = zevria_content::UserPrompt::from_message(&requests[1].prompt)
         .unwrap()
         .text_projection();
     assert!(sent.contains(&reference.excerpt));
+    assert_eq!(sent.matches("<file_selection ").count(), 1);
+    assert!(sent.contains("path=\"missing &amp; file.rs\" start_line=\"8\" end_line=\"8\" start_column=\"2\" end_column=\"5\">a&lt;b&gt;</file_selection>"));
 }
 
 #[tokio::test]
