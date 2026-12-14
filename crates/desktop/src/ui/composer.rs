@@ -1,7 +1,7 @@
 use super::{
     images, style,
     theme::{palette, tones},
-    window::DesktopWindow,
+    window::{DesktopWindow, textarea_is_composing},
 };
 use crate::{actions::Shortcut, controller::Phase};
 use gpui_kit::component::{
@@ -161,8 +161,18 @@ impl DesktopWindow {
             })
             .collect()
     }
+    pub(super) fn active_completions(
+        &self,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<(String, String)> {
+        if textarea_is_composing(&self.composer, window, cx) {
+            return Vec::new();
+        }
+        self.completions(cx)
+    }
     pub(super) fn accept_completion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let matches = self.completions(cx);
+        let matches = self.active_completions(window, cx);
         if let Some((value, _)) = matches.get(
             self.completion_selected
                 .min(matches.len().saturating_sub(1)),
@@ -188,6 +198,7 @@ impl DesktopWindow {
             });
             self.controller
                 .update(cx, |this, cx| this.edit_draft(replacement, cx));
+            self.remember_committed_draft(cx);
         }
     }
     fn edit_banner(&self, applying: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -294,7 +305,7 @@ impl DesktopWindow {
             .occlude()
             .flex()
             .flex_col();
-        let matches = self.completions(cx);
+        let matches = self.active_completions(window, cx);
         let selected = self
             .completion_selected
             .min(matches.len().saturating_sub(1));

@@ -21,6 +21,17 @@ use gpui_kit::{prelude::*, *};
 use std::path::PathBuf;
 use zevria_host::SessionStart;
 
+pub(super) fn textarea_is_composing(
+    input: &Entity<TextareaState>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    input.update(cx, |input, cx| {
+        use gpui_kit::EntityInputHandler as _;
+        input.marked_text_range(window, cx).is_some()
+    })
+}
+
 pub struct DesktopWindow {
     pub controller: Entity<SessionController>,
     pub(super) composer: Entity<TextareaState>,
@@ -32,6 +43,7 @@ pub struct DesktopWindow {
     last_active_slot: Option<SlotId>,
     last_switch_generation: u64,
     last_recall_generation: u64,
+    last_synced_draft: String,
     last_main_draft_focus: u64,
     last_rejected_edit_generation: u64,
     last_resume_reveal_generation: u64,
@@ -94,6 +106,7 @@ impl DesktopWindow {
                         this.controller.update(cx, |controller, cx| {
                             controller.edit_composer_draft(draft, cx);
                         });
+                        this.remember_committed_draft(cx);
                         this.completion_selected = 0;
                         this.completion_dismissed = None;
                     }
@@ -101,7 +114,10 @@ impl DesktopWindow {
                         shift: false,
                         secondary: false,
                     } => {
-                        if this.completions(cx).is_empty() {
+                        if textarea_is_composing(input, window, cx) {
+                            return;
+                        }
+                        if this.active_completions(window, cx).is_empty() {
                             this.submit(window, cx);
                         } else {
                             this.accept_completion(window, cx);
@@ -162,6 +178,7 @@ impl DesktopWindow {
             last_active_slot: None,
             last_switch_generation: 0,
             last_recall_generation: 0,
+            last_synced_draft: String::new(),
             last_main_draft_focus: 0,
             last_rejected_edit_generation: 0,
             last_resume_reveal_generation: 0,
@@ -397,6 +414,18 @@ impl DesktopWindow {
             self.selection.cancel_pending();
         }
     }
+    fn committed_draft<'a>(&self, cx: &'a App) -> &'a str {
+        self.controller
+            .read(cx)
+            .active()
+            .map_or("", |slot| slot.draft.as_str())
+    }
+
+    pub(super) fn remember_committed_draft(&mut self, cx: &App) {
+        self.committed_draft(cx)
+            .clone_into(&mut self.last_synced_draft);
+    }
+
     pub(super) fn sync_composer_draft(
         &mut self,
         recall_changed: bool,
@@ -413,15 +442,20 @@ impl DesktopWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let draft = self
-            .controller
-            .read(cx)
-            .active()
-            .map_or("", |slot| slot.draft.as_str());
-        if !slot_changed && !recall_changed && self.composer.read(cx).value().as_ref() == draft {
-            return;
+        if !slot_changed && !recall_changed {
+            let draft = self.committed_draft(cx);
+            if self.composer.read(cx).value().as_ref() == draft {
+                draft.clone_into(&mut self.last_synced_draft);
+                return;
+            }
+            // Marked text is visible in the editor but doesn't emit InputEvent::Change.
+            if self.last_synced_draft == draft && textarea_is_composing(&self.composer, window, cx)
+            {
+                return;
+            }
         }
-        let draft = draft.to_owned();
+        let draft = self.committed_draft(cx).to_owned();
+        self.last_synced_draft.clone_from(&draft);
         let end = draft.len();
         if draft.is_empty() {
             self.completion_selected = 0;
@@ -523,8 +557,7 @@ impl DesktopWindow {
                 .update(cx, |this, cx| this.cancel_model_selection(cx));
             return;
         }
-        let controller = self.controller.read(cx);
-        if let Some(question) = &controller.model().controls.question {
+        if let Some(question) = &self.controller.read(cx).model().controls.question {
             if !question.request.dismissible {
                 return;
             }
@@ -532,7 +565,7 @@ impl DesktopWindow {
                 .update(cx, |this, cx| this.answer_question(true, cx));
             return;
         }
-        if !self.completions(cx).is_empty() {
+        if !self.active_completions(window, cx).is_empty() {
             self.completion_dismissed = Some((
                 self.composer.read(cx).value().to_string(),
                 self.composer.read(cx).cursor(),
@@ -540,6 +573,7 @@ impl DesktopWindow {
             cx.notify();
             return;
         }
+        let controller = self.controller.read(cx);
         if controller.model().root.workflow.dialog().is_some() {
             self.controller.update(cx, |this, cx| {
                 if let Some(slot) = this.active_mut() {
@@ -890,7 +924,7 @@ impl Render for DesktopWindow {
             .test_support()
             .track_focus(&self.window_focus)
             .key_context(
-                if self.shortcuts_open() || self.completions(cx).is_empty() {
+                if self.shortcuts_open() || self.active_completions(window, cx).is_empty() {
                     "ZevriaDesktop"
                 } else {
                     "ZevriaDesktop ZevriaCompletion"
@@ -1099,7 +1133,11 @@ impl Render for DesktopWindow {
             ))
             .on_action(background_action(
                 cx,
-                |this, _: &actions::Submit, window, cx| this.submit(window, cx),
+                |this, _: &actions::Submit, window, cx| {
+                    if !textarea_is_composing(&this.composer, window, cx) {
+                        this.submit(window, cx);
+                    }
+                },
             ))
             .on_action(background_action(
                 cx,
@@ -1107,17 +1145,22 @@ impl Render for DesktopWindow {
             ))
             .on_action(background_action(
                 cx,
-                |this, _: &actions::CompletionUp, _, cx| {
-                    this.completion_selected = this.completion_selected.saturating_sub(1);
-                    cx.notify();
+                |this, _: &actions::CompletionUp, window, cx| {
+                    if !this.active_completions(window, cx).is_empty() {
+                        this.completion_selected = this.completion_selected.saturating_sub(1);
+                        cx.notify();
+                    }
                 },
             ))
             .on_action(background_action(
                 cx,
-                |this, _: &actions::CompletionDown, _, cx| {
-                    this.completion_selected = (this.completion_selected + 1)
-                        .min(this.completions(cx).len().saturating_sub(1));
-                    cx.notify();
+                |this, _: &actions::CompletionDown, window, cx| {
+                    let matches = this.active_completions(window, cx);
+                    if !matches.is_empty() {
+                        this.completion_selected =
+                            (this.completion_selected + 1).min(matches.len() - 1);
+                        cx.notify();
+                    }
                 },
             ));
         root = root.child(self.title_strip(width, visible, cx));

@@ -6,7 +6,7 @@ use super::{
     style,
     theme::{palette, tones},
     transcript::TranscriptView,
-    window::DesktopWindow,
+    window::{DesktopWindow, textarea_is_composing},
 };
 use crate::controller::{Phase, SlotId};
 use gpui_kit::assets::IconName as Lucide;
@@ -116,6 +116,7 @@ impl Render for SideChatResize {
 pub(super) struct SideChatPanelView {
     selected: Option<(SlotId, SideChatId)>,
     pub(super) input: Option<Entity<TextareaState>>,
+    last_synced_draft: String,
     focus: Option<FocusHandle>,
     transcripts: std::collections::HashMap<(SlotId, SideChatId), Entity<TranscriptView>>,
     input_subscription: Option<Subscription>,
@@ -151,9 +152,18 @@ impl DesktopWindow {
                     .side_chats
                     .iter()
                     .find(|pane| pane.descriptor.id == id)
-                && input.read(cx).value().as_ref() != pane.draft
             {
+                if input.read(cx).value().as_ref() == pane.draft {
+                    self.side_ui.last_synced_draft.clone_from(&pane.draft);
+                    return;
+                }
                 let draft = pane.draft.clone();
+                if self.side_ui.last_synced_draft == draft
+                    && textarea_is_composing(input, window, cx)
+                {
+                    return;
+                }
+                self.side_ui.last_synced_draft.clone_from(&draft);
                 input.update(cx, |input, cx| input.set_value(draft, window, cx));
             }
             return;
@@ -171,6 +181,7 @@ impl DesktopWindow {
                     .as_ref()
                     .is_some_and(|input| input.focus_handle(cx).contains_focused(window, cx));
             self.side_ui.input = None;
+            self.side_ui.last_synced_draft.clear();
             self.side_ui.input_subscription = None;
             if focused
                 && *controller.phase() == Phase::Live
@@ -189,6 +200,7 @@ impl DesktopWindow {
             .find(|pane| pane.descriptor.id == id)
             .map(|pane| pane.draft.clone())
             .unwrap_or_default();
+        self.side_ui.last_synced_draft.clone_from(&draft);
         self.side_ui.focus.get_or_insert_with(|| cx.focus_handle());
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -212,13 +224,25 @@ impl DesktopWindow {
                 match event {
                     InputEvent::Change => {
                         let draft = input.read(cx).value().to_string();
-                        this.controller
-                            .update(cx, |this, cx| this.update_side_draft(id, draft, cx));
+                        this.controller.update(cx, |controller, cx| {
+                            controller.update_side_draft(id, draft, cx);
+                            if let Some(pane) = controller
+                                .model()
+                                .side_chats
+                                .iter()
+                                .find(|pane| pane.descriptor.id == id)
+                            {
+                                this.side_ui.last_synced_draft.clone_from(&pane.draft);
+                            }
+                        });
                     }
                     InputEvent::PressEnter {
                         shift: false,
                         secondary: false,
                     } => {
+                        if textarea_is_composing(input, window, cx) {
+                            return;
+                        }
                         this.send_side_draft(id, window, cx);
                     }
                     _ => {}

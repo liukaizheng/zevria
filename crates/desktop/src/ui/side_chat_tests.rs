@@ -2,14 +2,83 @@
 use super::*;
 use crate::ui::{selection::SelectionPane, side_chat::compute_side_chat_layout};
 use gpui_kit::{
-    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
-    base::TextSelection, point, test::ClickOptions,
+    EntityInputHandler as _, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PlatformInput, base::TextSelection, point, test::ClickOptions,
 };
 use zevria_content::PromptImage;
 use zevria_foundation::{
     ModelProfileRef, ReasoningLevel, SideChatDescriptor, SideChatId, SideChatStatus,
 };
 use zevria_session_api::{SideChatCommand, SideChatEvent};
+
+#[gpui_kit::test]
+fn side_chat_ime_preedit_survives_controller_notifications_and_commits(cx: &mut TestAppContext) {
+    let (window, view, controller, mut receiver) = setup(cx);
+    let id = SideChatId::random();
+    event(&controller, created(id, "new side".into(), false), cx);
+    let composer = view.read_with(cx, |view, _| view.side_ui.input.clone().unwrap());
+    interact(window, cx, |window, cx| window.input("请", cx));
+    interact(window, cx, |window, cx| {
+        composer.update(cx, |input, cx| {
+            input.replace_and_mark_text_in_range(None, "ti'jiao", Some(7..7), window, cx);
+        });
+    });
+
+    for root_running in [false, true] {
+        if root_running {
+            event(
+                &controller,
+                E::Turn(TurnEvent::Started {
+                    turn_id: TurnId::new(1),
+                    mode: SessionMode::Build,
+                    message: Message::user("Main conversation prompt"),
+                    file_selections: Default::default(),
+                    references: Vec::new(),
+                }),
+                cx,
+            );
+        }
+        assert_eq!(
+            controller.read_with(cx, |c, _| c.clock_required()),
+            root_running
+        );
+        controller.update(cx, |_, cx| cx.notify());
+        interact(window, cx, |window, cx| {
+            composer.update(cx, |input, cx| {
+                assert_eq!(input.value().as_ref(), "请ti'jiao");
+                assert_eq!(input.marked_text_range(window, cx), Some(1..8));
+            });
+            assert_eq!(controller.read(cx).model().side_chats[0].draft, "请");
+        });
+    }
+
+    // The Side Chat has a committed draft and is idle even while the main turn runs.
+    interact(window, cx, |window, cx| window.press("enter", cx));
+    assert!(receiver.try_recv().is_err());
+    interact(window, cx, |window, cx| {
+        composer.update(cx, |input, cx| {
+            assert_eq!(input.marked_text_range(window, cx), Some(1..8));
+            input.replace_text_in_range(None, "提交", window, cx);
+            assert!(input.marked_text_range(window, cx).is_none());
+        });
+    });
+    assert_eq!(composer.read_with(cx, |input, _| input.value()), "请提交");
+    assert_eq!(
+        controller.read_with(cx, |c, _| c.model().side_chats[0].draft.clone()),
+        "请提交"
+    );
+
+    interact(window, cx, |window, cx| window.press("enter", cx));
+    let SessionCommand::Control(ControlCommand::SideChat(SideChatCommand::Submit {
+        id: sent,
+        text,
+    })) = receiver.try_recv().expect("Enter sends after IME commit")
+    else {
+        panic!("expected a Side Chat submission");
+    };
+    assert_eq!(sent, id);
+    assert_eq!(text.text_projection(), "请提交");
+}
 
 pub(super) fn created(id: SideChatId, request_id: String, awaiting_initial_turn: bool) -> E {
     E::SideChat(SideChatEvent::Created {

@@ -1,6 +1,8 @@
 //! Native composer admission, acceptance, and draft recovery.
 use super::*;
 use crate::controller::Phase;
+use gpui_kit::EntityInputHandler as _;
+use std::time::Duration;
 use zevria_content::PromptImage;
 use zevria_model::{CompactionBackend, CompactionTrigger};
 use zevria_presentation::conversation::HistoryEntry;
@@ -9,6 +11,131 @@ use zevria_session_api::{ManagementCommand, ModeSelectionResult, SubtaskEvent};
 const TURN: TurnId = TurnId::new(13);
 const FOLLOW_UP: &str = "newer draft";
 const SELECT_ALL: &str = if cfg!(windows) { "ctrl-a" } else { "cmd-a" };
+
+#[gpui_kit::test]
+fn ime_preedit_survives_controller_notifications_and_commits_cleanly(cx: &mut TestAppContext) {
+    let (window, view, controller, _) = setup(cx);
+    let composer = view.read_with(cx, |view, _| view.composer.clone());
+    interact(window, cx, |window, cx| {
+        composer.update(cx, |input, cx| {
+            input.replace_and_mark_text_in_range(None, "ti'jiao", Some(7..7), window, cx);
+        });
+    });
+
+    for clock_running in [false, true] {
+        if clock_running {
+            start(&controller, Message::user("Previous prompt"), cx);
+            cx.executor().advance_clock(Duration::from_millis(250));
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            controller.read_with(cx, |c, _| c.clock_required()),
+            clock_running
+        );
+        controller.update(cx, |_, cx| cx.notify());
+        interact(window, cx, |window, cx| {
+            composer.update(cx, |input, cx| {
+                assert_eq!(input.value().as_ref(), "ti'jiao");
+                assert_eq!(input.marked_text_range(window, cx), Some(0..7));
+            });
+            assert!(controller.read(cx).active().unwrap().draft.is_empty());
+
+            // Textarea's native text isn't in the text snapshots. Its painted
+            // IME underline distinguishes visible preedit from the placeholder.
+            let panel = window
+                .find("composer-panel")
+                .bounds()
+                .scale(window.scale_factor());
+            assert!(window.painted_underlines().iter().any(|underline| {
+                underline
+                    .bounds
+                    .intersect(&underline.content_mask.bounds)
+                    .intersects(&panel)
+            }));
+        });
+    }
+
+    interact(window, cx, |window, cx| {
+        composer.update(cx, |input, cx| {
+            input.replace_text_in_range(None, "提交", window, cx);
+            assert!(input.marked_text_range(window, cx).is_none());
+        });
+    });
+    assert_composer(&view, "提交", cx);
+}
+
+#[gpui_kit::test]
+fn ime_preedit_in_middle_of_existing_draft_survives_controller_notifications(
+    cx: &mut TestAppContext,
+) {
+    let (window, view, controller, _) = setup(cx);
+    let composer = view.read_with(cx, |view, _| view.composer.clone());
+    interact(window, cx, |window, cx| window.input("请帮我", cx));
+    interact(window, cx, |window, cx| {
+        composer.update(cx, |input, cx| {
+            let caret = "请".len();
+            input.set_selected_range(caret..caret, cx);
+            input.replace_and_mark_text_in_range(None, "ti'jiao", Some(7..7), window, cx);
+        });
+    });
+
+    controller.update(cx, |_, cx| cx.notify());
+    interact(window, cx, |window, cx| {
+        composer.update(cx, |input, cx| {
+            assert_eq!(input.value().as_ref(), "请ti'jiao帮我");
+            assert_eq!(input.marked_text_range(window, cx), Some(1..8));
+            assert_eq!(input.cursor(), "请ti'jiao".len());
+        });
+        assert_eq!(controller.read(cx).active().unwrap().draft, "请帮我");
+    });
+}
+
+#[gpui_kit::test]
+fn ime_composition_blocks_enter_submission_and_completions_but_allows_external_draft_replacement(
+    cx: &mut TestAppContext,
+) {
+    let (window, view, controller, mut receiver) = setup(cx);
+    let composer = view.read_with(cx, |view, _| view.composer.clone());
+    interact(window, cx, |window, cx| window.input("/", cx));
+    interact(window, cx, |window, cx| {
+        assert!(window.find(("completion-state", 0usize)).visible());
+        composer.update(cx, |input, cx| {
+            input.replace_and_mark_text_in_range(None, "comp", Some(4..4), window, cx);
+        });
+    });
+    interact(window, cx, |window, cx| {
+        view.update(cx, |view, cx| {
+            assert!(
+                view.completions(cx)
+                    .iter()
+                    .any(|(name, _)| name == "/compact")
+            );
+            assert!(view.active_completions(window, cx).is_empty());
+        });
+        assert!(window.try_find(("completion-state", 0usize)).is_none());
+        window.press("enter", cx);
+    });
+    cx.dispatch_action(window.into(), actions::Complete);
+    cx.dispatch_action(window.into(), actions::Submit);
+    cx.run_until_parked();
+    assert!(receiver.try_recv().is_err());
+    interact(window, cx, |window, cx| {
+        composer.update(cx, |input, cx| {
+            assert_eq!(input.value().as_ref(), "/comp");
+            assert_eq!(input.marked_text_range(window, cx), Some(1..5));
+        });
+        assert_eq!(controller.read(cx).active().unwrap().draft, "/");
+    });
+
+    // An actual change to the committed draft in the same slot supersedes preedit.
+    controller.update(cx, |c, cx| c.edit_draft("replacement draft".into(), cx));
+    interact(window, cx, |window, cx| {
+        composer.update(cx, |input, cx| {
+            assert!(input.marked_text_range(window, cx).is_none());
+        });
+    });
+    assert_composer(&view, "replacement draft", cx);
+}
 
 fn submit(window: Window, text: &str, cx: &mut TestAppContext) {
     interact(window, cx, |window, cx| window.input(text, cx));
