@@ -62,7 +62,8 @@ impl MarkdownPlugin for InlineMath {
         let formula = node.data::<MathData>()?.0.as_ref()?.clone();
         let mut em = f32::from(context.font_size()) * MATH_EM_RATIO;
         em *= (MAX_INLINE_WIDTH / (formula.width as f32 * em)).min(1.);
-        if !raster::fits_layout(&formula, em, window.scale_factor()) {
+        let scale = window.scale_factor();
+        if !raster::fits_layout(&formula, em, scale) {
             return None;
         }
         let baseline = px(formula.height as f32 * em);
@@ -70,6 +71,7 @@ impl MarkdownPlugin for InlineMath {
             InlineElement::new(formula_element(
                 formula,
                 em,
+                scale,
                 context.text_style().clone(),
                 node.as_text().to_owned(),
             ))
@@ -114,7 +116,8 @@ impl MarkdownPlugin for DisplayMath {
         let style = window.text_style();
         let em = f32::from(style.font_size.to_pixels(window.rem_size())) * MATH_EM_RATIO;
         let width = px(formula.width as f32 * em);
-        if !raster::fits_layout(&formula, em, window.scale_factor()) {
+        let scale = window.scale_factor();
+        if !raster::fits_layout(&formula, em, scale) {
             return div()
                 .font_family(super::style::MONO_FONT)
                 .child(node.as_text().to_owned())
@@ -140,6 +143,7 @@ impl MarkdownPlugin for DisplayMath {
                     .child(formula_element(
                         formula,
                         em,
+                        scale,
                         style,
                         node.as_text().to_owned(),
                     )),
@@ -172,18 +176,36 @@ fn closed_display(source: &str) -> bool {
     }
 }
 
+fn ceil_device_px(raw_height: f32, scale: f32) -> f32 {
+    if !scale.is_finite() || scale <= 0. {
+        return raw_height.ceil();
+    }
+    let mut device = (raw_height * scale).ceil().max(1.);
+    // A product just above an integer can round back down to that integer.
+    if device / scale < raw_height {
+        device += 1.;
+    }
+    device / scale
+}
+
 /// A fixed em-metric box. Creating and measuring it never allocates a raster.
 fn formula_element(
     formula: Arc<Formula>,
     em: f32,
+    scale: f32,
     style: TextStyle,
     source: String,
 ) -> impl IntoElement {
     let width = px(formula.width as f32 * em);
-    // GPUI rounds native element layouts to pixels. Round the box outward so
-    // zero-depth formulas (AB, \\square) cannot acquire a measured height below
-    // their explicit alphabetic baseline and spuriously become source text.
-    let height = px(((formula.height + formula.depth) as f32 * em).ceil());
+    let raw_height = (formula.height + formula.depth) as f32 * em;
+    // GPUI rounds layout to the device grid. At fractional scales a logical
+    // ceiling can still round below a zero-depth formula's explicit alphabetic
+    // baseline, forcing source-text fallback. Round inline height outward only.
+    let height = if formula.display {
+        px(raw_height.ceil())
+    } else {
+        px(ceil_device_px(raw_height, scale))
+    };
     canvas(
         |_, _, _| (),
         move |bounds, (), window, cx| {

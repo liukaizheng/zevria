@@ -138,6 +138,16 @@ impl MathRasters {
     pub(super) fn len(&self) -> usize {
         self.entries.len()
     }
+
+    #[cfg(test)]
+    pub(super) fn contains_inline(&self, tex: &str, em: f32, scale: f32) -> bool {
+        self.entries.iter().any(|(key, entry)| {
+            !key.display
+                && key.em == em.to_bits()
+                && key.scale == scale.to_bits()
+                && entry.tex.as_ref() == tex
+        })
+    }
 }
 
 #[cfg(test)]
