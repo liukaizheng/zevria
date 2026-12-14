@@ -18,6 +18,7 @@ gpui_kit::actions!(
         NewSession,
         ToggleSidebar,
         ToggleGitDiff,
+        ToggleGitGraph,
         ToggleJobs,
         ToggleSubtasks,
         ToggleSideChat,
@@ -103,6 +104,7 @@ impl Shortcut {
     pub const QUIT: Self = Self::platform("cmd-q", "ctrl-q");
     pub const TOGGLE_SIDEBAR: Self = Self::platform("ctrl-cmd-s", "ctrl-shift-s");
     pub const TOGGLE_GIT_DIFF: Self = Self::platform("shift-cmd-g", "ctrl-shift-g");
+    pub const TOGGLE_GIT_GRAPH: Self = Self::platform("alt-cmd-g", "alt-shift-g");
     pub const TOGGLE_JOBS: Self = Self::platform("shift-cmd-j", "ctrl-shift-y");
     pub const TOGGLE_SIDE_CHAT: Self = Self::platform("shift-cmd-s", "ctrl-shift-l");
     pub const TOGGLE_SUBTASKS: Self = Self::platform("shift-cmd-t", "ctrl-shift-t");
@@ -261,6 +263,9 @@ fn bindings() -> impl IntoIterator<Item = (Shortcut, KeyBinding)> {
         Shortcut::TOGGLE_GIT_DIFF.bind(ToggleGitDiff, desktop),
         Shortcut::TOGGLE_GIT_DIFF.bind(ToggleGitDiff, input),
         Shortcut::ESCAPE.bind(Cancel, Some("ZevriaGitDiff > Input")),
+        Shortcut::TOGGLE_GIT_GRAPH.bind(ToggleGitGraph, desktop),
+        Shortcut::TOGGLE_GIT_GRAPH.bind(ToggleGitGraph, input),
+        Shortcut::ESCAPE.bind(Cancel, Some("ZevriaGitGraph > Input")),
         Shortcut::TOGGLE_JOBS.bind(ToggleJobs, desktop),
         Shortcut::TOGGLE_JOBS.bind(ToggleJobs, input),
         Shortcut::ESCAPE.bind(Cancel, Some("ZevriaJobs")),
@@ -462,6 +467,12 @@ pub(crate) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 "Inspect changed workspace files side by side",
                 &[Shortcut::TOGGLE_GIT_DIFF],
                 "changes status split review /diff",
+            ),
+            ShortcutEntry::new(
+                "Toggle Git graph",
+                "Inspect repository commit history, branches, and diffs",
+                &[Shortcut::TOGGLE_GIT_GRAPH],
+                "history commits branches log dag compare /graph /gitgraph",
             ),
             ShortcutEntry::new(
                 "Toggle Side Chat",
@@ -696,6 +707,7 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::action("New Side Chat", NewSideChat),
             MenuItem::action("Toggle sidebar", ToggleSidebar),
             MenuItem::action("Toggle Git diff", ToggleGitDiff),
+            MenuItem::action("Toggle Git graph", ToggleGitGraph),
             MenuItem::action("Toggle jobs panel", ToggleJobs),
             MenuItem::action("Toggle subtasks panel", ToggleSubtasks),
             MenuItem::separator(),
@@ -740,7 +752,7 @@ mod tests {
             .iter()
             .flat_map(|group| group.entries)
             .collect::<Vec<_>>();
-        assert_eq!(entries.len(), 46);
+        assert_eq!(entries.len(), 47);
         for entry in entries {
             assert!(!entry.shortcuts.is_empty(), "{}", entry.title);
             for &shortcut in entry.shortcuts {

@@ -176,7 +176,7 @@ fn decode(
         image.apply_orientation(orientation);
     }
     let mut rgba = image.into_rgba8();
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     Some(Arc::new(RenderImage::new([Frame::new(rgba)])))

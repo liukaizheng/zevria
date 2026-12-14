@@ -48,7 +48,7 @@ fn markdown_source_is_lazy_and_preview_quotes_original_utf8(cx: &mut TestAppCont
         w.press(Shortcut::QUOTE_FILE.key(), cx);
     });
     controller.read_with(cx, |c, _| {
-        let quoted = c.active().unwrap().file_selections.get(0).unwrap();
+        let quoted = c.active().unwrap().file_selections.first().unwrap();
         assert_eq!(
             (quoted.path.as_str(), quoted.start_line, quoted.end_line),
             ("readme.MD", 1, 1)

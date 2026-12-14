@@ -104,6 +104,13 @@ impl DesktopWindow {
             self.sync_composer_draft(false, window, cx);
             return;
         }
+        if let Some(branch_ref) = zevria_presentation::git_graph::graph_command(&draft) {
+            self.open_git_graph(branch_ref, window, cx);
+            self.controller
+                .update(cx, |c, cx| c.edit_composer_draft(String::new(), cx));
+            self.sync_composer_draft(false, window, cx);
+            return;
+        }
         self.controller.update(cx, |this, cx| {
             if this.active().is_some_and(|slot| slot.draft != draft) {
                 this.edit_draft(draft, cx);
@@ -169,13 +176,20 @@ impl DesktopWindow {
             .collect();
         if let Some(query) = zevria_presentation::completion::command_query(&text, cursor)
             && query.kind == zevria_presentation::completion::CompletionKind::Command
-            && "diff".starts_with(&query.prefix.to_ascii_lowercase())
-            && !entries.iter().any(|(name, _)| name == "/diff")
         {
-            entries.push((
-                "/diff".into(),
-                "Inspect workspace Git diff side by side".into(),
-            ));
+            let prefix = query.prefix.to_ascii_lowercase();
+            if "diff".starts_with(&prefix) && !entries.iter().any(|(name, _)| name == "/diff") {
+                entries.push((
+                    "/diff".into(),
+                    "Inspect workspace Git diff side by side".into(),
+                ));
+            }
+            if "graph".starts_with(&prefix) && !entries.iter().any(|(name, _)| name == "/graph") {
+                entries.push((
+                    "/graph".into(),
+                    "Inspect repository Git commit graph".into(),
+                ));
+            }
         }
         entries.truncate(8);
         entries

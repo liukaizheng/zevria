@@ -2,6 +2,8 @@ pub mod assets;
 pub mod blocks;
 pub mod composer;
 mod git_diff;
+mod git_diff_surface;
+mod git_graph;
 mod images;
 mod jobs;
 mod markdown_preview;

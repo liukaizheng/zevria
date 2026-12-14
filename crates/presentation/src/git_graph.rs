@@ -1,0 +1,1633 @@
+//! Frontend-neutral Git commit graph loading, DAG lane layout, commit detail,
+//! and two-commit comparison for read-only repository history inspection.
+use crate::{
+    git_diff::{
+        FileLineStats, GitFileStatus, LoadedFileDiff, parse_numstat_z, parse_porcelain_z,
+        status_from_char, strip_workspace_prefix,
+    },
+    git_process::{
+        GIT_TIMEOUT, MAX_GRAPH_BYTES, MAX_STATUS_BYTES, RepoInfo, RepoResolution,
+        compute_empty_tree_oid, resolve_repo, run_git, run_unified_diff_with_fallback,
+    },
+};
+use anyhow::{Result, anyhow};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+};
+
+pub const DEFAULT_GRAPH_LIMIT: usize = 300;
+pub const GRAPH_PAGE_STEP: usize = 300;
+pub const MAX_GRAPH_LIMIT: usize = 5000;
+pub const LANE_COLOR_COUNT: usize = 8;
+
+/// Parse a local `/graph [ref]` or `/gitgraph [ref]` command.
+/// Only matches when the entire single-line draft is the command itself.
+pub fn graph_command(input: &str) -> Option<Option<String>> {
+    if input.contains(['\r', '\n']) {
+        return None;
+    }
+    let rest = input.strip_prefix('/')?;
+    let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+    let cmd = &rest[..end];
+    if !cmd.eq_ignore_ascii_case("graph") && !cmd.eq_ignore_ascii_case("gitgraph") {
+        return None;
+    }
+    let arg = rest[end..].trim();
+    if arg.is_empty() {
+        Some(None)
+    } else {
+        Some(Some(arg.to_owned()))
+    }
+}
+
+/// Classification of a Git reference attached to a commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GitRefKind {
+    Head,
+    LocalBranch,
+    RemoteBranch,
+    Tag,
+    Stash,
+}
+
+impl GitRefKind {
+    pub const fn sort_rank(self) -> u8 {
+        match self {
+            Self::Head => 0,
+            Self::LocalBranch => 1,
+            Self::RemoteBranch => 2,
+            Self::Tag => 3,
+            Self::Stash => 4,
+        }
+    }
+}
+
+/// One Git branch, tag, HEAD, or stash ref pointing to a commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitRef {
+    pub name: String,
+    pub full_name: String,
+    pub kind: GitRefKind,
+    pub commit_oid: String,
+    pub is_current: bool,
+}
+
+/// Which refs/branches the graph log traverses.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum GitGraphRefFilter {
+    /// All local branches and tags (plus remote branches when `include_remotes` is true).
+    #[default]
+    All,
+    /// Current `HEAD` history only.
+    Head,
+    /// A specific branch or tag (stored as its full ref name, e.g. `refs/heads/main`).
+    Ref(String),
+}
+
+/// Query parameters for loading the repository commit graph.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitGraphQuery {
+    pub ref_filter: GitGraphRefFilter,
+    pub include_remotes: bool,
+    pub first_parent_only: bool,
+    pub limit: usize,
+}
+
+impl Default for GitGraphQuery {
+    fn default() -> Self {
+        Self {
+            ref_filter: GitGraphRefFilter::All,
+            include_remotes: true,
+            first_parent_only: false,
+            limit: DEFAULT_GRAPH_LIMIT,
+        }
+    }
+}
+
+/// Compact summary for one commit row in the graph list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitCommitSummary {
+    pub oid: String,
+    pub short_oid: String,
+    pub parents: Vec<String>,
+    pub subject: String,
+    pub author_name: String,
+    pub author_email: String,
+    pub author_timestamp: i64,
+    pub refs: Vec<GitRef>,
+    pub is_head: bool,
+    pub is_merge: bool,
+    pub is_stash: bool,
+}
+
+/// Synthetic top-row summary when the working tree has uncommitted changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UncommittedSummary {
+    pub staged_count: usize,
+    pub unstaged_count: usize,
+    pub untracked_count: usize,
+    pub total_count: usize,
+}
+
+/// Payload of one row in the commit graph table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GitGraphRowKind {
+    Uncommitted(UncommittedSummary),
+    Commit(GitCommitSummary),
+}
+
+/// Visual glyph type for a graph row's commit node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GraphNodeKind {
+    Commit,
+    Merge,
+    Head,
+    Uncommitted,
+    Stash,
+}
+
+/// Segment geometry type drawn inside a single graph row cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GraphEdgeKind {
+    /// Continuous lane from top edge (`y = 0`) to bottom edge (`y = h`).
+    /// When `from_lane != to_lane`, curves smoothly left in the bottom half of the row.
+    PassThrough,
+    /// Branch line entering from top (`from_lane, y = 0`) into this row's node (`to_lane, y = mid`).
+    IncomingMerge,
+    /// Edge leaving this row's node (`from_lane, y = mid`) to parent lane at bottom (`to_lane, y = h`).
+    OutgoingParent,
+}
+
+/// One colored stroke segment within a graph row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphEdge {
+    pub from_lane: usize,
+    pub to_lane: usize,
+    pub color_index: usize,
+    pub kind: GraphEdgeKind,
+    pub dashed: bool,
+}
+
+/// Precomputed lane geometry for rendering one row of the DAG.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphRowLayout {
+    pub node_lane: usize,
+    pub node_color: usize,
+    pub node_kind: GraphNodeKind,
+    pub edges: Vec<GraphEdge>,
+    pub max_lane: usize,
+}
+
+/// One renderable row in the commit graph.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitGraphRow {
+    pub kind: GitGraphRowKind,
+    pub layout: GraphRowLayout,
+}
+
+impl GitGraphRow {
+    pub fn commit(&self) -> Option<&GitCommitSummary> {
+        match &self.kind {
+            GitGraphRowKind::Commit(commit) => Some(commit),
+            GitGraphRowKind::Uncommitted(_) => None,
+        }
+    }
+
+    pub fn oid(&self) -> Option<&str> {
+        self.commit().map(|c| c.oid.as_str())
+    }
+}
+
+/// Loaded snapshot of the repository commit graph and refs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitGraphSnapshot {
+    pub repo_root: PathBuf,
+    pub workspace_prefix: String,
+    pub branch: String,
+    pub head_oid: Option<String>,
+    pub empty_tree_oid: Option<String>,
+    pub local_branches: Vec<GitRef>,
+    pub remote_branches: Vec<GitRef>,
+    pub tags: Vec<GitRef>,
+    pub uncommitted: Option<UncommittedSummary>,
+    pub rows: Vec<GitGraphRow>,
+    pub max_lanes: usize,
+    pub has_more: bool,
+}
+
+impl GitGraphSnapshot {
+    pub fn commit_count(&self) -> usize {
+        self.rows
+            .iter()
+            .filter(|r| matches!(r.kind, GitGraphRowKind::Commit(_)))
+            .count()
+    }
+
+    pub fn find_oid_index(&self, oid: &str) -> Option<usize> {
+        self.rows.iter().position(|r| r.oid() == Some(oid))
+    }
+
+    /// Resolve a user-provided short/full ref name (e.g. `"main"`, `"origin/main"`, `"v0.8.0"`)
+    /// to a `GitGraphRefFilter`.
+    pub fn resolve_ref_filter(&self, query: &str) -> Option<GitGraphRefFilter> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("all") {
+            return Some(GitGraphRefFilter::All);
+        }
+        if trimmed.eq_ignore_ascii_case("head") {
+            return Some(GitGraphRefFilter::Head);
+        }
+        self.local_branches
+            .iter()
+            .chain(self.remote_branches.iter())
+            .chain(self.tags.iter())
+            .find(|r| r.name == trimmed || r.full_name == trimmed)
+            .map(|r| GitGraphRefFilter::Ref(r.full_name.clone()))
+    }
+}
+
+/// Result of loading a workspace's Git commit graph.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GitGraphResult {
+    Ready(Box<GitGraphSnapshot>),
+    NotAGitRepo,
+    GitUnavailable(String),
+}
+
+/// One changed file in a commit or two-commit comparison.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitCommitFile {
+    pub repo_path: String,
+    pub display_path: String,
+    pub old_repo_path: Option<String>,
+    pub old_display_path: Option<String>,
+    pub status: GitFileStatus,
+    pub stats: Option<FileLineStats>,
+}
+
+/// Full metadata and changed files for one commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitCommitDetail {
+    pub oid: String,
+    pub short_oid: String,
+    pub parents: Vec<String>,
+    pub subject: String,
+    pub body: String,
+    pub author_name: String,
+    pub author_email: String,
+    pub author_timestamp: i64,
+    pub committer_name: String,
+    pub committer_email: String,
+    pub committer_timestamp: i64,
+    pub files: Vec<GitCommitFile>,
+}
+
+impl GitCommitDetail {
+    pub fn totals(&self) -> (usize, usize) {
+        self.files
+            .iter()
+            .filter_map(|f| f.stats)
+            .filter(|s| !s.binary)
+            .fold((0, 0), |(a, d), s| (a + s.additions, d + s.deletions))
+    }
+}
+
+/// Aggregated changed files between two arbitrary commits (`base_oid..target_oid`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitCompareDetail {
+    pub base_oid: String,
+    pub base_short: String,
+    pub base_subject: String,
+    pub target_oid: String,
+    pub target_short: String,
+    pub target_subject: String,
+    pub files: Vec<GitCommitFile>,
+}
+
+impl GitCompareDetail {
+    pub fn totals(&self) -> (usize, usize) {
+        self.files
+            .iter()
+            .filter_map(|f| f.stats)
+            .filter(|s| !s.binary)
+            .fold((0, 0), |(a, d), s| (a + s.additions, d + s.deletions))
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ActiveLane {
+    target_oid: String,
+    color_idx: usize,
+    dashed: bool,
+}
+
+#[derive(Clone, Debug)]
+struct TentativeLane {
+    lane: ActiveLane,
+    origin_pass_through: Option<usize>,
+}
+
+fn alloc_lane_color(avoid: &[Option<usize>], next_color: &mut usize) -> usize {
+    for _ in 0..LANE_COLOR_COUNT {
+        let candidate = *next_color % LANE_COLOR_COUNT;
+        *next_color = next_color.wrapping_add(1);
+        if !avoid.contains(&Some(candidate)) {
+            return candidate;
+        }
+    }
+    let fallback = *next_color % LANE_COLOR_COUNT;
+    *next_color = next_color.wrapping_add(1);
+    fallback
+}
+
+/// Compute a deterministic, compact, row-boundary-continuous multi-lane DAG layout.
+pub fn compute_graph_layout(
+    commits: Vec<GitCommitSummary>,
+    uncommitted: Option<UncommittedSummary>,
+    head_oid: Option<&str>,
+) -> (Vec<GitGraphRow>, usize) {
+    let mut rows = Vec::with_capacity(commits.len() + usize::from(uncommitted.is_some()));
+    let mut lanes: Vec<Option<ActiveLane>> = Vec::new();
+    let mut next_color: usize = 0;
+    let mut global_max_lane: usize = 0;
+
+    let head_in_commits = head_oid.is_some_and(|head| commits.iter().any(|c| c.oid == head));
+
+    if let Some(summary) = uncommitted {
+        let mut edges = Vec::new();
+        if let Some(head) = head_oid
+            && head_in_commits
+        {
+            lanes.push(Some(ActiveLane {
+                target_oid: head.to_owned(),
+                color_idx: 0,
+                dashed: true,
+            }));
+            next_color = 1;
+            edges.push(GraphEdge {
+                from_lane: 0,
+                to_lane: 0,
+                color_index: 0,
+                kind: GraphEdgeKind::OutgoingParent,
+                dashed: true,
+            });
+        }
+        rows.push(GitGraphRow {
+            kind: GitGraphRowKind::Uncommitted(summary),
+            layout: GraphRowLayout {
+                node_lane: 0,
+                node_color: 0,
+                node_kind: GraphNodeKind::Uncommitted,
+                edges,
+                max_lane: 0,
+            },
+        });
+    }
+
+    for commit in commits {
+        let matching: Vec<usize> = lanes
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, slot)| {
+                slot.as_ref()
+                    .is_some_and(|l| l.target_oid == commit.oid)
+                    .then_some(idx)
+            })
+            .collect();
+
+        let (node_lane, node_color) = if let Some(&first_col) = matching.first() {
+            let color = lanes[first_col].as_ref().expect("matched lane").color_idx;
+            (first_col, color)
+        } else {
+            let col = lanes.len();
+            let left_color = col
+                .checked_sub(1)
+                .and_then(|i| lanes.get(i))
+                .and_then(|s| s.as_ref())
+                .map(|l| l.color_idx);
+            let color = alloc_lane_color(&[left_color], &mut next_color);
+            (col, color)
+        };
+
+        let mut edges = Vec::new();
+        let mut row_max_lane = node_lane.max(lanes.len().saturating_sub(1));
+
+        // Incoming edges (top -> mid) for lanes targeting this commit.
+        for &col in &matching {
+            let lane = lanes[col].take().expect("matched lane");
+            row_max_lane = row_max_lane.max(col);
+            edges.push(GraphEdge {
+                from_lane: col,
+                to_lane: node_lane,
+                color_index: lane.color_idx,
+                kind: GraphEdgeKind::IncomingMerge,
+                dashed: lane.dashed,
+            });
+        }
+
+        // Build tentative outgoing lanes (mid -> bottom) prior to left-compaction.
+        let mut tentative: Vec<Option<TentativeLane>> = lanes
+            .into_iter()
+            .enumerate()
+            .map(|(col, slot)| {
+                slot.map(|lane| TentativeLane {
+                    lane,
+                    origin_pass_through: Some(col),
+                })
+            })
+            .collect();
+        if tentative.len() <= node_lane {
+            tentative.resize(node_lane + 1, None);
+        }
+
+        // Deduplicate parent OIDs while preserving parent order.
+        let mut seen_parents = HashSet::new();
+        let parents: Vec<&str> = commit
+            .parents
+            .iter()
+            .map(String::as_str)
+            .filter(|p| seen_parents.insert(*p))
+            .collect();
+
+        let mut outgoing_targets: Vec<(usize, usize)> = Vec::new();
+        for (p_idx, parent_oid) in parents.into_iter().enumerate() {
+            let existing = tentative.iter().position(|slot| {
+                slot.as_ref()
+                    .is_some_and(|t| t.lane.target_oid == parent_oid)
+            });
+
+            if let Some(existing_slot) = existing {
+                let edge_color = if p_idx == 0 {
+                    node_color
+                } else {
+                    tentative[existing_slot]
+                        .as_ref()
+                        .expect("existing slot")
+                        .lane
+                        .color_idx
+                };
+                outgoing_targets.push((existing_slot, edge_color));
+            } else if p_idx == 0 && tentative[node_lane].is_none() {
+                tentative[node_lane] = Some(TentativeLane {
+                    lane: ActiveLane {
+                        target_oid: parent_oid.to_owned(),
+                        color_idx: node_color,
+                        dashed: false,
+                    },
+                    origin_pass_through: None,
+                });
+                outgoing_targets.push((node_lane, node_color));
+            } else {
+                let slot = (node_lane..tentative.len())
+                    .find(|&i| tentative[i].is_none())
+                    .or_else(|| tentative.iter().position(Option::is_none))
+                    .unwrap_or_else(|| {
+                        tentative.push(None);
+                        tentative.len() - 1
+                    });
+                let left_color = slot
+                    .checked_sub(1)
+                    .and_then(|i| tentative.get(i))
+                    .and_then(|s| s.as_ref())
+                    .map(|t| t.lane.color_idx);
+                let right_color = tentative
+                    .get(slot + 1)
+                    .and_then(|s| s.as_ref())
+                    .map(|t| t.lane.color_idx);
+                let color = alloc_lane_color(
+                    &[Some(node_color), left_color, right_color],
+                    &mut next_color,
+                );
+                tentative[slot] = Some(TentativeLane {
+                    lane: ActiveLane {
+                        target_oid: parent_oid.to_owned(),
+                        color_idx: color,
+                        dashed: false,
+                    },
+                    origin_pass_through: None,
+                });
+                outgoing_targets.push((slot, color));
+            }
+        }
+
+        // Order-preserving left-compaction: removes gaps without crossing pass-through lines.
+        let mut slot_map: Vec<Option<usize>> = vec![None; tentative.len()];
+        let mut next_lanes: Vec<Option<ActiveLane>> = Vec::with_capacity(tentative.len());
+        for (old_slot, maybe) in tentative.into_iter().enumerate() {
+            if let Some(item) = maybe {
+                let new_col = next_lanes.len();
+                slot_map[old_slot] = Some(new_col);
+                if let Some(pass_from) = item.origin_pass_through {
+                    row_max_lane = row_max_lane.max(pass_from).max(new_col);
+                    edges.push(GraphEdge {
+                        from_lane: pass_from,
+                        to_lane: new_col,
+                        color_index: item.lane.color_idx,
+                        kind: GraphEdgeKind::PassThrough,
+                        dashed: item.lane.dashed,
+                    });
+                }
+                next_lanes.push(Some(item.lane));
+            }
+        }
+
+        for (tentative_slot, edge_color) in outgoing_targets {
+            let to_lane = slot_map[tentative_slot].expect("mapped outgoing slot");
+            row_max_lane = row_max_lane.max(to_lane);
+            edges.push(GraphEdge {
+                from_lane: node_lane,
+                to_lane,
+                color_index: edge_color,
+                kind: GraphEdgeKind::OutgoingParent,
+                dashed: false,
+            });
+        }
+
+        let node_kind = if commit.is_head {
+            GraphNodeKind::Head
+        } else if commit.is_stash {
+            GraphNodeKind::Stash
+        } else if commit.is_merge {
+            GraphNodeKind::Merge
+        } else {
+            GraphNodeKind::Commit
+        };
+
+        global_max_lane = global_max_lane.max(row_max_lane);
+        rows.push(GitGraphRow {
+            kind: GitGraphRowKind::Commit(commit),
+            layout: GraphRowLayout {
+                node_lane,
+                node_color,
+                node_kind,
+                edges,
+                max_lane: row_max_lane,
+            },
+        });
+        lanes = next_lanes;
+    }
+
+    let max_lanes = if rows.is_empty() {
+        0
+    } else {
+        global_max_lane + 1
+    };
+    (rows, max_lanes)
+}
+
+/// Inspect the Git repository commit graph, refs, and dirty summary for `workspace`.
+pub fn load_graph(workspace: &Path, query: &GitGraphQuery) -> Result<GitGraphResult> {
+    let RepoInfo {
+        repo_root,
+        workspace_prefix,
+        has_head,
+        head_oid,
+        empty_tree_oid,
+        branch,
+    } = match resolve_repo(workspace, true)? {
+        RepoResolution::Ready(info) => info,
+        RepoResolution::NotAGitRepo => return Ok(GitGraphResult::NotAGitRepo),
+        RepoResolution::GitUnavailable(msg) => return Ok(GitGraphResult::GitUnavailable(msg)),
+    };
+
+    let (local_branches, remote_branches, tags, mut refs_by_oid) =
+        load_refs(&repo_root, head_oid.as_deref())?;
+
+    let uncommitted = load_uncommitted_summary(&repo_root, &workspace_prefix);
+
+    let limit = query.limit.clamp(1, MAX_GRAPH_LIMIT);
+    let (mut commits, has_more) = if has_head {
+        load_commits(
+            &repo_root,
+            query,
+            limit,
+            &local_branches,
+            &remote_branches,
+            &tags,
+            head_oid.as_deref(),
+        )?
+    } else {
+        (Vec::new(), false)
+    };
+
+    for commit in &mut commits {
+        if let Some(mut commit_refs) = refs_by_oid.remove(&commit.oid) {
+            if !query.include_remotes {
+                commit_refs.retain(|r| r.kind != GitRefKind::RemoteBranch);
+            }
+            commit_refs.sort_by(|a, b| {
+                b.is_current
+                    .cmp(&a.is_current)
+                    .then_with(|| a.kind.sort_rank().cmp(&b.kind.sort_rank()))
+                    .then_with(|| a.name.cmp(&b.name))
+            });
+            commit.is_stash = commit_refs.iter().any(|r| r.kind == GitRefKind::Stash);
+            commit.refs = commit_refs;
+        }
+        commit.is_head = head_oid.as_deref() == Some(commit.oid.as_str());
+    }
+
+    let (rows, max_lanes) = compute_graph_layout(commits, uncommitted, head_oid.as_deref());
+
+    Ok(GitGraphResult::Ready(Box::new(GitGraphSnapshot {
+        repo_root,
+        workspace_prefix,
+        branch,
+        head_oid,
+        empty_tree_oid,
+        local_branches,
+        remote_branches,
+        tags,
+        uncommitted,
+        rows,
+        max_lanes,
+        has_more,
+    })))
+}
+
+fn load_uncommitted_summary(
+    repo_root: &Path,
+    workspace_prefix: &str,
+) -> Option<UncommittedSummary> {
+    let mut args = vec![
+        "-c",
+        "core.quotepath=false",
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+    ];
+    if !workspace_prefix.is_empty() {
+        args.push("--");
+        args.push(workspace_prefix);
+    }
+    let out = run_git(repo_root, args, MAX_STATUS_BYTES, GIT_TIMEOUT).ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let files = parse_porcelain_z(&out.stdout, workspace_prefix);
+    if files.is_empty() {
+        return None;
+    }
+    let staged_count = files.iter().filter(|f| f.staged_status.is_some()).count();
+    let untracked_count = files.iter().filter(|f| f.is_untracked()).count();
+    let unstaged_count = files
+        .iter()
+        .filter(|f| f.unstaged_status.is_some() && !f.is_untracked())
+        .count();
+    Some(UncommittedSummary {
+        staged_count,
+        unstaged_count,
+        untracked_count,
+        total_count: files.len(),
+    })
+}
+
+type LoadedRefs = (
+    Vec<GitRef>,
+    Vec<GitRef>,
+    Vec<GitRef>,
+    HashMap<String, Vec<GitRef>>,
+);
+
+fn load_refs(repo_root: &Path, head_oid: Option<&str>) -> Result<LoadedRefs> {
+    let out = run_git(
+        repo_root,
+        [
+            "-c",
+            "core.quotepath=false",
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(refname)%00%(refname:short)%00%(objectname)%00%(HEAD)%00%(*objectname)%00%(symref)",
+            "refs/heads",
+            "refs/remotes",
+            "refs/tags",
+        ],
+        MAX_STATUS_BYTES,
+        GIT_TIMEOUT,
+    )
+    .map_err(|err| anyhow!("Failed to load Git refs: {err}"))?;
+
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(anyhow!("git for-each-ref failed: {}", stderr.trim()));
+    }
+
+    let mut local_branches = Vec::new();
+    let mut remote_branches = Vec::new();
+    let mut tags = Vec::new();
+    let mut by_oid: HashMap<String, Vec<GitRef>> = HashMap::new();
+    let mut has_current_branch = false;
+
+    for git_ref in parse_for_each_ref(&out.stdout) {
+        if git_ref.is_current {
+            has_current_branch = true;
+        }
+        by_oid
+            .entry(git_ref.commit_oid.clone())
+            .or_default()
+            .push(git_ref.clone());
+        match git_ref.kind {
+            GitRefKind::LocalBranch => local_branches.push(git_ref),
+            GitRefKind::RemoteBranch => remote_branches.push(git_ref),
+            GitRefKind::Tag => tags.push(git_ref),
+            GitRefKind::Head | GitRefKind::Stash => {}
+        }
+    }
+
+    // Detached HEAD: attach an explicit HEAD badge so the commit is unmistakably marked.
+    if !has_current_branch && let Some(oid) = head_oid {
+        by_oid.entry(oid.to_owned()).or_default().push(GitRef {
+            name: "HEAD".into(),
+            full_name: "HEAD".into(),
+            kind: GitRefKind::Head,
+            commit_oid: oid.to_owned(),
+            is_current: true,
+        });
+    }
+
+    // Best-effort stash refs (ignored when there are no stashes).
+    if let Ok(stash_out) = run_git(
+        repo_root,
+        [
+            "-c",
+            "core.quotepath=false",
+            "stash",
+            "list",
+            "--format=%H%x1f%gd%x1e",
+        ],
+        256 * 1024,
+        GIT_TIMEOUT,
+    ) && stash_out.status.success()
+    {
+        for record in stash_out.stdout.split(|&b| b == 0x1e) {
+            let text = String::from_utf8_lossy(record);
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some((oid, name)) = trimmed.split_once('\x1f')
+                && !oid.is_empty()
+                && !name.is_empty()
+            {
+                by_oid.entry(oid.to_owned()).or_default().push(GitRef {
+                    name: name.to_owned(),
+                    full_name: name.to_owned(),
+                    kind: GitRefKind::Stash,
+                    commit_oid: oid.to_owned(),
+                    is_current: false,
+                });
+            }
+        }
+    }
+
+    // Put the current branch first in local_branches for quick scanning.
+    local_branches.sort_by_key(|branch| std::cmp::Reverse(branch.is_current));
+
+    Ok((local_branches, remote_branches, tags, by_oid))
+}
+
+pub(crate) fn parse_for_each_ref(bytes: &[u8]) -> Vec<GitRef> {
+    let mut out = Vec::new();
+    for line in bytes.split(|&b| b == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.split(|&b| b == 0);
+        let (Some(full_raw), Some(short_raw), Some(oid_raw), Some(head_raw), Some(peeled_raw)) = (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) else {
+            continue;
+        };
+        let symref_raw = parts.next().unwrap_or_default();
+        if !symref_raw.is_empty() {
+            // Skip symbolic refs such as `refs/remotes/origin/HEAD`.
+            continue;
+        }
+        let full_name = String::from_utf8_lossy(full_raw).into_owned();
+        let name = String::from_utf8_lossy(short_raw).into_owned();
+        let oid = String::from_utf8_lossy(oid_raw).into_owned();
+        let peeled = String::from_utf8_lossy(peeled_raw).into_owned();
+        let commit_oid = if peeled.is_empty() { oid } else { peeled };
+        if full_name.is_empty() || name.is_empty() || commit_oid.is_empty() {
+            continue;
+        }
+        let kind = if full_name.starts_with("refs/heads/") {
+            GitRefKind::LocalBranch
+        } else if full_name.starts_with("refs/remotes/") {
+            GitRefKind::RemoteBranch
+        } else if full_name.starts_with("refs/tags/") {
+            GitRefKind::Tag
+        } else {
+            continue;
+        };
+        let is_current = head_raw == b"*";
+        out.push(GitRef {
+            name,
+            full_name,
+            kind,
+            commit_oid,
+            is_current,
+        });
+    }
+    out
+}
+
+fn load_commits(
+    repo_root: &Path,
+    query: &GitGraphQuery,
+    limit: usize,
+    local_branches: &[GitRef],
+    remote_branches: &[GitRef],
+    tags: &[GitRef],
+    head_oid: Option<&str>,
+) -> Result<(Vec<GitCommitSummary>, bool)> {
+    let mut args: Vec<String> = vec![
+        "-c".into(),
+        "core.quotepath=false".into(),
+        "log".into(),
+        "--topo-order".into(),
+        format!("--max-count={}", limit + 1),
+        "--format=%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1e".into(),
+    ];
+    if query.first_parent_only {
+        args.push("--first-parent".into());
+    }
+
+    match &query.ref_filter {
+        GitGraphRefFilter::All => {
+            args.push("--branches".into());
+            args.push("--tags".into());
+            if query.include_remotes {
+                args.push("--remotes".into());
+            }
+            if head_oid.is_some() {
+                args.push("HEAD".into());
+            }
+        }
+        GitGraphRefFilter::Head => {
+            args.push("HEAD".into());
+        }
+        GitGraphRefFilter::Ref(target) => {
+            let known = local_branches
+                .iter()
+                .chain(remote_branches.iter())
+                .chain(tags.iter())
+                .any(|r| r.full_name == *target);
+            if known && !target.starts_with('-') {
+                args.push(target.clone());
+            } else {
+                args.push("HEAD".into());
+            }
+        }
+    }
+
+    let out = run_git(repo_root, &args, MAX_GRAPH_BYTES, GIT_TIMEOUT)
+        .map_err(|err| anyhow!("Failed to load Git log: {err}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(anyhow!("git log failed: {}", stderr.trim()));
+    }
+
+    let mut commits = parse_log_records(&out.stdout);
+    let has_more = commits.len() > limit;
+    commits.truncate(limit);
+    Ok((commits, has_more))
+}
+
+pub(crate) fn parse_log_records(bytes: &[u8]) -> Vec<GitCommitSummary> {
+    let mut commits = Vec::new();
+    for raw_record in bytes.split(|&b| b == 0x1e) {
+        let text = String::from_utf8_lossy(raw_record);
+        let trimmed = text.trim_start_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut fields = trimmed.split('\x1f');
+        let (
+            Some(oid),
+            Some(short_oid),
+            Some(parents_str),
+            Some(author_name),
+            Some(author_email),
+            Some(ts_str),
+            Some(subject),
+        ) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        )
+        else {
+            continue;
+        };
+        if oid.is_empty() {
+            continue;
+        }
+        let parents: Vec<String> = parents_str
+            .split_whitespace()
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let is_merge = parents.len() > 1;
+        let author_timestamp = ts_str.trim().parse::<i64>().unwrap_or(0);
+        commits.push(GitCommitSummary {
+            oid: oid.to_owned(),
+            short_oid: short_oid.to_owned(),
+            parents,
+            subject: subject.trim_end_matches(['\r', '\n']).to_owned(),
+            author_name: author_name.to_owned(),
+            author_email: author_email.to_owned(),
+            author_timestamp,
+            refs: Vec::new(),
+            is_head: false,
+            is_merge,
+            is_stash: false,
+        });
+    }
+    commits
+}
+
+/// Parse `git diff --name-status -z -M` or `git diff-tree --name-status -z -M` bytes.
+pub(crate) fn parse_name_status_z(
+    bytes: &[u8],
+    numstats: &HashMap<String, FileLineStats>,
+    workspace_prefix: &str,
+) -> Vec<GitCommitFile> {
+    let mut files = Vec::new();
+    let mut tokens = bytes.split(|&b| b == 0);
+    while let Some(status_raw) = tokens.next() {
+        if status_raw.is_empty() {
+            continue;
+        }
+        let code = status_raw[0];
+        let Some(status) = status_from_char(code) else {
+            continue;
+        };
+        let (old_repo_path, repo_path) = if matches!(code, b'R' | b'C') {
+            let Some(old_raw) = tokens.next() else {
+                break;
+            };
+            let Some(new_raw) = tokens.next() else {
+                break;
+            };
+            (
+                Some(String::from_utf8_lossy(old_raw).into_owned()),
+                String::from_utf8_lossy(new_raw).into_owned(),
+            )
+        } else {
+            let Some(path_raw) = tokens.next() else {
+                break;
+            };
+            (None, String::from_utf8_lossy(path_raw).into_owned())
+        };
+        if repo_path.is_empty() {
+            continue;
+        }
+        let stats = numstats.get(&repo_path).copied();
+        let display_path = strip_workspace_prefix(&repo_path, workspace_prefix);
+        let old_display_path = old_repo_path
+            .as_deref()
+            .map(|p| strip_workspace_prefix(p, workspace_prefix));
+        files.push(GitCommitFile {
+            repo_path,
+            display_path,
+            old_repo_path,
+            old_display_path,
+            status,
+            stats,
+        });
+    }
+    files.sort_by(|a, b| a.display_path.cmp(&b.display_path));
+    files
+}
+
+fn validate_oid(oid: &str) -> Result<()> {
+    if oid.is_empty() || oid.len() > 64 || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(anyhow!("Invalid Git object ID: {oid}"));
+    }
+    Ok(())
+}
+
+/// Load full commit metadata and changed files for `oid`.
+pub fn load_commit_detail(
+    repo_root: &Path,
+    workspace_prefix: &str,
+    oid: &str,
+) -> Result<GitCommitDetail> {
+    validate_oid(oid)?;
+
+    let show_out = run_git(
+        repo_root,
+        [
+            "-c",
+            "core.quotepath=false",
+            "show",
+            "--no-patch",
+            "--format=%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%cn%x1f%ce%x1f%ct%x1f%s%x1f%b",
+            oid,
+        ],
+        MAX_STATUS_BYTES,
+        GIT_TIMEOUT,
+    )
+    .map_err(|err| anyhow!("Failed to load commit details: {err}"))?;
+    if !show_out.status.success() {
+        let stderr = String::from_utf8_lossy(&show_out.stderr);
+        return Err(anyhow!("git show failed: {}", stderr.trim()));
+    }
+
+    let text = String::from_utf8_lossy(&show_out.stdout);
+    let mut fields = text.splitn(11, '\x1f');
+    let (
+        Some(full_oid),
+        Some(short_oid),
+        Some(parents_str),
+        Some(author_name),
+        Some(author_email),
+        Some(author_ts),
+        Some(committer_name),
+        Some(committer_email),
+        Some(committer_ts),
+        Some(subject),
+        Some(body),
+    ) = (
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+    )
+    else {
+        return Err(anyhow!("Unexpected git show output format for {oid}"));
+    };
+
+    let parents: Vec<String> = parents_str
+        .split_whitespace()
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+        .collect();
+
+    let name_status_out = run_git(
+        repo_root,
+        [
+            "-c",
+            "core.quotepath=false",
+            "diff-tree",
+            "--no-commit-id",
+            "--name-status",
+            "-r",
+            "-z",
+            "-M",
+            "--root",
+            "-m",
+            "--first-parent",
+            oid,
+        ],
+        MAX_STATUS_BYTES,
+        GIT_TIMEOUT,
+    )
+    .map_err(|err| anyhow!("Failed to list commit files: {err}"))?;
+    if !name_status_out.status.success() {
+        let stderr = String::from_utf8_lossy(&name_status_out.stderr);
+        return Err(anyhow!("git diff-tree failed: {}", stderr.trim()));
+    }
+
+    let numstats = run_git(
+        repo_root,
+        [
+            "-c",
+            "core.quotepath=false",
+            "diff-tree",
+            "--no-commit-id",
+            "--numstat",
+            "-r",
+            "-z",
+            "-M",
+            "--root",
+            "-m",
+            "--first-parent",
+            oid,
+        ],
+        MAX_STATUS_BYTES,
+        GIT_TIMEOUT,
+    )
+    .ok()
+    .filter(|out| out.status.success())
+    .map(|out| parse_numstat_z(&out.stdout))
+    .unwrap_or_default();
+
+    let files = parse_name_status_z(&name_status_out.stdout, &numstats, workspace_prefix);
+
+    Ok(GitCommitDetail {
+        oid: full_oid.trim().to_owned(),
+        short_oid: short_oid.to_owned(),
+        parents,
+        subject: subject.trim_end_matches(['\r', '\n']).to_owned(),
+        body: body.trim().to_owned(),
+        author_name: author_name.to_owned(),
+        author_email: author_email.to_owned(),
+        author_timestamp: author_ts.trim().parse().unwrap_or(0),
+        committer_name: committer_name.to_owned(),
+        committer_email: committer_email.to_owned(),
+        committer_timestamp: committer_ts.trim().parse().unwrap_or(0),
+        files,
+    })
+}
+
+/// Load aggregated changed files between `base_oid` and `target_oid`.
+pub fn load_compare_detail(
+    repo_root: &Path,
+    workspace_prefix: &str,
+    base_oid: &str,
+    target_oid: &str,
+) -> Result<GitCompareDetail> {
+    validate_oid(base_oid)?;
+    validate_oid(target_oid)?;
+
+    let fetch_meta = |oid: &str| -> Result<(String, String)> {
+        let out = run_git(
+            repo_root,
+            ["show", "--no-patch", "--format=%h%x1f%s", oid],
+            64 * 1024,
+            GIT_TIMEOUT,
+        )
+        .map_err(|err| anyhow!("Failed to load commit {oid}: {err}"))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            return Err(anyhow!("git show {oid} failed: {}", stderr.trim()));
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let (short, subject) = text
+            .trim_end_matches(['\r', '\n'])
+            .split_once('\x1f')
+            .unwrap_or((&oid[..oid.len().min(7)], ""));
+        Ok((short.to_owned(), subject.to_owned()))
+    };
+
+    let (base_short, base_subject) = fetch_meta(base_oid)?;
+    let (target_short, target_subject) = fetch_meta(target_oid)?;
+
+    let name_status_out = run_git(
+        repo_root,
+        [
+            "-c",
+            "core.quotepath=false",
+            "diff",
+            "--name-status",
+            "-z",
+            "-M",
+            "--no-ext-diff",
+            base_oid,
+            target_oid,
+        ],
+        MAX_STATUS_BYTES,
+        GIT_TIMEOUT,
+    )
+    .map_err(|err| anyhow!("Failed to compare commits: {err}"))?;
+    if !name_status_out.status.success() {
+        let stderr = String::from_utf8_lossy(&name_status_out.stderr);
+        return Err(anyhow!("git diff failed: {}", stderr.trim()));
+    }
+
+    let numstats = run_git(
+        repo_root,
+        [
+            "-c",
+            "core.quotepath=false",
+            "diff",
+            "--numstat",
+            "-z",
+            "-M",
+            "--no-ext-diff",
+            base_oid,
+            target_oid,
+        ],
+        MAX_STATUS_BYTES,
+        GIT_TIMEOUT,
+    )
+    .ok()
+    .filter(|out| out.status.success())
+    .map(|out| parse_numstat_z(&out.stdout))
+    .unwrap_or_default();
+
+    let files = parse_name_status_z(&name_status_out.stdout, &numstats, workspace_prefix);
+
+    Ok(GitCompareDetail {
+        base_oid: base_oid.to_owned(),
+        base_short,
+        base_subject,
+        target_oid: target_oid.to_owned(),
+        target_short,
+        target_subject,
+        files,
+    })
+}
+
+/// Load the unified diff patch for one file in a single commit (against its first parent,
+/// or against the empty tree for root commits).
+pub fn load_commit_file_diff(
+    repo_root: &Path,
+    empty_tree_oid: Option<&str>,
+    commit: &GitCommitDetail,
+    file: &GitCommitFile,
+) -> Result<LoadedFileDiff> {
+    validate_oid(&commit.oid)?;
+    let base_oid = if let Some(first_parent) = commit.parents.first() {
+        validate_oid(first_parent)?;
+        first_parent.clone()
+    } else if let Some(empty) = empty_tree_oid {
+        validate_oid(empty)?;
+        empty.to_owned()
+    } else {
+        compute_empty_tree_oid(repo_root)
+            .ok_or_else(|| anyhow!("Could not determine empty tree OID for root commit"))?
+    };
+    load_range_file_diff(repo_root, &base_oid, &commit.oid, file)
+}
+
+/// Load the unified diff patch for one file between `base_oid` and `target_oid`.
+pub fn load_range_file_diff(
+    repo_root: &Path,
+    base_oid: &str,
+    target_oid: &str,
+    file: &GitCommitFile,
+) -> Result<LoadedFileDiff> {
+    validate_oid(base_oid)?;
+    validate_oid(target_oid)?;
+
+    let mut extra_args = vec![base_oid.to_owned(), target_oid.to_owned(), "--".into()];
+    if let Some(old_path) = &file.old_repo_path {
+        extra_args.push(old_path.clone());
+    }
+    extra_args.push(file.repo_path.clone());
+
+    run_unified_diff_with_fallback(repo_root, &extra_args, || {
+        "No textual differences to display for this file.".into()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+    use std::fs;
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = run_git(dir, args, MAX_STATUS_BYTES, GIT_TIMEOUT).expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    fn init_repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init"]);
+        git(dir.path(), &["config", "user.name", "Test User"]);
+        git(dir.path(), &["config", "user.email", "test@example.com"]);
+        dir
+    }
+
+    fn synthetic_commit(oid: &str, parents: &[&str], is_head: bool) -> GitCommitSummary {
+        GitCommitSummary {
+            oid: oid.into(),
+            short_oid: oid[..oid.len().min(7)].into(),
+            parents: parents.iter().map(|s| (*s).into()).collect(),
+            subject: format!("commit {oid}"),
+            author_name: "Alice".into(),
+            author_email: "alice@example.com".into(),
+            author_timestamp: 1_700_000_000,
+            refs: Vec::new(),
+            is_head,
+            is_merge: parents.len() > 1,
+            is_stash: false,
+        }
+    }
+
+    /// Mathematical continuity invariant: for every adjacent pair of rows `(r, r+1)`,
+    /// every `(lane, color, dashed)` exiting the bottom of row `r` must appear at the
+    /// top entry of row `r+1`, and vice versa (aside from converging secondary curves
+    /// that merge onto an already-exiting pass-through lane).
+    fn assert_boundary_continuity(rows: &[GitGraphRow]) {
+        for pair in rows.windows(2) {
+            let prev = &pair[0].layout;
+            let next = &pair[1].layout;
+
+            let next_top: BTreeSet<(usize, usize, bool)> = next
+                .edges
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e.kind,
+                        GraphEdgeKind::PassThrough | GraphEdgeKind::IncomingMerge
+                    )
+                })
+                .map(|e| (e.from_lane, e.color_index, e.dashed))
+                .collect();
+
+            let prev_bottom_lanes: BTreeSet<usize> = prev
+                .edges
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e.kind,
+                        GraphEdgeKind::PassThrough | GraphEdgeKind::OutgoingParent
+                    )
+                })
+                .map(|e| e.to_lane)
+                .collect();
+
+            let next_top_lanes: BTreeSet<usize> =
+                next_top.iter().map(|(lane, _, _)| *lane).collect();
+
+            assert_eq!(
+                prev_bottom_lanes, next_top_lanes,
+                "lane mismatch between rows:\nprev={prev:?}\nnext={next:?}"
+            );
+
+            // Every incoming top segment in `next` must have an exact color+dashed match
+            // exiting the bottom of `prev`.
+            let prev_bottom_exact: BTreeSet<(usize, usize, bool)> = prev
+                .edges
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e.kind,
+                        GraphEdgeKind::PassThrough | GraphEdgeKind::OutgoingParent
+                    )
+                })
+                .map(|e| (e.to_lane, e.color_index, e.dashed))
+                .collect();
+            for entry in &next_top {
+                assert!(
+                    prev_bottom_exact.contains(entry),
+                    "missing matching bottom exit {entry:?} in prev={prev:?} for next={next:?}"
+                );
+            }
+
+            // Pass-through lanes must never cross each other.
+            let pass_throughs: Vec<(usize, usize)> = prev
+                .edges
+                .iter()
+                .filter(|e| e.kind == GraphEdgeKind::PassThrough)
+                .map(|e| (e.from_lane, e.to_lane))
+                .collect();
+            for i in 0..pass_throughs.len() {
+                for j in (i + 1)..pass_throughs.len() {
+                    let (a_from, a_to) = pass_throughs[i];
+                    let (b_from, b_to) = pass_throughs[j];
+                    assert_eq!(
+                        a_from.cmp(&b_from),
+                        a_to.cmp(&b_to),
+                        "pass-through crossing detected: ({a_from}->{a_to}) vs ({b_from}->{b_to})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn graph_command_parses_single_line_invocations() {
+        assert_eq!(graph_command("/graph"), Some(None));
+        assert_eq!(graph_command("/GRAPH   "), Some(None));
+        assert_eq!(graph_command("/gitgraph"), Some(None));
+        assert_eq!(graph_command("/GitGraph main"), Some(Some("main".into())));
+        assert_eq!(
+            graph_command("/graph origin/release-1.0"),
+            Some(Some("origin/release-1.0".into()))
+        );
+        assert_eq!(graph_command(" /graph"), None);
+        assert_eq!(graph_command("/graph\nnext"), None);
+        assert_eq!(graph_command("/graphs"), None);
+        assert_eq!(graph_command("/diff"), None);
+    }
+
+    #[test]
+    fn layout_preserves_continuity_across_linear_merge_octopus_crisscross_and_uncommitted() {
+        // 1. Complex diamond + merge + second branch + octopus merge + orphan root + uncommitted
+        let commits = vec![
+            synthetic_commit("c8", &["c7", "c6"], true), // HEAD merge
+            synthetic_commit("c7", &["c5"], false),      // mainline
+            synthetic_commit("c6", &["c5", "c4", "c3"], false), // octopus merge (3 parents!)
+            synthetic_commit("c5", &["c2"], false),
+            synthetic_commit("c4", &["c2"], false),
+            synthetic_commit("c3", &["c1"], false),
+            synthetic_commit("c2", &["c1"], false),
+            synthetic_commit("c1", &[], false),     // root 1
+            synthetic_commit("orphan", &[], false), // disconnected orphan branch root
+        ];
+        let dirty = UncommittedSummary {
+            staged_count: 1,
+            unstaged_count: 2,
+            untracked_count: 0,
+            total_count: 3,
+        };
+        let (rows, max_lanes) = compute_graph_layout(commits, Some(dirty), Some("c8"));
+        assert_eq!(rows.len(), 10);
+        assert!(max_lanes >= 3);
+        assert_eq!(rows[0].layout.node_kind, GraphNodeKind::Uncommitted);
+        assert_eq!(rows[1].layout.node_kind, GraphNodeKind::Head);
+        // Uncommitted node connects to HEAD via dashed edge.
+        assert!(rows[0].layout.edges.iter().all(|e| e.dashed));
+        assert!(
+            rows[1]
+                .layout
+                .edges
+                .iter()
+                .any(|e| e.kind == GraphEdgeKind::IncomingMerge && e.dashed)
+        );
+        assert_boundary_continuity(&rows);
+
+        // 2. Crisscross merge where HEAD is NOT row 0 (another branch has newer commit)
+        let commits = vec![
+            synthetic_commit("side_tip", &["b1"], false),
+            synthetic_commit("head_commit", &["m1", "b1"], true),
+            synthetic_commit("b1", &["base"], false),
+            synthetic_commit("m1", &["base"], false),
+            synthetic_commit("base", &[], false),
+        ];
+        let (rows, _) = compute_graph_layout(commits, Some(dirty), Some("head_commit"));
+        assert_eq!(rows[0].layout.node_kind, GraphNodeKind::Uncommitted);
+        assert_eq!(rows[2].layout.node_kind, GraphNodeKind::Head);
+        assert_boundary_continuity(&rows);
+    }
+
+    #[test]
+    fn non_git_and_unborn_repositories_degrade_cleanly() {
+        let plain = tempfile::tempdir().unwrap();
+        assert_eq!(
+            load_graph(plain.path(), &GitGraphQuery::default()).unwrap(),
+            GitGraphResult::NotAGitRepo
+        );
+
+        let unborn = init_repo();
+        fs::write(unborn.path().join("hello.txt"), "hi\n").unwrap();
+        let GitGraphResult::Ready(snap) =
+            load_graph(unborn.path(), &GitGraphQuery::default()).unwrap()
+        else {
+            panic!("expected ready graph for unborn repo");
+        };
+        assert!(snap.head_oid.is_none());
+        assert_eq!(snap.commit_count(), 0);
+        assert_eq!(snap.rows.len(), 1);
+        assert!(matches!(rows_first(&snap), GitGraphRowKind::Uncommitted(_)));
+    }
+
+    fn rows_first(snap: &GitGraphSnapshot) -> &GitGraphRowKind {
+        &snap.rows[0].kind
+    }
+
+    #[test]
+    fn real_repo_branches_merge_annotated_tag_detail_compare_and_diffs() {
+        let dir = init_repo();
+        fs::write(
+            dir.path().join("main.rs"),
+            "fn main() { println!(\"v1\"); }\n",
+        )
+        .unwrap();
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-m", "root commit"]);
+        let root_oid = git(dir.path(), &["rev-parse", "HEAD"]);
+        git(dir.path(), &["tag", "-a", "v0.1.0", "-m", "first release"]);
+
+        // Create feature branch
+        git(dir.path(), &["checkout", "-b", "feature/graph"]);
+        fs::write(dir.path().join("graph.rs"), "pub fn draw() {}\n").unwrap();
+        git(dir.path(), &["add", "."]);
+        git(
+            dir.path(),
+            &["commit", "-m", "add graph module\n\nDetailed body text."],
+        );
+        let feat_oid = git(dir.path(), &["rev-parse", "HEAD"]);
+
+        // Advance default branch and merge feature
+        git(dir.path(), &["checkout", "-"]);
+        fs::write(
+            dir.path().join("main.rs"),
+            "fn main() { println!(\"v2\"); }\n",
+        )
+        .unwrap();
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-m", "update main"]);
+        git(
+            dir.path(),
+            &[
+                "merge",
+                "--no-ff",
+                "feature/graph",
+                "-m",
+                "Merge feature/graph",
+            ],
+        );
+        let merge_oid = git(dir.path(), &["rev-parse", "HEAD"]);
+
+        // Dirty working tree file
+        fs::write(dir.path().join("dirty.txt"), "uncommitted\n").unwrap();
+
+        let GitGraphResult::Ready(snap) =
+            load_graph(dir.path(), &GitGraphQuery::default()).unwrap()
+        else {
+            panic!("expected ready graph");
+        };
+
+        assert_boundary_continuity(&snap.rows);
+        assert_eq!(snap.head_oid.as_deref(), Some(merge_oid.as_str()));
+        assert_eq!(snap.commit_count(), 4);
+        assert!(snap.uncommitted.is_some());
+        assert_eq!(snap.rows.len(), 5); // 1 uncommitted + 4 commits
+        assert!(
+            snap.tags
+                .iter()
+                .any(|t| t.name == "v0.1.0" && t.commit_oid == root_oid)
+        );
+
+        // Annotated tag should attach directly to the peeled root commit!
+        let root_row = snap
+            .rows
+            .iter()
+            .find(|r| r.oid() == Some(&root_oid))
+            .unwrap();
+        assert!(
+            root_row
+                .commit()
+                .unwrap()
+                .refs
+                .iter()
+                .any(|r| r.kind == GitRefKind::Tag && r.name == "v0.1.0")
+        );
+
+        // Commit detail on root commit (0 parents) + file diff against empty tree
+        let root_detail = load_commit_detail(&snap.repo_root, "", &root_oid).unwrap();
+        assert!(root_detail.parents.is_empty());
+        assert_eq!(root_detail.files.len(), 1);
+        assert_eq!(root_detail.files[0].status, GitFileStatus::Added);
+        let LoadedFileDiff::Patch { patch, .. } = load_commit_file_diff(
+            &snap.repo_root,
+            snap.empty_tree_oid.as_deref(),
+            &root_detail,
+            &root_detail.files[0],
+        )
+        .unwrap() else {
+            panic!("expected root commit patch");
+        };
+        assert!(patch.contains("fn main()"));
+
+        // Commit detail on feature commit preserves multi-line body
+        let feat_detail = load_commit_detail(&snap.repo_root, "", &feat_oid).unwrap();
+        assert_eq!(feat_detail.subject, "add graph module");
+        assert_eq!(feat_detail.body, "Detailed body text.");
+
+        // Commit detail on merge commit lists merged file via --first-parent
+        let merge_detail = load_commit_detail(&snap.repo_root, "", &merge_oid).unwrap();
+        assert_eq!(merge_detail.parents.len(), 2);
+        assert!(merge_detail.files.iter().any(|f| f.repo_path == "graph.rs"));
+
+        // Two-commit comparison: root..merge shows both main.rs modified and graph.rs added
+        let cmp = load_compare_detail(&snap.repo_root, "", &root_oid, &merge_oid).unwrap();
+        assert_eq!(cmp.files.len(), 2);
+        let graph_file = cmp
+            .files
+            .iter()
+            .find(|f| f.repo_path == "graph.rs")
+            .unwrap();
+        let LoadedFileDiff::Patch { patch, .. } =
+            load_range_file_diff(&snap.repo_root, &root_oid, &merge_oid, graph_file).unwrap()
+        else {
+            panic!("expected compare patch");
+        };
+        assert!(patch.contains("+pub fn draw()"));
+
+        // Filter to feature/graph branch only -> sees feature + root (2 commits)
+        let feat_ref = snap.resolve_ref_filter("feature/graph").unwrap();
+        let GitGraphResult::Ready(filtered) = load_graph(
+            dir.path(),
+            &GitGraphQuery {
+                ref_filter: feat_ref,
+                ..Default::default()
+            },
+        )
+        .unwrap() else {
+            panic!("expected filtered graph");
+        };
+        assert_eq!(filtered.commit_count(), 2);
+        assert_boundary_continuity(&filtered.rows);
+    }
+}

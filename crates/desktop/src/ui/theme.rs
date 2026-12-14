@@ -35,6 +35,7 @@ pub struct Tones {
     pub warning: Interaction,
     pub info: Interaction,
     pub link_hover: Hsla,
+    pub graph_lanes: [Hsla; 8],
 }
 impl Tones {
     fn new(t: ZevriaTheme<Hsla>) -> Self {
@@ -111,6 +112,23 @@ impl Tones {
                 .into_iter()
                 .all(|bg| contrast(ink, bg) >= 4.5)
         });
+        let graph_lane = |seed: Hsla| {
+            seek(seed, t.text.primary, |ink| {
+                [t.surfaces.canvas, t.surfaces.panel, list_selected]
+                    .into_iter()
+                    .all(|bg| contrast(ink, bg) >= 3.)
+            })
+        };
+        let graph_lanes = [
+            graph_lane(t.workflow.build),
+            graph_lane(t.workflow.plan),
+            graph_lane(t.workflow.review),
+            graph_lane(t.roles.assistant),
+            graph_lane(t.roles.tools),
+            graph_lane(t.workflow.explore),
+            graph_lane(t.feedback.success),
+            graph_lane(t.syntax.keyword),
+        ];
         Self {
             pencil,
             thread: seek(t.surfaces.border, t.surfaces.border_strong, |ink| {
@@ -144,6 +162,7 @@ impl Tones {
             warning: interaction(t.feedback.warning),
             info: interaction(t.feedback.info),
             link_hover: t.content.link.mix_oklab(t.text.primary, 0.8),
+            graph_lanes,
         }
     }
 }
@@ -597,6 +616,11 @@ mod tests {
                 }
                 assert!(contrast(tones.stderr, t.surfaces.panel) >= 4.5);
                 assert!(contrast(tones.thread, t.surfaces.canvas) >= 3.);
+                for lane in tones.graph_lanes {
+                    for bg in [t.surfaces.canvas, t.surfaces.panel, tones.list_selected] {
+                        assert!(contrast(lane, bg) >= 3.);
+                    }
+                }
                 for ((row, inline), mark) in diff_layers(t)
                     .into_iter()
                     .zip([kit.colors.success, kit.colors.danger])

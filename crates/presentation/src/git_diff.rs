@@ -1,24 +1,14 @@
 //! Frontend-neutral Git status and diff loading for read-only workspace review.
+use crate::git_process::{
+    GIT_TIMEOUT, RepoInfo, RepoResolution, resolve_repo, run_git, run_unified_diff_with_fallback,
+};
+pub use crate::git_process::{MAX_DIFF_BYTES, MAX_STATUS_BYTES};
 use anyhow::{Context as _, Result, anyhow};
 use std::{
     collections::HashMap,
-    ffi::OsStr,
-    io,
     path::{Path, PathBuf},
-    process::{Command, ExitStatus, Stdio},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread,
-    time::{Duration, Instant},
 };
 use zevria_foundation::contained_read::{OpenedRoot, ReadError, RelativePath, read_regular};
-
-pub const MAX_STATUS_BYTES: usize = 4 * 1024 * 1024;
-pub const MAX_DIFF_BYTES: usize = 2 * 1024 * 1024;
-const MAX_STDERR_BYTES: usize = 64 * 1024;
-const GIT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Which Git comparison range the diff view inspects.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -222,225 +212,20 @@ pub fn diff_command(input: &str) -> Option<Option<GitDiffScope>> {
     }
 }
 
-#[derive(Debug)]
-struct GitOutput {
-    status: ExitStatus,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
-}
-
-#[derive(Debug)]
-enum GitRunError {
-    NotFound,
-    TimedOut(Duration),
-    OutputLimit(usize),
-    Io(io::Error),
-}
-
-impl std::fmt::Display for GitRunError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NotFound => write!(f, "Git is not installed or could not be found on PATH."),
-            Self::TimedOut(d) => write!(f, "git timed out after {} seconds", d.as_secs()),
-            Self::OutputLimit(cap) => write!(f, "git output exceeded {cap}-byte limit"),
-            Self::Io(err) => write!(f, "{err}"),
-        }
-    }
-}
-
-impl std::error::Error for GitRunError {}
-
-fn read_bounded(
-    mut stream: impl io::Read,
-    cap: usize,
-    overflow: Arc<AtomicBool>,
-) -> io::Result<Result<Vec<u8>, usize>> {
-    let mut out = Vec::new();
-    let mut chunk = [0u8; 16 * 1024];
-    loop {
-        let n = stream.read(&mut chunk)?;
-        if n == 0 {
-            return Ok(Ok(out));
-        }
-        if out.len().saturating_add(n) > cap {
-            overflow.store(true, Ordering::Relaxed);
-            return Ok(Err(cap));
-        }
-        out.extend_from_slice(&chunk[..n]);
-    }
-}
-
-fn run_git<I, S>(
-    cwd: &Path,
-    args: I,
-    stdout_cap: usize,
-    timeout: Duration,
-) -> std::result::Result<GitOutput, GitRunError>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<OsStr>,
-{
-    let mut cmd = Command::new(zevria_foundation::shell::git_executable());
-    #[cfg(windows)]
-    zevria_foundation::windows_process::configure_captured_std_command(&mut cmd);
-    cmd.current_dir(cwd)
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    let mut child = cmd.spawn().map_err(|err| {
-        if err.kind() == io::ErrorKind::NotFound {
-            GitRunError::NotFound
-        } else {
-            GitRunError::Io(err)
-        }
-    })?;
-
-    let stdout_pipe = child.stdout.take().expect("piped stdout");
-    let stderr_pipe = child.stderr.take().expect("piped stderr");
-    let stdout_overflow = Arc::new(AtomicBool::new(false));
-    let stderr_overflow = Arc::new(AtomicBool::new(false));
-
-    let out_flag = Arc::clone(&stdout_overflow);
-    let stdout_thread = thread::spawn(move || read_bounded(stdout_pipe, stdout_cap, out_flag));
-    let err_flag = Arc::clone(&stderr_overflow);
-    let stderr_thread =
-        thread::spawn(move || read_bounded(stderr_pipe, MAX_STDERR_BYTES, err_flag));
-
-    let deadline = Instant::now() + timeout;
-    let mut sleep_ms = 1u64;
-    let status = loop {
-        if stdout_overflow.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = stdout_thread.join();
-            let _ = stderr_thread.join();
-            return Err(GitRunError::OutputLimit(stdout_cap));
-        }
-        if stderr_overflow.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = stdout_thread.join();
-            let _ = stderr_thread.join();
-            return Err(GitRunError::OutputLimit(MAX_STDERR_BYTES));
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = stdout_thread.join();
-                    let _ = stderr_thread.join();
-                    return Err(GitRunError::TimedOut(timeout));
-                }
-                thread::sleep(Duration::from_millis(sleep_ms));
-                sleep_ms = (sleep_ms * 2).min(10);
-            }
-            Err(err) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = stdout_thread.join();
-                let _ = stderr_thread.join();
-                return Err(GitRunError::Io(err));
-            }
-        }
-    };
-
-    let stdout = match stdout_thread
-        .join()
-        .map_err(|_| GitRunError::Io(io::Error::other("stdout reader panicked")))?
-    {
-        Ok(Ok(bytes)) => bytes,
-        Ok(Err(cap)) => return Err(GitRunError::OutputLimit(cap)),
-        Err(err) => return Err(GitRunError::Io(err)),
-    };
-    let stderr = match stderr_thread
-        .join()
-        .map_err(|_| GitRunError::Io(io::Error::other("stderr reader panicked")))?
-    {
-        Ok(Ok(bytes)) => bytes,
-        Ok(Err(cap)) => return Err(GitRunError::OutputLimit(cap)),
-        Err(err) => return Err(GitRunError::Io(err)),
-    };
-
-    Ok(GitOutput {
-        status,
-        stdout,
-        stderr,
-    })
-}
-
 /// Inspect the Git repository and working-tree status for `workspace`.
 pub fn load_status(workspace: &Path) -> Result<GitStatusResult> {
-    let rev_parse = match run_git(
-        workspace,
-        [
-            "rev-parse",
-            "--show-toplevel",
-            "--show-prefix",
-            "--is-inside-work-tree",
-        ],
-        64 * 1024,
-        GIT_TIMEOUT,
-    ) {
-        Ok(output) => output,
-        Err(GitRunError::NotFound) => {
-            return Ok(GitStatusResult::GitUnavailable(
-                "Git is not installed or could not be found on PATH.".into(),
-            ));
-        }
-        Err(err) => return Err(err.into()),
+    let RepoInfo {
+        repo_root,
+        workspace_prefix,
+        has_head,
+        empty_tree_oid,
+        branch,
+        ..
+    } = match resolve_repo(workspace, false)? {
+        RepoResolution::Ready(info) => info,
+        RepoResolution::NotAGitRepo => return Ok(GitStatusResult::NotAGitRepo),
+        RepoResolution::GitUnavailable(msg) => return Ok(GitStatusResult::GitUnavailable(msg)),
     };
-
-    if !rev_parse.status.success() {
-        return Ok(GitStatusResult::NotAGitRepo);
-    }
-
-    let rev_text = String::from_utf8_lossy(&rev_parse.stdout);
-    let mut lines = rev_text
-        .trim_end_matches(['\n', '\r'])
-        .split('\n')
-        .map(|l| l.trim_end_matches('\r'));
-    let Some(toplevel) = lines.next().filter(|s| !s.is_empty()) else {
-        return Ok(GitStatusResult::NotAGitRepo);
-    };
-    let workspace_prefix = lines.next().unwrap_or_default().to_owned();
-    let inside = lines.next().unwrap_or_default();
-    if inside != "true" {
-        return Ok(GitStatusResult::NotAGitRepo);
-    }
-    let repo_root = PathBuf::from(toplevel);
-
-    let has_head = run_git(
-        &repo_root,
-        ["rev-parse", "--verify", "--quiet", "HEAD"],
-        1024,
-        GIT_TIMEOUT,
-    )
-    .map(|out| out.status.success())
-    .unwrap_or(false);
-
-    let empty_tree_oid = if has_head {
-        None
-    } else {
-        // Compute empty tree OID dynamically so both SHA-1 and SHA-256 repositories work.
-        run_git(
-            &repo_root,
-            ["hash-object", "-t", "tree", "--stdin"],
-            1024,
-            GIT_TIMEOUT,
-        )
-        .ok()
-        .filter(|out| out.status.success())
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
-        .filter(|s| !s.is_empty())
-    };
-
-    let branch = resolve_branch(&repo_root, has_head);
 
     let mut status_args: Vec<&str> = vec![
         "-c",
@@ -513,36 +298,6 @@ pub fn load_status(workspace: &Path) -> Result<GitStatusResult> {
     }))
 }
 
-fn resolve_branch(repo_root: &Path, has_head: bool) -> String {
-    if let Ok(out) = run_git(
-        repo_root,
-        ["symbolic-ref", "--quiet", "--short", "HEAD"],
-        1024,
-        GIT_TIMEOUT,
-    ) && out.status.success()
-    {
-        let name = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-        if !name.is_empty() {
-            return name;
-        }
-    }
-    if has_head
-        && let Ok(out) = run_git(
-            repo_root,
-            ["rev-parse", "--short", "HEAD"],
-            1024,
-            GIT_TIMEOUT,
-        )
-        && out.status.success()
-    {
-        let sha = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-        if !sha.is_empty() {
-            return format!("detached @ {sha}");
-        }
-    }
-    "Unborn branch".into()
-}
-
 fn load_numstats(
     repo_root: &Path,
     extra_args: &[&str],
@@ -568,7 +323,7 @@ fn load_numstats(
     }
 }
 
-fn status_from_char(ch: u8) -> Option<GitFileStatus> {
+pub(crate) fn status_from_char(ch: u8) -> Option<GitFileStatus> {
     match ch {
         b'M' => Some(GitFileStatus::Modified),
         b'A' => Some(GitFileStatus::Added),
@@ -593,7 +348,7 @@ fn is_conflict_pair(x: u8, y: u8) -> bool {
     )
 }
 
-fn strip_workspace_prefix(path: &str, workspace_prefix: &str) -> String {
+pub(crate) fn strip_workspace_prefix(path: &str, workspace_prefix: &str) -> String {
     if workspace_prefix.is_empty() {
         path.to_owned()
     } else {
@@ -750,121 +505,43 @@ pub fn load_file_diff(
         ));
     }
 
-    match run_tracked_diff(snapshot, file, scope, Some(999_999)) {
-        Ok(result) => Ok(result),
-        Err(TrackedDiffError::FullContextOverflow) => {
-            match run_tracked_diff(snapshot, file, scope, None) {
-                Ok(result) => Ok(result),
-                Err(TrackedDiffError::FullContextOverflow | TrackedDiffError::DiffOverflow) => {
-                    Ok(LoadedFileDiff::TooLarge {
-                        limit_bytes: MAX_DIFF_BYTES,
-                    })
-                }
-                Err(TrackedDiffError::Other(err)) => Err(err),
-            }
-        }
-        Err(TrackedDiffError::DiffOverflow) => Ok(LoadedFileDiff::TooLarge {
-            limit_bytes: MAX_DIFF_BYTES,
-        }),
-        Err(TrackedDiffError::Other(err)) => Err(err),
-    }
-}
-
-enum TrackedDiffError {
-    FullContextOverflow,
-    DiffOverflow,
-    Other(anyhow::Error),
-}
-
-fn run_tracked_diff(
-    snapshot: &GitRepoSnapshot,
-    file: &GitChangedFile,
-    scope: GitDiffScope,
-    unified_context: Option<usize>,
-) -> std::result::Result<LoadedFileDiff, TrackedDiffError> {
-    let full_context = unified_context.is_some();
-    let unified_flag = format!("-U{}", unified_context.unwrap_or(3));
-
-    let mut args: Vec<String> = vec![
-        "-c".into(),
-        "core.quotepath=false".into(),
-        "-c".into(),
-        "diff.mnemonicPrefix=false".into(),
-        "-c".into(),
-        "diff.noprefix=false".into(),
-        "diff".into(),
-        "--no-color".into(),
-        "--no-ext-diff".into(),
-        "--src-prefix=a/".into(),
-        "--dst-prefix=b/".into(),
-        "-M".into(),
-        unified_flag,
-    ];
-
+    let mut extra_args: Vec<String> = Vec::new();
     match scope {
         GitDiffScope::All => {
             if snapshot.has_head {
-                args.push("HEAD".into());
+                extra_args.push("HEAD".into());
             } else if let Some(empty_tree) = &snapshot.empty_tree_oid {
-                args.push(empty_tree.clone());
+                extra_args.push(empty_tree.clone());
             } else {
-                args.push("--cached".into());
+                extra_args.push("--cached".into());
             }
         }
         GitDiffScope::Staged => {
-            args.push("--cached".into());
+            extra_args.push("--cached".into());
         }
         GitDiffScope::Unstaged => {
             if file.is_conflicted() {
                 // Force standard 2-way diff instead of combined 3-way `@@@` diff.
-                args.push("--ours".into());
+                extra_args.push("--ours".into());
             }
         }
     }
 
-    args.push("--".into());
+    extra_args.push("--".into());
     if let Some(old_path) = &file.old_repo_path {
-        args.push(old_path.clone());
+        extra_args.push(old_path.clone());
     }
-    args.push(file.repo_path.clone());
+    extra_args.push(file.repo_path.clone());
 
-    let output = run_git(&snapshot.repo_root, &args, MAX_DIFF_BYTES, GIT_TIMEOUT).map_err(
-        |err| match err {
-            GitRunError::OutputLimit(_) => {
-                if full_context {
-                    TrackedDiffError::FullContextOverflow
-                } else {
-                    TrackedDiffError::DiffOverflow
-                }
-            }
-            other => TrackedDiffError::Other(anyhow!("Failed to load diff: {other}")),
-        },
-    )?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(TrackedDiffError::Other(anyhow!(
-            "git diff failed: {}",
-            stderr.trim()
-        )));
-    }
-
-    if output.stdout.is_empty() {
-        let message = if scope == GitDiffScope::All
-            && file.staged_status.is_some()
-            && file.unstaged_status.is_some()
-        {
-            "No net difference against HEAD (staged and unstaged edits cancel out). Switch to Staged or Unstaged to inspect."
+    let cancels_head = scope == GitDiffScope::All
+        && file.staged_status.is_some()
+        && file.unstaged_status.is_some();
+    run_unified_diff_with_fallback(&snapshot.repo_root, &extra_args, move || {
+        if cancels_head {
+            "No net difference against HEAD (staged and unstaged edits cancel out). Switch to Staged or Unstaged to inspect.".into()
         } else {
-            "No differences to display in this scope."
-        };
-        return Ok(LoadedFileDiff::Empty(message.into()));
-    }
-
-    let patch = String::from_utf8_lossy(&output.stdout).into_owned();
-    Ok(LoadedFileDiff::Patch {
-        patch,
-        full_context,
+            "No differences to display in this scope.".into()
+        }
     })
 }
 

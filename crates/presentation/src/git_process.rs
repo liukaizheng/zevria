@@ -1,0 +1,394 @@
+//! Shared bounded, read-only Git subprocess execution for presentation models.
+use crate::git_diff::LoadedFileDiff;
+use anyhow::{Result, anyhow};
+use std::{
+    ffi::OsStr,
+    io,
+    path::{Path, PathBuf},
+    process::{Command, ExitStatus, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+pub const MAX_STATUS_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_DIFF_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_GRAPH_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_STDERR_BYTES: usize = 64 * 1024;
+pub(crate) const GIT_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Debug)]
+pub(crate) struct GitOutput {
+    pub status: ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+#[derive(Debug)]
+pub(crate) enum GitRunError {
+    NotFound,
+    TimedOut(Duration),
+    OutputLimit(usize),
+    Io(io::Error),
+}
+
+impl std::fmt::Display for GitRunError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound => write!(f, "Git is not installed or could not be found on PATH."),
+            Self::TimedOut(d) => write!(f, "git timed out after {} seconds", d.as_secs()),
+            Self::OutputLimit(cap) => write!(f, "git output exceeded {cap}-byte limit"),
+            Self::Io(err) => write!(f, "{err}"),
+        }
+    }
+}
+
+impl std::error::Error for GitRunError {}
+
+fn read_bounded(
+    mut stream: impl io::Read,
+    cap: usize,
+    overflow: Arc<AtomicBool>,
+) -> io::Result<Result<Vec<u8>, usize>> {
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 16 * 1024];
+    loop {
+        let n = stream.read(&mut chunk)?;
+        if n == 0 {
+            return Ok(Ok(out));
+        }
+        if out.len().saturating_add(n) > cap {
+            overflow.store(true, Ordering::Relaxed);
+            return Ok(Err(cap));
+        }
+        out.extend_from_slice(&chunk[..n]);
+    }
+}
+
+pub(crate) fn run_git<I, S>(
+    cwd: &Path,
+    args: I,
+    stdout_cap: usize,
+    timeout: Duration,
+) -> std::result::Result<GitOutput, GitRunError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut cmd = Command::new(zevria_foundation::shell::git_executable());
+    #[cfg(windows)]
+    zevria_foundation::windows_process::configure_captured_std_command(&mut cmd);
+    cmd.current_dir(cwd)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().map_err(|err| {
+        if err.kind() == io::ErrorKind::NotFound {
+            GitRunError::NotFound
+        } else {
+            GitRunError::Io(err)
+        }
+    })?;
+
+    let stdout_pipe = child.stdout.take().expect("piped stdout");
+    let stderr_pipe = child.stderr.take().expect("piped stderr");
+    let stdout_overflow = Arc::new(AtomicBool::new(false));
+    let stderr_overflow = Arc::new(AtomicBool::new(false));
+
+    let out_flag = Arc::clone(&stdout_overflow);
+    let stdout_thread = thread::spawn(move || read_bounded(stdout_pipe, stdout_cap, out_flag));
+    let err_flag = Arc::clone(&stderr_overflow);
+    let stderr_thread =
+        thread::spawn(move || read_bounded(stderr_pipe, MAX_STDERR_BYTES, err_flag));
+
+    let deadline = Instant::now() + timeout;
+    let mut sleep_ms = 1u64;
+    let status = loop {
+        if stdout_overflow.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stdout_thread.join();
+            let _ = stderr_thread.join();
+            return Err(GitRunError::OutputLimit(stdout_cap));
+        }
+        if stderr_overflow.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stdout_thread.join();
+            let _ = stderr_thread.join();
+            return Err(GitRunError::OutputLimit(MAX_STDERR_BYTES));
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_thread.join();
+                    let _ = stderr_thread.join();
+                    return Err(GitRunError::TimedOut(timeout));
+                }
+                thread::sleep(Duration::from_millis(sleep_ms));
+                sleep_ms = (sleep_ms * 2).min(10);
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_thread.join();
+                let _ = stderr_thread.join();
+                return Err(GitRunError::Io(err));
+            }
+        }
+    };
+
+    let stdout = match stdout_thread
+        .join()
+        .map_err(|_| GitRunError::Io(io::Error::other("stdout reader panicked")))?
+    {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(cap)) => return Err(GitRunError::OutputLimit(cap)),
+        Err(err) => return Err(GitRunError::Io(err)),
+    };
+    let stderr = match stderr_thread
+        .join()
+        .map_err(|_| GitRunError::Io(io::Error::other("stderr reader panicked")))?
+    {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(cap)) => return Err(GitRunError::OutputLimit(cap)),
+        Err(err) => return Err(GitRunError::Io(err)),
+    };
+
+    Ok(GitOutput {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RepoInfo {
+    pub repo_root: PathBuf,
+    pub workspace_prefix: String,
+    pub has_head: bool,
+    pub head_oid: Option<String>,
+    pub empty_tree_oid: Option<String>,
+    pub branch: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RepoResolution {
+    Ready(RepoInfo),
+    NotAGitRepo,
+    GitUnavailable(String),
+}
+
+pub(crate) fn compute_empty_tree_oid(repo_root: &Path) -> Option<String> {
+    // Compute empty tree OID dynamically so both SHA-1 and SHA-256 repositories work.
+    run_git(
+        repo_root,
+        ["hash-object", "-t", "tree", "--stdin"],
+        1024,
+        GIT_TIMEOUT,
+    )
+    .ok()
+    .filter(|out| out.status.success())
+    .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    .filter(|s| !s.is_empty())
+}
+
+pub(crate) fn resolve_branch(repo_root: &Path, has_head: bool) -> String {
+    if let Ok(out) = run_git(
+        repo_root,
+        ["symbolic-ref", "--quiet", "--short", "HEAD"],
+        1024,
+        GIT_TIMEOUT,
+    ) && out.status.success()
+    {
+        let name = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if !name.is_empty() {
+            return name;
+        }
+    }
+    if has_head
+        && let Ok(out) = run_git(
+            repo_root,
+            ["rev-parse", "--short", "HEAD"],
+            1024,
+            GIT_TIMEOUT,
+        )
+        && out.status.success()
+    {
+        let sha = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if !sha.is_empty() {
+            return format!("detached @ {sha}");
+        }
+    }
+    "Unborn branch".into()
+}
+
+pub(crate) fn resolve_repo(workspace: &Path, always_empty_tree: bool) -> Result<RepoResolution> {
+    let rev_parse = match run_git(
+        workspace,
+        [
+            "rev-parse",
+            "--show-toplevel",
+            "--show-prefix",
+            "--is-inside-work-tree",
+        ],
+        64 * 1024,
+        GIT_TIMEOUT,
+    ) {
+        Ok(output) => output,
+        Err(GitRunError::NotFound) => {
+            return Ok(RepoResolution::GitUnavailable(
+                "Git is not installed or could not be found on PATH.".into(),
+            ));
+        }
+        Err(err) => return Err(err.into()),
+    };
+
+    if !rev_parse.status.success() {
+        return Ok(RepoResolution::NotAGitRepo);
+    }
+
+    let rev_text = String::from_utf8_lossy(&rev_parse.stdout);
+    let mut lines = rev_text
+        .trim_end_matches(['\n', '\r'])
+        .split('\n')
+        .map(|l| l.trim_end_matches('\r'));
+    let Some(toplevel) = lines.next().filter(|s| !s.is_empty()) else {
+        return Ok(RepoResolution::NotAGitRepo);
+    };
+    let workspace_prefix = lines.next().unwrap_or_default().to_owned();
+    let inside = lines.next().unwrap_or_default();
+    if inside != "true" {
+        return Ok(RepoResolution::NotAGitRepo);
+    }
+    let repo_root = PathBuf::from(toplevel);
+
+    let head_oid = run_git(
+        &repo_root,
+        ["rev-parse", "--verify", "--quiet", "HEAD"],
+        1024,
+        GIT_TIMEOUT,
+    )
+    .ok()
+    .filter(|out| out.status.success())
+    .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    .filter(|s| !s.is_empty());
+    let has_head = head_oid.is_some();
+
+    let empty_tree_oid = if !has_head || always_empty_tree {
+        compute_empty_tree_oid(&repo_root)
+    } else {
+        None
+    };
+
+    let branch = resolve_branch(&repo_root, has_head);
+
+    Ok(RepoResolution::Ready(RepoInfo {
+        repo_root,
+        workspace_prefix,
+        has_head,
+        head_oid,
+        empty_tree_oid,
+        branch,
+    }))
+}
+
+enum UnifiedDiffError {
+    FullContextOverflow,
+    DiffOverflow,
+    Other(anyhow::Error),
+}
+
+fn run_unified_diff_once(
+    repo_root: &Path,
+    extra_args: &[String],
+    unified_context: Option<usize>,
+    empty_message: &dyn Fn() -> String,
+) -> std::result::Result<LoadedFileDiff, UnifiedDiffError> {
+    let full_context = unified_context.is_some();
+    let unified_flag = format!("-U{}", unified_context.unwrap_or(3));
+
+    let mut args: Vec<String> = vec![
+        "-c".into(),
+        "core.quotepath=false".into(),
+        "-c".into(),
+        "diff.mnemonicPrefix=false".into(),
+        "-c".into(),
+        "diff.noprefix=false".into(),
+        "diff".into(),
+        "--no-color".into(),
+        "--no-ext-diff".into(),
+        "--src-prefix=a/".into(),
+        "--dst-prefix=b/".into(),
+        "-M".into(),
+        unified_flag,
+    ];
+    args.extend(extra_args.iter().cloned());
+
+    let output =
+        run_git(repo_root, &args, MAX_DIFF_BYTES, GIT_TIMEOUT).map_err(|err| match err {
+            GitRunError::OutputLimit(_) => {
+                if full_context {
+                    UnifiedDiffError::FullContextOverflow
+                } else {
+                    UnifiedDiffError::DiffOverflow
+                }
+            }
+            other => UnifiedDiffError::Other(anyhow!("Failed to load diff: {other}")),
+        })?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(UnifiedDiffError::Other(anyhow!(
+            "git diff failed: {}",
+            stderr.trim()
+        )));
+    }
+
+    if output.stdout.is_empty() {
+        return Ok(LoadedFileDiff::Empty(empty_message()));
+    }
+
+    let patch = String::from_utf8_lossy(&output.stdout).into_owned();
+    Ok(LoadedFileDiff::Patch {
+        patch,
+        full_context,
+    })
+}
+
+/// Run `git diff` with full context (`-U999999`) first, gracefully falling back to
+/// 3-line context (`-U3`) or `LoadedFileDiff::TooLarge` when hitting `MAX_DIFF_BYTES`.
+pub(crate) fn run_unified_diff_with_fallback(
+    repo_root: &Path,
+    extra_args: &[String],
+    empty_message: impl Fn() -> String,
+) -> Result<LoadedFileDiff> {
+    match run_unified_diff_once(repo_root, extra_args, Some(999_999), &empty_message) {
+        Ok(result) => Ok(result),
+        Err(UnifiedDiffError::FullContextOverflow) => {
+            match run_unified_diff_once(repo_root, extra_args, None, &empty_message) {
+                Ok(result) => Ok(result),
+                Err(UnifiedDiffError::FullContextOverflow | UnifiedDiffError::DiffOverflow) => {
+                    Ok(LoadedFileDiff::TooLarge {
+                        limit_bytes: MAX_DIFF_BYTES,
+                    })
+                }
+                Err(UnifiedDiffError::Other(err)) => Err(err),
+            }
+        }
+        Err(UnifiedDiffError::DiffOverflow) => Ok(LoadedFileDiff::TooLarge {
+            limit_bytes: MAX_DIFF_BYTES,
+        }),
+        Err(UnifiedDiffError::Other(err)) => Err(err),
+    }
+}

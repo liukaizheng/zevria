@@ -456,25 +456,49 @@ text and choosing **Quote selection** quotes its original Markdown bytes and
 line numbers; the context menu also offers **Copy** for rendered text and
 **Copy Markdown** for the original selection (or the whole file).
 
-### Git diff: review workspace changes side by side
+### Git workspace: review changes and commit history
 
-Use the title bar **Git diff** button, **View → Toggle Git diff**, `Shift+Cmd+G`
-(`Ctrl+Shift+G` on Windows), or `/diff` (optionally `/diff all`, `/diff staged`,
-or `/diff unstaged`) to enter the read-only Git diff workspace.
+Desktop provides a unified read-only Git workspace with two switchable modes —
+**Changes** (working-tree diff) and **Graph** (repository commit history) —
+without interrupting running turns or altering Git state.
 
-- The left sidebar replaces the sessions list with changed files in the active
-  workspace, grouped by scope (**All**, **Staged**, **Unstaged**), with a live
-  path filter, keyboard `Up`/`Down` navigation, per-file status badges, and
-  `+additions −deletions` counts. Narrow windows automatically reveal the file
-  list and restore their prior sidebar state on exit.
-- The right workspace displays the selected file in **Split** (two-column) mode
-  by default, with syntax highlighting, inline word emphasis, **Split / Unified**
-  switching, previous/next change navigation, full-context expansion (falling
-  back to 3-line context for files over 2 MiB), soft wrap, and native line/text
-  selection copy.
-- Choose **← Sessions** in the sidebar, click the title bar toggle, or press
-  `Escape` (clearing an active filter first) to return to the sessions list and
-  conversation without interrupting running turns or altering Git state.
+- **Changes (Git diff)**: open from the title bar **Git diff** button, **View →
+  Toggle Git diff**, `Shift+Cmd+G` (`Ctrl+Shift+G` on Windows), or `/diff`
+  (optionally `/diff all`, `/diff staged`, or `/diff unstaged`).
+  - The left sidebar replaces the sessions list with changed files in the active
+    workspace, grouped by scope (**All**, **Staged**, **Unstaged**), with a live
+    path filter, keyboard `Up`/`Down` navigation, per-file status badges, and
+    `+additions −deletions` counts. Narrow windows automatically reveal the file
+    list and restore their prior sidebar state on exit.
+  - The right workspace displays the selected file in **Split** (two-column) mode
+    by default, with syntax highlighting, inline word emphasis, **Split / Unified**
+    switching, previous/next change navigation, full-context expansion (falling
+    back to 3-line context for files over 2 MiB), soft wrap, and native line/text
+    selection copy.
+- **Graph (Git graph)**: open from the title bar **Git graph** button, **View →
+  Toggle Git graph**, `Option+Cmd+G` (`Alt+Shift+G` on Windows), `/graph` (or
+  `/gitgraph`, optionally `/graph <branch>`), or the **Changes / Graph** switch.
+  - Renders a virtualized multi-lane commit DAG with smooth Bézier branch/merge
+    curves, theme-derived lane colors, distinct node markers for HEAD, merges,
+    stashes, and an **Uncommitted Changes** row (when dirty) that links straight
+    to the working-tree diff.
+  - Ref badges mark HEAD, local branches (collapsed cleanly with matching remote
+    tracking refs), remote branches, and peeled tags. Use the refs sidebar or
+    toolbar dropdown to switch between **All branches**, **Current (HEAD)**,
+    specific branches, **First-parent only**, and remote visibility.
+  - Search by commit subject, author, SHA, or ref to highlight and step through
+    matches (`Enter` / `Shift+Enter`) on the intact graph, or toggle filter mode
+    to narrow rows.
+  - Selecting a commit populates the resizable bottom detail pane with the full
+    message, copyable SHA/message, author/committer metadata, clickable parent
+    jumps, and changed files. Click **Compare…** (or `Shift+Click` a second
+    commit) to compare any two commits (`base..target`, with one-click swap).
+  - Click any changed file in a commit or comparison to inspect its **Split /
+    Unified** diff alongside the commit's file rail; press `Escape` or choose
+    **← Graph** to return with your graph selection and scroll intact.
+- Choose **← Sessions**, click the active title bar toggle, or press `Escape`
+  (clearing commit diff, search, compare, or file filters first) to return to
+  the sessions list and conversation.
 
 ### Side Chat: follow a branch without leaving the root
 

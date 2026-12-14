@@ -262,8 +262,14 @@ fn matches(text: &str, query: &str, case_sensitive: bool) -> Vec<Range<usize>> {
 #[cfg(test)]
 #[::core::prelude::v1::test]
 fn search_preserves_original_utf8_offsets() {
-    assert_eq!(matches("中İx iX", "ix", false), [7..9]);
-    assert_eq!(matches("中İx iX", "İX", false), [3..6]);
+    assert_eq!(
+        matches("中İx iX", "ix", false),
+        std::slice::from_ref(&(7..9))
+    );
+    assert_eq!(
+        matches("中İx iX", "İX", false),
+        std::slice::from_ref(&(3..6))
+    );
     assert_eq!(matches("中É é", "é", false), [3..5, 6..8]);
-    assert_eq!(matches("中É é", "é", true), [6..8]);
+    assert_eq!(matches("中É é", "é", true), std::slice::from_ref(&(6..8)));
 }

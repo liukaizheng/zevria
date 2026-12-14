@@ -37,6 +37,7 @@ pub struct DesktopWindow {
     pub(super) composer: Entity<TextareaState>,
     pub(super) files: super::quick_open::Files,
     pub(super) git_diff: super::git_diff::GitDiffView,
+    pub(super) git_graph: super::git_graph::GitGraphView,
     _open_snapshot: Subscription,
     pub(super) side_ui: super::side_chat::SideChatPanelView,
     pub(super) selection: PaneSelection,
@@ -135,7 +136,8 @@ impl DesktopWindow {
                                     .classify_prompt(&prompt),
                                 Ok(zevria_presentation::command::ClassifiedInput::Builtin(_))
                             ) || zevria_presentation::git_diff::diff_command(&draft)
-                                .is_some())
+                                .is_some()
+                                || zevria_presentation::git_graph::graph_command(&draft).is_some())
                             {
                                 this.submit(window, cx);
                             }
@@ -164,9 +166,11 @@ impl DesktopWindow {
             false
         });
         let git_diff = super::git_diff::GitDiffView::new(window, cx);
+        let git_graph = super::git_graph::GitGraphView::new(window, cx);
         let mut this = Self {
             files: Default::default(),
             git_diff,
+            git_graph,
             _open_snapshot: cx.subscribe_in(
                 &controller,
                 window,
@@ -689,12 +693,33 @@ impl DesktopWindow {
             && !controller.is_quitting()
             && controller.workspace().is_some();
         let git_diff_open = can_git_diff && self.git_diff_open();
+        let git_tab = self.git_workspace_tab();
         if git_diff_open {
-            let title = if visible {
-                "Git diff".to_owned()
-            } else {
-                format!("{} › Git diff", super::sidebar::workspace_name(controller))
+            let mode_name = match git_tab {
+                super::git_diff::GitWorkspaceTab::Changes => "Git diff",
+                super::git_diff::GitWorkspaceTab::Graph => "Git graph",
             };
+            let title = if visible {
+                mode_name.to_owned()
+            } else {
+                format!(
+                    "{} › {mode_name}",
+                    super::sidebar::workspace_name(controller)
+                )
+            };
+            if !visible {
+                main = main.child(
+                    Button::new("git-title-back-to-sessions")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(gpui_kit::assets::IconName::ArrowLeft).size(px(13.)))
+                        .label("Sessions")
+                        .tooltip("Back to sessions")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.close_git_diff(window, cx);
+                        })),
+                );
+            }
             main = main.child(
                 style::CHROME
                     .apply(div())
@@ -708,7 +733,20 @@ impl DesktopWindow {
                     })
                     .child(style::observed_text(title)),
             );
-            if let Some((branch, count)) = self.git_diff_title_meta() {
+            let meta = match git_tab {
+                super::git_diff::GitWorkspaceTab::Changes => {
+                    self.git_diff_title_meta().map(|(branch, count)| {
+                        let summary = if count == 1 {
+                            "1 file".to_owned()
+                        } else {
+                            format!("{count} files")
+                        };
+                        (branch, summary)
+                    })
+                }
+                super::git_diff::GitWorkspaceTab::Graph => self.git_graph_title_meta(),
+            };
+            if let Some((branch, summary)) = meta {
                 main = main
                     .child(
                         style::meta()
@@ -728,11 +766,7 @@ impl DesktopWindow {
                     .child(
                         style::meta()
                             .text_color(t.text.muted)
-                            .child(style::observed_text(if count == 1 {
-                                "1 file".to_owned()
-                            } else {
-                                format!("{count} files")
-                            })),
+                            .child(style::observed_text(summary)),
                     );
             }
         } else if transcript_shown
@@ -789,17 +823,32 @@ impl DesktopWindow {
         }
         main = main.child(div().flex_1());
         if can_git_diff {
-            main = main.child(
-                style::icon_button(
-                    "toggle-git-diff",
-                    gpui_kit::assets::IconName::FileDiff,
-                    format!("Git diff {}", Shortcut::TOGGLE_GIT_DIFF.label()),
+            let changes_active =
+                git_diff_open && git_tab == super::git_diff::GitWorkspaceTab::Changes;
+            let graph_active = git_diff_open && git_tab == super::git_diff::GitWorkspaceTab::Graph;
+            main = main
+                .child(
+                    style::icon_button(
+                        "toggle-git-diff",
+                        gpui_kit::assets::IconName::FileDiff,
+                        format!("Git diff {}", Shortcut::TOGGLE_GIT_DIFF.label()),
+                    )
+                    .selected(changes_active)
+                    .when(changes_active, |b| b.bg(tone.list_selected))
+                    .aria_expanded(changes_active)
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_git_diff(window, cx))),
                 )
-                .selected(git_diff_open)
-                .when(git_diff_open, |b| b.bg(tone.list_selected))
-                .aria_expanded(git_diff_open)
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_git_diff(window, cx))),
-            );
+                .child(
+                    style::icon_button(
+                        "toggle-git-graph",
+                        gpui_kit::assets::IconName::GitGraph,
+                        format!("Git graph {}", Shortcut::TOGGLE_GIT_GRAPH.label()),
+                    )
+                    .selected(graph_active)
+                    .when(graph_active, |b| b.bg(tone.list_selected))
+                    .aria_expanded(graph_active)
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_git_graph(window, cx))),
+                );
         }
         if transcript_shown && !git_diff_open {
             main = main.child(
@@ -1118,6 +1167,12 @@ impl Render for DesktopWindow {
                 cx,
                 |this, _: &actions::ToggleGitDiff, window, cx| {
                     this.toggle_git_diff(window, cx);
+                },
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::ToggleGitGraph, window, cx| {
+                    this.toggle_git_graph(window, cx);
                 },
             ))
             .on_action(background_action(

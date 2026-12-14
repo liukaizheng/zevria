@@ -1,6 +1,11 @@
-//! Full-workspace read-only Git Diff view: changed files in the left sidebar,
-//! side-by-side (`DiffMode::Split`) diff in the right main area.
+//! Unified read-only Git workspace view: supports both working-tree Changes
+//! (changed files sidebar + side-by-side Split/Unified diff) and Commit Graph
+//! (refs sidebar + multi-lane DAG history, details, compare, and commit diffs).
 use super::{
+    git_diff_surface::{
+        DiffControlIds, ParsedFileDiff, centered_state, line_stats_view, parse_loaded_file_diff,
+        render_diff_controls, render_diff_surface, split_display_path, status_color,
+    },
     sidebar::{middle_path, workspace_name},
     style,
     theme::{palette, tones},
@@ -10,21 +15,24 @@ use crate::{actions::Shortcut, controller::Phase};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{FocusableExt as _, TextSelection};
 use gpui_kit::component::{
-    Disableable, Icon, Selectable, Sizable,
+    Icon, Selectable, Sizable,
     button::{Button, ButtonVariants},
-    diff::{
-        Diff, DiffChangeIndicator, DiffFile, DiffHoverHighlight, DiffHunkSeparator, DiffMode,
-        DiffState,
-    },
+    diff::{DiffFile, DiffMode, DiffState},
     input::{InputEvent, Textarea, TextareaState},
     tooltip::Tooltip,
 };
 use gpui_kit::{prelude::*, *};
 use std::{path::PathBuf, sync::Arc};
 use zevria_presentation::git_diff::{
-    FileLineStats, GitChangedFile, GitDiffScope, GitFileStatus, GitRepoSnapshot, GitStatusResult,
-    LoadedFileDiff,
+    GitChangedFile, GitDiffScope, GitFileStatus, GitRepoSnapshot, GitStatusResult,
 };
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum GitWorkspaceTab {
+    #[default]
+    Changes,
+    Graph,
+}
 
 enum GitDiffStatusState {
     Idle,
@@ -54,50 +62,18 @@ enum FileDiffViewState {
     Error(String),
 }
 
-enum ParsedFileDiff {
-    Files {
-        files: Vec<DiffFile>,
-        full_context: bool,
-    },
-    Empty(String),
-    Notice(String),
-}
-
 fn load_parsed_file_diff(
     snapshot: &GitRepoSnapshot,
     file: &GitChangedFile,
     scope: GitDiffScope,
 ) -> anyhow::Result<ParsedFileDiff> {
     let loaded = zevria_presentation::git_diff::load_file_diff(snapshot, file, scope)?;
-    match loaded {
-        LoadedFileDiff::Patch {
-            patch,
-            full_context,
-        } => {
-            let files = DiffFile::parse(&patch)
-                .map_err(|err| anyhow::anyhow!("Failed to parse diff: {err}"))?;
-            if files.is_empty() {
-                Ok(ParsedFileDiff::Empty(
-                    "No differences to display in this scope.".into(),
-                ))
-            } else {
-                Ok(ParsedFileDiff::Files {
-                    files,
-                    full_context,
-                })
-            }
-        }
-        LoadedFileDiff::Empty(message) => Ok(ParsedFileDiff::Empty(message)),
-        LoadedFileDiff::Binary(message) => Ok(ParsedFileDiff::Notice(message)),
-        LoadedFileDiff::TooLarge { limit_bytes } => Ok(ParsedFileDiff::Notice(format!(
-            "This diff exceeds the {} MiB display limit.",
-            limit_bytes / (1024 * 1024)
-        ))),
-    }
+    parse_loaded_file_diff(loaded)
 }
 
 pub(super) struct GitDiffView {
     pub(super) open: bool,
+    pub(super) tab: GitWorkspaceTab,
     previous_sidebar_override: Option<Option<bool>>,
     return_focus: Option<WeakFocusHandle>,
     workspace: Option<PathBuf>,
@@ -141,6 +117,7 @@ impl GitDiffView {
             });
         Self {
             open: false,
+            tab: GitWorkspaceTab::Changes,
             previous_sidebar_override: None,
             return_focus: None,
             workspace: None,
@@ -233,11 +210,35 @@ impl DesktopWindow {
         self.git_diff.open
     }
 
+    pub(super) fn git_workspace_tab(&self) -> GitWorkspaceTab {
+        self.git_diff.tab
+    }
+
     pub(super) fn toggle_git_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.git_diff.open {
+        if self.git_diff.open && self.git_diff.tab == GitWorkspaceTab::Changes {
             self.close_git_diff(window, cx);
         } else {
             self.open_git_diff(None, window, cx);
+        }
+    }
+
+    pub(super) fn toggle_git_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.git_diff.open && self.git_diff.tab == GitWorkspaceTab::Graph {
+            self.close_git_diff(window, cx);
+        } else {
+            self.open_git_graph(None, window, cx);
+        }
+    }
+
+    pub(super) fn switch_git_tab(
+        &mut self,
+        tab: GitWorkspaceTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match tab {
+            GitWorkspaceTab::Changes => self.open_git_diff(None, window, cx),
+            GitWorkspaceTab::Graph => self.open_git_graph(None, window, cx),
         }
     }
 
@@ -257,16 +258,20 @@ impl DesktopWindow {
         }
         let workspace = controller.workspace().map(PathBuf::from);
         let was_open = self.git_diff.open;
+        let tab_changed = !was_open || self.git_diff.tab != GitWorkspaceTab::Changes;
         if !was_open {
             self.git_diff.return_focus = window.focused(cx).map(|f| f.downgrade());
             self.git_diff.previous_sidebar_override = Some(self.sidebar_override);
-            let width = f32::from(window.viewport_size().width);
-            if !self.sidebar_visible(width) {
-                self.sidebar_override = Some(true);
-            }
             TextSelection::clear(window, cx);
             self.selection.cancel_pending();
             self.git_diff.open = true;
+        }
+        self.git_diff.tab = GitWorkspaceTab::Changes;
+        let width = f32::from(window.viewport_size().width);
+        if !self.sidebar_visible(width) {
+            self.sidebar_override = Some(true);
+        }
+        if tab_changed {
             window.focus(&self.git_diff.list_focus, cx);
         }
         if let Some(next_scope) = scope {
@@ -274,6 +279,48 @@ impl DesktopWindow {
         }
         self.git_diff.workspace = workspace;
         self.refresh_git_diff(cx);
+        cx.notify();
+    }
+
+    pub(super) fn open_git_graph(
+        &mut self,
+        ref_arg: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let controller = self.controller.read(cx);
+        if controller.config_error.is_some()
+            || controller.is_quitting()
+            || controller.capturing_dialog()
+            || controller.workspace().is_none()
+        {
+            return;
+        }
+        let workspace = controller.workspace().map(PathBuf::from);
+        let was_open = self.git_diff.open;
+        let tab_changed = !was_open || self.git_diff.tab != GitWorkspaceTab::Graph;
+        if !was_open {
+            self.git_diff.return_focus = window.focused(cx).map(|f| f.downgrade());
+            self.git_diff.previous_sidebar_override = Some(self.sidebar_override);
+            TextSelection::clear(window, cx);
+            self.selection.cancel_pending();
+            self.git_diff.open = true;
+        } else if tab_changed {
+            // If Changes auto-expanded the sidebar on a narrow window, restore the prior
+            // sidebar preference so the commit graph keeps horizontal breathing room.
+            if let Some(previous) = self.git_diff.previous_sidebar_override {
+                let width = f32::from(window.viewport_size().width);
+                if width < 900. && self.sidebar_override == Some(true) && previous.is_none() {
+                    self.sidebar_override = previous;
+                }
+            }
+        }
+        self.git_diff.tab = GitWorkspaceTab::Graph;
+        self.git_diff.workspace = workspace;
+        if tab_changed {
+            window.focus(&self.git_graph.list_focus, cx);
+        }
+        self.open_git_graph_state(ref_arg, cx);
         cx.notify();
     }
 
@@ -286,6 +333,7 @@ impl DesktopWindow {
         self.git_diff.status_task = None;
         self.git_diff.diff_generation = self.git_diff.diff_generation.wrapping_add(1);
         self.git_diff.diff_task = None;
+        self.cancel_git_graph_tasks();
         if let Some(previous) = self.git_diff.previous_sidebar_override.take() {
             self.sidebar_override = previous;
         }
@@ -317,10 +365,13 @@ impl DesktopWindow {
         cx.notify();
     }
 
-    /// Handle Escape while Git Diff is open: clear active filter first, then close.
+    /// Handle Escape while the Git workspace is open.
     pub(super) fn cancel_git_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.git_diff.open {
             return false;
+        }
+        if self.git_diff.tab == GitWorkspaceTab::Graph {
+            return self.cancel_git_graph(window, cx);
         }
         if !self.git_diff.filter_query.is_empty() {
             self.clear_git_diff_filter(window, cx);
@@ -344,11 +395,14 @@ impl DesktopWindow {
         }
         let current_workspace = controller.workspace().map(PathBuf::from);
         if self.git_diff.workspace != current_workspace {
-            self.git_diff.workspace = current_workspace;
+            self.git_diff.workspace = current_workspace.clone();
             self.git_diff.selected_path = None;
             self.git_diff.diff = FileDiffViewState::Idle;
             self.clear_git_diff_filter(window, cx);
-            self.refresh_git_diff(cx);
+            if self.git_diff.tab == GitWorkspaceTab::Changes {
+                self.refresh_git_diff(cx);
+            }
+            self.sync_git_graph_workspace(current_workspace, window, cx);
         }
     }
 
@@ -587,11 +641,79 @@ impl DesktopWindow {
         ))
     }
 
+    pub(super) fn git_mode_switcher(
+        &self,
+        id_prefix: &'static str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = palette(cx);
+        let tone = tones(cx);
+        let tab = self.git_diff.tab;
+        let changes_count = self
+            .git_diff
+            .snapshot()
+            .map(|s| s.count_for(GitDiffScope::All))
+            .or_else(|| {
+                self.git_graph
+                    .snapshot()
+                    .and_then(|s| s.uncommitted.map(|u| u.total_count))
+            });
+        let changes_label = match changes_count {
+            Some(n) if n > 0 => format!("Changes {n}"),
+            _ => "Changes".to_owned(),
+        };
+        div()
+            .id(format!("{id_prefix}-mode-switch"))
+            .test_support()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .p(px(2.))
+            .rounded(px(style::RADIUS_M))
+            .bg(t.surfaces.canvas)
+            .border_1()
+            .border_color(tone.hairline)
+            .child(
+                Button::new(format!("{id_prefix}-tab-changes"))
+                    .ghost()
+                    .xsmall()
+                    .flex_1()
+                    .min_w_0()
+                    .icon(Icon::new(Lucide::FileDiff).size(px(12.)))
+                    .label(changes_label)
+                    .selected(tab == GitWorkspaceTab::Changes)
+                    .when(tab == GitWorkspaceTab::Changes, |b| {
+                        b.bg(tone.list_selected)
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.switch_git_tab(GitWorkspaceTab::Changes, window, cx);
+                    })),
+            )
+            .child(
+                Button::new(format!("{id_prefix}-tab-graph"))
+                    .ghost()
+                    .xsmall()
+                    .flex_1()
+                    .min_w_0()
+                    .icon(Icon::new(Lucide::GitGraph).size(px(12.)))
+                    .label("Graph")
+                    .selected(tab == GitWorkspaceTab::Graph)
+                    .when(tab == GitWorkspaceTab::Graph, |b| b.bg(tone.list_selected))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.switch_git_tab(GitWorkspaceTab::Graph, window, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn git_diff_sidebar(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if self.git_diff.tab == GitWorkspaceTab::Graph {
+            return self.git_graph_sidebar(window, cx);
+        }
         let t = palette(cx);
         let tone = tones(cx);
         let controller = self.controller.read(cx);
@@ -659,6 +781,7 @@ impl DesktopWindow {
                         })),
                     ),
             )
+            .child(self.git_mode_switcher("git-sidebar", cx))
             .child(
                 div()
                     .px(px(8.))
@@ -866,36 +989,7 @@ impl DesktopWindow {
                     let tooltip_text = file_tooltip(file, scope);
                     let repo_path = file.repo_path.clone();
 
-                    let mut stats_el = style::meta()
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.));
-                    if let Some(FileLineStats {
-                        additions,
-                        deletions,
-                        binary,
-                    }) = stats
-                    {
-                        if binary {
-                            stats_el = stats_el.child(div().text_color(t.text.muted).child("BIN"));
-                        } else {
-                            if additions > 0 {
-                                stats_el = stats_el.child(
-                                    div()
-                                        .text_color(t.feedback.success)
-                                        .child(format!("+{additions}")),
-                                );
-                            }
-                            if deletions > 0 {
-                                stats_el = stats_el.child(
-                                    div()
-                                        .text_color(t.feedback.error)
-                                        .child(format!("−{deletions}")),
-                                );
-                            }
-                        }
-                    }
+                    let stats_el = line_stats_view(stats, cx);
 
                     let row_height = if dir.is_some() { 42. } else { 32. };
                     let row_focus = self.git_diff.file_focus[index].clone();
@@ -1053,9 +1147,12 @@ impl DesktopWindow {
 
     pub(super) fn git_diff_workspace(
         &mut self,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if self.git_diff.tab == GitWorkspaceTab::Graph {
+            return self.git_graph_workspace(window, cx);
+        }
         let t = palette(cx);
         let tone = tones(cx);
         let scope = self.git_diff.scope;
@@ -1095,10 +1192,31 @@ impl DesktopWindow {
                 })
                 .unwrap_or((0, 0));
 
-            let modes = [
-                (DiffMode::Split, "git-diff-mode-split", "Split"),
-                (DiffMode::Unified, "git-diff-mode-unified", "Unified"),
-            ];
+            let controls = render_diff_controls(
+                DiffControlIds {
+                    prev: "git-diff-prev-change",
+                    next: "git-diff-next-change",
+                    context: "git-diff-toggle-context",
+                    wrap: "git-diff-toggle-wrap",
+                    split: "git-diff-mode-split",
+                    unified: "git-diff-mode-unified",
+                },
+                has_loaded_diff,
+                can_toggle_context,
+                self.git_diff.context_expanded,
+                self.git_diff.soft_wrap,
+                self.git_diff.mode,
+                cx.listener(|this, _, _, cx| this.step_git_diff_change(false, cx)),
+                cx.listener(|this, _, _, cx| this.step_git_diff_change(true, cx)),
+                cx.listener(|this, _, _, cx| this.toggle_git_diff_context(cx)),
+                cx.listener(|this, _, _, cx| {
+                    this.git_diff.soft_wrap = !this.git_diff.soft_wrap;
+                    cx.notify();
+                }),
+                cx.listener(|this, _, _, cx| this.set_git_diff_mode(DiffMode::Split, cx)),
+                cx.listener(|this, _, _, cx| this.set_git_diff_mode(DiffMode::Unified, cx)),
+                cx,
+            );
 
             div()
                 .id("git-diff-header")
@@ -1151,113 +1269,29 @@ impl DesktopWindow {
                 .when(fallback_context, |row| {
                     row.child(style::tag("3-line context", t.text.muted, cx))
                 })
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(2.))
-                        .child(
-                            style::icon_button(
-                                "git-diff-prev-change",
-                                Lucide::ChevronUp,
-                                "Previous change",
-                            )
-                            .disabled(!has_loaded_diff)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.step_git_diff_change(false, cx);
-                            })),
-                        )
-                        .child(
-                            style::icon_button(
-                                "git-diff-next-change",
-                                Lucide::ChevronDown,
-                                "Next change",
-                            )
-                            .disabled(!has_loaded_diff)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.step_git_diff_change(true, cx);
-                            })),
-                        )
-                        .child(
-                            style::icon_button(
-                                "git-diff-toggle-context",
-                                if self.git_diff.context_expanded {
-                                    Lucide::FoldVertical
-                                } else {
-                                    Lucide::UnfoldVertical
-                                },
-                                if !can_toggle_context {
-                                    "Full-file context is unavailable for this diff"
-                                } else if self.git_diff.context_expanded {
-                                    "Collapse unchanged lines"
-                                } else {
-                                    "Expand all unchanged lines"
-                                },
-                            )
-                            .disabled(!can_toggle_context)
-                            .selected(self.git_diff.context_expanded)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_git_diff_context(cx);
-                            })),
-                        )
-                        .child(
-                            style::icon_button(
-                                "git-diff-toggle-wrap",
-                                Lucide::TextWrap,
-                                if self.git_diff.soft_wrap {
-                                    "Disable soft wrap"
-                                } else {
-                                    "Enable soft wrap"
-                                },
-                            )
-                            .disabled(!has_loaded_diff)
-                            .selected(self.git_diff.soft_wrap)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.git_diff.soft_wrap = !this.git_diff.soft_wrap;
-                                cx.notify();
-                            })),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .p(px(2.))
-                        .gap(px(2.))
-                        .flex_shrink_0()
-                        .rounded(px(style::RADIUS_M))
-                        .bg(t.surfaces.panel)
-                        .border_1()
-                        .border_color(tone.hairline)
-                        .children(modes.into_iter().map(|(mode, id, label)| {
-                            let selected = self.git_diff.mode == mode;
-                            Button::new(id)
-                                .ghost()
-                                .xsmall()
-                                .label(label)
-                                .selected(selected)
-                                .when(selected, |b| b.bg(tone.list_selected))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.set_git_diff_mode(mode, cx);
-                                }))
-                        })),
-                )
+                .child(controls)
         });
 
         let body: AnyElement = match &self.git_diff.status {
             GitDiffStatusState::Idle | GitDiffStatusState::Loading => {
-                centered_state("Loading Git status…", None, None, cx)
+                centered_state("git-diff-empty", "Loading Git status…", None, None, cx)
             }
             GitDiffStatusState::NotAGitRepo => centered_state(
+                "git-diff-empty",
                 "Not a Git repository",
                 Some("Open a Git workspace to review changed files side by side."),
                 None,
                 cx,
             ),
-            GitDiffStatusState::Unavailable(msg) => {
-                centered_state("Git unavailable", Some(msg.as_str()), None, cx)
-            }
+            GitDiffStatusState::Unavailable(msg) => centered_state(
+                "git-diff-empty",
+                "Git unavailable",
+                Some(msg.as_str()),
+                None,
+                cx,
+            ),
             GitDiffStatusState::Error(err) => centered_state(
+                "git-diff-empty",
                 "Couldn't load Git status",
                 Some(err.as_str()),
                 Some(
@@ -1277,40 +1311,36 @@ impl DesktopWindow {
                     state,
                     full_context,
                     ..
-                } => div()
-                    .id("git-diff-surface")
-                    .test_support()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .child(
-                        Diff::new(state)
-                            .header_visible(false)
-                            .hunk_separator(if *full_context {
-                                DiffHunkSeparator::LineInfo
-                            } else {
-                                DiffHunkSeparator::Metadata
-                            })
-                            .soft_wrap(self.git_diff.soft_wrap)
-                            .line_number(true)
-                            .syntax_highlight(true)
-                            .change_indicator(DiffChangeIndicator::Signs)
-                            .hover_highlight(DiffHoverHighlight::Line)
-                            .border_0()
-                            .bg(t.surfaces.panel)
-                            .size_full(),
-                    )
-                    .into_any_element(),
-                FileDiffViewState::Loading { path } => {
-                    centered_state("Loading diff…", Some(path.as_str()), None, cx)
-                }
-                FileDiffViewState::Empty(message) => {
-                    centered_state("No changes to show", Some(message.as_str()), None, cx)
-                }
-                FileDiffViewState::Notice(message) => {
-                    centered_state("Diff unavailable", Some(message.as_str()), None, cx)
-                }
+                } => render_diff_surface(
+                    "git-diff-surface",
+                    state,
+                    *full_context,
+                    self.git_diff.soft_wrap,
+                    cx,
+                ),
+                FileDiffViewState::Loading { path } => centered_state(
+                    "git-diff-empty",
+                    "Loading diff…",
+                    Some(path.as_str()),
+                    None,
+                    cx,
+                ),
+                FileDiffViewState::Empty(message) => centered_state(
+                    "git-diff-empty",
+                    "No changes to show",
+                    Some(message.as_str()),
+                    None,
+                    cx,
+                ),
+                FileDiffViewState::Notice(message) => centered_state(
+                    "git-diff-empty",
+                    "Diff unavailable",
+                    Some(message.as_str()),
+                    None,
+                    cx,
+                ),
                 FileDiffViewState::Error(err) => centered_state(
+                    "git-diff-empty",
                     "Couldn't load file diff",
                     Some(err.as_str()),
                     Some(
@@ -1331,7 +1361,13 @@ impl DesktopWindow {
                     } else {
                         scope.empty_message()
                     };
-                    centered_state("No changed files", Some(subtitle), None, cx)
+                    centered_state(
+                        "git-diff-empty",
+                        "No changed files",
+                        Some(subtitle),
+                        None,
+                        cx,
+                    )
                 }
             },
         };
@@ -1351,23 +1387,6 @@ impl DesktopWindow {
     }
 }
 
-fn status_color(status: GitFileStatus, cx: &App) -> Hsla {
-    let t = palette(cx);
-    match status {
-        GitFileStatus::Added | GitFileStatus::Untracked => t.feedback.success,
-        GitFileStatus::Deleted | GitFileStatus::Conflicted => t.feedback.error,
-        GitFileStatus::Modified | GitFileStatus::TypeChanged => t.feedback.warning,
-        GitFileStatus::Renamed | GitFileStatus::Copied => t.feedback.info,
-    }
-}
-
-fn split_display_path(path: &str) -> (Option<&str>, &str) {
-    match path.rsplit_once('/') {
-        Some((dir, name)) if !name.is_empty() => (Some(dir), name),
-        _ => (None, path),
-    }
-}
-
 fn file_tooltip(file: &GitChangedFile, scope: GitDiffScope) -> String {
     let path = match &file.old_display_path {
         Some(old) if old != &file.display_path => format!("{old} → {}", file.display_path),
@@ -1382,42 +1401,4 @@ fn file_tooltip(file: &GitChangedFile, scope: GitDiffScope) -> String {
         _ => "",
     };
     format!("{path}\n{status}{detail}")
-}
-
-fn centered_state(
-    title: impl Into<SharedString>,
-    detail: Option<&str>,
-    action: Option<Button>,
-    cx: &App,
-) -> AnyElement {
-    let t = palette(cx);
-    div()
-        .id("git-diff-empty")
-        .test_support()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(px(8.))
-        .px(px(24.))
-        .child(
-            style::HEADINGS[1]
-                .apply(div())
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.text.primary)
-                .child(style::observed_text(title)),
-        )
-        .children(detail.map(|text| {
-            style::SECONDARY
-                .apply(div())
-                .max_w(px(460.))
-                .text_center()
-                .text_color(t.text.muted)
-                .child(style::observed_text(text.to_owned()))
-        }))
-        .children(action)
-        .into_any_element()
 }

@@ -5,6 +5,8 @@ mod drafts;
 mod edits;
 #[path = "git_diff_tests.rs"]
 mod git_diff;
+#[path = "git_graph_tests.rs"]
+mod git_graph;
 #[path = "job_tests.rs"]
 mod jobs;
 #[path = "model_tests.rs"]

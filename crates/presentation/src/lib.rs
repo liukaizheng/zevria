@@ -69,4 +69,6 @@ pub mod workspace;
 
 pub mod file_view;
 pub mod git_diff;
+pub mod git_graph;
+mod git_process;
 pub mod workspace_files;

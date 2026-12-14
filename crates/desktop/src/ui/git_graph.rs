@@ -1,0 +1,3773 @@
+//! Native GPUI Git Graph view: multi-lane DAG commit history canvas, refs sidebar,
+//! search/branch filtering, resizable commit detail pane, two-commit comparison,
+//! and integrated Split/Unified commit file diff viewer.
+use super::{
+    git_diff::GitWorkspaceTab,
+    git_diff_surface::{
+        DiffControlIds, ParsedFileDiff, centered_state, format_unix_utc, line_stats_view,
+        parse_loaded_file_diff, relative_unix_time, render_diff_controls, render_diff_surface,
+        split_display_path, status_color,
+    },
+    sidebar::{middle_path, workspace_name},
+    style,
+    theme::{palette, tones},
+    window::DesktopWindow,
+};
+use crate::actions::Shortcut;
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::{GlobalState, InteractiveElementExt as _};
+use gpui_kit::component::{
+    Disableable, Icon, Selectable, Sizable,
+    button::{Button, ButtonVariants},
+    diff::{DiffFile, DiffMode, DiffState},
+    input::{InputEvent, Textarea, TextareaState},
+    menu::{DropdownMenu as _, PopupMenuItem},
+    resizable::{HandleEdge, resize_handle},
+    tooltip::Tooltip,
+};
+use gpui_kit::{prelude::*, *};
+use std::{collections::HashSet, path::PathBuf, sync::Arc};
+use zevria_presentation::{
+    git_diff::GitDiffScope,
+    git_graph::{
+        DEFAULT_GRAPH_LIMIT, GRAPH_PAGE_STEP, GitCommitDetail, GitCommitFile, GitCompareDetail,
+        GitGraphQuery, GitGraphRefFilter, GitGraphResult, GitGraphRow, GitGraphRowKind,
+        GitGraphSnapshot, GitRef, GitRefKind, GraphEdgeKind, GraphNodeKind, GraphRowLayout,
+        MAX_GRAPH_LIMIT, UncommittedSummary,
+    },
+};
+
+const ROW_HEIGHT: f32 = 30.;
+const LANE_WIDTH: f32 = 16.;
+const GRAPH_PAD_X: f32 = 12.;
+const DETAIL_DEFAULT_HEIGHT: f32 = 250.;
+const DETAIL_MIN_HEIGHT: f32 = 150.;
+const DETAIL_MAX_HEIGHT: f32 = 520.;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GraphCopyTarget {
+    Sha,
+    Message,
+}
+
+#[derive(Clone)]
+struct GraphDetailResize;
+
+impl Render for GraphDetailResize {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+enum GitGraphLoadState {
+    Idle,
+    Loading,
+    Ready(Arc<GitGraphSnapshot>),
+    NotAGitRepo,
+    Unavailable(String),
+    Error(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum SelectedGraphRow {
+    Uncommitted,
+    Commit(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum CompareState {
+    Inactive,
+    PickingTarget {
+        base_oid: String,
+        base_short: String,
+    },
+    Comparing {
+        base_oid: String,
+        target_oid: String,
+    },
+}
+
+enum CommitDetailState {
+    Idle,
+    Loading,
+    Commit(Arc<GitCommitDetail>),
+    Compare(Arc<GitCompareDetail>),
+    Error(String),
+}
+
+enum CommitFileDiffLoad {
+    Loading {
+        path: String,
+    },
+    Loaded {
+        state: Entity<DiffState>,
+        full_context: bool,
+        additions: usize,
+        deletions: usize,
+    },
+    Empty(String),
+    Notice(String),
+    Error(String),
+}
+
+struct CommitFileDiffOverlay {
+    selected_path: String,
+    file_list_scroll: ScrollHandle,
+    mode: DiffMode,
+    soft_wrap: bool,
+    context_expanded: bool,
+    diff: CommitFileDiffLoad,
+    generation: u64,
+    task: Option<Task<()>>,
+}
+
+pub(super) struct GitGraphView {
+    workspace: Option<PathBuf>,
+    query: GitGraphQuery,
+    pending_ref_arg: Option<String>,
+    state: GitGraphLoadState,
+    graph_generation: u64,
+    graph_task: Option<Task<()>>,
+    search_input: Entity<TextareaState>,
+    _search_sub: Subscription,
+    search_query: String,
+    filter_matches_only: bool,
+    search_matches: Vec<usize>,
+    active_match: usize,
+    selected: Option<SelectedGraphRow>,
+    compare: CompareState,
+    detail_open: bool,
+    detail_height: f32,
+    detail_drag_grab: Pixels,
+    detail: CommitDetailState,
+    detail_generation: u64,
+    detail_task: Option<Task<()>>,
+    detail_msg_scroll: ScrollHandle,
+    detail_files_scroll: ScrollHandle,
+    refs_scroll: ScrollHandle,
+    file_diff: Option<CommitFileDiffOverlay>,
+    copy_feedback: style::CopyFeedback<GraphCopyTarget>,
+    pub(super) list_focus: FocusHandle,
+    file_diff_focus: FocusHandle,
+    list_scroll: UniformListScrollHandle,
+    show_local_group: bool,
+    show_remote_group: bool,
+    show_tags_group: bool,
+}
+
+impl GitGraphView {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<DesktopWindow>) -> Self {
+        let search_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 1)
+                .placeholder("Search commits, SHA, author…")
+                .submit_on_enter(true)
+        });
+        let search_sub = cx.subscribe_in(
+            &search_input,
+            window,
+            |this, input, event: &InputEvent, _, cx| match event {
+                InputEvent::Change => {
+                    let next = input.read(cx).value().to_string();
+                    if this.git_graph.search_query != next {
+                        this.git_graph.search_query = next;
+                        this.recompute_graph_search_matches(true, cx);
+                        cx.notify();
+                    }
+                }
+                InputEvent::PressEnter { shift, .. } => {
+                    this.step_git_graph_match(!shift, cx);
+                }
+                _ => {}
+            },
+        );
+        Self {
+            workspace: None,
+            query: GitGraphQuery::default(),
+            pending_ref_arg: None,
+            state: GitGraphLoadState::Idle,
+            graph_generation: 0,
+            graph_task: None,
+            search_input,
+            _search_sub: search_sub,
+            search_query: String::new(),
+            filter_matches_only: false,
+            search_matches: Vec::new(),
+            active_match: 0,
+            selected: None,
+            compare: CompareState::Inactive,
+            detail_open: true,
+            detail_height: DETAIL_DEFAULT_HEIGHT,
+            detail_drag_grab: px(0.),
+            detail: CommitDetailState::Idle,
+            detail_generation: 0,
+            detail_task: None,
+            detail_msg_scroll: ScrollHandle::new(),
+            detail_files_scroll: ScrollHandle::new(),
+            refs_scroll: ScrollHandle::new(),
+            file_diff: None,
+            copy_feedback: style::CopyFeedback::default(),
+            list_focus: cx.focus_handle(),
+            file_diff_focus: cx.focus_handle(),
+            list_scroll: UniformListScrollHandle::new(),
+            show_local_group: true,
+            show_remote_group: false,
+            show_tags_group: false,
+        }
+    }
+
+    pub(super) fn snapshot(&self) -> Option<&Arc<GitGraphSnapshot>> {
+        match &self.state {
+            GitGraphLoadState::Ready(snap) => Some(snap),
+            _ => None,
+        }
+    }
+
+    /// Indices into `snapshot.rows` currently displayed in the graph list.
+    pub(super) fn visible_row_indices(&self) -> Vec<usize> {
+        let Some(snapshot) = self.snapshot() else {
+            return Vec::new();
+        };
+        if !self.filter_matches_only || self.search_query.trim().is_empty() {
+            (0..snapshot.rows.len()).collect()
+        } else {
+            self.search_matches.clone()
+        }
+    }
+
+    pub(super) fn selected_commit_oid(&self) -> Option<&str> {
+        match &self.selected {
+            Some(SelectedGraphRow::Commit(oid)) => Some(oid.as_str()),
+            _ => None,
+        }
+    }
+
+    fn current_detail_files(&self) -> &[GitCommitFile] {
+        match &self.detail {
+            CommitDetailState::Commit(detail) => &detail.files,
+            CommitDetailState::Compare(detail) => &detail.files,
+            _ => &[],
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn selected_row(&self) -> Option<&SelectedGraphRow> {
+        self.selected.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(super) fn compare_state(&self) -> &CompareState {
+        &self.compare
+    }
+
+    #[cfg(test)]
+    pub(super) fn file_diff_open(&self) -> bool {
+        self.file_diff.is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn file_diff_mode(&self) -> Option<DiffMode> {
+        self.file_diff.as_ref().map(|overlay| overlay.mode)
+    }
+
+    #[cfg(test)]
+    pub(super) fn file_diff_state(&self) -> Option<Entity<DiffState>> {
+        match self.file_diff.as_ref().map(|o| &o.diff) {
+            Some(CommitFileDiffLoad::Loaded { state, .. }) => Some(state.clone()),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn search_match_count(&self) -> usize {
+        self.search_matches.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn ref_filter(&self) -> &GitGraphRefFilter {
+        &self.query.ref_filter
+    }
+
+    #[cfg(test)]
+    pub(super) fn detail_files_len(&self) -> usize {
+        self.current_detail_files().len()
+    }
+}
+
+fn row_matches_query(row: &GitGraphRow, query_lower: &str) -> bool {
+    match &row.kind {
+        GitGraphRowKind::Uncommitted(_) => "uncommitted changes".contains(query_lower),
+        GitGraphRowKind::Commit(commit) => {
+            commit.subject.to_ascii_lowercase().contains(query_lower)
+                || commit.short_oid.to_ascii_lowercase().contains(query_lower)
+                || commit.oid.to_ascii_lowercase().contains(query_lower)
+                || commit
+                    .author_name
+                    .to_ascii_lowercase()
+                    .contains(query_lower)
+                || commit
+                    .author_email
+                    .to_ascii_lowercase()
+                    .contains(query_lower)
+                || commit
+                    .refs
+                    .iter()
+                    .any(|r| r.name.to_ascii_lowercase().contains(query_lower))
+        }
+    }
+}
+
+impl DesktopWindow {
+    pub(super) fn git_graph_title_meta(&self) -> Option<(String, String)> {
+        let snapshot = self.git_graph.snapshot()?;
+        let summary = match &self.git_graph.compare {
+            CompareState::Comparing {
+                base_oid,
+                target_oid,
+            } => format!(
+                "Compare {}..{}",
+                &base_oid[..base_oid.len().min(7)],
+                &target_oid[..target_oid.len().min(7)]
+            ),
+            _ => {
+                let count = snapshot.commit_count();
+                if snapshot.has_more {
+                    format!("{count}+ commits")
+                } else if count == 1 {
+                    "1 commit".into()
+                } else {
+                    format!("{count} commits")
+                }
+            }
+        };
+        Some((snapshot.branch.clone(), summary))
+    }
+
+    pub(super) fn open_git_graph_state(&mut self, ref_arg: Option<String>, cx: &mut Context<Self>) {
+        let workspace = self.controller.read(cx).workspace().map(PathBuf::from);
+        if self.git_graph.workspace != workspace {
+            self.reset_git_graph_for_workspace(workspace);
+        }
+        if let Some(arg) = ref_arg {
+            self.git_graph.pending_ref_arg = Some(arg);
+        }
+        self.refresh_git_graph(cx);
+    }
+
+    pub(super) fn cancel_git_graph_tasks(&mut self) {
+        self.git_graph.graph_generation = self.git_graph.graph_generation.wrapping_add(1);
+        self.git_graph.graph_task = None;
+        self.git_graph.detail_generation = self.git_graph.detail_generation.wrapping_add(1);
+        self.git_graph.detail_task = None;
+        if let Some(overlay) = self.git_graph.file_diff.as_mut() {
+            overlay.generation = overlay.generation.wrapping_add(1);
+            overlay.task = None;
+        }
+    }
+
+    pub(super) fn sync_git_graph_workspace(
+        &mut self,
+        workspace: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.git_graph.workspace != workspace {
+            self.reset_git_graph_for_workspace(workspace);
+            self.clear_git_graph_search(window, cx);
+            if self.git_diff.open && self.git_diff.tab == GitWorkspaceTab::Graph {
+                self.refresh_git_graph(cx);
+            }
+        }
+    }
+
+    fn reset_git_graph_for_workspace(&mut self, workspace: Option<PathBuf>) {
+        self.cancel_git_graph_tasks();
+        self.git_graph.workspace = workspace;
+        self.git_graph.query = GitGraphQuery::default();
+        self.git_graph.pending_ref_arg = None;
+        self.git_graph.state = GitGraphLoadState::Idle;
+        self.git_graph.selected = None;
+        self.git_graph.compare = CompareState::Inactive;
+        self.git_graph.detail = CommitDetailState::Idle;
+        self.git_graph.file_diff = None;
+        self.git_graph.search_matches.clear();
+        self.git_graph.active_match = 0;
+        self.git_graph.copy_feedback.clear();
+    }
+
+    /// Layered Escape inside Graph mode:
+    /// 1) close commit file diff overlay -> 2) clear search -> 3) exit compare -> 4) close Git workspace.
+    pub(super) fn cancel_git_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.git_graph.file_diff.is_some() {
+            self.close_git_graph_file_diff(window, cx);
+            return true;
+        }
+        if !self.git_graph.search_query.is_empty() {
+            self.clear_git_graph_search(window, cx);
+            return true;
+        }
+        if self.git_graph.compare != CompareState::Inactive {
+            self.clear_git_graph_compare(cx);
+            return true;
+        }
+        self.close_git_diff(window, cx);
+        true
+    }
+
+    fn clear_git_graph_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.git_graph.search_query.clear();
+        self.git_graph.filter_matches_only = false;
+        self.git_graph.search_matches.clear();
+        self.git_graph.active_match = 0;
+        self.git_graph.search_input.update(cx, |input, cx| {
+            input.set_value(String::new(), window, cx);
+        });
+        cx.notify();
+    }
+
+    fn recompute_graph_search_matches(&mut self, jump_to_first: bool, cx: &mut Context<Self>) {
+        let query = self.git_graph.search_query.trim().to_ascii_lowercase();
+        self.git_graph.search_matches.clear();
+        self.git_graph.active_match = 0;
+        if query.is_empty() {
+            return;
+        }
+        if let Some(snapshot) = self.git_graph.snapshot() {
+            self.git_graph.search_matches = snapshot
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| row_matches_query(row, &query))
+                .map(|(idx, _)| idx)
+                .collect();
+        }
+        if jump_to_first && !self.git_graph.search_matches.is_empty() {
+            self.select_graph_match_at(0, cx);
+        }
+    }
+
+    fn step_git_graph_match(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let total = self.git_graph.search_matches.len();
+        if total == 0 {
+            return;
+        }
+        let next = if forward {
+            (self.git_graph.active_match + 1) % total
+        } else {
+            (self.git_graph.active_match + total - 1) % total
+        };
+        self.select_graph_match_at(next, cx);
+    }
+
+    fn select_graph_match_at(&mut self, match_idx: usize, cx: &mut Context<Self>) {
+        let Some(&row_idx) = self.git_graph.search_matches.get(match_idx) else {
+            return;
+        };
+        self.git_graph.active_match = match_idx;
+        let visible_pos = if self.git_graph.filter_matches_only {
+            match_idx
+        } else {
+            row_idx
+        };
+        self.git_graph
+            .list_scroll
+            .scroll_to_item(visible_pos, ScrollStrategy::Center);
+        let target = self
+            .git_graph
+            .snapshot()
+            .and_then(|s| s.rows.get(row_idx))
+            .map(|r| match &r.kind {
+                GitGraphRowKind::Uncommitted(_) => SelectedGraphRow::Uncommitted,
+                GitGraphRowKind::Commit(c) => SelectedGraphRow::Commit(c.oid.clone()),
+            });
+        if let Some(target) = target {
+            self.select_git_graph_row(target, false, cx);
+        }
+    }
+
+    pub(super) fn refresh_git_graph(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace) = self
+            .controller
+            .read(cx)
+            .workspace()
+            .map(PathBuf::from)
+            .or_else(|| self.git_graph.workspace.clone())
+        else {
+            self.git_graph.state = GitGraphLoadState::Idle;
+            self.git_graph.detail = CommitDetailState::Idle;
+            return;
+        };
+        self.git_graph.workspace = Some(workspace.clone());
+        self.git_graph.graph_generation = self.git_graph.graph_generation.wrapping_add(1);
+        let generation = self.git_graph.graph_generation;
+        if matches!(self.git_graph.state, GitGraphLoadState::Idle) {
+            self.git_graph.state = GitGraphLoadState::Loading;
+        }
+        let query = self.git_graph.query.clone();
+        let job = cx
+            .background_executor()
+            .spawn(async move { zevria_presentation::git_graph::load_graph(&workspace, &query) });
+        self.git_graph.graph_task = Some(cx.spawn(async move |owner, cx| {
+            let result = job.await;
+            let _ = owner.update(cx, |this, cx| {
+                if !this.git_diff.open || this.git_graph.graph_generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(GitGraphResult::Ready(snapshot)) => {
+                        let snap: Arc<GitGraphSnapshot> = Arc::from(snapshot);
+                        // Resolve any pending `/graph <ref>` argument once refs are known.
+                        if let Some(pending) = this.git_graph.pending_ref_arg.take()
+                            && let Some(resolved) = snap.resolve_ref_filter(&pending)
+                            && resolved != this.git_graph.query.ref_filter
+                        {
+                            this.git_graph.query.ref_filter = resolved;
+                            this.git_graph.state = GitGraphLoadState::Ready(snap);
+                            this.refresh_git_graph(cx);
+                            cx.notify();
+                            return;
+                        }
+                        this.git_graph.state = GitGraphLoadState::Ready(snap);
+                        this.recompute_graph_search_matches(false, cx);
+                        this.reconcile_git_graph_selection(cx);
+                    }
+                    Ok(GitGraphResult::NotAGitRepo) => {
+                        this.git_graph.state = GitGraphLoadState::NotAGitRepo;
+                        this.git_graph.selected = None;
+                        this.git_graph.detail = CommitDetailState::Idle;
+                        this.git_graph.file_diff = None;
+                    }
+                    Ok(GitGraphResult::GitUnavailable(msg)) => {
+                        this.git_graph.state = GitGraphLoadState::Unavailable(msg);
+                        this.git_graph.selected = None;
+                        this.git_graph.detail = CommitDetailState::Idle;
+                        this.git_graph.file_diff = None;
+                    }
+                    Err(error) => {
+                        this.git_graph.state = GitGraphLoadState::Error(format!("{error:#}"));
+                        this.git_graph.selected = None;
+                        this.git_graph.detail = CommitDetailState::Idle;
+                        this.git_graph.file_diff = None;
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn reconcile_git_graph_selection(&mut self, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.git_graph.snapshot().cloned() else {
+            self.git_graph.selected = None;
+            self.git_graph.detail = CommitDetailState::Idle;
+            return;
+        };
+        if snapshot.rows.is_empty() {
+            self.git_graph.selected = None;
+            self.git_graph.detail = CommitDetailState::Idle;
+            return;
+        }
+
+        if let CompareState::Comparing {
+            base_oid,
+            target_oid,
+        } = &self.git_graph.compare
+        {
+            let base = base_oid.clone();
+            let target = target_oid.clone();
+            self.load_git_graph_compare_detail(base, target, cx);
+            return;
+        }
+
+        let still_valid = match &self.git_graph.selected {
+            Some(SelectedGraphRow::Uncommitted) => snapshot.uncommitted.is_some(),
+            Some(SelectedGraphRow::Commit(oid)) => snapshot.find_oid_index(oid).is_some(),
+            None => false,
+        };
+        if !still_valid {
+            // Prefer HEAD commit on initial open, else first commit, else Uncommitted.
+            let initial = snapshot
+                .head_oid
+                .as_deref()
+                .filter(|oid| snapshot.find_oid_index(oid).is_some())
+                .map(|oid| SelectedGraphRow::Commit(oid.to_owned()))
+                .or_else(|| {
+                    snapshot
+                        .rows
+                        .iter()
+                        .find_map(|r| r.oid().map(|oid| SelectedGraphRow::Commit(oid.to_owned())))
+                })
+                .or_else(|| snapshot.uncommitted.map(|_| SelectedGraphRow::Uncommitted));
+            self.git_graph.selected = initial;
+        }
+
+        match self.git_graph.selected.clone() {
+            Some(SelectedGraphRow::Commit(oid)) => {
+                let already_loaded = matches!(
+                    &self.git_graph.detail,
+                    CommitDetailState::Commit(detail) if detail.oid == oid
+                );
+                if !already_loaded {
+                    self.load_git_graph_commit_detail(oid, cx);
+                }
+            }
+            Some(SelectedGraphRow::Uncommitted) | None => {
+                self.git_graph.detail_generation = self.git_graph.detail_generation.wrapping_add(1);
+                self.git_graph.detail_task = None;
+                self.git_graph.detail = CommitDetailState::Idle;
+            }
+        }
+    }
+
+    fn select_git_graph_row(
+        &mut self,
+        row: SelectedGraphRow,
+        shift_compare: bool,
+        cx: &mut Context<Self>,
+    ) {
+        // Shift+Click or active PickingTarget starts two-commit compare when both are commits.
+        if let SelectedGraphRow::Commit(ref clicked_oid) = row {
+            if let CompareState::PickingTarget { base_oid, .. } = &self.git_graph.compare
+                && base_oid != clicked_oid
+            {
+                let base = base_oid.clone();
+                let target = clicked_oid.clone();
+                self.git_graph.selected = Some(row);
+                self.git_graph.detail_open = true;
+                self.start_git_graph_compare(base, target, cx);
+                return;
+            }
+            if shift_compare
+                && let Some(SelectedGraphRow::Commit(prev_oid)) = &self.git_graph.selected
+                && prev_oid != clicked_oid
+            {
+                let base = prev_oid.clone();
+                let target = clicked_oid.clone();
+                self.git_graph.selected = Some(row);
+                self.git_graph.detail_open = true;
+                self.start_git_graph_compare(base, target, cx);
+                return;
+            }
+        }
+
+        // Clicking normally exits an active Comparing view to inspect the clicked row.
+        if matches!(self.git_graph.compare, CompareState::Comparing { .. }) {
+            self.git_graph.compare = CompareState::Inactive;
+        }
+
+        let same = self.git_graph.selected.as_ref() == Some(&row);
+        self.git_graph.selected = Some(row.clone());
+        self.git_graph.detail_open = true;
+        self.git_graph
+            .detail_msg_scroll
+            .set_offset(Point::default());
+        self.git_graph
+            .detail_files_scroll
+            .set_offset(Point::default());
+
+        match row {
+            SelectedGraphRow::Uncommitted => {
+                self.git_graph.detail_generation = self.git_graph.detail_generation.wrapping_add(1);
+                self.git_graph.detail_task = None;
+                self.git_graph.detail = CommitDetailState::Idle;
+            }
+            SelectedGraphRow::Commit(oid) => {
+                if !same
+                    || !matches!(&self.git_graph.detail, CommitDetailState::Commit(d) if d.oid == oid)
+                {
+                    self.load_git_graph_commit_detail(oid, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn begin_git_graph_compare_pick(
+        &mut self,
+        base_oid: String,
+        base_short: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.git_graph.compare = CompareState::PickingTarget {
+            base_oid,
+            base_short,
+        };
+        cx.notify();
+    }
+
+    fn start_git_graph_compare(
+        &mut self,
+        base_oid: String,
+        target_oid: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.git_graph.compare = CompareState::Comparing {
+            base_oid: base_oid.clone(),
+            target_oid: target_oid.clone(),
+        };
+        self.git_graph.file_diff = None;
+        self.load_git_graph_compare_detail(base_oid, target_oid, cx);
+        cx.notify();
+    }
+
+    fn swap_git_graph_compare(&mut self, cx: &mut Context<Self>) {
+        if let CompareState::Comparing {
+            base_oid,
+            target_oid,
+        } = &self.git_graph.compare
+        {
+            let next_base = target_oid.clone();
+            let next_target = base_oid.clone();
+            self.start_git_graph_compare(next_base, next_target, cx);
+        }
+    }
+
+    fn clear_git_graph_compare(&mut self, cx: &mut Context<Self>) {
+        self.git_graph.compare = CompareState::Inactive;
+        self.git_graph.file_diff = None;
+        self.reconcile_git_graph_selection(cx);
+        cx.notify();
+    }
+
+    fn load_git_graph_commit_detail(&mut self, oid: String, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.git_graph.snapshot().cloned() else {
+            return;
+        };
+        self.git_graph.detail_generation = self.git_graph.detail_generation.wrapping_add(1);
+        let generation = self.git_graph.detail_generation;
+        self.git_graph.detail = CommitDetailState::Loading;
+
+        let repo_root = snapshot.repo_root.clone();
+        let prefix = snapshot.workspace_prefix.clone();
+        let job = cx.background_executor().spawn(async move {
+            zevria_presentation::git_graph::load_commit_detail(&repo_root, &prefix, &oid)
+        });
+        self.git_graph.detail_task = Some(cx.spawn(async move |owner, cx| {
+            let result = job.await;
+            let _ = owner.update(cx, |this, cx| {
+                if !this.git_diff.open || this.git_graph.detail_generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(detail) => {
+                        this.git_graph.detail = CommitDetailState::Commit(Arc::new(detail));
+                    }
+                    Err(err) => {
+                        this.git_graph.detail = CommitDetailState::Error(format!("{err:#}"));
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn load_git_graph_compare_detail(
+        &mut self,
+        base_oid: String,
+        target_oid: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(snapshot) = self.git_graph.snapshot().cloned() else {
+            return;
+        };
+        self.git_graph.detail_generation = self.git_graph.detail_generation.wrapping_add(1);
+        let generation = self.git_graph.detail_generation;
+        self.git_graph.detail = CommitDetailState::Loading;
+
+        let repo_root = snapshot.repo_root.clone();
+        let prefix = snapshot.workspace_prefix.clone();
+        let job = cx.background_executor().spawn(async move {
+            zevria_presentation::git_graph::load_compare_detail(
+                &repo_root,
+                &prefix,
+                &base_oid,
+                &target_oid,
+            )
+        });
+        self.git_graph.detail_task = Some(cx.spawn(async move |owner, cx| {
+            let result = job.await;
+            let _ = owner.update(cx, |this, cx| {
+                if !this.git_diff.open || this.git_graph.detail_generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(detail) => {
+                        this.git_graph.detail = CommitDetailState::Compare(Arc::new(detail));
+                    }
+                    Err(err) => {
+                        this.git_graph.detail = CommitDetailState::Error(format!("{err:#}"));
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn open_git_graph_file_diff(
+        &mut self,
+        file: GitCommitFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mode = self
+            .git_graph
+            .file_diff
+            .as_ref()
+            .map_or(DiffMode::Split, |o| o.mode);
+        let soft_wrap = self
+            .git_graph
+            .file_diff
+            .as_ref()
+            .is_some_and(|o| o.soft_wrap);
+        let prev_gen = self
+            .git_graph
+            .file_diff
+            .as_ref()
+            .map_or(0, |o| o.generation);
+        let generation = prev_gen.wrapping_add(1);
+        let path = file.repo_path.clone();
+
+        self.git_graph.file_diff = Some(CommitFileDiffOverlay {
+            selected_path: path.clone(),
+            file_list_scroll: self
+                .git_graph
+                .file_diff
+                .as_ref()
+                .map_or_else(ScrollHandle::new, |o| o.file_list_scroll.clone()),
+            mode,
+            soft_wrap,
+            context_expanded: false,
+            diff: CommitFileDiffLoad::Loading { path },
+            generation,
+            task: None,
+        });
+        window.focus(&self.git_graph.file_diff_focus, cx);
+        self.load_git_graph_file_diff(file, generation, cx);
+        cx.notify();
+    }
+
+    fn load_git_graph_file_diff(
+        &mut self,
+        file: GitCommitFile,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(snapshot) = self.git_graph.snapshot().cloned() else {
+            return;
+        };
+        let repo_root = snapshot.repo_root.clone();
+        let empty_tree = snapshot.empty_tree_oid.clone();
+
+        let job = match &self.git_graph.detail {
+            CommitDetailState::Commit(commit) => {
+                let commit = Arc::clone(commit);
+                cx.background_executor().spawn(async move {
+                    let loaded = zevria_presentation::git_graph::load_commit_file_diff(
+                        &repo_root,
+                        empty_tree.as_deref(),
+                        &commit,
+                        &file,
+                    )?;
+                    parse_loaded_file_diff(loaded)
+                })
+            }
+            CommitDetailState::Compare(cmp) => {
+                let base_oid = cmp.base_oid.clone();
+                let target_oid = cmp.target_oid.clone();
+                cx.background_executor().spawn(async move {
+                    let loaded = zevria_presentation::git_graph::load_range_file_diff(
+                        &repo_root,
+                        &base_oid,
+                        &target_oid,
+                        &file,
+                    )?;
+                    parse_loaded_file_diff(loaded)
+                })
+            }
+            _ => return,
+        };
+
+        let task = cx.spawn(async move |owner, cx| {
+            let result = job.await;
+            let _ = owner.update(cx, |this, cx| {
+                let Some(overlay) = this.git_graph.file_diff.as_mut() else {
+                    return;
+                };
+                if !this.git_diff.open || overlay.generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(ParsedFileDiff::Files {
+                        files,
+                        full_context,
+                    }) => {
+                        let additions: usize = files.iter().map(DiffFile::additions).sum();
+                        let deletions: usize = files.iter().map(DiffFile::deletions).sum();
+                        let mode = overlay.mode;
+                        let state = cx.new(|cx| {
+                            DiffState::new(files, cx)
+                                .with_mode(mode)
+                                .with_context_lines(Some(3))
+                        });
+                        overlay.diff = CommitFileDiffLoad::Loaded {
+                            state,
+                            full_context,
+                            additions,
+                            deletions,
+                        };
+                    }
+                    Ok(ParsedFileDiff::Empty(msg)) => {
+                        overlay.diff = CommitFileDiffLoad::Empty(msg);
+                    }
+                    Ok(ParsedFileDiff::Notice(msg)) => {
+                        overlay.diff = CommitFileDiffLoad::Notice(msg);
+                    }
+                    Err(err) => {
+                        overlay.diff = CommitFileDiffLoad::Error(format!("{err:#}"));
+                    }
+                }
+                cx.notify();
+            });
+        });
+
+        if let Some(overlay) = self.git_graph.file_diff.as_mut() {
+            overlay.task = Some(task);
+        }
+    }
+
+    fn close_git_graph_file_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(mut overlay) = self.git_graph.file_diff.take() {
+            overlay.generation = overlay.generation.wrapping_add(1);
+            overlay.task = None;
+            window.focus(&self.git_graph.list_focus, cx);
+            cx.notify();
+        }
+    }
+
+    fn set_git_graph_file_diff_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
+        if let Some(overlay) = self.git_graph.file_diff.as_mut() {
+            if overlay.mode == mode {
+                return;
+            }
+            overlay.mode = mode;
+            if let CommitFileDiffLoad::Loaded { state, .. } = &overlay.diff {
+                state.update(cx, |s, cx| s.set_mode(mode, cx));
+            }
+            cx.notify();
+        }
+    }
+
+    fn toggle_git_graph_file_diff_context(&mut self, cx: &mut Context<Self>) {
+        if let Some(overlay) = self.git_graph.file_diff.as_mut()
+            && let CommitFileDiffLoad::Loaded {
+                state,
+                full_context: true,
+                ..
+            } = &overlay.diff
+        {
+            overlay.context_expanded = !overlay.context_expanded;
+            let expanded = overlay.context_expanded;
+            state.update(cx, |s, cx| {
+                if expanded {
+                    s.expand_unchanged(cx);
+                } else {
+                    s.collapse_unchanged(cx);
+                }
+            });
+            cx.notify();
+        }
+    }
+
+    fn step_git_graph_file_diff_change(&mut self, next: bool, cx: &mut Context<Self>) {
+        if let Some(overlay) = self.git_graph.file_diff.as_ref()
+            && let CommitFileDiffLoad::Loaded { state, .. } = &overlay.diff
+        {
+            state.update(cx, |s, cx| {
+                if next {
+                    s.next_change(cx);
+                } else {
+                    s.previous_change(cx);
+                }
+            });
+            cx.notify();
+        }
+    }
+
+    fn jump_to_git_graph_oid(&mut self, oid: &str, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.git_graph.snapshot() else {
+            return;
+        };
+        let Some(row_idx) = snapshot.find_oid_index(oid) else {
+            // If more commits exist, expand limit to try loading it.
+            if snapshot.has_more && self.git_graph.query.limit < MAX_GRAPH_LIMIT {
+                self.git_graph.query.limit =
+                    (self.git_graph.query.limit + GRAPH_PAGE_STEP).min(MAX_GRAPH_LIMIT);
+                self.refresh_git_graph(cx);
+            }
+            return;
+        };
+        let visible_pos = if self.git_graph.filter_matches_only
+            && !self.git_graph.search_query.trim().is_empty()
+        {
+            self.git_graph
+                .search_matches
+                .iter()
+                .position(|&i| i == row_idx)
+        } else {
+            Some(row_idx)
+        };
+        if let Some(pos) = visible_pos {
+            self.git_graph
+                .list_scroll
+                .scroll_to_item(pos, ScrollStrategy::Center);
+        }
+        self.select_git_graph_row(SelectedGraphRow::Commit(oid.to_owned()), false, cx);
+    }
+
+    fn jump_to_git_graph_head(&mut self, cx: &mut Context<Self>) {
+        let head = self.git_graph.snapshot().and_then(|s| s.head_oid.clone());
+        if let Some(oid) = head {
+            self.jump_to_git_graph_oid(&oid, cx);
+        }
+    }
+
+    fn set_git_graph_ref_filter(&mut self, filter: GitGraphRefFilter, cx: &mut Context<Self>) {
+        if self.git_graph.query.ref_filter == filter {
+            return;
+        }
+        self.git_graph.query.ref_filter = filter;
+        self.git_graph.query.limit = DEFAULT_GRAPH_LIMIT;
+        self.git_graph.file_diff = None;
+        self.refresh_git_graph(cx);
+        cx.notify();
+    }
+
+    fn load_more_git_graph_commits(&mut self, cx: &mut Context<Self>) {
+        if self.git_graph.query.limit >= MAX_GRAPH_LIMIT {
+            return;
+        }
+        self.git_graph.query.limit =
+            (self.git_graph.query.limit + GRAPH_PAGE_STEP).min(MAX_GRAPH_LIMIT);
+        self.refresh_git_graph(cx);
+        cx.notify();
+    }
+
+    fn resize_git_graph_detail(&mut self, pointer_from_bottom: Pixels, cx: &mut Context<Self>) {
+        let target = f32::from(pointer_from_bottom + self.git_graph.detail_drag_grab)
+            .clamp(DETAIL_MIN_HEIGHT, DETAIL_MAX_HEIGHT);
+        if (self.git_graph.detail_height - target).abs() > 0.5 {
+            self.git_graph.detail_height = target;
+            cx.notify();
+        }
+    }
+
+    fn step_git_graph_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let visible = self.git_graph.visible_row_indices();
+        if visible.is_empty() {
+            return;
+        }
+        let Some(snapshot) = self.git_graph.snapshot().cloned() else {
+            return;
+        };
+        let current = visible
+            .iter()
+            .position(
+                |&row_idx| match (&snapshot.rows[row_idx].kind, &self.git_graph.selected) {
+                    (GitGraphRowKind::Uncommitted(_), Some(SelectedGraphRow::Uncommitted)) => true,
+                    (GitGraphRowKind::Commit(c), Some(SelectedGraphRow::Commit(oid))) => {
+                        c.oid == *oid
+                    }
+                    _ => false,
+                },
+            )
+            .unwrap_or(0);
+        let next =
+            (current as isize + delta).clamp(0, visible.len().saturating_sub(1) as isize) as usize;
+        let row_idx = visible[next];
+        self.git_graph
+            .list_scroll
+            .scroll_to_item(next, ScrollStrategy::Nearest);
+        let target = match &snapshot.rows[row_idx].kind {
+            GitGraphRowKind::Uncommitted(_) => SelectedGraphRow::Uncommitted,
+            GitGraphRowKind::Commit(c) => SelectedGraphRow::Commit(c.oid.clone()),
+        };
+        self.select_git_graph_row(target, false, cx);
+    }
+
+    pub(super) fn git_graph_sidebar(
+        &mut self,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = palette(cx);
+        let tone = tones(cx);
+        let controller = self.controller.read(cx);
+        let ws_name = workspace_name(controller);
+        let active_working = controller
+            .active()
+            .is_some_and(|slot| slot.root_actively_working());
+        let mode_ink = controller
+            .active()
+            .map(|slot| super::status::accent(&slot.model.root, cx))
+            .unwrap_or(t.workflow.build);
+
+        let snapshot = self.git_graph.snapshot().cloned();
+        let branch_label = snapshot
+            .as_ref()
+            .map(|s| s.branch.clone())
+            .unwrap_or_else(|| "Git graph".into());
+
+        let header = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .pb(px(10.))
+            .border_b_1()
+            .border_color(tone.hairline)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        Button::new("git-graph-back-to-sessions")
+                            .ghost()
+                            .small()
+                            .h(px(30.))
+                            .px(px(8.))
+                            .icon(Icon::new(Lucide::ArrowLeft).size(px(14.)))
+                            .label("Sessions")
+                            .tooltip(format!(
+                                "Back to sessions ({})",
+                                Shortcut::TOGGLE_GIT_GRAPH.label()
+                            ))
+                            .when(active_working, |b| {
+                                b.child(style::active_dot(px(10.), mode_ink))
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_git_diff(window, cx);
+                            })),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        style::icon_button(
+                            "git-graph-refresh",
+                            Lucide::RotateCw,
+                            "Refresh Git graph",
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.refresh_git_graph(cx);
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .child(self.git_mode_switcher("git-sidebar", cx))
+            .child(
+                div()
+                    .px(px(8.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        style::CHROME
+                            .apply(div())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate()
+                            .child(ws_name),
+                    )
+                    .child(
+                        style::meta()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .text_color(t.text.muted)
+                            .child(Icon::new(Lucide::GitBranch).size(px(12.)))
+                            .child(div().min_w_0().truncate().child(branch_label)),
+                    ),
+            );
+
+        let active_filter = self.git_graph.query.ref_filter.clone();
+        let first_parent = self.git_graph.query.first_parent_only;
+
+        let mut refs_list =
+            div()
+                .id("git-graph-refs-list")
+                .test_support()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.git_graph.refs_scroll)
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .pb(px(8.))
+                .child(style::group_label("Scope", cx))
+                .child(
+                    Button::new("git-graph-scope-all")
+                        .ghost()
+                        .small()
+                        .w_full()
+                        .h(px(30.))
+                        .px(px(8.))
+                        .justify_start()
+                        .icon(Icon::new(Lucide::GitGraph).size(px(13.)))
+                        .label("All branches")
+                        .selected(active_filter == GitGraphRefFilter::All)
+                        .when(active_filter == GitGraphRefFilter::All, |b| {
+                            b.bg(tone.list_selected)
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.set_git_graph_ref_filter(GitGraphRefFilter::All, cx);
+                        })),
+                )
+                .child(
+                    Button::new("git-graph-scope-head")
+                        .ghost()
+                        .small()
+                        .w_full()
+                        .h(px(30.))
+                        .px(px(8.))
+                        .justify_start()
+                        .icon(Icon::new(Lucide::GitCommitHorizontal).size(px(13.)))
+                        .label("Current branch (HEAD)")
+                        .selected(active_filter == GitGraphRefFilter::Head)
+                        .when(active_filter == GitGraphRefFilter::Head, |b| {
+                            b.bg(tone.list_selected)
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.set_git_graph_ref_filter(GitGraphRefFilter::Head, cx);
+                        })),
+                )
+                .child(
+                    Button::new("git-graph-first-parent")
+                        .ghost()
+                        .small()
+                        .w_full()
+                        .h(px(28.))
+                        .px(px(8.))
+                        .justify_start()
+                        .icon(Icon::new(Lucide::GitMerge).size(px(13.)).text_color(
+                            if first_parent {
+                                t.workflow.build
+                            } else {
+                                t.text.muted
+                            },
+                        ))
+                        .label("First-parent only")
+                        .selected(first_parent)
+                        .when(first_parent, |b| b.bg(tone.list_selected))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.git_graph.query.first_parent_only =
+                                !this.git_graph.query.first_parent_only;
+                            this.refresh_git_graph(cx);
+                            cx.notify();
+                        })),
+                );
+
+        if let Some(snap) = snapshot.as_ref() {
+            // Local branches
+            let show_local = self.git_graph.show_local_group;
+            refs_list = refs_list.child(
+                Button::new("git-graph-group-local")
+                    .ghost()
+                    .xsmall()
+                    .w_full()
+                    .mt(px(6.))
+                    .px(px(6.))
+                    .justify_start()
+                    .icon(
+                        Icon::new(if show_local {
+                            Lucide::ChevronDown
+                        } else {
+                            Lucide::ChevronRight
+                        })
+                        .size(px(12.))
+                        .text_color(t.text.muted),
+                    )
+                    .label(format!("Local branches ({})", snap.local_branches.len()))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.git_graph.show_local_group = !this.git_graph.show_local_group;
+                        cx.notify();
+                    })),
+            );
+            if show_local {
+                for (i, branch) in snap.local_branches.iter().enumerate() {
+                    let full = branch.full_name.clone();
+                    let is_selected = active_filter == GitGraphRefFilter::Ref(full.clone());
+                    let is_current = branch.is_current;
+                    let name = branch.name.clone();
+                    refs_list = refs_list.child(
+                        Button::new(("git-graph-local-branch", i))
+                            .ghost()
+                            .xsmall()
+                            .w_full()
+                            .h(px(26.))
+                            .px(px(10.))
+                            .justify_start()
+                            .selected(is_selected)
+                            .when(is_selected, |b| b.bg(tone.list_selected))
+                            .tooltip(full.clone())
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(
+                                        Icon::new(Lucide::GitBranch)
+                                            .size(px(12.))
+                                            .flex_shrink_0()
+                                            .text_color(if is_current {
+                                                t.workflow.build
+                                            } else {
+                                                t.text.muted
+                                            }),
+                                    )
+                                    .child(
+                                        style::SECONDARY
+                                            .apply(div())
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_weight(if is_current {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::NORMAL
+                                            })
+                                            .text_color(t.text.primary)
+                                            .child(style::observed_text(name)),
+                                    )
+                                    .when(is_current, |row| {
+                                        row.child(style::active_dot(px(8.), t.workflow.build))
+                                    }),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_git_graph_ref_filter(
+                                    GitGraphRefFilter::Ref(full.clone()),
+                                    cx,
+                                );
+                            })),
+                    );
+                }
+            }
+
+            // Remote branches
+            if !snap.remote_branches.is_empty() {
+                let show_remote = self.git_graph.show_remote_group;
+                refs_list = refs_list.child(
+                    Button::new("git-graph-group-remote")
+                        .ghost()
+                        .xsmall()
+                        .w_full()
+                        .mt(px(4.))
+                        .px(px(6.))
+                        .justify_start()
+                        .icon(
+                            Icon::new(if show_remote {
+                                Lucide::ChevronDown
+                            } else {
+                                Lucide::ChevronRight
+                            })
+                            .size(px(12.))
+                            .text_color(t.text.muted),
+                        )
+                        .label(format!("Remotes ({})", snap.remote_branches.len()))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.git_graph.show_remote_group = !this.git_graph.show_remote_group;
+                            cx.notify();
+                        })),
+                );
+                if show_remote {
+                    for (i, remote) in snap.remote_branches.iter().enumerate() {
+                        let full = remote.full_name.clone();
+                        let is_selected = active_filter == GitGraphRefFilter::Ref(full.clone());
+                        let name = remote.name.clone();
+                        refs_list = refs_list.child(
+                            Button::new(("git-graph-remote-branch", i))
+                                .ghost()
+                                .xsmall()
+                                .w_full()
+                                .h(px(26.))
+                                .px(px(10.))
+                                .justify_start()
+                                .selected(is_selected)
+                                .when(is_selected, |b| b.bg(tone.list_selected))
+                                .tooltip(full.clone())
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .child(
+                                            Icon::new(Lucide::Cloud)
+                                                .size(px(12.))
+                                                .flex_shrink_0()
+                                                .text_color(t.text.muted),
+                                        )
+                                        .child(
+                                            style::SECONDARY
+                                                .apply(div())
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_color(t.text.secondary)
+                                                .child(name),
+                                        ),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.git_graph.query.include_remotes = true;
+                                    this.set_git_graph_ref_filter(
+                                        GitGraphRefFilter::Ref(full.clone()),
+                                        cx,
+                                    );
+                                })),
+                        );
+                    }
+                }
+            }
+
+            // Tags
+            if !snap.tags.is_empty() {
+                let show_tags = self.git_graph.show_tags_group;
+                refs_list = refs_list.child(
+                    Button::new("git-graph-group-tags")
+                        .ghost()
+                        .xsmall()
+                        .w_full()
+                        .mt(px(4.))
+                        .px(px(6.))
+                        .justify_start()
+                        .icon(
+                            Icon::new(if show_tags {
+                                Lucide::ChevronDown
+                            } else {
+                                Lucide::ChevronRight
+                            })
+                            .size(px(12.))
+                            .text_color(t.text.muted),
+                        )
+                        .label(format!("Tags ({})", snap.tags.len()))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.git_graph.show_tags_group = !this.git_graph.show_tags_group;
+                            cx.notify();
+                        })),
+                );
+                if show_tags {
+                    for (i, tag) in snap.tags.iter().enumerate() {
+                        let oid = tag.commit_oid.clone();
+                        let name = tag.name.clone();
+                        let full = tag.full_name.clone();
+                        refs_list = refs_list.child(
+                            Button::new(("git-graph-tag", i))
+                                .ghost()
+                                .xsmall()
+                                .w_full()
+                                .h(px(26.))
+                                .px(px(10.))
+                                .justify_start()
+                                .tooltip(format!("Jump to tag {name}"))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .child(
+                                            Icon::new(Lucide::Tag)
+                                                .size(px(12.))
+                                                .flex_shrink_0()
+                                                .text_color(t.workflow.review),
+                                        )
+                                        .child(
+                                            style::SECONDARY
+                                                .apply(div())
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_color(t.text.secondary)
+                                                .child(name),
+                                        ),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this
+                                        .git_graph
+                                        .snapshot()
+                                        .is_some_and(|s| s.find_oid_index(&oid).is_some())
+                                    {
+                                        this.jump_to_git_graph_oid(&oid, cx);
+                                    } else {
+                                        this.set_git_graph_ref_filter(
+                                            GitGraphRefFilter::Ref(full.clone()),
+                                            cx,
+                                        );
+                                    }
+                                })),
+                        );
+                    }
+                }
+            }
+        }
+
+        div()
+            .id("git-graph-sidebar")
+            .test_support()
+            .w(px(style::SIDEBAR))
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .px(px(10.))
+            .py(px(10.))
+            .bg(t.surfaces.panel)
+            .border_r_1()
+            .border_color(t.surfaces.border)
+            .child(header)
+            .child(refs_list)
+            .into_any_element()
+    }
+
+    pub(super) fn git_graph_workspace(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if self.git_graph.file_diff.is_some() {
+            return self.git_graph_file_diff_workspace(window, cx);
+        }
+
+        let t = palette(cx);
+        let tone = tones(cx);
+        let width = f32::from(window.viewport_size().width);
+        let sidebar_visible = self.sidebar_visible(width);
+        let avail_width = width - if sidebar_visible { style::SIDEBAR } else { 0. };
+
+        let toolbar = self.git_graph_toolbar(cx);
+        let compare_banner = self.git_graph_compare_banner(cx);
+
+        let body: AnyElement = match &self.git_graph.state {
+            GitGraphLoadState::Idle | GitGraphLoadState::Loading => {
+                centered_state("git-graph-empty", "Loading commit graph…", None, None, cx)
+            }
+            GitGraphLoadState::NotAGitRepo => centered_state(
+                "git-graph-empty",
+                "Not a Git repository",
+                Some("Open a Git workspace to explore commit history, branches, and diffs."),
+                None,
+                cx,
+            ),
+            GitGraphLoadState::Unavailable(msg) => centered_state(
+                "git-graph-empty",
+                "Git unavailable",
+                Some(msg.as_str()),
+                None,
+                cx,
+            ),
+            GitGraphLoadState::Error(err) => centered_state(
+                "git-graph-empty",
+                "Couldn't load Git graph",
+                Some(err.as_str()),
+                Some(
+                    Button::new("git-graph-retry")
+                        .outline()
+                        .small()
+                        .label("Retry")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.refresh_git_graph(cx);
+                            cx.notify();
+                        })),
+                ),
+                cx,
+            ),
+            GitGraphLoadState::Ready(snapshot) => {
+                let snapshot = Arc::clone(snapshot);
+                if snapshot.rows.is_empty() {
+                    centered_state(
+                        "git-graph-empty",
+                        "No commits yet",
+                        Some("Make a commit in this repository to view its commit graph."),
+                        None,
+                        cx,
+                    )
+                } else {
+                    self.git_graph_split_content(snapshot, avail_width, window, cx)
+                }
+            }
+        };
+
+        div()
+            .id("git-graph-workspace")
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(t.surfaces.canvas)
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<GraphDetailResize>, _, cx| {
+                    this.resize_git_graph_detail(
+                        event.bounds.bottom() - event.event.position.y,
+                        cx,
+                    );
+                }),
+            )
+            .child(toolbar)
+            .children(compare_banner)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .border_t_1()
+                    .border_color(tone.hairline)
+                    .child(body),
+            )
+            .into_any_element()
+    }
+
+    fn git_graph_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = palette(cx);
+        let tone = tones(cx);
+        let snapshot = self.git_graph.snapshot().cloned();
+
+        let scope_label = match &self.git_graph.query.ref_filter {
+            GitGraphRefFilter::All => "All branches".to_owned(),
+            GitGraphRefFilter::Head => "Current (HEAD)".to_owned(),
+            GitGraphRefFilter::Ref(full) => snapshot
+                .as_ref()
+                .and_then(|s| {
+                    s.local_branches
+                        .iter()
+                        .chain(s.remote_branches.iter())
+                        .chain(s.tags.iter())
+                        .find(|r| r.full_name == *full)
+                        .map(|r| r.name.clone())
+                })
+                .unwrap_or_else(|| {
+                    full.strip_prefix("refs/heads/")
+                        .or_else(|| full.strip_prefix("refs/remotes/"))
+                        .or_else(|| full.strip_prefix("refs/tags/"))
+                        .unwrap_or(full)
+                        .to_owned()
+                }),
+        };
+
+        let active_filter = self.git_graph.query.ref_filter.clone();
+        let owner = cx.weak_entity();
+        let snap_for_menu = snapshot.clone();
+        let branch_dropdown = Button::new("git-graph-branch-dropdown")
+            .ghost()
+            .xsmall()
+            .h(px(26.))
+            .px(px(8.))
+            .bg(t.surfaces.panel)
+            .border_1()
+            .border_color(tone.hairline)
+            .icon(Icon::new(Lucide::GitBranch).size(px(12.)))
+            .label(scope_label)
+            .tooltip("Filter commits by branch or ref")
+            .dropdown_menu(move |menu, _, _| {
+                let mut menu = menu.max_w(px(280.)).max_h(px(340.)).scrollable(true);
+                let owner_all = owner.clone();
+                menu = menu.item(
+                    PopupMenuItem::new("All branches")
+                        .checked(active_filter == GitGraphRefFilter::All)
+                        .on_click(move |_, _, cx| {
+                            let _ = owner_all.update(cx, |this, cx| {
+                                this.set_git_graph_ref_filter(GitGraphRefFilter::All, cx);
+                            });
+                        }),
+                );
+                let owner_head = owner.clone();
+                menu = menu.item(
+                    PopupMenuItem::new("Current branch (HEAD)")
+                        .checked(active_filter == GitGraphRefFilter::Head)
+                        .on_click(move |_, _, cx| {
+                            let _ = owner_head.update(cx, |this, cx| {
+                                this.set_git_graph_ref_filter(GitGraphRefFilter::Head, cx);
+                            });
+                        }),
+                );
+                if let Some(snap) = snap_for_menu.as_ref() {
+                    if !snap.local_branches.is_empty() {
+                        menu = menu.separator().label("Local branches");
+                        for b in snap.local_branches.iter().take(40) {
+                            let full = b.full_name.clone();
+                            let checked = active_filter == GitGraphRefFilter::Ref(full.clone());
+                            let owner_b = owner.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(b.name.clone())
+                                    .checked(checked)
+                                    .on_click(move |_, _, cx| {
+                                        let _ = owner_b.update(cx, |this, cx| {
+                                            this.set_git_graph_ref_filter(
+                                                GitGraphRefFilter::Ref(full.clone()),
+                                                cx,
+                                            );
+                                        });
+                                    }),
+                            );
+                        }
+                    }
+                    if !snap.remote_branches.is_empty() {
+                        menu = menu.separator().label("Remote branches");
+                        for r in snap.remote_branches.iter().take(30) {
+                            let full = r.full_name.clone();
+                            let checked = active_filter == GitGraphRefFilter::Ref(full.clone());
+                            let owner_r = owner.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(r.name.clone())
+                                    .checked(checked)
+                                    .on_click(move |_, _, cx| {
+                                        let _ = owner_r.update(cx, |this, cx| {
+                                            this.git_graph.query.include_remotes = true;
+                                            this.set_git_graph_ref_filter(
+                                                GitGraphRefFilter::Ref(full.clone()),
+                                                cx,
+                                            );
+                                        });
+                                    }),
+                            );
+                        }
+                    }
+                }
+                menu
+            });
+
+        let has_query = !self.git_graph.search_query.is_empty();
+        let match_count = self.git_graph.search_matches.len();
+        let match_text = if !has_query {
+            None
+        } else if match_count == 0 {
+            Some("0 matches".to_owned())
+        } else {
+            Some(format!(
+                "{}/{}",
+                self.git_graph.active_match + 1,
+                match_count
+            ))
+        };
+
+        let search_box = div()
+            .id("git-graph-search")
+            .test_support()
+            .key_context("ZevriaGitGraph")
+            .flex_1()
+            .min_w(px(140.))
+            .max_w(px(380.))
+            .h(px(26.))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .px(px(8.))
+            .rounded(px(style::RADIUS_M))
+            .bg(t.surfaces.panel)
+            .border_1()
+            .border_color(tone.hairline)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.git_graph
+                        .search_input
+                        .update(cx, |input, cx| input.focus(window, cx));
+                }),
+            )
+            .child(
+                Icon::new(Lucide::Search)
+                    .size(px(12.))
+                    .text_color(t.text.muted),
+            )
+            .child(
+                div().flex_1().min_w_0().child(
+                    Textarea::new(&self.git_graph.search_input)
+                        .xsmall()
+                        .appearance(false),
+                ),
+            )
+            .children(match_text.map(|label| {
+                style::meta()
+                    .flex_shrink_0()
+                    .text_color(t.text.muted)
+                    .child(style::observed_text(label))
+            }))
+            .when(has_query && match_count > 1, |row| {
+                row.child(
+                    style::icon_button(
+                        "git-graph-search-prev",
+                        Lucide::ChevronUp,
+                        "Previous match",
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.step_git_graph_match(false, cx);
+                    })),
+                )
+                .child(
+                    style::icon_button("git-graph-search-next", Lucide::ChevronDown, "Next match")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.step_git_graph_match(true, cx);
+                        })),
+                )
+            })
+            .when(has_query, |row| {
+                row.child(
+                    style::icon_button(
+                        "git-graph-search-filter-toggle",
+                        Lucide::ListFilter,
+                        if self.git_graph.filter_matches_only {
+                            "Show full graph (highlight matches)"
+                        } else {
+                            "Filter to matching commits only"
+                        },
+                    )
+                    .selected(self.git_graph.filter_matches_only)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.git_graph.filter_matches_only = !this.git_graph.filter_matches_only;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    style::icon_button("git-graph-search-clear", Lucide::X, "Clear search")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.clear_git_graph_search(window, cx);
+                        })),
+                )
+            });
+
+        let include_remotes = self.git_graph.query.include_remotes;
+        let has_head = snapshot.as_ref().is_some_and(|s| s.head_oid.is_some());
+        let detail_open = self.git_graph.detail_open;
+
+        div()
+            .id("git-graph-toolbar")
+            .test_support()
+            .flex_shrink_0()
+            .min_h(px(40.))
+            .px(px(12.))
+            .py(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .bg(t.surfaces.canvas)
+            .child(branch_dropdown)
+            .child(search_box)
+            .child(div().flex_1())
+            .child(
+                style::icon_button(
+                    "git-graph-toggle-remotes",
+                    Lucide::Cloud,
+                    if include_remotes {
+                        "Hide remote branches"
+                    } else {
+                        "Show remote branches"
+                    },
+                )
+                .selected(include_remotes)
+                .when(include_remotes, |b| b.bg(tone.list_selected))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.git_graph.query.include_remotes = !this.git_graph.query.include_remotes;
+                    this.refresh_git_graph(cx);
+                    cx.notify();
+                })),
+            )
+            .child(
+                style::icon_button("git-graph-jump-head", Lucide::LocateFixed, "Jump to HEAD")
+                    .disabled(!has_head)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.jump_to_git_graph_head(cx);
+                    })),
+            )
+            .child(
+                style::icon_button(
+                    "git-graph-toggle-detail",
+                    if detail_open {
+                        Lucide::PanelBottomClose
+                    } else {
+                        Lucide::PanelBottomOpen
+                    },
+                    if detail_open {
+                        "Hide commit detail pane"
+                    } else {
+                        "Show commit detail pane"
+                    },
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.git_graph.detail_open = !this.git_graph.detail_open;
+                    cx.notify();
+                })),
+            )
+            .child(
+                style::icon_button(
+                    "git-graph-toolbar-refresh",
+                    Lucide::RotateCw,
+                    "Refresh Git graph",
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.refresh_git_graph(cx);
+                    cx.notify();
+                })),
+            )
+            .into_any_element()
+    }
+
+    fn git_graph_compare_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = palette(cx);
+        let tone = tones(cx);
+        match &self.git_graph.compare {
+            CompareState::Inactive => None,
+            CompareState::PickingTarget { base_short, .. } => Some(
+                div()
+                    .id("git-graph-compare-banner")
+                    .test_support()
+                    .flex_shrink_0()
+                    .px(px(12.))
+                    .py(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .bg(tone.plan_tint)
+                    .border_t_1()
+                    .border_color(tone.hairline)
+                    .child(
+                        Icon::new(Lucide::GitCompareArrows)
+                            .size(px(13.))
+                            .text_color(t.workflow.plan),
+                    )
+                    .child(
+                        style::SECONDARY
+                            .apply(div())
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(t.text.primary)
+                            .child(style::observed_text(format!(
+                                "Select another commit to compare with {base_short} (Esc to cancel)"
+                            ))),
+                    )
+                    .child(
+                        Button::new("git-graph-compare-cancel")
+                            .ghost()
+                            .xsmall()
+                            .label("Cancel")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.clear_git_graph_compare(cx);
+                            })),
+                    )
+                    .into_any_element(),
+            ),
+            CompareState::Comparing {
+                base_oid,
+                target_oid,
+            } => {
+                let base_short = &base_oid[..base_oid.len().min(7)];
+                let target_short = &target_oid[..target_oid.len().min(7)];
+                Some(
+                    div()
+                        .id("git-graph-compare-banner")
+                        .test_support()
+                        .flex_shrink_0()
+                        .px(px(12.))
+                        .py(px(6.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .bg(tone.plan_tint)
+                        .border_t_1()
+                        .border_color(tone.hairline)
+                        .child(
+                            Icon::new(Lucide::GitCompareArrows)
+                                .size(px(13.))
+                                .text_color(t.workflow.plan),
+                        )
+                        .child(
+                            style::SECONDARY
+                                .apply(div())
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(t.text.primary)
+                                .child(style::observed_text(format!(
+                                    "Comparing {base_short} → {target_short}"
+                                ))),
+                        )
+                        .child(
+                            Button::new("git-graph-compare-swap")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(Lucide::ArrowLeftRight).size(px(12.)))
+                                .label("Swap")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.swap_git_graph_compare(cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("git-graph-compare-clear")
+                                .ghost()
+                                .xsmall()
+                                .label("Clear")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.clear_git_graph_compare(cx);
+                                })),
+                        )
+                        .into_any_element(),
+                )
+            }
+        }
+    }
+
+    fn git_graph_split_content(
+        &mut self,
+        snapshot: Arc<GitGraphSnapshot>,
+        avail_width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = palette(cx);
+        let tone = tones(cx);
+
+        let visible_indices = Arc::new(self.git_graph.visible_row_indices());
+        let show_load_more = snapshot.has_more
+            && self.git_graph.query.limit < MAX_GRAPH_LIMIT
+            && !self.git_graph.filter_matches_only;
+        let total_items = visible_indices.len() + usize::from(show_load_more);
+
+        let graph_cols = snapshot.max_lanes.clamp(1, 14);
+        let graph_col_width = if self.git_graph.filter_matches_only
+            && !self.git_graph.search_query.trim().is_empty()
+        {
+            28.
+        } else {
+            graph_cols as f32 * LANE_WIDTH + GRAPH_PAD_X * 2.
+        };
+        let show_author = avail_width >= 680.;
+        let show_date = avail_width >= 520.;
+
+        let col_header = div()
+            .id("git-graph-columns")
+            .flex_shrink_0()
+            .h(px(26.))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .bg(t.surfaces.panel)
+            .border_b_1()
+            .border_color(tone.hairline)
+            .child(
+                style::meta()
+                    .w(px(graph_col_width))
+                    .flex_shrink_0()
+                    .text_color(t.text.muted)
+                    .child("Graph"),
+            )
+            .child(
+                style::meta()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(t.text.muted)
+                    .child("Commit"),
+            )
+            .when(show_author, |row| {
+                row.child(
+                    style::meta()
+                        .w(px(120.))
+                        .flex_shrink_0()
+                        .text_color(t.text.muted)
+                        .child("Author"),
+                )
+            })
+            .when(show_date, |row| {
+                row.child(
+                    style::meta()
+                        .w(px(92.))
+                        .flex_shrink_0()
+                        .text_color(t.text.muted)
+                        .child("Date"),
+                )
+            })
+            .child(
+                style::meta()
+                    .w(px(64.))
+                    .flex_shrink_0()
+                    .text_right()
+                    .text_color(t.text.muted)
+                    .child("SHA"),
+            );
+
+        let selected = self.git_graph.selected.clone();
+        let compare = self.git_graph.compare.clone();
+        let matched_set: Arc<HashSet<usize>> =
+            Arc::new(self.git_graph.search_matches.iter().copied().collect());
+        let active_match_row = self
+            .git_graph
+            .search_matches
+            .get(self.git_graph.active_match)
+            .copied();
+        let filtered_mode =
+            self.git_graph.filter_matches_only && !self.git_graph.search_query.trim().is_empty();
+        let snap_for_list = Arc::clone(&snapshot);
+        let vis_for_list = Arc::clone(&visible_indices);
+        let matches_for_list = Arc::clone(&matched_set);
+
+        let list = uniform_list(
+            "git-graph-list",
+            total_items,
+            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                let mut elements = Vec::with_capacity(range.len());
+                for list_ix in range {
+                    if list_ix == vis_for_list.len() {
+                        // Bottom "Load more commits" row
+                        elements.push(
+                            div()
+                                .id("git-graph-load-more-row")
+                                .w_full()
+                                .h(px(ROW_HEIGHT))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    Button::new("git-graph-load-more")
+                                        .ghost()
+                                        .xsmall()
+                                        .label(format!("Load {GRAPH_PAGE_STEP} more commits…"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.load_more_git_graph_commits(cx);
+                                        })),
+                                )
+                                .into_any_element(),
+                        );
+                        continue;
+                    }
+                    let row_idx = vis_for_list[list_ix];
+                    let row = &snap_for_list.rows[row_idx];
+                    let is_selected = match (&row.kind, &selected) {
+                        (GitGraphRowKind::Uncommitted(_), Some(SelectedGraphRow::Uncommitted)) => {
+                            true
+                        }
+                        (GitGraphRowKind::Commit(c), Some(SelectedGraphRow::Commit(oid))) => {
+                            c.oid == *oid
+                        }
+                        _ => false,
+                    };
+                    let is_compare_base = row.oid().is_some_and(|oid| match &compare {
+                        CompareState::PickingTarget { base_oid, .. }
+                        | CompareState::Comparing { base_oid, .. } => base_oid == oid,
+                        CompareState::Inactive => false,
+                    });
+                    let is_compare_target = row.oid().is_some_and(|oid| match &compare {
+                        CompareState::Comparing { target_oid, .. } => target_oid == oid,
+                        _ => false,
+                    });
+                    let is_search_match = matches_for_list.contains(&row_idx);
+                    let is_active_match = active_match_row == Some(row_idx);
+
+                    elements.push(this.render_git_graph_row(
+                        list_ix,
+                        row,
+                        graph_col_width,
+                        show_author,
+                        show_date,
+                        filtered_mode,
+                        is_selected,
+                        is_compare_base,
+                        is_compare_target,
+                        is_search_match,
+                        is_active_match,
+                        cx,
+                    ));
+                }
+                elements
+            }),
+        )
+        .track_scroll(&self.git_graph.list_scroll)
+        .flex_1()
+        .size_full();
+
+        let list_container = div()
+            .id("git-graph-list-wrap")
+            .test_support()
+            .track_focus(&self.git_graph.list_focus)
+            .flex_1()
+            .min_h(px(120.))
+            .w_full()
+            .flex()
+            .flex_col()
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if Shortcut::UP.is_pressed(&event.keystroke) {
+                    this.step_git_graph_selection(-1, cx);
+                    cx.stop_propagation();
+                } else if Shortcut::DOWN.is_pressed(&event.keystroke) {
+                    this.step_git_graph_selection(1, cx);
+                    cx.stop_propagation();
+                } else if Shortcut::COPY_DISCLOSURE.is_pressed(&event.keystroke)
+                    && let Some(oid) = this.git_graph.selected_commit_oid().map(str::to_owned)
+                {
+                    cx.write_to_clipboard(ClipboardItem::new_string(oid));
+                    this.git_graph
+                        .copy_feedback
+                        .trigger(GraphCopyTarget::Sha, cx, |w| &mut w.git_graph.copy_feedback);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(col_header)
+            .child(if visible_indices.is_empty() {
+                centered_state(
+                    "git-graph-empty-matches",
+                    "No matching commits",
+                    Some("Adjust or clear the search query to see repository commits."),
+                    None,
+                    cx,
+                )
+            } else {
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(list)
+                    .into_any_element()
+            });
+
+        let detail_pane = if self.git_graph.detail_open {
+            Some(self.git_graph_detail_pane(&snapshot, avail_width, window, cx))
+        } else {
+            None
+        };
+
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(list_container)
+            .children(detail_pane)
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_git_graph_row(
+        &self,
+        list_ix: usize,
+        row: &GitGraphRow,
+        graph_col_width: f32,
+        show_author: bool,
+        show_date: bool,
+        filtered_mode: bool,
+        is_selected: bool,
+        is_compare_base: bool,
+        is_compare_target: bool,
+        is_search_match: bool,
+        is_active_match: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = palette(cx);
+        let tone = tones(cx);
+
+        let row_bg = if is_selected {
+            tone.list_selected
+        } else if is_active_match {
+            tone.plan_tint
+        } else if is_compare_base || is_compare_target {
+            tone.build_tint
+        } else if is_search_match {
+            t.surfaces.panel
+        } else {
+            t.surfaces.canvas
+        };
+
+        let layout = row.layout.clone();
+        let lane_colors = tone.graph_lanes;
+        let warning_color = t.feedback.warning;
+        let review_color = t.workflow.review;
+        let graph_cell = div()
+            .w(px(graph_col_width))
+            .h(px(ROW_HEIGHT))
+            .flex_shrink_0()
+            .relative()
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, _| {
+                        paint_graph_cell(
+                            bounds,
+                            &layout,
+                            filtered_mode,
+                            row_bg,
+                            &lane_colors,
+                            warning_color,
+                            review_color,
+                            window,
+                        );
+                    },
+                )
+                .size_full(),
+            );
+
+        let lane_color = tone.graph_lanes[row.layout.node_color % tone.graph_lanes.len()];
+
+        match &row.kind {
+            GitGraphRowKind::Uncommitted(summary) => {
+                let detail = format_uncommitted_counts(*summary);
+                let mut row_el = div()
+                    .id(("git-graph-row", list_ix))
+                    .test_support()
+                    .w_full()
+                    .h(px(ROW_HEIGHT))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .bg(row_bg)
+                    .hover(move |s| {
+                        s.bg(if is_selected {
+                            tone.list_selected
+                        } else {
+                            tone.hover
+                        })
+                    })
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            window.focus(&this.git_graph.list_focus, cx);
+                            this.select_git_graph_row(SelectedGraphRow::Uncommitted, false, cx);
+                        }),
+                    )
+                    .child(graph_cell)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(style::tag("Working tree", t.feedback.warning, cx))
+                            .child(
+                                style::SECONDARY
+                                    .apply(div())
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.text.primary)
+                                    .child(style::observed_text(format!(
+                                        "Uncommitted Changes ({detail})"
+                                    ))),
+                            ),
+                    );
+                if show_author {
+                    row_el = row_el.child(div().w(px(120.)).flex_shrink_0());
+                }
+                if show_date {
+                    row_el = row_el.child(
+                        style::meta()
+                            .w(px(92.))
+                            .flex_shrink_0()
+                            .text_color(t.text.muted)
+                            .child("Local"),
+                    );
+                }
+                row_el = row_el.child(
+                    style::mono()
+                        .w(px(64.))
+                        .flex_shrink_0()
+                        .text_right()
+                        .text_color(t.feedback.warning)
+                        .child("DIRTY"),
+                );
+                row_el.into_any_element()
+            }
+            GitGraphRowKind::Commit(commit) => {
+                let oid = commit.oid.clone();
+                let badges = render_ref_badges(&commit.refs, lane_color, cx);
+                let rel_time = relative_unix_time(commit.author_timestamp);
+                let utc_time = format_unix_utc(commit.author_timestamp);
+                let subject_tooltip = format!(
+                    "{}\n{} · {} · {}",
+                    commit.subject, commit.short_oid, commit.author_name, utc_time
+                );
+
+                let mut row_el = div()
+                    .id(("git-graph-row", list_ix))
+                    .test_support()
+                    .w_full()
+                    .h(px(ROW_HEIGHT))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .bg(row_bg)
+                    .hover(move |s| {
+                        s.bg(if is_selected {
+                            tone.list_selected
+                        } else {
+                            tone.hover
+                        })
+                    })
+                    .cursor_pointer()
+                    .tooltip(move |w, cx| Tooltip::new(subject_tooltip.clone()).build(w, cx))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            window.focus(&this.git_graph.list_focus, cx);
+                            this.select_git_graph_row(
+                                SelectedGraphRow::Commit(oid.clone()),
+                                event.modifiers.shift,
+                                cx,
+                            );
+                        }),
+                    )
+                    .child(graph_cell)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .when(is_compare_base, |r| {
+                                r.child(style::tag("Base", t.workflow.plan, cx))
+                            })
+                            .when(is_compare_target, |r| {
+                                r.child(style::tag("Target", t.workflow.build, cx))
+                            })
+                            .children(badges)
+                            .child(
+                                style::SECONDARY
+                                    .apply(div())
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(if commit.is_head || is_selected {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(if commit.is_merge {
+                                        t.text.secondary
+                                    } else {
+                                        t.text.primary
+                                    })
+                                    .child(style::observed_text(commit.subject.clone())),
+                            ),
+                    );
+                if show_author {
+                    row_el = row_el.child(
+                        style::meta()
+                            .w(px(120.))
+                            .flex_shrink_0()
+                            .truncate()
+                            .text_color(t.text.muted)
+                            .child(commit.author_name.clone()),
+                    );
+                }
+                if show_date {
+                    row_el = row_el.child(
+                        style::meta()
+                            .w(px(92.))
+                            .flex_shrink_0()
+                            .truncate()
+                            .text_color(t.text.muted)
+                            .child(rel_time),
+                    );
+                }
+                row_el = row_el.child(
+                    style::mono()
+                        .w(px(64.))
+                        .flex_shrink_0()
+                        .text_right()
+                        .text_color(if commit.is_head {
+                            lane_color
+                        } else {
+                            t.text.muted
+                        })
+                        .child(style::observed_text(commit.short_oid.clone())),
+                );
+                row_el.into_any_element()
+            }
+        }
+    }
+
+    fn git_graph_detail_pane(
+        &self,
+        snapshot: &GitGraphSnapshot,
+        avail_width: f32,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = palette(cx);
+        let height = self.git_graph.detail_height;
+        let view = cx.entity().downgrade();
+
+        let handle = resize_handle("git-graph-detail-resize", Axis::Vertical)
+            .inside(HandleEdge::Leading)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    GlobalState::suppress_text_selection(cx);
+                    let top = window.viewport_size().height - px(this.git_graph.detail_height);
+                    this.git_graph.detail_drag_grab = event.position.y - top;
+                }),
+            )
+            .on_drag(GraphDetailResize, move |_, _, window, cx| {
+                let from_bottom = window.viewport_size().height - window.mouse_position().y;
+                let _ = view.update(cx, |this, cx| {
+                    this.resize_git_graph_detail(from_bottom, cx);
+                });
+                cx.new(|_| GraphDetailResize)
+            })
+            .on_double_click(cx.listener(|this, _, _, cx| {
+                this.git_graph.detail_height = DETAIL_DEFAULT_HEIGHT;
+                cx.notify();
+            }));
+
+        let content: AnyElement = if matches!(
+            self.git_graph.selected,
+            Some(SelectedGraphRow::Uncommitted)
+        ) && !matches!(
+            self.git_graph.compare,
+            CompareState::Comparing { .. }
+        ) {
+            let summary = snapshot.uncommitted.unwrap_or(UncommittedSummary {
+                staged_count: 0,
+                unstaged_count: 0,
+                untracked_count: 0,
+                total_count: 0,
+            });
+            div()
+                .id("git-graph-uncommitted-detail")
+                .test_support()
+                .flex_1()
+                .min_h_0()
+                .px(px(16.))
+                .py(px(14.))
+                .flex()
+                .flex_col()
+                .justify_center()
+                .items_start()
+                .gap(px(10.))
+                .child(
+                    style::HEADINGS[2]
+                        .apply(div())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text.primary)
+                        .child("Uncommitted working tree changes"),
+                )
+                .child(
+                    style::SECONDARY
+                        .apply(div())
+                        .text_color(t.text.secondary)
+                        .child(style::observed_text(format_uncommitted_counts(summary))),
+                )
+                .child(
+                    Button::new("git-graph-open-working-diff")
+                        .outline()
+                        .small()
+                        .icon(Icon::new(Lucide::FileDiff).size(px(13.)))
+                        .label("Inspect working tree diff")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_git_diff(Some(GitDiffScope::All), window, cx);
+                        })),
+                )
+                .into_any_element()
+        } else {
+            match &self.git_graph.detail {
+                CommitDetailState::Idle => centered_state(
+                    "git-graph-detail-empty",
+                    "Select a commit",
+                    Some(
+                        "Click any commit to inspect its message, parents, and changed files. Shift+Click a second commit to compare.",
+                    ),
+                    None,
+                    cx,
+                ),
+                CommitDetailState::Loading => centered_state(
+                    "git-graph-detail-loading",
+                    "Loading commit details…",
+                    None,
+                    None,
+                    cx,
+                ),
+                CommitDetailState::Error(err) => centered_state(
+                    "git-graph-detail-error",
+                    "Couldn't load commit details",
+                    Some(err.as_str()),
+                    None,
+                    cx,
+                ),
+                CommitDetailState::Commit(detail) => {
+                    self.render_commit_detail_body(snapshot, detail, avail_width, cx)
+                }
+                CommitDetailState::Compare(cmp) => {
+                    self.render_compare_detail_body(cmp, avail_width, cx)
+                }
+            }
+        };
+
+        div()
+            .id("git-graph-detail-pane")
+            .test_support()
+            .relative()
+            .flex_shrink_0()
+            .w_full()
+            .h(px(height))
+            .flex()
+            .flex_col()
+            .bg(t.surfaces.panel)
+            .border_t_1()
+            .border_color(t.surfaces.border)
+            .child(handle)
+            .child(content)
+            .into_any_element()
+    }
+
+    fn render_commit_detail_body(
+        &self,
+        snapshot: &GitGraphSnapshot,
+        detail: &Arc<GitCommitDetail>,
+        avail_width: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = palette(cx);
+        let tone = tones(cx);
+        let side_by_side = avail_width >= 640.;
+
+        let sha_for_copy = detail.oid.clone();
+        let sha_for_tooltip = detail.oid.clone();
+        let sha_copied = self.git_graph.copy_feedback.is_active(GraphCopyTarget::Sha);
+        let full_message = if detail.body.is_empty() {
+            detail.subject.clone()
+        } else {
+            format!("{}\n\n{}", detail.subject, detail.body)
+        };
+        let msg_copied = self
+            .git_graph
+            .copy_feedback
+            .is_active(GraphCopyTarget::Message);
+        let base_oid_for_cmp = detail.oid.clone();
+        let base_short_for_cmp = detail.short_oid.clone();
+
+        let author_line = format!(
+            "{} <{}> · {}",
+            detail.author_name,
+            detail.author_email,
+            format_unix_utc(detail.author_timestamp)
+        );
+        let committer_differs = detail.committer_name != detail.author_name
+            || detail.committer_email != detail.author_email
+            || detail.committer_timestamp != detail.author_timestamp;
+
+        let commit_refs: Vec<GitRef> = snapshot
+            .rows
+            .iter()
+            .find_map(|r| r.commit().filter(|c| c.oid == detail.oid))
+            .map(|c| c.refs.clone())
+            .unwrap_or_default();
+
+        let parents_row = if detail.parents.is_empty() {
+            None
+        } else {
+            Some(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(style::meta().text_color(t.text.muted).child(
+                        if detail.parents.len() == 1 {
+                            "Parent:"
+                        } else {
+                            "Parents:"
+                        },
+                    ))
+                    .children(detail.parents.iter().enumerate().map(|(i, p_oid)| {
+                        let short = &p_oid[..p_oid.len().min(7)];
+                        let target_oid = p_oid.clone();
+                        Button::new(("git-graph-parent", i))
+                            .ghost()
+                            .xsmall()
+                            .h(px(20.))
+                            .px(px(6.))
+                            .bg(t.surfaces.canvas)
+                            .border_1()
+                            .border_color(tone.hairline)
+                            .label(short.to_owned())
+                            .tooltip(format!("Jump to parent commit {p_oid}"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.jump_to_git_graph_oid(&target_oid, cx);
+                            }))
+                    })),
+            )
+        };
+
+        let meta_col = div()
+            .id("git-graph-detail-meta")
+            .test_support()
+            .when(side_by_side, |d| {
+                d.w(relative(0.45))
+                    .min_w(px(240.))
+                    .h_full()
+                    .border_r_1()
+                    .border_color(tone.hairline)
+            })
+            .when(!side_by_side, |d| {
+                d.w_full()
+                    .max_h(px(110.))
+                    .border_b_1()
+                    .border_color(tone.hairline)
+            })
+            .overflow_y_scroll()
+            .track_scroll(&self.git_graph.detail_msg_scroll)
+            .px(px(14.))
+            .py(px(10.))
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        style::mono()
+                            .id("git-graph-detail-sha")
+                            .test_support()
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded(px(style::RADIUS_S))
+                            .bg(t.surfaces.canvas)
+                            .border_1()
+                            .border_color(tone.hairline)
+                            .text_color(t.text.primary)
+                            .tooltip(move |w, cx| {
+                                Tooltip::new(sha_for_tooltip.clone()).build(w, cx)
+                            })
+                            .child(style::observed_text(detail.short_oid.clone())),
+                    )
+                    .child(
+                        style::copy_button(
+                            "git-graph-copy-sha",
+                            sha_copied,
+                            "Copy commit SHA",
+                            "SHA copied",
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(sha_for_copy.clone()));
+                            this.git_graph
+                                .copy_feedback
+                                .trigger(GraphCopyTarget::Sha, cx, |w| {
+                                    &mut w.git_graph.copy_feedback
+                                });
+                        })),
+                    )
+                    .child(
+                        style::copy_button(
+                            "git-graph-copy-message",
+                            msg_copied,
+                            "Copy commit message",
+                            "Message copied",
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(full_message.clone()));
+                            this.git_graph.copy_feedback.trigger(
+                                GraphCopyTarget::Message,
+                                cx,
+                                |w| &mut w.git_graph.copy_feedback,
+                            );
+                        })),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("git-graph-start-compare")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(Lucide::GitCompareArrows).size(px(12.)))
+                            .label("Compare…")
+                            .tooltip("Compare this commit with another commit (or Shift+Click)")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.begin_git_graph_compare_pick(
+                                    base_oid_for_cmp.clone(),
+                                    base_short_for_cmp.clone(),
+                                    cx,
+                                );
+                            })),
+                    ),
+            )
+            .when(!commit_refs.is_empty(), |col| {
+                col.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(4.))
+                        .children(render_ref_badges(&commit_refs, t.workflow.build, cx)),
+                )
+            })
+            .child(
+                style::CHROME
+                    .apply(div())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.text.primary)
+                    .child(style::observed_text(detail.subject.clone())),
+            )
+            .when(!detail.body.is_empty(), |col| {
+                col.child(
+                    style::SECONDARY
+                        .apply(div())
+                        .text_color(t.text.secondary)
+                        .child(style::observed_text(detail.body.clone())),
+                )
+            })
+            .child(
+                style::meta()
+                    .text_color(t.text.muted)
+                    .child(format!("Author: {author_line}")),
+            )
+            .when(committer_differs, |col| {
+                col.child(style::meta().text_color(t.text.muted).child(format!(
+                    "Committer: {} <{}> · {}",
+                    detail.committer_name,
+                    detail.committer_email,
+                    format_unix_utc(detail.committer_timestamp)
+                )))
+            })
+            .children(parents_row);
+
+        let (total_add, total_del) = detail.totals();
+        let files_col =
+            self.render_detail_files_list(&detail.files, total_add, total_del, None, cx);
+
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .when(!side_by_side, |d| d.flex_col())
+            .child(meta_col)
+            .child(files_col)
+            .into_any_element()
+    }
+
+    fn render_compare_detail_body(
+        &self,
+        cmp: &Arc<GitCompareDetail>,
+        avail_width: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = palette(cx);
+        let tone = tones(cx);
+        let side_by_side = avail_width >= 640.;
+
+        let summary_col = div()
+            .id("git-graph-compare-meta")
+            .test_support()
+            .when(side_by_side, |d| {
+                d.w(relative(0.38))
+                    .min_w(px(220.))
+                    .h_full()
+                    .border_r_1()
+                    .border_color(tone.hairline)
+            })
+            .when(!side_by_side, |d| {
+                d.w_full().border_b_1().border_color(tone.hairline)
+            })
+            .px(px(14.))
+            .py(px(10.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                style::LABEL
+                    .apply(div())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.text.primary)
+                    .child("Comparing commits"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(style::tag("Base", t.workflow.plan, cx))
+                            .child(
+                                style::mono()
+                                    .text_color(t.text.primary)
+                                    .child(cmp.base_short.clone()),
+                            )
+                            .child(
+                                style::meta()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(t.text.secondary)
+                                    .child(cmp.base_subject.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(style::tag("Target", t.workflow.build, cx))
+                            .child(
+                                style::mono()
+                                    .text_color(t.text.primary)
+                                    .child(cmp.target_short.clone()),
+                            )
+                            .child(
+                                style::meta()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(t.text.secondary)
+                                    .child(cmp.target_subject.clone()),
+                            ),
+                    ),
+            );
+
+        let (total_add, total_del) = cmp.totals();
+        let files_col = self.render_detail_files_list(&cmp.files, total_add, total_del, None, cx);
+
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .when(!side_by_side, |d| d.flex_col())
+            .child(summary_col)
+            .child(files_col)
+            .into_any_element()
+    }
+
+    fn render_detail_files_list(
+        &self,
+        files: &[GitCommitFile],
+        total_add: usize,
+        total_del: usize,
+        selected_path: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let t = palette(cx);
+        let tone = tones(cx);
+        let count_label = if files.len() == 1 {
+            "1 changed file".to_owned()
+        } else {
+            format!("{} changed files", files.len())
+        };
+
+        let header = div()
+            .flex_shrink_0()
+            .px(px(12.))
+            .py(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .border_b_1()
+            .border_color(tone.hairline)
+            .child(
+                style::meta()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.text.secondary)
+                    .child(style::observed_text(count_label)),
+            )
+            .child(div().flex_1())
+            .when(total_add > 0, |row| {
+                row.child(
+                    style::meta()
+                        .text_color(t.feedback.success)
+                        .child(format!("+{total_add}")),
+                )
+            })
+            .when(total_del > 0, |row| {
+                row.child(
+                    style::meta()
+                        .text_color(t.feedback.error)
+                        .child(format!("−{total_del}")),
+                )
+            });
+
+        let mut list = div()
+            .id("git-graph-detail-files")
+            .test_support()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.git_graph.detail_files_scroll)
+            .p(px(6.))
+            .flex()
+            .flex_col()
+            .gap(px(2.));
+
+        if files.is_empty() {
+            list = list.child(
+                style::meta()
+                    .px(px(8.))
+                    .py(px(10.))
+                    .text_color(t.text.muted)
+                    .child("No files changed."),
+            );
+        } else {
+            for (idx, file) in files.iter().enumerate() {
+                let is_selected = selected_path == Some(file.repo_path.as_str());
+                let ink = status_color(file.status, cx);
+                let (dir, name) = split_display_path(&file.display_path);
+                let tooltip = match &file.old_display_path {
+                    Some(old) if old != &file.display_path => {
+                        format!("{old} → {}\n{}", file.display_path, file.status.label())
+                    }
+                    _ => format!("{}\n{}", file.display_path, file.status.label()),
+                };
+                let clicked_file = file.clone();
+                list = list.child(
+                    Button::new(("git-graph-detail-file", idx))
+                        .ghost()
+                        .small()
+                        .w_full()
+                        .h(px(if dir.is_some() { 38. } else { 28. }))
+                        .px(px(8.))
+                        .justify_start()
+                        .selected(is_selected)
+                        .when(is_selected, |b| b.bg(tone.list_selected))
+                        .tooltip(tooltip)
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    style::mono()
+                                        .w(px(14.))
+                                        .flex_shrink_0()
+                                        .text_center()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(ink)
+                                        .child(file.status.badge()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .items_start()
+                                        .child(
+                                            style::SECONDARY
+                                                .apply(div())
+                                                .w_full()
+                                                .truncate()
+                                                .text_color(t.text.primary)
+                                                .child(style::observed_text(name.to_owned())),
+                                        )
+                                        .children(dir.map(|parent| {
+                                            style::meta()
+                                                .w_full()
+                                                .truncate()
+                                                .text_color(t.text.muted)
+                                                .child(middle_path(parent, 32))
+                                        })),
+                                )
+                                .child(line_stats_view(file.stats, cx)),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_git_graph_file_diff(clicked_file.clone(), window, cx);
+                        })),
+                );
+            }
+        }
+
+        div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(list)
+    }
+
+    fn git_graph_file_diff_workspace(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = palette(cx);
+        let tone = tones(cx);
+        let Some(overlay) = self.git_graph.file_diff.as_ref() else {
+            return div().into_any_element();
+        };
+
+        let files = self.git_graph.current_detail_files().to_vec();
+        let selected_file = files
+            .iter()
+            .find(|f| f.repo_path == overlay.selected_path)
+            .cloned();
+
+        let context_badge = match &self.git_graph.detail {
+            CommitDetailState::Commit(c) => c.short_oid.clone(),
+            CommitDetailState::Compare(cmp) => format!("{}..{}", cmp.base_short, cmp.target_short),
+            _ => "Commit".into(),
+        };
+
+        let (has_loaded, can_toggle_context, fallback_context, loaded_counts) = match &overlay.diff
+        {
+            CommitFileDiffLoad::Loaded {
+                full_context,
+                additions,
+                deletions,
+                ..
+            } => (
+                true,
+                *full_context,
+                !*full_context,
+                Some((*additions, *deletions)),
+            ),
+            _ => (false, false, false, None),
+        };
+
+        let (additions, deletions) = loaded_counts
+            .or_else(|| {
+                selected_file
+                    .as_ref()
+                    .and_then(|f| f.stats)
+                    .filter(|s| !s.binary)
+                    .map(|s| (s.additions, s.deletions))
+            })
+            .unwrap_or((0, 0));
+
+        let path_label = selected_file
+            .as_ref()
+            .map(|f| match &f.old_display_path {
+                Some(old) if old != &f.display_path => format!("{old} → {}", f.display_path),
+                _ => f.display_path.clone(),
+            })
+            .unwrap_or_else(|| overlay.selected_path.clone());
+        let path_tooltip = path_label.clone();
+
+        let controls = render_diff_controls(
+            DiffControlIds {
+                prev: "git-graph-diff-prev-change",
+                next: "git-graph-diff-next-change",
+                context: "git-graph-diff-toggle-context",
+                wrap: "git-graph-diff-toggle-wrap",
+                split: "git-graph-diff-mode-split",
+                unified: "git-graph-diff-mode-unified",
+            },
+            has_loaded,
+            can_toggle_context,
+            overlay.context_expanded,
+            overlay.soft_wrap,
+            overlay.mode,
+            cx.listener(|this, _, _, cx| this.step_git_graph_file_diff_change(false, cx)),
+            cx.listener(|this, _, _, cx| this.step_git_graph_file_diff_change(true, cx)),
+            cx.listener(|this, _, _, cx| this.toggle_git_graph_file_diff_context(cx)),
+            cx.listener(|this, _, _, cx| {
+                if let Some(o) = this.git_graph.file_diff.as_mut() {
+                    o.soft_wrap = !o.soft_wrap;
+                    cx.notify();
+                }
+            }),
+            cx.listener(|this, _, _, cx| this.set_git_graph_file_diff_mode(DiffMode::Split, cx)),
+            cx.listener(|this, _, _, cx| this.set_git_graph_file_diff_mode(DiffMode::Unified, cx)),
+            cx,
+        );
+
+        let header = div()
+            .id("git-graph-file-diff-header")
+            .test_support()
+            .flex_shrink_0()
+            .min_h(px(44.))
+            .px(px(12.))
+            .py(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .bg(t.surfaces.canvas)
+            .border_b_1()
+            .border_color(tone.hairline)
+            .child(
+                Button::new("git-graph-back-to-graph")
+                    .ghost()
+                    .small()
+                    .h(px(28.))
+                    .px(px(8.))
+                    .icon(Icon::new(Lucide::ArrowLeft).size(px(14.)))
+                    .label("Graph")
+                    .tooltip("Back to commit graph (Esc)")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_git_graph_file_diff(window, cx);
+                    })),
+            )
+            .child(style::tag(context_badge, t.workflow.plan, cx))
+            .children(
+                selected_file
+                    .as_ref()
+                    .map(|f| style::tag(f.status.label(), status_color(f.status, cx), cx)),
+            )
+            .child(
+                style::mono()
+                    .id("git-graph-diff-active-path")
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(t.text.primary)
+                    .tooltip(move |w, cx| Tooltip::new(path_tooltip.clone()).build(w, cx))
+                    .child(style::observed_text(path_label)),
+            )
+            .when(additions > 0 || deletions > 0, |row| {
+                row.child(
+                    style::meta()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .when(additions > 0, |c| {
+                            c.child(
+                                div()
+                                    .text_color(t.feedback.success)
+                                    .child(format!("+{additions}")),
+                            )
+                        })
+                        .when(deletions > 0, |c| {
+                            c.child(
+                                div()
+                                    .text_color(t.feedback.error)
+                                    .child(format!("−{deletions}")),
+                            )
+                        }),
+                )
+            })
+            .when(fallback_context, |row| {
+                row.child(style::tag("3-line context", t.text.muted, cx))
+            })
+            .child(controls);
+
+        let diff_body: AnyElement = match &overlay.diff {
+            CommitFileDiffLoad::Loaded {
+                state,
+                full_context,
+                ..
+            } => render_diff_surface(
+                "git-graph-diff-surface",
+                state,
+                *full_context,
+                overlay.soft_wrap,
+                cx,
+            ),
+            CommitFileDiffLoad::Loading { path } => centered_state(
+                "git-graph-diff-empty",
+                "Loading diff…",
+                Some(path.as_str()),
+                None,
+                cx,
+            ),
+            CommitFileDiffLoad::Empty(msg) => centered_state(
+                "git-graph-diff-empty",
+                "No changes to show",
+                Some(msg.as_str()),
+                None,
+                cx,
+            ),
+            CommitFileDiffLoad::Notice(msg) => centered_state(
+                "git-graph-diff-empty",
+                "Diff unavailable",
+                Some(msg.as_str()),
+                None,
+                cx,
+            ),
+            CommitFileDiffLoad::Error(err) => centered_state(
+                "git-graph-diff-empty",
+                "Couldn't load commit diff",
+                Some(err.as_str()),
+                None,
+                cx,
+            ),
+        };
+
+        let width = f32::from(window.viewport_size().width);
+        let sidebar_visible = self.sidebar_visible(width);
+        let avail_width = width - if sidebar_visible { style::SIDEBAR } else { 0. };
+        let show_file_rail = avail_width >= 760. && files.len() > 1;
+
+        let file_rail = show_file_rail.then(|| {
+            let mut rail = div()
+                .id("git-graph-diff-file-rail")
+                .w(px(224.))
+                .h_full()
+                .flex_shrink_0()
+                .overflow_y_scroll()
+                .track_scroll(&overlay.file_list_scroll)
+                .bg(t.surfaces.panel)
+                .border_r_1()
+                .border_color(tone.hairline)
+                .p(px(6.))
+                .flex()
+                .flex_col()
+                .gap(px(2.));
+            for (idx, file) in files.iter().enumerate() {
+                let is_sel = file.repo_path == overlay.selected_path;
+                let ink = status_color(file.status, cx);
+                let (_, name) = split_display_path(&file.display_path);
+                let clicked = file.clone();
+                rail = rail.child(
+                    Button::new(("git-graph-diff-rail-file", idx))
+                        .ghost()
+                        .xsmall()
+                        .w_full()
+                        .h(px(26.))
+                        .px(px(6.))
+                        .justify_start()
+                        .selected(is_sel)
+                        .when(is_sel, |b| b.bg(tone.list_selected))
+                        .tooltip(file.display_path.clone())
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    style::mono()
+                                        .w(px(12.))
+                                        .flex_shrink_0()
+                                        .text_center()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(ink)
+                                        .child(file.status.badge()),
+                                )
+                                .child(
+                                    style::SECONDARY
+                                        .apply(div())
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(t.text.primary)
+                                        .child(name.to_owned()),
+                                ),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_git_graph_file_diff(clicked.clone(), window, cx);
+                        })),
+                );
+            }
+            rail
+        });
+
+        div()
+            .id("git-graph-file-diff-workspace")
+            .test_support()
+            .track_focus(&self.git_graph.file_diff_focus)
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(t.surfaces.canvas)
+            .child(header)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .children(file_rail)
+                    .child(div().flex_1().min_w_0().h_full().flex().child(diff_body)),
+            )
+            .into_any_element()
+    }
+}
+
+fn format_uncommitted_counts(s: UncommittedSummary) -> String {
+    let mut parts = Vec::new();
+    if s.staged_count > 0 {
+        parts.push(format!("{} staged", s.staged_count));
+    }
+    if s.unstaged_count > 0 {
+        parts.push(format!("{} unstaged", s.unstaged_count));
+    }
+    if s.untracked_count > 0 {
+        parts.push(format!("{} untracked", s.untracked_count));
+    }
+    if parts.is_empty() {
+        format!("{} files", s.total_count)
+    } else {
+        parts.join(" · ")
+    }
+}
+
+/// Build compact ref badges for a commit row, collapsing matching `branch` + `origin/branch` pairs.
+fn render_ref_badges(refs: &[GitRef], lane_color: Hsla, cx: &App) -> Vec<AnyElement> {
+    if refs.is_empty() {
+        return Vec::new();
+    }
+    let t = palette(cx);
+    let tone = tones(cx);
+
+    let local_names: HashSet<&str> = refs
+        .iter()
+        .filter(|r| r.kind == GitRefKind::LocalBranch)
+        .map(|r| r.name.as_str())
+        .collect();
+
+    let mut collapsed_remotes: HashSet<&str> = HashSet::new();
+    let mut display_items: Vec<(GitRefKind, String, bool, String)> = Vec::new();
+
+    for r in refs {
+        if r.kind == GitRefKind::LocalBranch {
+            let matching_remote = refs.iter().find(|other| {
+                other.kind == GitRefKind::RemoteBranch
+                    && other
+                        .name
+                        .split_once('/')
+                        .is_some_and(|(_, tail)| tail == r.name)
+            });
+            if let Some(remote) = matching_remote {
+                let remote_prefix = remote.name.split_once('/').map_or("remote", |(p, _)| p);
+                collapsed_remotes.insert(remote.full_name.as_str());
+                display_items.push((
+                    GitRefKind::LocalBranch,
+                    format!("{} · {remote_prefix}", r.name),
+                    r.is_current,
+                    format!("{}, {}", r.name, remote.name),
+                ));
+            } else {
+                display_items.push((
+                    GitRefKind::LocalBranch,
+                    r.name.clone(),
+                    r.is_current,
+                    r.name.clone(),
+                ));
+            }
+        } else if r.kind == GitRefKind::RemoteBranch {
+            if collapsed_remotes.contains(r.full_name.as_str()) {
+                continue;
+            }
+            if r.name
+                .split_once('/')
+                .is_some_and(|(_, tail)| local_names.contains(tail))
+            {
+                // Already represented by a matching local branch pair.
+                continue;
+            }
+            display_items.push((
+                GitRefKind::RemoteBranch,
+                r.name.clone(),
+                false,
+                r.name.clone(),
+            ));
+        } else {
+            display_items.push((r.kind, r.name.clone(), r.is_current, r.name.clone()));
+        }
+    }
+
+    const MAX_INLINE_REFS: usize = 3;
+    let mut elements = Vec::new();
+    for (kind, label, is_current, _tip) in display_items.iter().take(MAX_INLINE_REFS) {
+        let (icon, fg, border, bg) = match kind {
+            GitRefKind::Head => (
+                Lucide::GitCommitHorizontal,
+                lane_color,
+                lane_color,
+                t.surfaces.canvas.blend(lane_color.alpha(0.18)),
+            ),
+            GitRefKind::LocalBranch if *is_current => (
+                Lucide::GitBranch,
+                lane_color,
+                lane_color,
+                t.surfaces.canvas.blend(lane_color.alpha(0.18)),
+            ),
+            GitRefKind::LocalBranch => (
+                Lucide::GitBranch,
+                t.text.primary,
+                lane_color.alpha(0.55),
+                t.surfaces.panel,
+            ),
+            GitRefKind::RemoteBranch => (
+                Lucide::Cloud,
+                t.text.secondary,
+                tone.hairline,
+                t.surfaces.panel,
+            ),
+            GitRefKind::Tag => (
+                Lucide::Tag,
+                t.workflow.review,
+                t.workflow.review.alpha(0.6),
+                t.surfaces.canvas.blend(t.workflow.review.alpha(0.14)),
+            ),
+            GitRefKind::Stash => (
+                Lucide::Archive,
+                t.text.secondary,
+                tone.hairline,
+                t.surfaces.panel,
+            ),
+        };
+        elements.push(
+            style::meta()
+                .flex_shrink_0()
+                .max_w(px(160.))
+                .flex()
+                .items_center()
+                .gap(px(3.))
+                .px(px(5.))
+                .py(px(1.))
+                .rounded(px(style::RADIUS_S))
+                .bg(bg)
+                .border_1()
+                .border_color(border)
+                .text_color(fg)
+                .when(*is_current, |pill| pill.font_weight(FontWeight::SEMIBOLD))
+                .child(Icon::new(icon).size(px(10.)).flex_shrink_0())
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(style::observed_text(label.clone())),
+                )
+                .into_any_element(),
+        );
+    }
+
+    if display_items.len() > MAX_INLINE_REFS {
+        let extra = display_items.len() - MAX_INLINE_REFS;
+        elements.push(
+            style::meta()
+                .flex_shrink_0()
+                .px(px(4.))
+                .py(px(1.))
+                .rounded(px(style::RADIUS_S))
+                .bg(t.surfaces.panel)
+                .border_1()
+                .border_color(tone.hairline)
+                .text_color(t.text.muted)
+                .child(format!("+{extra}"))
+                .into_any_element(),
+        );
+    }
+
+    elements
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_graph_cell(
+    bounds: Bounds<Pixels>,
+    layout: &GraphRowLayout,
+    filtered_mode: bool,
+    row_bg: Hsla,
+    lane_colors: &[Hsla; 8],
+    warning_color: Hsla,
+    review_color: Hsla,
+    window: &mut Window,
+) {
+    let lane_x = |col: usize| -> Pixels {
+        if filtered_mode {
+            bounds.left() + bounds.size.width * 0.5
+        } else {
+            bounds.left() + px(GRAPH_PAD_X + col as f32 * LANE_WIDTH + LANE_WIDTH * 0.5)
+        }
+    };
+    let y_top = bounds.top();
+    let y_mid = bounds.top() + bounds.size.height * 0.5;
+    let y_bottom = bounds.bottom();
+    let half_h = bounds.size.height * 0.5;
+
+    if !filtered_mode {
+        for edge in &layout.edges {
+            let color = if edge.dashed {
+                warning_color
+            } else {
+                lane_colors[edge.color_index % lane_colors.len()]
+            };
+            let x_from = lane_x(edge.from_lane);
+            let x_to = lane_x(edge.to_lane);
+
+            let mut builder =
+                PathBuilder::stroke(px(2.0)).with_style(PathStyle::Stroke(StrokeOptions {
+                    line_width: 2.0,
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
+                    ..Default::default()
+                }));
+            if edge.dashed {
+                builder = builder.dash_array(&[px(3.), px(3.)]);
+            }
+
+            match edge.kind {
+                GraphEdgeKind::PassThrough => {
+                    builder.move_to(point(x_from, y_top));
+                    if edge.from_lane == edge.to_lane {
+                        builder.line_to(point(x_from, y_bottom));
+                    } else {
+                        builder.line_to(point(x_from, y_mid));
+                        builder.cubic_bezier_to(
+                            point(x_to, y_bottom),
+                            point(x_from, y_mid + half_h * 0.55),
+                            point(x_to, y_bottom - half_h * 0.55),
+                        );
+                    }
+                }
+                GraphEdgeKind::IncomingMerge => {
+                    builder.move_to(point(x_from, y_top));
+                    if edge.from_lane == edge.to_lane {
+                        builder.line_to(point(x_to, y_mid));
+                    } else {
+                        builder.cubic_bezier_to(
+                            point(x_to, y_mid),
+                            point(x_from, y_top + half_h * 0.6),
+                            point(x_to, y_mid - half_h * 0.4),
+                        );
+                    }
+                }
+                GraphEdgeKind::OutgoingParent => {
+                    builder.move_to(point(x_from, y_mid));
+                    if edge.from_lane == edge.to_lane {
+                        builder.line_to(point(x_to, y_bottom));
+                    } else {
+                        builder.cubic_bezier_to(
+                            point(x_to, y_bottom),
+                            point(x_from, y_mid + half_h * 0.4),
+                            point(x_to, y_bottom - half_h * 0.6),
+                        );
+                    }
+                }
+            }
+
+            if let Ok(path) = builder.build() {
+                window.paint_path(path, color);
+            }
+        }
+    }
+
+    // Paint commit node on top of edges with a background halo cutout for crisp separation.
+    let cx_pt = lane_x(layout.node_lane);
+    let node_color = lane_colors[layout.node_color % lane_colors.len()];
+    let circle_bounds = |r: f32| {
+        Bounds::new(
+            point(cx_pt - px(r), y_mid - px(r)),
+            size(px(r * 2.), px(r * 2.)),
+        )
+    };
+
+    match layout.node_kind {
+        GraphNodeKind::Commit => {
+            window.paint_quad(quad(
+                circle_bounds(5.5),
+                Corners::all(px(5.5)),
+                row_bg,
+                Edges::default(),
+                transparent_black(),
+                BorderStyle::Solid,
+            ));
+            window.paint_quad(quad(
+                circle_bounds(4.0),
+                Corners::all(px(4.0)),
+                node_color,
+                Edges::default(),
+                transparent_black(),
+                BorderStyle::Solid,
+            ));
+        }
+        GraphNodeKind::Merge => {
+            window.paint_quad(quad(
+                circle_bounds(6.5),
+                Corners::all(px(6.5)),
+                row_bg,
+                Edges::default(),
+                transparent_black(),
+                BorderStyle::Solid,
+            ));
+            window.paint_quad(quad(
+                circle_bounds(5.0),
+                Corners::all(px(5.0)),
+                row_bg,
+                Edges::all(px(2.0)),
+                node_color,
+                BorderStyle::Solid,
+            ));
+            window.paint_quad(quad(
+                circle_bounds(1.75),
+                Corners::all(px(1.75)),
+                node_color,
+                Edges::default(),
+                transparent_black(),
+                BorderStyle::Solid,
+            ));
+        }
+        GraphNodeKind::Head => {
+            window.paint_quad(quad(
+                circle_bounds(7.0),
+                Corners::all(px(7.0)),
+                row_bg,
+                Edges::default(),
+                transparent_black(),
+                BorderStyle::Solid,
+            ));
+            window.paint_quad(quad(
+                circle_bounds(5.75),
+                Corners::all(px(5.75)),
+                row_bg,
+                Edges::all(px(2.0)),
+                node_color,
+                BorderStyle::Solid,
+            ));
+            window.paint_quad(quad(
+                circle_bounds(2.75),
+                Corners::all(px(2.75)),
+                node_color,
+                Edges::default(),
+                transparent_black(),
+                BorderStyle::Solid,
+            ));
+        }
+        GraphNodeKind::Uncommitted => {
+            window.paint_quad(quad(
+                circle_bounds(6.25),
+                Corners::all(px(6.25)),
+                row_bg,
+                Edges::default(),
+                transparent_black(),
+                BorderStyle::Solid,
+            ));
+            window.paint_quad(quad(
+                circle_bounds(4.75),
+                Corners::all(px(4.75)),
+                row_bg,
+                Edges::all(px(2.0)),
+                warning_color,
+                BorderStyle::Solid,
+            ));
+        }
+        GraphNodeKind::Stash => {
+            window.paint_quad(quad(
+                circle_bounds(5.5),
+                Corners::all(px(2.5)),
+                row_bg,
+                Edges::default(),
+                transparent_black(),
+                BorderStyle::Solid,
+            ));
+            window.paint_quad(quad(
+                circle_bounds(4.25),
+                Corners::all(px(2.0)),
+                review_color,
+                Edges::default(),
+                transparent_black(),
+                BorderStyle::Solid,
+            ));
+        }
+    }
+}
