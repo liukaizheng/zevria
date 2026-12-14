@@ -413,6 +413,49 @@ Quotes accompany ordinary Build and Plan messages, revisions, `/orchestrate`
 and existing Side Chat messages. Remove them before invoking a skill, ensemble,
 MCP prompt, worker feedback or a command that creates a new destination.
 
+#### Markdown preview
+
+Markdown files (`.md`, `.markdown`, `.mkd`, `.mdown`) open in **Source** by
+default, with the same line numbers and quote workflow as other files. Use the
+**Source / Preview / Split** control, or these viewer shortcuts:
+
+| Action | macOS | Windows |
+| --- | --- | --- |
+| Toggle Markdown preview | `Shift+Cmd+V` | `Ctrl+Shift+V` |
+| Toggle Markdown split | `Option+Cmd+V` | `Alt+Shift+V` |
+| Toggle file outline | `Shift+Cmd+O` | `Ctrl+Shift+O` |
+| Find in file | `Cmd+F` | `Ctrl+F` |
+
+Split needs at least 640 logical pixels of workspace width and expands the
+viewer if needed. **Sync scroll** locks the panes together; turn it off to
+inspect them independently. **Outline** jumps to headings in any mode. **Find**
+highlights matches; Enter and Shift+Enter revisit them, **Aa** switches case
+sensitivity, and Escape closes the find bar before it closes the viewer.
+
+Preview renders CommonMark and GFM (including tables, strikethrough and read-only
+task checkboxes), syntax-highlighted code with copy controls, GitHub alerts, and
+an opening YAML metadata block. Native math supports the same delimiters as
+conversation math, plus fenced `math` blocks **only in the file viewer**.
+Fenced `mermaid` diagrams follow the desktop theme. Use **Source / Diagram** to
+inspect them and **Copy** to copy the diagram source. Unsupported or invalid
+blocks remain readable as source. Diagrams are limited to 32 KiB of source,
+4,096 pixels on either side and four million pixels at device scale. The raster
+cache holds up to 128 entries or 32 MiB, whichever is reached first.
+
+Images may be workspace-relative PNG, JPEG, GIF, WebP, BMP, TIFF or
+self-contained SVG, or base64 `data:image/…` URLs in those formats. Preview
+never fetches remote images or opens `file:` URLs; SVGs that reference other
+images are not rendered. Image inputs are limited to 8 MiB each and 64 per
+document, with a 32 MiB decoded-byte limit per document. Animated images show a
+still frame. Nothing in preview modifies your files; use **Reload** after edits.
+
+Heading links jump within the preview. Relative file links open in the same
+viewer, keep Preview or Split for Markdown targets, and add a **Back** button.
+`http(s)` and `mailto:` links open externally when clicked. Selecting rendered
+text and choosing **Quote selection** quotes its original Markdown bytes and
+line numbers; the context menu also offers **Copy** for rendered text and
+**Copy Markdown** for the original selection (or the whole file).
+
 ### Side Chat: follow a branch without leaving the root
 
 The resizable Side Chat pane is about 474 px at a 1440 px window with the

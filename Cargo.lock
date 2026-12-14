@@ -4587,6 +4587,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "json5"
+version = "1.3.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c1d229cedc4e210dd2e2a6cdc59e36ce28e7338fb69367d0d2566e26de7d599"
+dependencies = [
+ "serde",
+ "ucd-trie",
+]
+
+[[package]]
 name = "jsonc-parser"
 version = "0.33.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4996,6 +5006,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "mermaid-rs-renderer"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6cb5b469222ce6b9896edf0a969cf68464f5a028ef394fd6643f00bd943df117"
+dependencies = [
+ "anyhow",
+ "fontdb",
+ "json5",
+ "once_cell",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "ttf-parser",
 ]
 
 [[package]]
@@ -11330,11 +11357,13 @@ name = "zevria-desktop"
 version = "0.8.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "embed-resource",
  "gpui-kit",
  "gpui-pre-windows",
  "image",
  "markdown 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "mermaid-rs-renderer",
  "objc2 0.6.4",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
@@ -11345,6 +11374,8 @@ dependencies = [
  "ratex-parser",
  "ratex-types",
  "rig-core",
+ "roxmltree 0.21.2",
+ "serde-saphyr",
  "serde_json",
  "tempfile",
  "tiny-skia",
@@ -11352,6 +11383,7 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "ttf-parser",
+ "url",
  "windows-sys 0.61.2",
  "zevria-content",
  "zevria-foundation",

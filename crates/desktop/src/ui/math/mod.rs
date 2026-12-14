@@ -13,7 +13,8 @@ use gpui_kit::{
     *,
 };
 use std::sync::{Arc, LazyLock};
-use typeset::{Formula, typeset};
+pub(super) use typeset::Formula;
+use typeset::typeset;
 
 const MATH_EM_RATIO: f32 = 1.21;
 const MAX_INLINE_WIDTH: f32 = 480.;
@@ -113,43 +114,54 @@ impl MarkdownPlugin for DisplayMath {
             .and_then(|d| d.0.as_ref())
             .expect("claimed display is typeset")
             .clone();
-        let style = window.text_style();
-        let em = f32::from(style.font_size.to_pixels(window.rem_size())) * MATH_EM_RATIO;
-        let width = px(formula.width as f32 * em);
-        let scale = window.scale_factor();
-        if !raster::fits_layout(&formula, em, scale) {
-            return div()
-                .font_family(super::style::MONO_FONT)
-                .child(node.as_text().to_owned())
-                .into_any_element();
-        }
-        div()
-            .id((
-                DISPLAY_PLUGIN,
-                node.source_range()
-                    .map_or(formula.fingerprint, |r| r.start as u64),
-            ))
-            .w_full()
-            .py(px(6.))
-            .overflow_x_scroll()
-            .restrict_scroll_to_axis()
-            .child(
-                div()
-                    .min_w_full()
-                    .w(width)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(formula_element(
-                        formula,
-                        em,
-                        scale,
-                        style,
-                        node.as_text().to_owned(),
-                    )),
-            )
-            .into_any_element()
+        render_display_formula(
+            formula,
+            node.as_text().to_owned(),
+            node.source_range().map(|r| r.start),
+            window,
+        )
     }
+}
+
+pub(super) fn typeset_display(tex: &str) -> Option<Arc<Formula>> {
+    typeset(tex, true)
+}
+
+pub(super) fn render_display_formula(
+    formula: Arc<Formula>,
+    source: String,
+    range_start: Option<usize>,
+    window: &mut Window,
+) -> AnyElement {
+    let style = window.text_style();
+    let em = f32::from(style.font_size.to_pixels(window.rem_size())) * MATH_EM_RATIO;
+    let width = px(formula.width as f32 * em);
+    let scale = window.scale_factor();
+    if !raster::fits_layout(&formula, em, scale) {
+        return div()
+            .font_family(super::style::MONO_FONT)
+            .child(source)
+            .into_any_element();
+    }
+    div()
+        .id((
+            DISPLAY_PLUGIN,
+            range_start.map_or(formula.fingerprint, |start| start as u64),
+        ))
+        .w_full()
+        .py(px(6.))
+        .overflow_x_scroll()
+        .restrict_scroll_to_axis()
+        .child(
+            div()
+                .min_w_full()
+                .w(width)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(formula_element(formula, em, scale, style, source)),
+        )
+        .into_any_element()
 }
 
 fn closed_display(source: &str) -> bool {

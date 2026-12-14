@@ -3,6 +3,7 @@ pub mod blocks;
 pub mod composer;
 mod images;
 mod jobs;
+mod markdown_preview;
 pub mod math;
 mod mcp;
 pub mod models;

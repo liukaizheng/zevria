@@ -1,29 +1,33 @@
 //! Quick Open and the read-only inspector. A selection is never draft state
 //! until `quote_file_selection` is invoked by an explicit user action.
+mod viewer;
 use super::{
     style,
     theme::{palette, tones},
     window::DesktopWindow,
 };
 use crate::{
-    actions::{self, Shortcut},
+    actions,
     controller::{FileQuoteTarget, SessionController},
 };
+#[cfg(test)]
+use gpui_kit::component::input::EditorState;
 use gpui_kit::component::{
     Disableable, Sizable,
     button::{Button, ButtonVariants},
-    input::{self, Editor, EditorState, InputEvent, Textarea, TextareaState},
+    input::{InputEvent, Textarea, TextareaState},
 };
 use gpui_kit::{prelude::*, *};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+#[cfg(test)]
+pub(super) use viewer::FileViewMode;
+pub(super) use viewer::MIN_SPLIT_WIDTH;
+use viewer::{FileLocation, Viewer};
 use zevria_foundation::{FileSelectionReference, SideChatId};
-use zevria_presentation::{
-    file_view::{FileView, split_line},
-    workspace_files::Index,
-};
+use zevria_presentation::{file_view::split_line, workspace_files::Index};
 
 #[derive(Default)]
 pub(super) struct Files {
@@ -94,37 +98,6 @@ impl Drop for Picker {
         self.cancel.store(true, Ordering::Relaxed);
         self.query_cancel.store(true, Ordering::Relaxed);
     }
-}
-
-/// Only a fresh /open expression may be parsed for a trailing line number.
-/// A resolved path stays literal even if a later reload fails and is retried.
-#[derive(Clone)]
-enum FileLocation {
-    Query(String),
-    Exact { path: String, line: usize },
-}
-
-impl FileLocation {
-    fn path(&self) -> &str {
-        match self {
-            Self::Query(input) => input,
-            Self::Exact { path, .. } => path,
-        }
-    }
-}
-
-pub(super) struct Viewer {
-    focus: FocusHandle,
-    owner: FileQuoteTarget,
-    location: FileLocation,
-    snapshot: Option<FileSelectionReference>,
-    loaded: Option<Loaded>,
-    note: String,
-}
-struct Loaded {
-    file: FileView,
-    editor: Entity<EditorState>,
-    _watch: Subscription,
 }
 
 #[derive(Clone)]
@@ -291,7 +264,7 @@ impl DesktopWindow {
     }
     #[cfg(test)]
     pub(super) fn file_editor(&self) -> Option<Entity<EditorState>> {
-        Some(self.files.viewer.as_ref()?.loaded.as_ref()?.editor.clone())
+        self.files.viewer.as_ref()?.editor()
     }
     fn file_owner(&self, side: Option<SideChatId>, cx: &App) -> Option<FileQuoteTarget> {
         let controller = self.controller.read(cx);
@@ -642,331 +615,5 @@ impl DesktopWindow {
             window,
             cx,
         );
-    }
-    fn load_file(
-        &mut self,
-        owner: FileQuoteTarget,
-        location: FileLocation,
-        snapshot: Option<FileSelectionReference>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !owner.current(self.controller.read(cx)) {
-            return;
-        }
-        // Each navigation has its own focus handle, also used as the load
-        // identity. Move focus now; a later click or keystroke in the composer
-        // must supersede this request before the editor is ready.
-        let focus = cx.focus_handle();
-        window.focus(&focus, cx);
-        let root = owner.root.clone();
-        self.files.viewer = Some(Viewer {
-            focus: focus.clone(),
-            owner,
-            location: location.clone(),
-            snapshot,
-            loaded: None,
-            note: "Loading…".into(),
-        });
-        let load = cx.background_executor().spawn(async move {
-            match location {
-                FileLocation::Query(input) => FileView::load(&root, &input, None),
-                FileLocation::Exact { path, line } => FileView::load(&root, &path, Some(line)),
-            }
-            .map_err(|e| e.to_string())
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = load.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                let Some(v) = this
-                    .files
-                    .viewer
-                    .as_mut()
-                    .filter(|v| focus == v.focus && v.owner.current(this.controller.read(cx)))
-                else {
-                    return;
-                };
-                match result {
-                    Err(e) => v.note = e,
-                    Ok(file) => {
-                        v.location = FileLocation::Exact {
-                            path: file.path.clone(),
-                            line: file.initial_line,
-                        };
-                        let matched = v.snapshot.as_ref().and_then(|x| file.matching_range(x));
-                        v.note = if v.snapshot.is_some() && matched.is_none() {
-                            "File changed. The saved quote is unchanged.".into()
-                        } else {
-                            String::new()
-                        };
-                        let editor = cx.new(|cx| {
-                            let mut e = EditorState::new(window, cx)
-                                .line_number(true)
-                                .soft_wrap(false);
-                            e.set_readonly(true, cx);
-                            if file.text().len() <= 256 * 1024
-                                && let Some(ext) = file.path.rsplit_once('.').map(|(_, e)| e)
-                            {
-                                e.set_highlighter(ext.to_owned(), cx);
-                            }
-                            e.set_value(file.text().to_owned(), window, cx);
-                            e.set_selected_range(
-                                matched.unwrap_or(file.initial_offset..file.initial_offset),
-                                cx,
-                            );
-                            e
-                        });
-                        if editor.read(cx).value().as_ref() != file.text() {
-                            v.note = "Editor changed the file encoding. Quoting disabled.".into();
-                            cx.notify();
-                            return;
-                        }
-                        let watch = cx.observe(&editor, |_, _, cx| cx.notify());
-                        if focus.is_focused(window)
-                            && this.files.picker.is_none()
-                            && this
-                                .controller
-                                .read(cx)
-                                .image_attachment_target(v.owner.side)
-                                .is_some()
-                        {
-                            editor.update(cx, |e, cx| e.focus(window, cx));
-                        }
-                        v.loaded = Some(Loaded {
-                            file,
-                            editor,
-                            _watch: watch,
-                        });
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-    fn quote_file_selection(&mut self, cx: &mut Context<Self>) {
-        let Some(v) = self.files.viewer.as_ref() else {
-            return;
-        };
-        if self.files.picker.is_some()
-            || self.file_owner(v.owner.side, cx).as_ref() != Some(&v.owner)
-            || !v.owner.current(self.controller.read(cx))
-        {
-            return;
-        }
-        let Some(loaded) = v.loaded.as_ref() else {
-            return;
-        };
-        let editor = loaded.editor.read(cx);
-        let result = loaded
-            .file
-            .selection(editor.selected_range())
-            .map_err(|e| e.to_string())
-            .and_then(|item| {
-                if editor.selected_value().as_ref() != item.excerpt {
-                    return Err("Selection changed. Select the text again.".into());
-                }
-                Ok(item)
-            })
-            .and_then(|item| {
-                let label = item.label();
-                self.controller.update(cx, |c, cx| {
-                    c.change_file_quote(
-                        &v.owner,
-                        |files| files.push(item).map_err(|e| e.to_string()),
-                        cx,
-                    )
-                })?;
-                Ok(format!("Quoted {label}"))
-            });
-        if let Some(v) = self.files.viewer.as_mut() {
-            v.note = result.unwrap_or_else(|e| e);
-        }
-        cx.notify();
-    }
-    pub(super) fn close_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(v) = self.files.viewer.take() else {
-            return;
-        };
-        self.side_ui.expanded = false;
-        let input = if v.owner.side.is_some() {
-            self.side_ui.input.as_ref().unwrap_or(&self.composer)
-        } else {
-            &self.composer
-        };
-        input.update(cx, |s, cx| s.focus(window, cx));
-        cx.notify();
-    }
-    pub(super) fn file_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let v = self.files.viewer.as_ref()?;
-        let layout = self.side_ui.layout;
-        let t = palette(cx);
-        let enabled = v
-            .loaded
-            .as_ref()
-            .is_some_and(|l| !l.editor.read(cx).selected_range().is_empty())
-            && self.file_owner(v.owner.side, cx).is_some();
-        let toolbar = div()
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .px(px(8.))
-            .py(px(5.))
-            .child(
-                Button::new("quote-file")
-                    .small()
-                    .outline()
-                    .disabled(!enabled)
-                    .label("Quote selection")
-                    .on_click(cx.listener(|this, _, _, cx| this.quote_file_selection(cx))),
-            )
-            .child(
-                Button::new("file-reload")
-                    .small()
-                    .ghost()
-                    .label(if v.loaded.is_some() {
-                        "Reload"
-                    } else {
-                        "Retry"
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if let Some(v) = this.files.viewer.as_ref() {
-                            this.load_file(
-                                v.owner.clone(),
-                                v.location.clone(),
-                                v.snapshot.clone(),
-                                window,
-                                cx,
-                            );
-                        }
-                    })),
-            )
-            .child(
-                Button::new("expand-file")
-                    .small()
-                    .ghost()
-                    .disabled(!layout.can_expand(self.side_ui.expanded))
-                    .label(if self.side_ui.expanded {
-                        "Restore"
-                    } else {
-                        "Expand"
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_expanded_side_chat(cx))),
-            )
-            .child(
-                Button::new("close-file")
-                    .small()
-                    .ghost()
-                    .label("Close")
-                    .on_click(cx.listener(|this, _, window, cx| this.close_file(window, cx))),
-            );
-        let mut pane =
-            div()
-                .id("file-viewer")
-                .track_focus(&v.focus)
-                .key_context("ZevriaFileViewer")
-                .relative()
-                .w(px(layout.width))
-                .h_full()
-                .flex_shrink_0()
-                .flex()
-                .flex_col()
-                .bg(t.surfaces.panel)
-                .border_l_1()
-                .border_color(t.surfaces.border)
-                .when(layout.overlay, |d| {
-                    d.absolute().right_0().top_0().occlude().shadow_lg()
-                })
-                .on_drag_move(cx.listener(
-                    |this, event: &DragMoveEvent<super::side_chat::SideChatResize>, _, cx| {
-                        this.resize_side_chat(event.bounds.right() - event.event.position.x, cx)
-                    },
-                ))
-                .on_action(cx.listener(|this, _: &actions::QuoteFileSelection, _, cx| {
-                    this.quote_file_selection(cx)
-                }))
-                .on_action(cx.listener(|this, _: &actions::FileCancel, window, cx| {
-                    this.close_file(window, cx)
-                }))
-                .child(
-                    style::mono()
-                        .px(px(12.))
-                        .pt(px(9.))
-                        .truncate()
-                        .child(v.location.path().to_owned()),
-                )
-                .child(toolbar);
-        if let Some(side) = v.owner.side {
-            pane = pane.child(
-                Button::new("return-side")
-                    .ghost()
-                    .small()
-                    .label(format!("Return to Side Chat · {}", side.short()))
-                    .on_click(cx.listener(|this, _, window, cx| this.close_file(window, cx))),
-            );
-        }
-        if let Some(l) = &v.loaded {
-            let range = l.editor.read(cx).selected_range();
-            // Kit retains the menu builder on the input state itself.
-            let editor = l.editor.downgrade();
-            let label = if range.is_empty() {
-                "Select text to quote".into()
-            } else {
-                l.file
-                    .selection_label(range)
-                    .unwrap_or_else(|e| e.to_string())
-            };
-            let input = Editor::new(&l.editor)
-                .readonly(true)
-                .appearance(false)
-                .h(relative(1.))
-                .aria_label("Workspace file")
-                .context_menu(move |menu, _, cx| {
-                    let empty = editor
-                        .upgrade()
-                        .is_none_or(|editor| editor.read(cx).selected_range().is_empty());
-                    menu.menu_with_disabled(
-                        "Quote selection",
-                        empty,
-                        Box::new(actions::QuoteFileSelection),
-                    )
-                    .menu_with_disabled("Copy", empty, Box::new(input::Copy))
-                    .menu("Select All", Box::new(input::SelectAll))
-                });
-            pane = pane
-                .child(
-                    style::mono()
-                        .id("workspace-file-editor")
-                        .test_support()
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_hidden()
-                        .child(input),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .px(px(12.))
-                        .py(px(6.))
-                        .gap(px(8.))
-                        .child(style::mono().flex_1().truncate().child(label))
-                        .child(style::meta().child(Shortcut::QUOTE_FILE.label())),
-                );
-        }
-        if !v.note.is_empty() {
-            pane = pane.child(
-                style::LABEL
-                    .apply(div())
-                    .px(px(12.))
-                    .py(px(6.))
-                    .text_color(t.text.secondary)
-                    .child(v.note.clone()),
-            );
-        }
-        Some(
-            pane.child(self.inspector_resize_handle(cx))
-                .into_any_element(),
-        )
     }
 }

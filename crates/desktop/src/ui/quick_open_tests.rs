@@ -3,6 +3,9 @@
 use super::*;
 use gpui_kit::Focusable as _;
 
+#[path = "quick_open_markdown_tests.rs"]
+mod markdown;
+
 fn workspace(controller: &Entity<SessionController>, cx: &mut TestAppContext) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("first.rs"), "one\ntwo\n").unwrap();

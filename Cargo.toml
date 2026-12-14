@@ -53,6 +53,10 @@ ratex-types = "=0.1.15"
 ratex-font = "=0.1.15"
 # OFL-1.1; embedded KaTeX fonts via ratex-katex-fonts.
 ratex-katex-fonts = "=0.1.15"
+# MIT; pure-Rust headless Mermaid parser, layout and SVG generator (desktop only).
+mermaid-rs-renderer = { version = "=0.3.1", default-features = false }
+# Reuse GPUI's XML parser to reject SVGs with ambient image references before rasterization.
+roxmltree = "=0.21.2"
 # BSD-3-Clause; direct outline rasterization, without SVG/PNG or an external process.
 tiny-skia = "=0.11.4"
 # MIT OR Apache-2.0; KaTeX font outlines and cmap coverage.

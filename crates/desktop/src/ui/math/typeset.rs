@@ -27,7 +27,7 @@ pub(super) struct FallbackGlyph {
 }
 
 #[derive(Debug)]
-pub(super) struct Formula {
+pub(in crate::ui) struct Formula {
     pub tex: Arc<str>,
     pub display: bool,
     pub fingerprint: u64,
@@ -35,7 +35,7 @@ pub(super) struct Formula {
     pub height: f64,
     pub depth: f64,
     pub items: Vec<DisplayItem>,
-    pub fallback: Vec<FallbackGlyph>,
+    pub(super) fallback: Vec<FallbackGlyph>,
 }
 
 struct MemoEntry {

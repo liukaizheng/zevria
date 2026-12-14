@@ -9,6 +9,7 @@ pub(super) enum SelectionPane {
     Main,
     SideChat,
     Plan,
+    FilePreview,
 }
 
 struct PendingSelectionStart {
@@ -59,6 +60,7 @@ impl PaneSelection {
         body_visible: bool,
         side_open: bool,
         plan_open: bool,
+        file_preview_open: bool,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -68,6 +70,7 @@ impl PaneSelection {
                 SelectionPane::Main => true,
                 SelectionPane::SideChat => side_open,
                 SelectionPane::Plan => plan_open,
+                SelectionPane::FilePreview => file_preview_open,
             };
         if !mounted {
             self.cancel_pending();

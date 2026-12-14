@@ -54,9 +54,36 @@ pub(super) fn compute_side_chat_layout(
     expanded_custom_width: Option<f32>,
     expanded: bool,
 ) -> SideChatLayout {
+    compute_inspector_layout(
+        main_width,
+        custom_width,
+        expanded_custom_width,
+        expanded,
+        false,
+    )
+}
+
+pub(super) fn compute_inspector_layout(
+    main_width: f32,
+    custom_width: Option<f32>,
+    expanded_custom_width: Option<f32>,
+    expanded: bool,
+    split: bool,
+) -> SideChatLayout {
     let main_width = main_width.max(0.);
-    let min_drag = SIDE_CHAT_MIN_WIDTH.min(main_width);
-    let can_dock = main_width >= SIDE_CHAT_MIN_WIDTH + SIDE_CHAT_MIN_MAIN_DOCKED;
+    let min_width = if split {
+        super::quick_open::MIN_SPLIT_WIDTH
+    } else {
+        SIDE_CHAT_MIN_WIDTH
+    };
+    let max_width = if split { 1200. } else { SIDE_CHAT_EXPANDED_MAX };
+    let expanded_ratio = if split {
+        0.92
+    } else {
+        SIDE_CHAT_EXPANDED_RATIO
+    };
+    let min_drag = min_width.min(main_width);
+    let can_dock = main_width >= min_width + SIDE_CHAT_MIN_MAIN_DOCKED;
     // Keep the normal mode fixed throughout a drag: if it fits docked, leave
     // the main pane its minimum width. Otherwise resize the overlay in place.
     let normal_max_drag = if can_dock {
@@ -64,16 +91,16 @@ pub(super) fn compute_side_chat_layout(
     } else {
         main_width
     }
-    .min(SIDE_CHAT_EXPANDED_MAX);
+    .min(max_width);
     let expanded_max_drag = main_width;
     let default_width =
         (main_width * SIDE_CHAT_DEFAULT_RATIO).clamp(SIDE_CHAT_DEFAULT_MIN, SIDE_CHAT_DEFAULT_MAX);
     let normal_width = custom_width
         .unwrap_or(default_width)
         .clamp(min_drag, normal_max_drag);
-    let default_expanded_width = (main_width * SIDE_CHAT_EXPANDED_RATIO)
+    let default_expanded_width = (main_width * expanded_ratio)
         .max(normal_width)
-        .min(SIDE_CHAT_EXPANDED_MAX)
+        .min(max_width)
         .min(main_width);
     let expanded_width = if expanded {
         expanded_custom_width
@@ -284,8 +311,10 @@ impl DesktopWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<String> {
-        if self.selection.active() == SelectionPane::SideChat
-            || self.composer.focus_handle(cx).contains_focused(window, cx)
+        if matches!(
+            self.selection.active(),
+            SelectionPane::SideChat | SelectionPane::FilePreview
+        ) || self.composer.focus_handle(cx).contains_focused(window, cx)
             || self
                 .side_ui
                 .input

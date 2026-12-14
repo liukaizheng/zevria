@@ -1,6 +1,6 @@
 use super::{
     selection::{PaneSelection, SelectionPane},
-    side_chat::compute_side_chat_layout,
+    side_chat::{compute_inspector_layout, compute_side_chat_layout},
     style,
     theme::{palette, tones},
     transcript::{LocalFold, TranscriptView},
@@ -390,8 +390,15 @@ impl DesktopWindow {
         if reveal_shortcuts {
             self.open_shortcuts(window, cx);
         }
-        self.selection
-            .reconcile(body_visible, side_open, plan_open, window, cx);
+        let file_preview_open = self.files.viewer.as_ref().is_some_and(|v| v.preview_open());
+        self.selection.reconcile(
+            body_visible,
+            side_open,
+            plan_open,
+            file_preview_open,
+            window,
+            cx,
+        );
         let pending_quit = self.controller.read(cx).pending_quit();
         if pending_quit {
             if !self.quit_was_open {
@@ -881,6 +888,18 @@ fn background_action<A: Action>(
     })
 }
 
+impl DesktopWindow {
+    pub(super) fn file_viewport_width(&self, window: &Window) -> f32 {
+        let width = f32::from(window.viewport_size().width);
+        width
+            - if self.sidebar_visible(width) {
+                style::SIDEBAR
+            } else {
+                0.
+            }
+    }
+}
+
 impl Render for DesktopWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = palette(cx);
@@ -891,6 +910,8 @@ impl Render for DesktopWindow {
             || controller.is_quitting();
         let visible = !full_screen && self.sidebar_visible(width);
         let main_width = width - if visible { style::SIDEBAR } else { 0. };
+        self.constrain_file_split_width(main_width, window, cx);
+        let split = self.files.viewer.as_ref().is_some_and(|v| v.split());
         let model = self.controller.read(cx).model();
         let side_open = model.controls.side_chat_open || self.files.viewer.is_some();
         let other_panel_open = model.root.workflow.dialog().is_some()
@@ -901,12 +922,22 @@ impl Render for DesktopWindow {
         self.plan_width = self.plan_width.min(main_width);
 
         let docked_right = if side_open {
-            self.side_ui.layout = compute_side_chat_layout(
-                main_width,
-                self.side_ui.custom_width,
-                self.side_ui.expanded_custom_width,
-                self.side_ui.expanded,
-            );
+            self.side_ui.layout = if split {
+                compute_inspector_layout(
+                    main_width,
+                    self.side_ui.custom_width,
+                    self.side_ui.expanded_custom_width,
+                    self.side_ui.expanded,
+                    true,
+                )
+            } else {
+                compute_side_chat_layout(
+                    main_width,
+                    self.side_ui.custom_width,
+                    self.side_ui.expanded_custom_width,
+                    self.side_ui.expanded,
+                )
+            };
             if self.side_ui.layout.overlay {
                 0.
             } else {
@@ -951,6 +982,34 @@ impl Render for DesktopWindow {
             .on_action(background_action(
                 cx,
                 |this, _: &actions::QuickOpen, window, cx| this.quick_open(window, cx),
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::ToggleMarkdownPreview, window, cx| {
+                    this.toggle_markdown_preview(window, cx)
+                },
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::ToggleMarkdownSplit, window, cx| {
+                    this.toggle_markdown_split(window, cx)
+                },
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::ToggleFileOutline, _, cx| this.toggle_file_outline(cx),
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::FindInFile, window, cx| this.find_in_file(window, cx),
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::FindNext, _, cx| this.step_file_find(1, cx),
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::FindPrevious, _, cx| this.step_file_find(-1, cx),
             ))
             .on_action(background_action(
                 cx,
@@ -1214,7 +1273,7 @@ impl Render for DesktopWindow {
                 body = body.child(self.sidebar(window, cx));
             }
             body = body.child(center);
-            if let Some(file) = self.file_panel(cx) {
+            if let Some(file) = self.file_panel(window, cx) {
                 body = body.child(file);
             } else if let Some(side) = self.side_chat_panel(cx) {
                 body = body.child(side);

@@ -6,6 +6,12 @@ gpui_kit::actions!(
         OpenWorkspace,
         QuickOpen,
         QuoteFileSelection,
+        ToggleMarkdownPreview,
+        ToggleMarkdownSplit,
+        ToggleFileOutline,
+        FindInFile,
+        FindNext,
+        FindPrevious,
         FileNext,
         FilePrevious,
         FileCancel,
@@ -87,6 +93,10 @@ impl Shortcut {
     pub const TOGGLE_SHORTCUTS: Self = Self::platform("cmd-/", "ctrl-/");
     pub const QUICK_OPEN: Self = Self::platform("cmd-p", "ctrl-p");
     pub const QUOTE_FILE: Self = Self::platform("cmd-l", "ctrl-l");
+    pub const MARKDOWN_PREVIEW: Self = Self::platform("shift-cmd-v", "ctrl-shift-v");
+    pub const MARKDOWN_SPLIT: Self = Self::platform("alt-cmd-v", "alt-shift-v");
+    pub const FILE_OUTLINE: Self = Self::platform("shift-cmd-o", "ctrl-shift-o");
+    pub const FIND_IN_FILE: Self = Self::platform("cmd-f", "ctrl-f");
     pub const OPEN_WORKSPACE: Self = Self::platform("cmd-o", "ctrl-o");
     pub const NEW_SESSION: Self = Self::platform("cmd-n", "ctrl-n");
     pub const QUIT: Self = Self::platform("cmd-q", "ctrl-q");
@@ -217,14 +227,27 @@ fn bindings() -> impl IntoIterator<Item = (Shortcut, KeyBinding)> {
     let shortcuts = Some("ZevriaShortcuts");
     let shortcuts_input = Some("ZevriaShortcuts > Input");
     let completion = Some("ZevriaCompletion > Input");
+    let viewer = Some("ZevriaFileViewer");
+    let viewer_input = Some("ZevriaFileViewer > Input");
+    let find_input = Some("ZevriaFindInFile > Input");
     [
         Shortcut::TOGGLE_SHORTCUTS.bind(ToggleShortcuts, None),
         Shortcut::QUIT.bind(Quit, None),
         Shortcut::OPEN_WORKSPACE.bind(OpenWorkspace, None),
         Shortcut::QUICK_OPEN.bind(QuickOpen, desktop),
         Shortcut::QUICK_OPEN.bind(QuickOpen, input),
-        Shortcut::QUOTE_FILE.bind(QuoteFileSelection, Some("ZevriaFileViewer > Input")),
-        Shortcut::QUOTE_FILE.bind(QuoteFileSelection, Some("ZevriaFileViewer")),
+        Shortcut::QUOTE_FILE.bind(QuoteFileSelection, viewer_input),
+        Shortcut::QUOTE_FILE.bind(QuoteFileSelection, viewer),
+        Shortcut::MARKDOWN_PREVIEW.bind(ToggleMarkdownPreview, viewer_input),
+        Shortcut::MARKDOWN_PREVIEW.bind(ToggleMarkdownPreview, viewer),
+        Shortcut::MARKDOWN_SPLIT.bind(ToggleMarkdownSplit, viewer_input),
+        Shortcut::MARKDOWN_SPLIT.bind(ToggleMarkdownSplit, viewer),
+        Shortcut::FILE_OUTLINE.bind(ToggleFileOutline, viewer_input),
+        Shortcut::FILE_OUTLINE.bind(ToggleFileOutline, viewer),
+        Shortcut::FIND_IN_FILE.bind(FindInFile, viewer_input),
+        Shortcut::FIND_IN_FILE.bind(FindInFile, viewer),
+        Shortcut::ENTER.bind(FindNext, find_input),
+        Shortcut::SHIFT_ENTER.bind(FindPrevious, find_input),
         Shortcut::UP.bind(FilePrevious, Some("ZevriaQuickOpen > Input")),
         Shortcut::DOWN.bind(FileNext, Some("ZevriaQuickOpen > Input")),
         Shortcut::ESCAPE.bind(FileCancel, Some("ZevriaQuickOpen > Input")),
@@ -336,9 +359,39 @@ pub(crate) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             ),
             ShortcutEntry::new(
                 "Quote selection",
-                "Add selected code from the file viewer to the draft",
+                "Quote the original workspace text in the draft",
                 &[Shortcut::QUOTE_FILE],
                 "file snippet",
+            ),
+            ShortcutEntry::new(
+                "Toggle Markdown preview",
+                "Switch between Markdown source and preview",
+                &[Shortcut::MARKDOWN_PREVIEW],
+                "file render reading",
+            ),
+            ShortcutEntry::new(
+                "Toggle Markdown split",
+                "Show source and preview side by side",
+                &[Shortcut::MARKDOWN_SPLIT],
+                "file split scroll sync",
+            ),
+            ShortcutEntry::new(
+                "Toggle file outline",
+                "Show or hide the Markdown headings",
+                &[Shortcut::FILE_OUTLINE],
+                "file headings toc",
+            ),
+            ShortcutEntry::new(
+                "Find in file",
+                "Find text in the source or preview",
+                &[Shortcut::FIND_IN_FILE],
+                "file search matches",
+            ),
+            ShortcutEntry::new(
+                "Next / previous match",
+                "Move between matches from the file find field",
+                &[Shortcut::ENTER, Shortcut::SHIFT_ENTER],
+                "file find next previous",
             ),
             ShortcutEntry::new(
                 "Open workspace",
@@ -617,6 +670,7 @@ pub fn menus() -> Vec<Menu> {
         Menu::new("File").items([
             MenuItem::action("Open workspace…", OpenWorkspace),
             MenuItem::action("Quick Open…", QuickOpen),
+            MenuItem::action("Toggle Markdown preview", ToggleMarkdownPreview),
             MenuItem::action("Quote selection", QuoteFileSelection),
             MenuItem::action("New session", NewSession),
         ]),
@@ -674,7 +728,7 @@ mod tests {
             .iter()
             .flat_map(|group| group.entries)
             .collect::<Vec<_>>();
-        assert_eq!(entries.len(), 40);
+        assert_eq!(entries.len(), 45);
         for entry in entries {
             assert!(!entry.shortcuts.is_empty(), "{}", entry.title);
             for &shortcut in entry.shortcuts {

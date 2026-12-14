@@ -127,6 +127,27 @@ impl FileView {
         &self.text
     }
 
+    pub fn line_count(&self) -> usize {
+        self.line_starts.len()
+    }
+
+    /// The UTF-8 byte offset of a 1-based line, including a final empty line.
+    pub fn line_start(&self, line: usize) -> Option<usize> {
+        self.line_starts
+            .get(line.checked_sub(1)?)
+            .map(|&n| n as usize)
+    }
+
+    /// The whole line including its terminator, if present.
+    pub fn line_range(&self, line: usize) -> Option<Range<usize>> {
+        Some(self.line_start(line)?..self.line_start(line + 1).unwrap_or(self.text.len()))
+    }
+
+    pub fn line_for_offset(&self, offset: usize) -> usize {
+        self.line_starts
+            .partition_point(|&start| start as usize <= offset)
+    }
+
     /// Half-open byte range and inclusive line numbers. No column scans,
     /// snapshot allocation, or text validation on the render path.
     fn range_lines(&self, range: Range<usize>) -> Result<(Range<usize>, usize, usize)> {
@@ -231,6 +252,20 @@ mod tests {
         let view = FileView::indexed("test".into(), "中\n中".into(), 1).unwrap();
         assert!(view.matching_range(&saved).is_none());
     }
+    #[test]
+    fn line_index_preserves_crlf_and_final_empty_line() {
+        let view = FileView::indexed("test.md".into(), "中\r\n\nend\n".into(), 1).unwrap();
+        assert_eq!(view.line_count(), 4);
+        assert_eq!(view.line_start(0), None);
+        assert_eq!(view.line_range(1), Some(0..5));
+        assert_eq!(view.line_range(2), Some(5..6));
+        assert_eq!(view.line_range(4), Some(10..10));
+        assert_eq!(view.line_range(5), None);
+        assert_eq!(view.line_for_offset(4), 1);
+        assert_eq!(view.line_for_offset(5), 2);
+        assert_eq!(view.line_for_offset(10), 4);
+    }
+
     #[test]
     fn direct_jumps_disambiguate_short_names_and_reject_drive_paths() {
         let dir = tempfile::tempdir().unwrap();
