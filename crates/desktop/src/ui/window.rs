@@ -11,7 +11,7 @@ use crate::{
 };
 use gpui_kit::base::{ElementExt, TextSelection};
 use gpui_kit::component::{
-    Disableable, IconName, Sizable, TitleBar,
+    Disableable, Icon, IconName, Selectable, Sizable, TitleBar,
     button::{Button, ButtonVariants},
     input::{InputEvent, TextareaState},
     text::TextViewState,
@@ -36,6 +36,7 @@ pub struct DesktopWindow {
     pub controller: Entity<SessionController>,
     pub(super) composer: Entity<TextareaState>,
     pub(super) files: super::quick_open::Files,
+    pub(super) git_diff: super::git_diff::GitDiffView,
     _open_snapshot: Subscription,
     pub(super) side_ui: super::side_chat::SideChatPanelView,
     pub(super) selection: PaneSelection,
@@ -121,20 +122,21 @@ impl DesktopWindow {
                             this.submit(window, cx);
                         } else {
                             this.accept_completion(window, cx);
-                            let prompt = zevria_content::UserPrompt::from_text(
-                                this.composer.read(cx).value().to_string(),
-                            );
+                            let draft = this.composer.read(cx).value().to_string();
+                            let prompt = zevria_content::UserPrompt::from_text(draft.clone());
                             let controller = this.controller.read(cx);
                             if controller.active().is_some_and(|slot| {
                                 slot.edit.is_none() && slot.draft_images.is_empty()
-                            }) && matches!(
+                            }) && (matches!(
                                 controller
                                     .model()
                                     .controls
                                     .registry
                                     .classify_prompt(&prompt),
                                 Ok(zevria_presentation::command::ClassifiedInput::Builtin(_))
-                            ) {
+                            ) || zevria_presentation::git_diff::diff_command(&draft)
+                                .is_some())
+                            {
                                 this.submit(window, cx);
                             }
                         }
@@ -161,8 +163,10 @@ impl DesktopWindow {
             let _ = weak.update(cx, |this, cx| this.request_quit(cx));
             false
         });
+        let git_diff = super::git_diff::GitDiffView::new(window, cx);
         let mut this = Self {
             files: Default::default(),
+            git_diff,
             _open_snapshot: cx.subscribe_in(
                 &controller,
                 window,
@@ -239,6 +243,8 @@ impl DesktopWindow {
         }
         let controller = self.controller.read(cx);
         self.files.reconcile(controller);
+        self.sync_git_diff(window, cx);
+        let controller = self.controller.read(cx);
         let recall_changed = self.last_recall_generation != controller.recall_generation;
         self.last_recall_generation = controller.recall_generation;
         let rejected_edit_generation = controller
@@ -305,7 +311,7 @@ impl DesktopWindow {
             });
         }
         self.sync_composer_draft_for(slot_changed, recall_changed, window, cx);
-        if !self.shortcuts_open() {
+        if !self.shortcuts_open() && !self.git_diff_open() {
             if live
                 && !inspecting
                 && (slot_changed || !self.was_live || recall_changed || edit_rejected)
@@ -382,7 +388,7 @@ impl DesktopWindow {
         let focus = self.controller.read(cx).main_draft_focus_generation;
         if self.last_main_draft_focus != focus {
             self.last_main_draft_focus = focus;
-            if !self.shortcuts_open() {
+            if !self.shortcuts_open() && !self.git_diff_open() {
                 self.composer
                     .update(cx, |input, cx| input.focus(window, cx));
             }
@@ -392,7 +398,7 @@ impl DesktopWindow {
         }
         let file_preview_open = self.files.viewer.as_ref().is_some_and(|v| v.preview_open());
         self.selection.reconcile(
-            body_visible,
+            body_visible && !self.git_diff_open(),
             side_open,
             plan_open,
             file_preview_open,
@@ -572,6 +578,9 @@ impl DesktopWindow {
                 .update(cx, |this, cx| this.answer_question(true, cx));
             return;
         }
+        if self.cancel_git_diff(window, cx) {
+            return;
+        }
         if !self.active_completions(window, cx).is_empty() {
             self.completion_dismissed = Some((
                 self.composer.read(cx).value().to_string(),
@@ -630,6 +639,7 @@ impl DesktopWindow {
         if controller.pending_quit()
             || model.controls.models.is_open()
             || model.controls.question.is_some()
+            || self.git_diff_open()
             || *controller.phase() != Phase::Live
         {
             return;
@@ -675,7 +685,57 @@ impl DesktopWindow {
         let transcript_shown = *self.controller.read(cx).phase() == Phase::Live;
         let controller = self.controller.read(cx);
         let model = controller.model();
-        if transcript_shown
+        let can_git_diff = controller.config_error.is_none()
+            && !controller.is_quitting()
+            && controller.workspace().is_some();
+        let git_diff_open = can_git_diff && self.git_diff_open();
+        if git_diff_open {
+            let title = if visible {
+                "Git diff".to_owned()
+            } else {
+                format!("{} › Git diff", super::sidebar::workspace_name(controller))
+            };
+            main = main.child(
+                style::CHROME
+                    .apply(div())
+                    .id("workspace-title")
+                    .test_support()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .when(!path.is_empty(), |title| {
+                        title.tooltip(move |w, cx| Tooltip::new(path.clone()).build(w, cx))
+                    })
+                    .child(style::observed_text(title)),
+            );
+            if let Some((branch, count)) = self.git_diff_title_meta() {
+                main = main
+                    .child(
+                        style::meta()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded(px(style::RADIUS_S))
+                            .bg(t.surfaces.canvas)
+                            .border_1()
+                            .border_color(tone.hairline)
+                            .text_color(t.text.secondary)
+                            .child(Icon::new(gpui_kit::assets::IconName::GitBranch).size(px(11.)))
+                            .child(style::observed_text(branch)),
+                    )
+                    .child(
+                        style::meta()
+                            .text_color(t.text.muted)
+                            .child(style::observed_text(if count == 1 {
+                                "1 file".to_owned()
+                            } else {
+                                format!("{count} files")
+                            })),
+                    );
+            }
+        } else if transcript_shown
             && let Some(child) = model
                 .controls
                 .selected_child
@@ -728,7 +788,20 @@ impl DesktopWindow {
             );
         }
         main = main.child(div().flex_1());
-        if transcript_shown {
+        if can_git_diff {
+            main = main.child(
+                style::icon_button(
+                    "toggle-git-diff",
+                    gpui_kit::assets::IconName::FileDiff,
+                    format!("Git diff {}", Shortcut::TOGGLE_GIT_DIFF.label()),
+                )
+                .selected(git_diff_open)
+                .when(git_diff_open, |b| b.bg(tone.list_selected))
+                .aria_expanded(git_diff_open)
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_git_diff(window, cx))),
+            );
+        }
+        if transcript_shown && !git_diff_open {
             main = main.child(
                 div().keep_text_selection("preserve-title-selection").child(
                     style::icon_button(
@@ -759,6 +832,7 @@ impl DesktopWindow {
             );
         }
         if transcript_shown
+            && !git_diff_open
             && model.root.workflow.submitted_artifact().is_some()
             && model.root.workflow.dialog().is_none()
         {
@@ -981,7 +1055,12 @@ impl Render for DesktopWindow {
             )
             .on_action(background_action(
                 cx,
-                |this, _: &actions::QuickOpen, window, cx| this.quick_open(window, cx),
+                |this, _: &actions::QuickOpen, window, cx| {
+                    if this.git_diff_open() {
+                        this.close_git_diff(window, cx);
+                    }
+                    this.quick_open(window, cx);
+                },
             ))
             .on_action(background_action(
                 cx,
@@ -1019,7 +1098,10 @@ impl Render for DesktopWindow {
             ))
             .on_action(background_action(
                 cx,
-                |this, _: &actions::NewSession, _, cx| {
+                |this, _: &actions::NewSession, window, cx| {
+                    if this.git_diff_open() {
+                        this.close_git_diff(window, cx);
+                    }
                     this.controller
                         .update(cx, |controller, cx| controller.new_session(cx));
                 },
@@ -1034,25 +1116,45 @@ impl Render for DesktopWindow {
             ))
             .on_action(background_action(
                 cx,
-                |this, _: &actions::ToggleJobs, _, cx| {
+                |this, _: &actions::ToggleGitDiff, window, cx| {
+                    this.toggle_git_diff(window, cx);
+                },
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::ToggleJobs, window, cx| {
+                    if this.git_diff_open() {
+                        this.close_git_diff(window, cx);
+                    }
                     this.controller
                         .update(cx, |controller, cx| controller.toggle_jobs(cx));
                 },
             ))
             .on_action(background_action(
                 cx,
-                |this, _: &actions::ToggleSubtasks, _, cx| {
+                |this, _: &actions::ToggleSubtasks, window, cx| {
+                    if this.git_diff_open() {
+                        this.close_git_diff(window, cx);
+                    }
                     this.controller
                         .update(cx, |controller, cx| controller.toggle_subtasks(cx));
                 },
             ))
             .on_action(background_action(
                 cx,
-                |this, _: &actions::ToggleSideChat, window, cx| this.toggle_side_chat(window, cx),
+                |this, _: &actions::ToggleSideChat, window, cx| {
+                    if this.git_diff_open() {
+                        this.close_git_diff(window, cx);
+                    }
+                    this.toggle_side_chat(window, cx);
+                },
             ))
             .on_action(background_action(
                 cx,
-                |this, _: &actions::NewSideChat, _, cx| {
+                |this, _: &actions::NewSideChat, window, cx| {
+                    if this.git_diff_open() {
+                        this.close_git_diff(window, cx);
+                    }
                     this.controller.update(cx, |controller, cx| {
                         controller.create_side_chat(None, None, cx)
                     });
@@ -1064,7 +1166,8 @@ impl Render for DesktopWindow {
                     || controller.model().controls.models.is_open()
                     || controller.pending_quit()
                     || controller.model().controls.question.is_some()
-                    || controller.model().root.workflow.dialog().is_some();
+                    || controller.model().root.workflow.dialog().is_some()
+                    || this.git_diff_open();
                 if modal || !this.stop_side_if_focused(true, window, cx) {
                     this.cancel(window, cx);
                 }
@@ -1129,7 +1232,9 @@ impl Render for DesktopWindow {
             .on_action(background_action(
                 cx,
                 |this, _: &actions::PreviousTurn, _, cx| {
-                    if this.controller.read(cx).model().controls.models.is_open() {
+                    if this.git_diff_open()
+                        || this.controller.read(cx).model().controls.models.is_open()
+                    {
                         return;
                     }
                     this.transcript.update(cx, |view, cx| {
@@ -1140,7 +1245,9 @@ impl Render for DesktopWindow {
             .on_action(background_action(
                 cx,
                 |this, _: &actions::NextTurn, _, cx| {
-                    if this.controller.read(cx).model().controls.models.is_open() {
+                    if this.git_diff_open()
+                        || this.controller.read(cx).model().controls.models.is_open()
+                    {
                         return;
                     }
                     this.transcript.update(cx, |view, cx| {
@@ -1151,7 +1258,9 @@ impl Render for DesktopWindow {
             .on_action(background_action(
                 cx,
                 |this, _: &actions::JumpToBeginning, _, cx| {
-                    if this.controller.read(cx).model().controls.models.is_open() {
+                    if this.git_diff_open()
+                        || this.controller.read(cx).model().controls.models.is_open()
+                    {
                         return;
                     }
                     this.transcript
@@ -1161,7 +1270,9 @@ impl Render for DesktopWindow {
             .on_action(background_action(
                 cx,
                 |this, _: &actions::JumpToLatest, _, cx| {
-                    if this.controller.read(cx).model().controls.models.is_open() {
+                    if this.git_diff_open()
+                        || this.controller.read(cx).model().controls.models.is_open()
+                    {
                         return;
                     }
                     this.transcript
@@ -1223,7 +1334,14 @@ impl Render for DesktopWindow {
                 },
             ));
         root = root.child(self.title_strip(width, visible, cx));
-        if let Some(screen) = self.screen(cx) {
+        if !full_screen && self.git_diff_open() {
+            let mut body = div().flex_1().min_h_0().flex().relative();
+            if visible {
+                body = body.child(self.sidebar(window, cx));
+            }
+            body = body.child(self.git_diff_workspace(window, cx));
+            root = root.child(body);
+        } else if let Some(screen) = self.screen(cx) {
             let mut body = div().flex_1().min_h_0().flex();
             if visible {
                 body = body.child(self.sidebar(window, cx));

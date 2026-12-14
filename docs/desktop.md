@@ -456,6 +456,26 @@ text and choosing **Quote selection** quotes its original Markdown bytes and
 line numbers; the context menu also offers **Copy** for rendered text and
 **Copy Markdown** for the original selection (or the whole file).
 
+### Git diff: review workspace changes side by side
+
+Use the title bar **Git diff** button, **View → Toggle Git diff**, `Shift+Cmd+G`
+(`Ctrl+Shift+G` on Windows), or `/diff` (optionally `/diff all`, `/diff staged`,
+or `/diff unstaged`) to enter the read-only Git diff workspace.
+
+- The left sidebar replaces the sessions list with changed files in the active
+  workspace, grouped by scope (**All**, **Staged**, **Unstaged**), with a live
+  path filter, keyboard `Up`/`Down` navigation, per-file status badges, and
+  `+additions −deletions` counts. Narrow windows automatically reveal the file
+  list and restore their prior sidebar state on exit.
+- The right workspace displays the selected file in **Split** (two-column) mode
+  by default, with syntax highlighting, inline word emphasis, **Split / Unified**
+  switching, previous/next change navigation, full-context expansion (falling
+  back to 3-line context for files over 2 MiB), soft wrap, and native line/text
+  selection copy.
+- Choose **← Sessions** in the sidebar, click the title bar toggle, or press
+  `Escape` (clearing an active filter first) to return to the sessions list and
+  conversation without interrupting running turns or altering Git state.
+
 ### Side Chat: follow a branch without leaving the root
 
 The resizable Side Chat pane is about 474 px at a 1440 px window with the

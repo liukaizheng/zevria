@@ -150,11 +150,35 @@ pub async fn prepare_native() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Locate `git` on PATH, falling back to the discovered Git for Windows install on Windows.
+pub fn git_executable() -> PathBuf {
+    #[cfg(windows)]
+    if let Some(path) = windows::git_executable() {
+        return path;
+    }
+    PathBuf::from("git")
+}
+
 #[cfg(windows)]
 mod windows {
     use super::*;
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::System::Registry::*;
+
+    pub(super) fn git_executable() -> Option<PathBuf> {
+        if let Some(path) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path) {
+                let candidate = dir.join("git.exe");
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        let spec = discover().ok()?;
+        let root = installation(&spec.executable)?;
+        let candidate = root.join("cmd/git.exe");
+        candidate.is_file().then_some(candidate)
+    }
 
     const SETUP: &str = "Install Git for Windows, or set ZEVRIA_GIT_BASH to its bin\\bash.exe. The parent terminal does not determine the agent command backend.";
     fn registry_root(hive: HKEY, view: u32) -> Option<PathBuf> {

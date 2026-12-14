@@ -1,6 +1,7 @@
 pub mod assets;
 pub mod blocks;
 pub mod composer;
+mod git_diff;
 mod images;
 mod jobs;
 mod markdown_preview;

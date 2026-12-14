@@ -17,6 +17,7 @@ gpui_kit::actions!(
         FileCancel,
         NewSession,
         ToggleSidebar,
+        ToggleGitDiff,
         ToggleJobs,
         ToggleSubtasks,
         ToggleSideChat,
@@ -101,6 +102,7 @@ impl Shortcut {
     pub const NEW_SESSION: Self = Self::platform("cmd-n", "ctrl-n");
     pub const QUIT: Self = Self::platform("cmd-q", "ctrl-q");
     pub const TOGGLE_SIDEBAR: Self = Self::platform("ctrl-cmd-s", "ctrl-shift-s");
+    pub const TOGGLE_GIT_DIFF: Self = Self::platform("shift-cmd-g", "ctrl-shift-g");
     pub const TOGGLE_JOBS: Self = Self::platform("shift-cmd-j", "ctrl-shift-y");
     pub const TOGGLE_SIDE_CHAT: Self = Self::platform("shift-cmd-s", "ctrl-shift-l");
     pub const TOGGLE_SUBTASKS: Self = Self::platform("shift-cmd-t", "ctrl-shift-t");
@@ -256,6 +258,9 @@ fn bindings() -> impl IntoIterator<Item = (Shortcut, KeyBinding)> {
         Shortcut::ESCAPE.bind(FileCancel, Some("ZevriaFileViewer")),
         Shortcut::NEW_SESSION.bind(NewSession, None),
         Shortcut::TOGGLE_SIDEBAR.bind(ToggleSidebar, desktop),
+        Shortcut::TOGGLE_GIT_DIFF.bind(ToggleGitDiff, desktop),
+        Shortcut::TOGGLE_GIT_DIFF.bind(ToggleGitDiff, input),
+        Shortcut::ESCAPE.bind(Cancel, Some("ZevriaGitDiff > Input")),
         Shortcut::TOGGLE_JOBS.bind(ToggleJobs, desktop),
         Shortcut::TOGGLE_JOBS.bind(ToggleJobs, input),
         Shortcut::ESCAPE.bind(Cancel, Some("ZevriaJobs")),
@@ -451,6 +456,12 @@ pub(crate) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 "Show or hide the sessions sidebar",
                 &[Shortcut::TOGGLE_SIDEBAR],
                 "navigation history",
+            ),
+            ShortcutEntry::new(
+                "Toggle Git diff",
+                "Inspect changed workspace files side by side",
+                &[Shortcut::TOGGLE_GIT_DIFF],
+                "changes status split review /diff",
             ),
             ShortcutEntry::new(
                 "Toggle Side Chat",
@@ -684,6 +695,7 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::action("Toggle Side Chat panel", ToggleSideChat),
             MenuItem::action("New Side Chat", NewSideChat),
             MenuItem::action("Toggle sidebar", ToggleSidebar),
+            MenuItem::action("Toggle Git diff", ToggleGitDiff),
             MenuItem::action("Toggle jobs panel", ToggleJobs),
             MenuItem::action("Toggle subtasks panel", ToggleSubtasks),
             MenuItem::separator(),
@@ -728,7 +740,7 @@ mod tests {
             .iter()
             .flat_map(|group| group.entries)
             .collect::<Vec<_>>();
-        assert_eq!(entries.len(), 45);
+        assert_eq!(entries.len(), 46);
         for entry in entries {
             assert!(!entry.shortcuts.is_empty(), "{}", entry.title);
             for &shortcut in entry.shortcuts {

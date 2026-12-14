@@ -97,6 +97,13 @@ impl DesktopWindow {
             }
             return;
         }
+        if let Some(scope) = zevria_presentation::git_diff::diff_command(&draft) {
+            self.open_git_diff(scope, window, cx);
+            self.controller
+                .update(cx, |c, cx| c.edit_composer_draft(String::new(), cx));
+            self.sync_composer_draft(false, window, cx);
+            return;
+        }
         self.controller.update(cx, |this, cx| {
             if this.active().is_some_and(|slot| slot.draft != draft) {
                 this.edit_draft(draft, cx);
@@ -145,21 +152,33 @@ impl DesktopWindow {
             .map(|item| (item.insertion, item.label))
             .collect();
         }
-        self.controller
+        let mut entries: Vec<(String, String)> = self
+            .controller
             .read(cx)
             .model()
             .controls
             .registry
             .matches(&text, cursor)
             .into_iter()
-            .take(8)
             .map(|e| {
                 (
                     format!("{}{}", e.sigil(), e.name()),
                     e.description().to_string(),
                 )
             })
-            .collect()
+            .collect();
+        if let Some(query) = zevria_presentation::completion::command_query(&text, cursor)
+            && query.kind == zevria_presentation::completion::CompletionKind::Command
+            && "diff".starts_with(&query.prefix.to_ascii_lowercase())
+            && !entries.iter().any(|(name, _)| name == "/diff")
+        {
+            entries.push((
+                "/diff".into(),
+                "Inspect workspace Git diff side by side".into(),
+            ));
+        }
+        entries.truncate(8);
+        entries
     }
     pub(super) fn active_completions(
         &self,

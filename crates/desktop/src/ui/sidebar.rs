@@ -46,7 +46,10 @@ impl DesktopWindow {
             .map_or_else(|| "New session".into(), SessionSlot::title)
     }
 
-    pub(super) fn sidebar(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.git_diff.open {
+            return self.git_diff_sidebar(window, cx);
+        }
         let controller = self.controller.read(cx);
         self.sidebar_focus
             .resize_with(controller.slots().len() + controller.sessions.len(), || {

@@ -235,7 +235,7 @@ fn matches(text: &str, query: &str, case_sensitive: bool) -> Vec<Range<usize>> {
             changes.push((start..lower.len(), ix..ix + c.len_utf8()));
         }
     }
-    let offset = |ix, is_end| {
+    let offset = |ix, is_end: bool| {
         let pos = changes.partition_point(|(folded, _)| folded.end <= ix);
         if let Some((folded, source)) = changes.get(pos)
             && folded.contains(&ix)

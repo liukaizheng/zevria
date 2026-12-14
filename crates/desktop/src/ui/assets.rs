@@ -20,6 +20,14 @@ gpui_kit::assets::icon_assets!(
         ListChecks,
         Wrench,
         Waypoints,
+        FileDiff,
+        GitBranch,
+        ArrowLeft,
+        RotateCw,
+        ChevronUp,
+        UnfoldVertical,
+        FoldVertical,
+        TextWrap,
     ]
 );
 
@@ -76,6 +84,14 @@ mod tests {
             SquareTerminal,
             Wrench,
             Waypoints,
+            FileDiff,
+            GitBranch,
+            ArrowLeft,
+            RotateCw,
+            ChevronUp,
+            UnfoldVertical,
+            FoldVertical,
+            TextWrap,
         ] {
             let path = icon.path();
             assert!(

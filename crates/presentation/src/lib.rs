@@ -68,4 +68,5 @@ pub mod side_chats;
 pub mod workspace;
 
 pub mod file_view;
+pub mod git_diff;
 pub mod workspace_files;
