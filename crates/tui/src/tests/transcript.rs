@@ -4524,7 +4524,7 @@ fn explore_panes_inherit_profiles_and_override_nominal_build_turns() {
         "{}",
         rows[11]
     );
-    assert!(rows[11].contains("next 7.5k/50.0k"));
+    assert!(rows[11].contains("Ctx 7.5k/64k (11.7%)"));
     let rendered = rows.concat();
     assert!(!rendered.contains("provider count"));
     assert!(!rendered.contains("provider-build/build-model"));
@@ -7181,7 +7181,7 @@ fn acp_pane_title_tracks_safe_mode_status_usage_and_diagnostic_hint() {
     assert!(rows[0].contains("read-only · ◐ running"));
     assert!(rows[21].contains("d diagnostics"));
     assert!(rows[23].contains("ACP · Normal"));
-    assert!(rows[23].trim_end().ends_with("context 1.2k/8.0k"));
+    assert!(rows[23].trim_end().ends_with("Ctx 1.2k/8k (15.0%)"));
     let hidden = rows.concat();
     assert!(context_help(views.agent(&descriptor.id).unwrap()).contains("d diagnostics"));
     assert!(!hidden.contains("provider-review/review-model"));
@@ -7218,7 +7218,7 @@ fn acp_pane_title_tracks_safe_mode_status_usage_and_diagnostic_hint() {
     let rows = rendered_views_rows(&mut views, 160, 24);
     assert!(rows[0].contains("◂ ACP · Fake ACP"));
     assert!(rows[0].contains("read-only · ✓ completed · inspect"));
-    assert!(rows[23].trim_end().ends_with("context 3.0k/8.0k"));
+    assert!(rows[23].trim_end().ends_with("Ctx 3k/8k (37.5%)"));
 }
 
 #[test]
@@ -7333,7 +7333,7 @@ fn restored_acp_outcome_supplies_context_without_fabricating_a_model() {
             .trim_end()
             .ends_with("read-only · ✓ completed · historical · inspect")
     );
-    assert!(rows[11].trim_end().ends_with("context 2.5k/16.0k"));
+    assert!(rows[11].trim_end().ends_with("Ctx 2.5k/16k (15.6%)"));
     let rendered = rows.concat();
     assert!(!rendered.contains("provider-review/review-model"));
     assert!(!rendered.contains("usd"));

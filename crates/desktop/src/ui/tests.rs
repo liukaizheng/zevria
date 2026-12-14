@@ -487,19 +487,25 @@ mod status {
         total: Option<&str>,
         cx: &mut TestAppContext,
     ) {
-        let gauge = controller.read_with(cx, |c, _| {
+        let context = controller.read_with(cx, |c, _| {
             StatusLine::new(
                 c.active().unwrap().model.visible(),
                 c.active().unwrap().cancelling,
             )
             .context
         });
-        assert_eq!(gauge.as_ref().and_then(|g| g.detail.lines().nth(1)), cache);
-        assert_eq!(gauge.as_ref().and_then(|g| g.detail.lines().nth(2)), total);
+        assert_eq!(
+            context.as_ref().and_then(|c| c.detail.lines().nth(1)),
+            cache
+        );
+        assert_eq!(
+            context.as_ref().and_then(|c| c.detail.lines().nth(2)),
+            total
+        );
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
-            if let Some(gauge) = gauge {
-                let label = format!("{}\n{}", gauge.percent_label, gauge.detail);
+            if let Some(context) = context {
+                let label = format!("{}\n{}", context.full_label, context.detail);
                 assert_eq!(window.find("status-context").label(), Some(label.as_str()));
             } else {
                 assert!(window.try_find("status-context").is_none());
@@ -511,7 +517,7 @@ mod status {
     }
 
     #[gpui_kit::test]
-    fn context_label_and_gauge_stay_inside_the_status_bar_at_all_widths(cx: &mut TestAppContext) {
+    fn context_and_cache_labels_stay_inside_the_status_bar_at_all_widths(cx: &mut TestAppContext) {
         // At 1016px the sidebar leaves exactly 760px: the first expanded width.
         let mut activity_width = None;
         for width in [1920., 1240., 1016., 720.] {
@@ -567,10 +573,11 @@ mod status {
                     c.active().unwrap().cancelling,
                 );
                 let context = status.context.unwrap();
-                assert_eq!(context.percent_label, "Context 10%");
+                assert_eq!(context.full_label, "Ctx 12.3k/128k (9.6%)");
+                assert_eq!(context.compact_label, "Ctx 9.6%");
                 assert_eq!(
                     context.detail,
-                    "next ~12.3k of 128k\ncached 10.2k (83%)\ntotal 14.4k"
+                    "next ~12.3k of 128k\ncached 10.2k/12.3k (82.9%)\ntotal 14.4k"
                 );
                 assert!(status.network.unwrap().starts_with("No response progress"));
             });
@@ -587,17 +594,12 @@ mod status {
                 );
                 assert!(window.try_find("status-cache").is_none());
                 assert!(window.try_find("status-total").is_none());
-                let gauge = window.find("status-context-gauge").bounds();
-                let fill = window.find("status-context-fill").bounds();
-                assert!(gauge.size.width <= px(if compact { 32. } else { 64. }));
-                assert!(fill.origin.x >= gauge.origin.x && fill.right() <= gauge.right());
-                assert!(window.find("status-context-label").bounds().right() <= gauge.left());
+                assert!(window.try_find("status-context-gauge").is_none());
+                assert!(window.try_find("status-context-fill").is_none());
                 for id in [
                     "status-activity",
                     "status-context",
                     "status-context-label",
-                    "status-context-gauge",
-                    "status-context-fill",
                     "status-middle-divider",
                     "status-network",
                 ] {
@@ -711,9 +713,7 @@ mod status {
                         assert!(window.try_find(id).is_none(), "{activity}: unexpected {id}");
                     }
                 }
-                if context.is_some() {
-                    slot("status-context-gauge", None);
-                }
+                assert!(window.try_find("status-context-gauge").is_none());
             });
         };
         check("Ready", false, None, None, cx);
@@ -794,13 +794,10 @@ mod status {
         check(
             "Waiting for the model",
             true,
-            Some("Cache hit 0%"),
-            Some("Context —"),
+            Some("Cache 0.0% (0/100)"),
+            Some("Ctx —"),
             cx,
         );
-        interact(window, cx, |window, _| {
-            assert!(window.try_find("status-context-fill").is_none())
-        });
 
         let intermediate = |message| {
             E::Turn(TurnEvent::Intermediate {
@@ -819,8 +816,8 @@ mod status {
         check(
             "Thinking",
             true,
-            Some("Cache hit 0%"),
-            Some("Context 3%"),
+            Some("Cache 0.0% (0/100)"),
+            Some("Ctx 3.8k/128k (3.0%)"),
             cx,
         );
 
@@ -846,8 +843,8 @@ mod status {
         check(
             "Running command",
             true,
-            Some("Cache hit 83%"),
-            Some("Context 14%"),
+            Some("Cache 83.0% (83/100)"),
+            Some("Ctx 17.9k/128k (14.0%)"),
             cx,
         );
         interact(window, cx, |window, _| {
@@ -877,8 +874,8 @@ mod status {
         check(
             "Writing",
             true,
-            Some("Cache hit 100%"),
-            Some("Context 100%"),
+            Some("Cache 100.0% (100/100)"),
+            Some("Ctx 128k/128k (100.0%)"),
             cx,
         );
         interact(window, cx, |window, _| {
@@ -911,8 +908,8 @@ mod status {
             check(
                 "Writing",
                 true,
-                Some("Cache hit 100%"),
-                Some("Context 100%"),
+                Some("Cache 100.0% (100/100)"),
+                Some("Ctx 128k/128k (100.0%)"),
                 cx,
             );
         }
@@ -930,8 +927,8 @@ mod status {
         check(
             "Reconnecting",
             true,
-            Some("Cache hit 100%"),
-            Some("Context 100%"),
+            Some("Cache 100.0% (100/100)"),
+            Some("Ctx 128k/128k (100.0%)"),
             cx,
         );
         for index in 0..12 {
@@ -948,8 +945,8 @@ mod status {
         check(
             "Ready",
             false,
-            Some("Cache hit 100%"),
-            Some("Context 100%"),
+            Some("Cache 100.0% (100/100)"),
+            Some("Ctx 128k/128k (100.0%)"),
             cx,
         );
         interact(window, cx, |window, _| {
@@ -996,7 +993,7 @@ mod status {
         assert_response(
             window,
             &controller,
-            Some("cached 10.2k (83%)"),
+            Some("cached 10.2k/12.3k (82.9%)"),
             Some("total 14.4k"),
             cx,
         );
@@ -1013,7 +1010,7 @@ mod status {
         assert_response(
             window,
             &controller,
-            Some("cached 10k (50%)"),
+            Some("cached 10k/20k (50.0%)"),
             Some("total 23k"),
             cx,
         );
@@ -1021,7 +1018,7 @@ mod status {
         assert_response(
             window,
             &controller,
-            Some("cached 10k (50%)"),
+            Some("cached 10k/20k (50.0%)"),
             Some("total 23k"),
             cx,
         );
@@ -1036,7 +1033,7 @@ mod status {
         assert_response(
             window,
             &controller,
-            Some("cached 5k (100%)"),
+            Some("cached 5k/5k (100.0%)"),
             Some("total 5.4k"),
             cx,
         );
@@ -1052,7 +1049,7 @@ mod status {
         assert_response(
             window,
             &controller,
-            Some("cached 5k (100%)"),
+            Some("cached 5k/5k (100.0%)"),
             Some("total 5.4k"),
             cx,
         );

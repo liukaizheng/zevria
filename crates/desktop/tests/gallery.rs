@@ -905,14 +905,20 @@ references: Vec::new(), }), cx);
                     );
                 }
                 assert!(window.find("status-cache-hit").visible());
-                for label in ["Cache hit 83%", "Context 12%"] {
-                    assert!(
-                        texts(window)
-                            .iter()
-                            .any(|text| text.visible() && text.text() == label),
-                        "{label}"
-                    );
-                }
+                let visible_texts = texts(window);
+                assert!(
+                    visible_texts.iter().any(|text| {
+                        text.visible()
+                            && matches!(text.text(), "Cache 82.9% (10.2k/12.3k)" | "Cache 82.9%")
+                    }),
+                    "missing Cache telemetry"
+                );
+                assert!(
+                    visible_texts
+                        .iter()
+                        .any(|text| text.visible() && text.text() == "Ctx 14.8k/128k (11.6%)"),
+                    "missing Ctx telemetry"
+                );
             })?;
             settle(cx, window)?;
         }

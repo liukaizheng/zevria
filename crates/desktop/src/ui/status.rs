@@ -31,28 +31,30 @@ const CHIP_INSET: f32 = 6.;
 const CHIP_CONTENT_GAP: f32 = 4.;
 const CHIP_DOT: f32 = 8.;
 
-#[derive(Debug, PartialEq)]
-pub struct ContextGauge {
-    pub percent_label: String,
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContextStatus {
+    pub full_label: String,
+    pub compact_label: String,
     pub detail: String,
-    pub fraction: Option<f32>,
     pub warning: bool,
 }
-impl ContextGauge {
+impl ContextStatus {
     fn new(input: u64, window: u64) -> Self {
-        let fraction = zevria_presentation::status::StatusSnapshot::context_fraction(input, window);
+        let (full, compact) = zevria_presentation::status::format_context_value(input, window);
+        let full_label = format!("Ctx {full}");
+        let compact_label = compact.map_or_else(|| full_label.clone(), |pct| format!("Ctx {pct}"));
         Self {
-            percent_label: format!("Context {:.0}%", fraction * 100.),
+            full_label,
+            compact_label,
             detail: format!("{} of {}", compact_number(input), compact_number(window)),
-            fraction: Some(fraction),
-            warning: fraction > 0.8,
+            warning: zevria_presentation::status::StatusSnapshot::context_warning(input, window),
         }
     }
     fn unknown(detail: impl Into<String>) -> Self {
         Self {
-            percent_label: "Context —".into(),
+            full_label: "Ctx —".into(),
+            compact_label: "Ctx —".into(),
             detail: detail.into(),
-            fraction: None,
             warning: false,
         }
     }
@@ -60,23 +62,55 @@ impl ContextGauge {
     fn from_snapshot(context: &zevria_model::ContextTokenSnapshot) -> Self {
         match context.projected_input_tokens {
             Some(tokens) => {
-                let mut gauge = Self::new(tokens, context.context_window_tokens);
+                let limit = zevria_presentation::status::StatusSnapshot::context_limit(context);
+                let mut status = Self::new(tokens, limit);
                 let prefix = if context.source.is_estimated() {
                     "next ~"
                 } else {
                     "next "
                 };
-                gauge.detail.insert_str(0, prefix);
-                gauge
+                status.detail.insert_str(0, prefix);
+                status
             }
-            None => Self::unknown(format!(
-                "estimated known portion: {}; {}",
-                compact_number(context.known_input_tokens),
-                context.unresolved_media.description()
-            )),
+            None => Self {
+                full_label: format!("Ctx known {}", compact_number(context.known_input_tokens)),
+                compact_label: "Ctx —".into(),
+                detail: format!(
+                    "estimated known portion: {}; {}",
+                    compact_number(context.known_input_tokens),
+                    context.unresolved_media.description()
+                ),
+                warning: false,
+            },
         }
     }
 }
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CacheStatus {
+    pub full_label: String,
+    pub compact_label: String,
+    pub detail: String,
+    pub percent: f64,
+}
+impl CacheStatus {
+    fn from_usage(usage: zevria_model::TokenUsage) -> Self {
+        let percent = usage.cached_percent();
+        let (full, compact) = zevria_presentation::status::format_cache_value(usage);
+        Self {
+            full_label: format!("Cache {full}"),
+            compact_label: format!("Cache {compact}"),
+            detail: format!(
+                "cached {} of {} ({percent:.1}%)\ntotal {}",
+                compact_number(usage.cached_tokens),
+                compact_number(usage.input_tokens),
+                compact_number(usage.total_tokens),
+            ),
+            percent,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub struct StatusLine {
     pub status: StatusIcon,
@@ -86,8 +120,8 @@ pub struct StatusLine {
     pub profile: String,
     pub reasoning: Option<String>,
     pub service_tier: Option<String>,
-    pub cached_percent: Option<f64>,
-    pub context: Option<ContextGauge>,
+    pub cache: Option<CacheStatus>,
+    pub context: Option<ContextStatus>,
     pub network: Option<String>,
 }
 impl StatusLine {
@@ -129,18 +163,17 @@ impl StatusLine {
             &model.model_profiles,
             role,
         );
-        let cached_percent = snapshot
-            .response
-            .as_ref()
-            .map(|usage| usage.cached_percent());
-        let mut context = snapshot.context.map(ContextGauge::from_snapshot);
-        if let (Some(usage), Some(percent)) = (snapshot.response, cached_percent) {
+        let cache = snapshot.response.map(CacheStatus::from_usage);
+        let mut context = snapshot.context.map(ContextStatus::from_snapshot);
+        if let Some(usage) = snapshot.response {
+            let percent = usage.cached_percent();
             context
-                .get_or_insert_with(|| ContextGauge::unknown("Next context is not available"))
+                .get_or_insert_with(|| ContextStatus::unknown("Next context is not available"))
                 .detail
                 .push_str(&format!(
-                    "\ncached {} ({percent:.0}%)\ntotal {}",
+                    "\ncached {}/{} ({percent:.1}%)\ntotal {}",
                     compact_number(usage.cached_tokens),
+                    compact_number(usage.input_tokens),
                     compact_number(usage.total_tokens),
                 ));
         }
@@ -160,7 +193,7 @@ impl StatusLine {
                 .map_or_else(|| "No model".into(), ToString::to_string),
             reasoning: snapshot.reasoning.map(|level| level.to_string()),
             service_tier: snapshot.service_tier.map(|tier| tier.to_string()),
-            cached_percent,
+            cache,
             context,
             network: model.session.network_message().map(|(m, _)| m),
         }
@@ -246,6 +279,19 @@ fn status_text_width(window: &Window, text: &str, weight: FontWeight) -> Pixels 
         .ceil()
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ContextDisplay {
+    Full,
+    Compact,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CacheDisplay {
+    Hidden,
+    Compact,
+    Full,
+}
+
 struct StatusMetrics {
     mode_w: Pixels,
     activity_full_w: Pixels,
@@ -254,8 +300,10 @@ struct StatusMetrics {
     jobs_chip_w: Pixels,
     side_chat_chip_w: Pixels,
     subtasks_chip_w: Pixels,
-    cache_w: Pixels,
-    context_label_w: Pixels,
+    cache_full_w: Pixels,
+    cache_compact_w: Pixels,
+    context_full_w: Pixels,
+    context_compact_w: Pixels,
 }
 
 impl StatusMetrics {
@@ -274,8 +322,10 @@ impl StatusMetrics {
             jobs_chip_w: chip("99 jobs"),
             side_chat_chip_w: chip("Side Chat 9"),
             subtasks_chip_w: chip("99 subtasks"),
-            cache_w: text("Cache hit 100%"),
-            context_label_w: text("Context 100%"),
+            cache_full_w: text("Cache 100.0% (999.9k/999.9k)"),
+            cache_compact_w: text("Cache 100.0%"),
+            context_full_w: text("Ctx 999.9k/200k (100.0%)"),
+            context_compact_w: text("Ctx 100.0%"),
         }
     }
 }
@@ -284,7 +334,6 @@ struct StatusBarLayout {
     inner_w: Pixels,
     status_w: Pixels,
     model_w: Pixels,
-    track_w: Pixels,
     divider_margin: Pixels,
     chip_gap: Pixels,
 }
@@ -292,11 +341,10 @@ struct StatusBarLayout {
 impl StatusBarLayout {
     fn compute(main_width: f32, metrics: &StatusMetrics) -> Self {
         let prefix = px(INDICATOR_W + 2. * STATUS_GAP) + metrics.mode_w;
-        let (status_w, model_w, track_w, divider_margin, chip_gap) = if main_width >= 1400. {
+        let (status_w, model_w, divider_margin, chip_gap) = if main_width >= 1400. {
             (
                 (prefix + metrics.activity_full_w + px(24.)).max(px(220.)),
                 340.,
-                64.,
                 8.,
                 6.,
             )
@@ -304,7 +352,6 @@ impl StatusBarLayout {
             (
                 (prefix + metrics.activity_full_w + px(8.)).max(px(196.)),
                 264.,
-                64.,
                 8.,
                 6.,
             )
@@ -312,7 +359,6 @@ impl StatusBarLayout {
             (
                 (prefix + metrics.activity_full_w).max(px(180.)),
                 204.,
-                64.,
                 8.,
                 6.,
             )
@@ -320,7 +366,6 @@ impl StatusBarLayout {
             (
                 (prefix + metrics.activity_thinking_w + px(24.)).max(px(132.)),
                 152.,
-                32.,
                 5.,
                 4.,
             )
@@ -328,7 +373,6 @@ impl StatusBarLayout {
             (
                 (prefix + metrics.activity_thinking_w + px(16.)).max(px(124.)),
                 124.,
-                24.,
                 5.,
                 4.,
             )
@@ -336,7 +380,6 @@ impl StatusBarLayout {
             (
                 (prefix + metrics.activity_ready_w + px(8.)).max(px(100.)),
                 96.,
-                16.,
                 4.,
                 4.,
             )
@@ -345,7 +388,6 @@ impl StatusBarLayout {
             inner_w: px(main_width - 2. * style::COLUMN_INSET),
             status_w,
             model_w: px(model_w),
-            track_w: px(track_w),
             divider_margin: px(divider_margin),
             chip_gap: px(chip_gap),
         }
@@ -355,16 +397,31 @@ impl StatusBarLayout {
         px(1.) + self.divider_margin * 2.
     }
 
+    fn remaining_before_telemetry(&self) -> Pixels {
+        self.inner_w - self.status_w - self.model_w - self.divider_w() * 2. - px(TELEMETRY_GAP)
+    }
+
+    fn context_display(&self, metrics: &StatusMetrics) -> ContextDisplay {
+        let min_middle = (px(3. * MIN_CHIP_W) + self.chip_gap * 2. + px(NETWORK_MIN_W))
+            .max(metrics.side_chat_chip_w + px(NETWORK_MIN_W));
+        if self.remaining_before_telemetry() - metrics.context_full_w >= min_middle {
+            ContextDisplay::Full
+        } else {
+            ContextDisplay::Compact
+        }
+    }
+
+    fn context_w(&self, metrics: &StatusMetrics) -> Pixels {
+        match self.context_display(metrics) {
+            ContextDisplay::Full => metrics.context_full_w,
+            ContextDisplay::Compact => metrics.context_compact_w,
+        }
+    }
+
     fn middle_budget(&self, metrics: &StatusMetrics) -> Pixels {
         // Reserve Context even before the first usage snapshot. Its arrival must
         // not evict a chip that was just visible in the same width tier.
-        self.inner_w
-            - self.status_w
-            - self.model_w
-            - self.divider_w() * 2.
-            - metrics.context_label_w
-            - self.track_w
-            - px(2. * TELEMETRY_GAP)
+        self.remaining_before_telemetry() - self.context_w(metrics)
     }
 
     fn panel_widths(&self, metrics: &StatusMetrics, present: [bool; 3]) -> ([Pixels; 3], Pixels) {
@@ -404,7 +461,15 @@ impl StatusBarLayout {
         (widths, total)
     }
 
-    fn allows_cache(&self, metrics: &StatusMetrics, chips_w: Pixels, has_network: bool) -> bool {
+    fn cache_display(
+        &self,
+        metrics: &StatusMetrics,
+        chips_w: Pixels,
+        has_network: bool,
+    ) -> CacheDisplay {
+        if self.context_display(metrics) != ContextDisplay::Full {
+            return CacheDisplay::Hidden;
+        }
         let network_w = if has_network {
             px(NETWORK_RESERVE_W)
                 + if chips_w > px(0.) {
@@ -420,7 +485,14 @@ impl StatusBarLayout {
             // An empty middle has no divider before it.
             budget += self.divider_w();
         }
-        chips_w + network_w + metrics.cache_w + self.divider_w() <= budget
+        let used = chips_w + network_w + self.divider_w();
+        if used + metrics.cache_full_w <= budget {
+            CacheDisplay::Full
+        } else if used + metrics.cache_compact_w <= budget {
+            CacheDisplay::Compact
+        } else {
+            CacheDisplay::Hidden
+        }
     }
 }
 
@@ -593,17 +665,7 @@ pub fn working_activity(model: &SessionModel, cancelling: bool) -> String {
 }
 
 pub fn compact_number(n: u64) -> String {
-    if n < 1000 {
-        return n.to_string();
-    }
-    let (divisor, suffix) = if n >= 1_000_000 {
-        (1_000_000., "m")
-    } else {
-        (1000., "k")
-    };
-    let value = n as f64 / divisor;
-    let rounded = format!("{value:.1}");
-    format!("{}{suffix}", rounded.strip_suffix(".0").unwrap_or(&rounded))
+    zevria_presentation::status::compact_token_count(n)
 }
 pub fn accent(model: &SessionModel, cx: &App) -> Hsla {
     let t = palette(cx);
@@ -992,7 +1054,8 @@ impl DesktopWindow {
         }
         let has_network = status.network.is_some();
         let has_middle = chips_w > px(0.) || has_network;
-        let show_cache = layout.allows_cache(&metrics, chips_w, has_network);
+        let context_display = layout.context_display(&metrics);
+        let cache_display = layout.cache_display(&metrics, chips_w, has_network);
         let activity = activity_slot(&status, layout.status_w, metrics.mode_w, ink, cx);
         let mut middle = div()
             .id("status-middle")
@@ -1064,32 +1127,51 @@ impl DesktopWindow {
             .child(middle);
         if let Some(context) = status.context {
             row = row.child(div().w(px(TELEMETRY_GAP)).flex_shrink_0());
-            if show_cache && let Some(percent) = status.cached_percent {
+            if let Some(cache) = status.cache
+                && let Some((cache_label, cache_w)) = match cache_display {
+                    CacheDisplay::Full => Some((cache.full_label, metrics.cache_full_w)),
+                    CacheDisplay::Compact => Some((cache.compact_label, metrics.cache_compact_w)),
+                    CacheDisplay::Hidden => None,
+                }
+            {
+                let cache_detail = cache.detail;
                 row = row
                     .child(
                         div()
                             .id("status-cache-hit")
                             .test_support()
-                            .w(metrics.cache_w)
+                            .role(Role::Group)
+                            .aria_label(format!("{cache_label}\n{cache_detail}"))
+                            .min_w(cache_w)
                             .flex_shrink_0()
                             .text_right()
                             .whitespace_nowrap()
                             .text_color(t.text.muted)
-                            .child(style::observed_text(format!("Cache hit {percent:.0}%"))),
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(cache_detail.clone()).build(window, cx)
+                            })
+                            .child(style::observed_text(cache_label)),
                     )
                     .child(zone_divider(layout.divider_margin, cx));
             }
+            let (context_label, context_w) = match context_display {
+                ContextDisplay::Full => (context.full_label, metrics.context_full_w),
+                ContextDisplay::Compact => (context.compact_label, metrics.context_compact_w),
+            };
             row = row.child(
                 div()
                     .id("status-context")
                     .test_support()
                     .role(Role::Group)
-                    .aria_label(format!("{}\n{}", context.percent_label, context.detail))
+                    .aria_label(format!("{context_label}\n{}", context.detail))
                     .flex()
                     .items_center()
-                    .gap(px(TELEMETRY_GAP))
                     .flex_shrink_0()
-                    .text_color(t.text.muted)
+                    .text_color(if context.warning {
+                        t.feedback.warning
+                    } else {
+                        t.text.muted
+                    })
                     .tooltip(move |window, cx| {
                         Tooltip::new(context.detail.clone()).build(window, cx)
                     })
@@ -1097,34 +1179,11 @@ impl DesktopWindow {
                         div()
                             .id("status-context-label")
                             .test_support()
-                            .w(metrics.context_label_w)
+                            .min_w(context_w)
                             .flex_shrink_0()
                             .text_right()
                             .whitespace_nowrap()
-                            .child(style::observed_text(context.percent_label)),
-                    )
-                    .child(
-                        div()
-                            .id("status-context-gauge")
-                            .test_support()
-                            .w(layout.track_w)
-                            .h(px(3.))
-                            .flex_shrink_0()
-                            .when_some(context.fraction, |track, fraction| {
-                                track.rounded_full().bg(tones(cx).hairline).child(
-                                    div()
-                                        .id("status-context-fill")
-                                        .test_support()
-                                        .w(relative(fraction))
-                                        .h_full()
-                                        .rounded_full()
-                                        .bg(if context.warning {
-                                            t.feedback.warning
-                                        } else {
-                                            ink
-                                        }),
-                                )
-                            }),
+                            .child(style::observed_text(context_label)),
                     ),
             );
         }
@@ -1151,8 +1210,10 @@ mod tests {
             jobs_chip_w: px(67.),
             side_chat_chip_w: px(82.),
             subtasks_chip_w: px(83.),
-            cache_w: px(76.),
-            context_label_w: px(66.),
+            cache_full_w: px(158.),
+            cache_compact_w: px(68.),
+            context_full_w: px(132.),
+            context_compact_w: px(56.),
         };
         let mut previous = StatusBarLayout::compute(440., &metrics);
         for width in [
@@ -1161,7 +1222,6 @@ mod tests {
             let layout = StatusBarLayout::compute(width, &metrics);
             assert!(layout.status_w >= previous.status_w, "{width}: status");
             assert!(layout.model_w >= previous.model_w, "{width}: model");
-            assert!(layout.track_w >= previous.track_w, "{width}: track");
             assert!(
                 layout.status_w
                     >= px(INDICATOR_W + 2. * STATUS_GAP)
@@ -1174,16 +1234,39 @@ mod tests {
             );
             previous = layout;
         }
+        // Narrow panes fall back to compact Context and hide Cache.
+        let narrow = StatusBarLayout::compute(440., &metrics);
+        assert_eq!(narrow.context_display(&metrics), ContextDisplay::Compact);
+        assert_eq!(
+            narrow.cache_display(&metrics, px(0.), false),
+            CacheDisplay::Hidden
+        );
+
         let docked = StatusBarLayout::compute(665.6, &metrics);
+        assert_eq!(docked.context_display(&metrics), ContextDisplay::Full);
         let chips = metrics.jobs_chip_w
             + metrics.side_chat_chip_w
             + metrics.subtasks_chip_w
             + docked.chip_gap * 2.;
-        assert!(docked.allows_cache(&metrics, metrics.subtasks_chip_w, false));
-        assert!(!docked.allows_cache(&metrics, chips, true));
-        assert!(docked.middle_budget(&metrics) >= chips + px(NETWORK_MIN_W));
-        let wide = StatusBarLayout::compute(1184., &metrics);
-        assert!(wide.allows_cache(&metrics, chips, true));
+        assert_eq!(
+            docked.cache_display(&metrics, px(0.), false),
+            CacheDisplay::Full
+        );
+        assert_eq!(
+            docked.cache_display(&metrics, metrics.subtasks_chip_w, false),
+            CacheDisplay::Compact
+        );
+        assert_eq!(
+            docked.cache_display(&metrics, chips, true),
+            CacheDisplay::Hidden
+        );
+
+        let wide = StatusBarLayout::compute(1400., &metrics);
+        assert_eq!(wide.context_display(&metrics), ContextDisplay::Full);
+        assert_eq!(
+            wide.cache_display(&metrics, chips, true),
+            CacheDisplay::Full
+        );
         assert_eq!(
             wide.panel_widths(&metrics, [true; 3]).0,
             [
@@ -1194,6 +1277,7 @@ mod tests {
         );
 
         let compact = StatusBarLayout::compute(560., &metrics);
+        assert_eq!(compact.context_display(&metrics), ContextDisplay::Compact);
         let (widths, used) = compact.panel_widths(&metrics, [true; 3]);
         assert!(widths.iter().all(|&width| width >= px(MIN_CHIP_W)));
         assert!(used < chips);
@@ -1404,23 +1488,80 @@ Review comments"
     #[::core::prelude::v1::test]
     fn cache_count_and_rate_match_last_response_rounding() {
         let mut model = running_model();
-        for (input, cached, expected_cache, expected_total) in [
-            (12_300, 10_200, "cached 10.2k (83%)", "total 14.4k"),
-            (1_000, 124, "cached 124 (12%)", "total 3.1k"),
-            (1_000, 126, "cached 126 (13%)", "total 3.1k"),
-            (12_300, 0, "cached 0 (0%)", "total 14.4k"),
-            (12_300, 12_300, "cached 12.3k (100%)", "total 14.4k"),
-            (0, 0, "cached 0 (0%)", "total 2.1k"),
-            (0, 100, "cached 100 (0%)", "total 2.1k"),
+        for (input, cached, expected_full, expected_compact, expected_tooltip, expected_total) in [
+            (
+                403_000,
+                399_300,
+                "Cache 99.1% (399.3k/403k)",
+                "Cache 99.1%",
+                "cached 399.3k/403k (99.1%)",
+                "total 405.1k",
+            ),
+            (
+                12_300,
+                10_200,
+                "Cache 82.9% (10.2k/12.3k)",
+                "Cache 82.9%",
+                "cached 10.2k/12.3k (82.9%)",
+                "total 14.4k",
+            ),
+            (
+                1_000,
+                124,
+                "Cache 12.4% (124/1k)",
+                "Cache 12.4%",
+                "cached 124/1k (12.4%)",
+                "total 3.1k",
+            ),
+            (
+                12_300,
+                0,
+                "Cache 0.0% (0/12.3k)",
+                "Cache 0.0%",
+                "cached 0/12.3k (0.0%)",
+                "total 14.4k",
+            ),
+            (
+                12_300,
+                12_300,
+                "Cache 100.0% (12.3k/12.3k)",
+                "Cache 100.0%",
+                "cached 12.3k/12.3k (100.0%)",
+                "total 14.4k",
+            ),
+            (
+                0,
+                0,
+                "Cache 0.0% (0/0)",
+                "Cache 0.0%",
+                "cached 0/0 (0.0%)",
+                "total 2.1k",
+            ),
+            (
+                0,
+                100,
+                "Cache 0.0% (100/0)",
+                "Cache 0.0%",
+                "cached 100/0 (0.0%)",
+                "total 2.1k",
+            ),
             // Preserve the shared helper's semantics, including no clamping.
-            (1_000, 1_200, "cached 1.2k (120%)", "total 3.1k"),
+            (
+                1_000,
+                1_200,
+                "Cache 120.0% (1.2k/1k)",
+                "Cache 120.0%",
+                "cached 1.2k/1k (120.0%)",
+                "total 3.1k",
+            ),
         ] {
             model.reduce(response_event(input, cached, 2_100));
             let status = StatusLine::new(&model, false);
-            assert_eq!(usage_details(&status), [expected_cache, expected_total]);
-            let percent = status.cached_percent.expect("even a real zero is usage");
-            assert!(expected_cache.ends_with(&format!("({percent:.0}%)")));
-            assert_eq!(status.context.unwrap().percent_label, "Context —");
+            assert_eq!(usage_details(&status), [expected_tooltip, expected_total]);
+            let cache = status.cache.expect("even a real zero is usage");
+            assert_eq!(cache.full_label, expected_full);
+            assert_eq!(cache.compact_label, expected_compact);
+            assert_eq!(status.context.unwrap().full_label, "Ctx —");
         }
     }
 
@@ -1429,7 +1570,7 @@ Review comments"
         let mut model = running_model();
         let empty = StatusLine::new(&model, false);
         assert!(empty.context.is_none());
-        assert_eq!(empty.cached_percent, None);
+        assert_eq!(empty.cache, None);
         model.reduce(context_event(
             ModelProfileRef::new("test", "model"),
             ModelRole::Build,
@@ -1437,7 +1578,7 @@ Review comments"
         ));
         let status = StatusLine::new(&model, false);
         assert!(status.context.is_some());
-        assert_eq!(status.cached_percent, None);
+        assert_eq!(status.cache, None);
         assert!(usage_details(&status).is_empty());
     }
 
@@ -1466,16 +1607,23 @@ Review comments"
         let status = StatusLine::new(&model, false);
         assert_eq!(
             usage_details(&status),
-            ["cached 10.2k (83%)", "total 14.4k"]
+            ["cached 10.2k/12.3k (82.9%)", "total 14.4k"]
         );
-        assert_eq!(status.cached_percent, Some(10_200. / 12_300. * 100.));
-        let gauge = status.context.unwrap();
-        assert_eq!(gauge.detail.lines().next(), Some("next 41k of 128k"));
-        assert_eq!(gauge.percent_label, "Context 32%");
+        assert_eq!(
+            status.cache.as_ref().map(|c| c.percent),
+            Some(10_200. / 12_300. * 100.)
+        );
+        let context = status.context.unwrap();
+        assert_eq!(context.detail.lines().next(), Some("next 41k of 128k"));
+        assert_eq!(context.full_label, "Ctx 41k/128k (32.0%)");
+        assert_eq!(context.compact_label, "Ctx 32.0%");
 
         model.reduce(response_event(20_000, 10_000, 3_000));
         let status = StatusLine::new(&model, false);
-        assert_eq!(usage_details(&status), ["cached 10k (50%)", "total 23k"]);
+        assert_eq!(
+            usage_details(&status),
+            ["cached 10k/20k (50.0%)", "total 23k"]
+        );
         model.reduce(E::Turn(TurnEvent::Completed {
             turn_id: TURN,
             message: Message::assistant("Done"),
@@ -1485,7 +1633,7 @@ Review comments"
         model.reduce(response_event(1_000, 0, 1));
         assert_eq!(
             usage_details(&StatusLine::new(&model, false)),
-            ["cached 10k (50%)", "total 23k"]
+            ["cached 10k/20k (50.0%)", "total 23k"]
         );
     }
 
@@ -1500,7 +1648,7 @@ Review comments"
         ));
         assert_eq!(
             usage_details(&StatusLine::new(&model, false)),
-            ["cached 10.2k (83%)", "total 14.4k"]
+            ["cached 10.2k/12.3k (82.9%)", "total 14.4k"]
         );
 
         // A new authoritative profile clears the old response even if only
@@ -1512,7 +1660,7 @@ Review comments"
         ));
         let status = StatusLine::new(&model, false);
         assert_eq!(status.profile, "test/replacement");
-        assert_eq!(status.cached_percent, None);
+        assert_eq!(status.cache, None);
         assert!(usage_details(&status).is_empty());
         model.reduce(response_event(12_300, 10_200, 2_100));
         model.reduce(E::Turn(TurnEvent::Completed {
@@ -1527,35 +1675,44 @@ Review comments"
         assert_eq!(status.mode, "Plan");
         assert_eq!(status.profile, "test/plan");
         assert!(status.context.is_some());
-        assert_eq!(status.cached_percent, None);
+        assert_eq!(status.cache, None);
         assert!(usage_details(&status).is_empty());
     }
 
     #[::core::prelude::v1::test]
-    fn numbers_and_gauge_threshold() {
+    fn numbers_and_warning_threshold() {
         for (n, expected) in [
             (0, "0"),
             (999, "999"),
-            (1200, "1.2k"),
-            (41000, "41k"),
-            (200000, "200k"),
-            (1250000, "1.2m"),
+            (1_200, "1.2k"),
+            (41_000, "41k"),
+            (200_000, "200k"),
+            (1_000_000, "1M"),
+            (1_250_000, "1.2M"),
         ] {
             assert_eq!(compact_number(n), expected);
         }
-        assert!(!ContextGauge::new(80, 100).warning);
-        assert!(ContextGauge::new(81, 100).warning);
-        assert_eq!(ContextGauge::new(150, 100).fraction, Some(1.));
-        assert_eq!(ContextGauge::new(10, 0).fraction, Some(0.));
-        let gauge = ContextGauge::new(41_000, 200_000);
-        assert_eq!(gauge.detail, "41k of 200k");
+        assert!(!ContextStatus::new(80, 100).warning);
+        assert!(ContextStatus::new(81, 100).warning);
         assert_eq!(
-            ContextGauge::new(7_900, 272_000).percent_label,
-            "Context 3%"
+            ContextStatus::new(150, 100).full_label,
+            "Ctx 150/100 (150.0%)"
+        );
+        assert_eq!(ContextStatus::new(10, 0).full_label, "Ctx 10/0");
+        assert_eq!(ContextStatus::new(10, 0).compact_label, "Ctx 10/0");
+        assert!(!ContextStatus::new(10, 0).warning);
+        let ctx = ContextStatus::new(41_000, 200_000);
+        assert_eq!(ctx.detail, "41k of 200k");
+        assert_eq!(ctx.full_label, "Ctx 41k/200k (20.5%)");
+        assert_eq!(ctx.compact_label, "Ctx 20.5%");
+        assert_eq!(
+            ContextStatus::new(400_200, 1_000_000).full_label,
+            "Ctx 400.2k/1M (40.0%)"
         );
     }
+
     #[::core::prelude::v1::test]
-    fn context_labels_only_mark_estimates() {
+    fn context_labels_only_mark_estimates_in_tooltip_detail() {
         for (source, expected) in [
             (ContextTokenSource::Exact, "next 17.8k of 128k"),
             (ContextTokenSource::UsagePlusDelta, "next ~17.8k of 128k"),
@@ -1573,16 +1730,16 @@ Review comments"
                 input_token_limit: 100_000,
                 context_window_tokens: 128_000,
             };
-            let gauge = ContextGauge::from_snapshot(&context);
-            assert_eq!(gauge.detail, expected, "{source:?}");
-            assert_eq!(gauge.percent_label, "Context 14%");
-            assert_eq!(gauge.fraction, ContextGauge::new(17_800, 128_000).fraction);
-            assert!(!gauge.warning);
+            let status = ContextStatus::from_snapshot(&context);
+            assert_eq!(status.detail, expected, "{source:?}");
+            assert_eq!(status.full_label, "Ctx 17.8k/128k (13.9%)");
+            assert_eq!(status.compact_label, "Ctx 13.9%");
+            assert!(!status.warning);
         }
     }
 
     #[::core::prelude::v1::test]
-    fn incomplete_context_has_no_numeric_gauge_or_threshold_warning() {
+    fn incomplete_context_has_no_percentage_or_threshold_warning() {
         let context = zevria_model::ContextTokenSnapshot {
             profile: zevria_foundation::ModelProfileRef::new("test", "model"),
             model_role: ModelRole::Build,
@@ -1597,12 +1754,12 @@ Review comments"
             input_token_limit: 100_000,
             context_window_tokens: 128_000,
         };
-        let gauge = ContextGauge::from_snapshot(&context);
-        assert_eq!(gauge.fraction, None);
-        assert!(!gauge.warning);
-        assert_eq!(gauge.percent_label, "Context —");
+        let status = ContextStatus::from_snapshot(&context);
+        assert!(!status.warning);
+        assert_eq!(status.full_label, "Ctx known 90k");
+        assert_eq!(status.compact_label, "Ctx —");
         assert_eq!(
-            gauge.detail,
+            status.detail,
             "estimated known portion: 90k; 3 unmeasured images"
         );
     }

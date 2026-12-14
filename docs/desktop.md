@@ -214,15 +214,19 @@ chips reserve fixed widths, so changes to their counts and running dots don't
 move neighboring controls. Narrow panes can shorten chip labels; the tooltip
 shows the full label. Panel shortcuts still work when a chip has no room.
 
-**Cache hit** and **Context** sit in fixed columns on the right, in that order.
-Cache hit reports the last response's input cache rate for the visible pane and
-model. A reported 0% is shown; missing usage has no rate. Cache visibility is
-budgeted from pane width and the reserved space for controls and any network
-warning, not the length of live activity text. Context estimates the next
-request. Its percent label and thin progress track reserve the same space even
-when the estimate is incomplete and the track is blank. The Context tooltip and
-accessible description explain what is missing and still include cached and
-total tokens from the last response when available.
+**Cache** and **Ctx** sit as pure-text telemetry slots on the right, in that
+order, with no progress bar. **Cache** reports the last response's prompt-cache
+rate and token ratio (`Cache 99.1% (399.3k/403k)`) for the visible pane and
+model; a reported 0.0% is shown while missing usage omits it. **Ctx** reports
+the projected next request against the model's context window (`Ctx 400.2k/1M
+(40.0%)`, using the warning text color strictly above 80%), or `Ctx known N` /
+`Ctx —` when the estimate is incomplete or unavailable. Narrow panes degrade
+monotonically from `Cache` full → `Cache` compact (`Cache 99.1%`) → hiding
+`Cache` → `Ctx` compact (`Ctx 40.0%`), budgeted strictly from pane width,
+reserved controls, and any network warning rather than live activity text. Both
+tooltips and accessible descriptions preserve full token ratios, estimate
+markers (`~`), unresolved-media explanations, and last-response cached/total
+counts.
 
 Questions **dock at the end of the thread in place of the composer**, without a
 scrim. The transcript stays scrollable, and the dock scrolls internally above

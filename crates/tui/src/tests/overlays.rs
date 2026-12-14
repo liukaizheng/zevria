@@ -228,7 +228,7 @@ fn live_worker_chrome_tracks_idle_popup_busy_and_frozen_composer_availability() 
         );
     }
     assert!(rows[19].trim_start().starts_with("● ACP · Normal"));
-    assert!(rows[19].trim_end().ends_with("context 1.2k/8.0k"));
+    assert!(rows[19].trim_end().ends_with("Ctx 1.2k/8k (15.0%)"));
     let normal = format!("{}{}", rows.concat(), context_help(&app));
     for hint in [
         "i input",
@@ -237,7 +237,7 @@ fn live_worker_chrome_tracks_idle_popup_busy_and_frozen_composer_availability() 
         "Ctrl+O root",
         "Ctrl+C clear/cancel worker",
         "d diagnostics",
-        "context 1.2k/8.0k",
+        "Ctx 1.2k/8k (15.0%)",
     ] {
         assert!(normal.contains(hint), "missing {hint}: {normal}");
     }
@@ -375,7 +375,7 @@ fn live_worker_chrome_tracks_idle_popup_busy_and_frozen_composer_availability() 
     assert!(rows[18].contains("Ctrl+O root"));
     assert!(rows[18].contains("d hide diagnostics"));
     assert!(rows[19].trim_start().starts_with("● ACP · Normal"));
-    assert!(rows[19].trim_end().ends_with("context 1.2k/8.0k"));
+    assert!(rows[19].trim_end().ends_with("Ctx 1.2k/8k (15.0%)"));
     let frozen = rows.concat();
     assert_eq!(frozen.matches("Ctrl+O root").count(), 1);
     assert!(!frozen.contains("Ctrl+Y confirm"));
@@ -1565,9 +1565,9 @@ fn mode_and_approval_states_render_distinct_titles_bodies_and_cursor_visibility(
 #[test]
 fn token_usage_renders_in_the_footer_and_survives_failures() {
     let mut app = App::new();
-    let stats = "cached 83%";
+    let stats = "Cache 82.9% (10.2k/12.3k)";
     assert!(
-        !rendered_text(&mut app, 120, 8).contains("cached"),
+        !rendered_text(&mut app, 120, 8).contains("Cache"),
         "the footer stays empty until the first completed response"
     );
 
@@ -1644,7 +1644,7 @@ fn projected_and_last_response_usage_render_separately_and_survive_failure() {
             }),
         }),
     );
-    let summary = "cached 83% · next ~17.8k/100.0k";
+    let summary = "Cache 82.9% (10.2k/12.3k) · Ctx 17.8k/128k (13.9%)";
     let rows = rendered_rows(&mut app, 100, 8);
     assert!(rows[7].trim_end().ends_with(summary));
     assert!(!rows[7].contains("total "));
@@ -2031,9 +2031,12 @@ fn semantic_status_precedence_covers_focus_activity_plan_and_warnings() {
 fn format_token_count_switches_units_at_the_boundaries() {
     assert_eq!(format_token_count(0), "0");
     assert_eq!(format_token_count(999), "999");
-    assert_eq!(format_token_count(1_000), "1.0k");
+    assert_eq!(format_token_count(1_000), "1k");
     assert_eq!(format_token_count(12_345), "12.3k");
-    assert_eq!(format_token_count(1_000_000), "1.0M");
+    assert_eq!(format_token_count(403_000), "403k");
+    assert_eq!(format_token_count(999_949), "999.9k");
+    assert_eq!(format_token_count(999_950), "1M");
+    assert_eq!(format_token_count(1_000_000), "1M");
     assert_eq!(format_token_count(2_460_000), "2.5M");
 }
 

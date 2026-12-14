@@ -245,37 +245,34 @@ impl<'a> ModelLabel<'a> {
 
 struct ContextLabel {
     prefix: Label<'static>,
+    full_value: Label<'static>,
+    compact_value: Option<Label<'static>>,
+    warning: bool,
+    media: Option<Label<'static>>,
+}
+
+struct FittedContext {
+    prefix: Label<'static>,
     value: Label<'static>,
     warning: bool,
     media: Option<Label<'static>>,
+    is_full: bool,
 }
 
 impl ContextLabel {
     fn new(view: &StatusBarView) -> Option<Self> {
         if let Some(context) = view.external_context {
-            return Some(Self::ratio("context ", context.used, context.size, false));
+            return Some(Self::ratio(context.used, context.size));
         }
         let context = view.context.as_ref()?;
         if let Some(used) = context.projected_input_tokens {
-            // Native TUI telemetry uses the admission limit, not the physical window.
-            let limit = if context.input_token_limit > 0 {
-                context.input_token_limit
-            } else {
-                context.context_window_tokens
-            };
-            Some(Self::ratio(
-                "next ",
-                used,
-                limit,
-                context.source.is_estimated(),
-            ))
+            let limit = StatusSnapshot::context_limit(context);
+            Some(Self::ratio(used, limit))
         } else {
             Some(Self {
-                prefix: Label::new("next known "),
-                value: Label::new(format!(
-                    "~{}",
-                    format_token_count(context.known_input_tokens)
-                )),
+                prefix: Label::new("Ctx known "),
+                full_value: Label::new(format_token_count(context.known_input_tokens)),
+                compact_value: None,
                 warning: false,
                 media: Some(Label::new(format!(
                     "; {}",
@@ -285,26 +282,39 @@ impl ContextLabel {
         }
     }
 
-    fn ratio(prefix: &'static str, used: u64, limit: u64, estimated: bool) -> Self {
-        let fraction = StatusSnapshot::context_fraction(used, limit);
-        // Resolve an f32 tie from the raw counts so even very large limits are strict.
-        let warning =
-            fraction > 0.8 || (fraction == 0.8 && u128::from(used) * 5 > u128::from(limit) * 4);
-        let marker = if estimated { "~" } else { "" };
+    fn ratio(used: u64, limit: u64) -> Self {
+        let (full, compact) = zevria_presentation::status::format_context_value(used, limit);
         Self {
-            prefix: Label::new(prefix),
-            value: Label::new(format!(
-                "{marker}{}/{}",
-                format_token_count(used),
-                format_token_count(limit)
-            )),
-            warning,
+            prefix: Label::new("Ctx "),
+            full_value: Label::new(full),
+            compact_value: compact.map(Label::new),
+            warning: StatusSnapshot::context_warning(used, limit),
             media: None,
         }
     }
 
-    fn cells(&self) -> usize {
-        self.prefix.cells.saturating_add(self.value.cells)
+    fn fit(self, budget: &mut RowBudget, separator: usize) -> Option<FittedContext> {
+        let full_cells = self.prefix.cells.saturating_add(self.full_value.cells);
+        if budget.add_right(full_cells, separator) {
+            return Some(FittedContext {
+                prefix: self.prefix,
+                value: self.full_value,
+                warning: self.warning,
+                media: self.media,
+                is_full: true,
+            });
+        }
+        let compact = self.compact_value?;
+        let compact_cells = self.prefix.cells.saturating_add(compact.cells);
+        budget
+            .add_right(compact_cells, separator)
+            .then_some(FittedContext {
+                prefix: self.prefix,
+                value: compact,
+                warning: self.warning,
+                media: None,
+                is_full: false,
+            })
     }
 }
 
@@ -385,13 +395,16 @@ fn build_status(view: &StatusBarView, width: usize) -> Line<'_> {
     let mut model = ModelLabel::new(view);
     let has_context = context.is_some();
     // Reserve the meaningful groups at their minimums before restoring any decoration.
-    let warning =
-        context.take_if(|label| label.warning && budget.add_right(label.cells(), separator));
+    let warning = context
+        .take_if(|label| label.warning)
+        .and_then(|label| label.fit(&mut budget, separator));
     let configured = model.take_if(|label| {
         label.has_settings() && budget.add_left(label.minimum_cells(separator), GROUP_GAP.len())
     });
     let context = warning.or_else(|| {
-        context.filter(|label| !label.warning && budget.add_right(label.cells(), separator))
+        context
+            .filter(|label| !label.warning)
+            .and_then(|label| label.fit(&mut budget, separator))
     });
     let model = configured.or_else(|| {
         model.filter(|label| {
@@ -421,9 +434,22 @@ fn build_status(view: &StatusBarView, width: usize) -> Line<'_> {
     }
     let cache = view
         .response
-        .filter(|_| view.external_context.is_none() && (!has_context || context.is_some()))
-        .map(|usage| Label::new(format!("cached {:.0}%", usage.cached_percent())))
-        .filter(|label| budget.add_right(label.cells, separator));
+        .filter(|_| {
+            view.external_context.is_none()
+                && (!has_context || context.as_ref().is_some_and(|label| label.is_full))
+        })
+        .and_then(|usage| {
+            let (full, compact) = zevria_presentation::status::format_cache_value(usage);
+            let full = Label::new(format!("Cache {full}"));
+            if budget.add_right(full.cells, separator) {
+                Some(full)
+            } else {
+                let compact = Label::new(format!("Cache {compact}"));
+                budget
+                    .add_right(compact.cells, separator)
+                    .then_some(compact)
+            }
+        });
     let detail = view
         .detail
         .as_deref()
@@ -547,15 +573,9 @@ fn push_primary<'a>(
     }
 }
 
-/// Compact token count: raw below one thousand, then `12.3k`, then `1.2M`.
+/// Compact token count: raw below one thousand, then trimmed 1-decimal `k` / `M`.
 pub(crate) fn format_token_count(count: u64) -> String {
-    if count < 1_000 {
-        count.to_string()
-    } else if count < 1_000_000 {
-        format!("{:.1}k", count as f64 / 1_000.0)
-    } else {
-        format!("{:.1}M", count as f64 / 1_000_000.0)
-    }
+    zevria_presentation::status::compact_token_count(count)
 }
 
 #[cfg(test)]
@@ -651,45 +671,51 @@ mod tests {
     }
 
     #[test]
-    fn context_labels_only_mark_estimates() {
+    fn context_labels_omit_estimate_marker_and_use_context_window() {
         let mut view = complete_view();
-        for (source, value) in [
-            (ContextTokenSource::Exact, "17.8k/100.0k"),
-            (ContextTokenSource::UsagePlusDelta, "~17.8k/100.0k"),
-            (ContextTokenSource::LocalEstimate, "~17.8k/100.0k"),
-            (ContextTokenSource::ProviderEstimate, "~17.8k/100.0k"),
+        for source in [
+            ContextTokenSource::Exact,
+            ContextTokenSource::UsagePlusDelta,
+            ContextTokenSource::LocalEstimate,
+            ContextTokenSource::ProviderEstimate,
         ] {
             view.context.as_mut().unwrap().source = source;
-            let buffer = render(&view, 90);
+            let buffer = render(&view, 110);
             let row = row_text(&buffer, buffer.area);
-            assert_context_style(&buffer, &row, "next ", value, false);
+            assert_context_style(&buffer, &row, "Ctx ", "17.8k/128k (13.9%)", false);
+            assert!(!row.contains('~'), "{row}");
         }
     }
 
     #[test]
-    fn native_context_uses_the_displayed_limit_and_a_strict_warning_threshold() {
+    fn native_context_uses_context_window_and_a_strict_warning_threshold() {
         let mut view = build_view();
         for (used, input_limit, window, value, warn) in [
-            (80_000, 100_000, 128_000, "~80.0k/100.0k", false),
-            (80_001, 100_000, 128_000, "~80.0k/100.0k", true),
-            // Only the TUI's admission limit, not the desktop's window, warns at 85k.
-            (85_000, 100_000, 128_000, "~85.0k/100.0k", true),
-            (85_000, 0, 128_000, "~85.0k/128.0k", false),
-            (102_401, 0, 128_000, "~102.4k/128.0k", true),
-            (85_000, 0, 0, "~85.0k/0", false),
-            (80_000_001, 100_000_000, 128_000_000, "~80.0M/100.0M", true),
+            (102_400, 100_000, 128_000, "102.4k/128k (80.0%)", false),
+            (102_401, 100_000, 128_000, "102.4k/128k (80.0%)", true),
+            (85_000, 100_000, 128_000, "85k/128k (66.4%)", false),
+            (85_000, 100_000, 0, "85k/100k (85.0%)", true),
+            (85_000, 0, 0, "85k/0", false),
+            (
+                80_000_001,
+                100_000_000,
+                100_000_000,
+                "80M/100M (80.0%)",
+                true,
+            ),
+            (400_200, 936_000, 1_000_000, "400.2k/1M (40.0%)", false),
         ] {
             let context = view.context.as_mut().unwrap();
             context.projected_input_tokens = Some(used);
             context.input_token_limit = input_limit;
             context.context_window_tokens = window;
-            let buffer = render(&view, 90);
+            let buffer = render(&view, 110);
             let row = row_text(&buffer, buffer.area);
-            assert_context_style(&buffer, &row, "next ", value, warn);
+            assert_context_style(&buffer, &row, "Ctx ", value, warn);
             assert_style(
                 &buffer,
                 &row,
-                "cached 83% · ",
+                "Cache 82.9% (10.2k/12.3k) · ",
                 theme().text.muted,
                 Modifier::empty(),
             );
@@ -702,25 +728,25 @@ mod tests {
         view.primary = "ACP · Normal".into();
         view.accent = StatusAccent::Inspect;
         for (used, size, value, warn) in [
-            (128_000, 200_000, "128.0k/200.0k", false),
-            (80_000, 100_000, "80.0k/100.0k", false),
-            (80_001, 100_000, "80.0k/100.0k", true),
-            (85_000, 0, "85.0k/0", false),
+            (128_000, 200_000, "128k/200k (64.0%)", false),
+            (80_000, 100_000, "80k/100k (80.0%)", false),
+            (80_001, 100_000, "80k/100k (80.0%)", true),
+            (85_000, 0, "85k/0", false),
         ] {
             view.external_context = Some(ExternalContextUsage { used, size });
             let buffer = render(&view, 60);
             let row = row_text(&buffer, buffer.area);
-            assert_context_style(&buffer, &row, "context ", value, warn);
-            assert!(!row.contains("cached") && !row.contains("next"), "{row}");
+            assert_context_style(&buffer, &row, "Ctx ", value, warn);
+            assert!(!row.contains("Cache"), "{row}");
         }
-        // Even when the ACP ratio cannot fit, do not substitute native cache data.
+        // Even when ACP context cannot fit, do not substitute native cache data.
         view.external_context = Some(ExternalContextUsage {
             used: 128_000,
             size: 200_000,
         });
-        let buffer = render(&view, 29);
+        let buffer = render(&view, 22);
         let row = row_text(&buffer, buffer.area);
-        assert!(!row.contains("cached") && !row.contains("context"), "{row}");
+        assert!(!row.contains("Cache") && !row.contains("Ctx"), "{row}");
     }
 
     #[test]
@@ -733,8 +759,8 @@ mod tests {
         context.input_token_limit = 15_000;
         context.unresolved_media.images = 3;
         for (width, label) in [
-            (70, "next known ~17.8k"),
-            (100, "next known ~17.8k; 3 unmeasured images"),
+            (85, "Ctx known 17.8k"),
+            (115, "Ctx known 17.8k; 3 unmeasured images"),
         ] {
             let buffer = render(&view, width);
             let row = row_text(&buffer, buffer.area);
@@ -742,7 +768,7 @@ mod tests {
                 row.starts_with("● Build · Normal  test/model  1 job"),
                 "{row}"
             );
-            let telemetry = format!("cached 83% · {label}");
+            let telemetry = format!("Cache 82.9% (10.2k/12.3k) · {label}");
             assert!(row.ends_with(&telemetry), "{row}");
             assert_style(
                 &buffer,
@@ -760,8 +786,9 @@ mod tests {
         view.reasoning = Some(ReasoningLevel::High);
         view.service_tier = Some(ServiceTier::Priority);
         for (width, model) in [
-            (55, "model-wide · high · priority"),
-            (62, "provider/model-wide · high · priority"),
+            (77, "model-wide · high · priority"),
+            (94, "model-wide · high · priority"),
+            (105, "model-wide · high · priority"),
             (114, "provider/model-wide · high · priority"),
             (150, "provider/model-wide · high · priority"),
         ] {
@@ -780,7 +807,7 @@ mod tests {
             );
         }
         view.service_tier = None;
-        let buffer = render(&view, 100);
+        let buffer = render(&view, 120);
         let row = row_text(&buffer, buffer.area);
         assert!(row.contains("provider/model-wide · high"), "{row}");
         assert!(!row.contains("priority") && !row.contains("unset"));
@@ -796,13 +823,13 @@ mod tests {
         ));
         view.reasoning = Some(ReasoningLevel::High);
         view.service_tier = Some(ServiceTier::Priority);
-        for (width, prefix) in [
-            (35, "Build · idle  mo…"),
-            (36, "Build · idle  mod…"),
-            (37, "● Build · idle  mo…"),
-            (38, "● Build · idle  mod…"),
-            (48, "● Build · idle  model-界"),
-            (62, "● Build · idle  model-…"),
+        for (width, prefix, expected_ctx) in [
+            (35, "Build · idle  mo…", None),
+            (36, "Build · idle  mod…", None),
+            (37, "● Build · idle  mo…", None),
+            (38, "● Build · idle  mod…", None),
+            (48, "● Build · idle  mo…", Some("13.9%")),
+            (62, "● Build · idle  mod…", Some("17.8k/128k (13.9%)")),
         ] {
             let buffer = render(&view, width);
             let row = row_text(&buffer, buffer.area);
@@ -823,17 +850,17 @@ mod tests {
                 theme().text.primary,
                 Modifier::BOLD,
             );
-            if width == 62 {
-                assert_context_style(&buffer, &row, "next ", "~17.8k/100.0k", false);
+            if let Some(value) = expected_ctx {
+                assert_context_style(&buffer, &row, "Ctx ", value, false);
             } else {
-                assert!(!row.contains("next") && !row.contains("cached"), "{row}");
+                assert!(!row.contains("Ctx") && !row.contains("Cache"), "{row}");
             }
         }
-        view.context.as_mut().unwrap().projected_input_tokens = Some(85_000);
-        let buffer = render(&view, 36);
+        view.context.as_mut().unwrap().projected_input_tokens = Some(108_800);
+        let buffer = render(&view, 39);
         let row = row_text(&buffer, buffer.area);
-        assert_eq!(row, "● Build · idle    next ~85.0k/100.0k");
-        assert_context_style(&buffer, &row, "next ", "~85.0k/100.0k", true);
+        assert_eq!(row, "● Build · idle  Ctx 108.8k/128k (85.0%)");
+        assert_context_style(&buffer, &row, "Ctx ", "108.8k/128k (85.0%)", true);
     }
 
     #[test]
@@ -842,25 +869,25 @@ mod tests {
         view.profile = Some(ModelProfileRef::new("ﾊﾟ", "ｶﾞﾊﾟx"));
         view.reasoning = Some(ReasoningLevel::High);
         view.service_tier = Some(ServiceTier::Priority);
-        view.context.as_mut().unwrap().projected_input_tokens = Some(85_000);
+        view.context.as_mut().unwrap().projected_input_tokens = Some(108_800);
 
         for (width, model, gap) in [
-            (77, "ﾊﾟ/ｶﾞﾊﾟx", "  "),
-            (74, "ｶﾞﾊﾟx", "  "),
-            (73, "ｶﾞ…", "   "),
-            (72, "ｶﾞ…", "  "),
+            (97, "ﾊﾟ/ｶﾞﾊﾟx", "  "),
+            (94, "ｶﾞﾊﾟx", "  "),
+            (93, "ｶﾞ…", "   "),
+            (92, "ｶﾞ…", "  "),
         ] {
             let buffer = render(&view, width);
             let row = row_text(&buffer, buffer.area);
             assert_eq!(
                 row,
                 format!(
-                    "● Build · Normal  {model} · high · priority{gap}cached 83% · next ~85.0k/100.0k"
+                    "● Build · Normal  {model} · high · priority{gap}Cache 82.9% (10.2k/12.3k) · Ctx 108.8k/128k (85.0%)"
                 ),
                 "{width} cells"
             );
-            assert_eq!(buffer[(width - 1, 0)].symbol(), "k");
-            assert_context_style(&buffer, &row, "next ", "~85.0k/100.0k", true);
+            assert_eq!(buffer[(width - 1, 0)].symbol(), ")");
+            assert_context_style(&buffer, &row, "Ctx ", "108.8k/128k (85.0%)", true);
         }
     }
 
@@ -887,7 +914,7 @@ mod tests {
             service_tier: Some(ServiceTier::Fast),
             context: Some(ContextTokenSnapshot {
                 projected_input_tokens: Some(11_700),
-                input_token_limit: 500_000,
+                context_window_tokens: 500_000,
                 ..complete_view().context.unwrap()
             }),
             ..complete_view()
@@ -895,7 +922,7 @@ mod tests {
         let left = "● Plan · Insert  gpt-6.3-astra · max · fast";
         let buffer = render(&view, 43);
         let row = row_text(&buffer, buffer.area);
-        assert_eq!(row, left);
+        assert_eq!(row, "● Plan · Insert  gp… · max · fast  Ctx 2.3%");
         assert_style(
             &buffer,
             &row,
@@ -912,12 +939,12 @@ mod tests {
         );
         assert_style(&buffer, &row, "fast", theme().text.primary, Modifier::BOLD);
 
-        let telemetry = "cached 83% · next ~11.7k/500.0k";
+        let telemetry = "Cache 82.9% (10.2k/12.3k) · Ctx 11.7k/500k (2.3%)";
         let full_left = "● Plan · Insert  openai/gpt-6.3-astra · max · fast";
         for (width, height, cells, expected_left, gap) in [
-            (80, 24, 76, left, "  "),
-            (80, 20, 78, left, "    "),
-            (87, 24, 83, full_left, "  "),
+            (98, 24, 94, left, "  "),
+            (98, 20, 96, left, "    "),
+            (105, 24, 101, full_left, "  "),
         ] {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             let mut status = Rect::default();
@@ -942,17 +969,46 @@ mod tests {
     }
 
     #[test]
+    fn progressive_telemetry_degradation_follows_four_step_ladder() {
+        let mut view = build_view();
+        view.context.as_mut().unwrap().projected_input_tokens = Some(400_200);
+        view.context.as_mut().unwrap().context_window_tokens = 1_000_000;
+        view.response = Some(TokenUsage {
+            input_tokens: 403_000,
+            cached_tokens: 399_300,
+            output_tokens: 2_000,
+            total_tokens: 405_000,
+        });
+        for (width, suffix) in [
+            (85, "Cache 99.1% (399.3k/403k) · Ctx 400.2k/1M (40.0%)"),
+            (65, "Cache 99.1% · Ctx 400.2k/1M (40.0%)"),
+            (46, "Ctx 400.2k/1M (40.0%)"),
+            (32, "Ctx 40.0%"),
+        ] {
+            let buffer = render(&view, width);
+            let row = row_text(&buffer, buffer.area);
+            assert!(row.ends_with(suffix), "{width}: {row}");
+            if width <= 46 {
+                assert!(!row.contains("Cache"), "{width}: {row}");
+            }
+        }
+        let buffer = render(&view, 22);
+        let row = row_text(&buffer, buffer.area);
+        assert!(!row.contains("Ctx") && !row.contains("Cache"), "{row}");
+    }
+
+    #[test]
     fn cache_arrival_and_departure_never_displace_context() {
         let mut view = build_view();
         view.primary = "Plan · Insert".into();
         view.accent = StatusAccent::Plan;
         let usage = view.response;
         for (used, value, warn) in [
-            (85_000, "~85.0k/100.0k", true),
-            (17_800, "~17.8k/100.0k", false),
+            (108_800, "108.8k/128k (85.0%)", true),
+            (17_800, "17.8k/128k (13.9%)", false),
         ] {
             view.context.as_mut().unwrap().projected_input_tokens = Some(used);
-            for width in [50, 53, 54] {
+            for width in [55, 62, 76] {
                 let mut terminal = Terminal::new(TestBackend::new(width, 1)).unwrap();
                 for response in [None, usage, None] {
                     view.response = response;
@@ -961,18 +1017,15 @@ mod tests {
                         .unwrap()
                         .buffer;
                     let row = row_text(buffer, buffer.area);
-                    assert_context_style(buffer, &row, "next ", value, warn);
-                    let expect_cache = response.is_some() && width != 50;
-                    assert_eq!(row.contains("cached 83% · next "), expect_cache, "{row}");
-                    let name = match (expect_cache, width) {
-                        (true, 53) => "mo…",
-                        (true, _) => "mod…",
-                        _ => "test/model",
-                    };
-                    assert!(
-                        row.starts_with(&format!("● Plan · Insert  {name}  ")),
-                        "{row}"
-                    );
+                    assert_context_style(buffer, &row, "Ctx ", value, warn);
+                    match (response.is_some(), width) {
+                        (true, 76) => assert!(
+                            row.contains("Cache 82.9% (10.2k/12.3k) · Ctx "),
+                            "{width}: {row}"
+                        ),
+                        (true, 62) => assert!(row.contains("Cache 82.9% · Ctx "), "{width}: {row}"),
+                        _ => assert!(!row.contains("Cache"), "{width}: {row}"),
+                    }
                 }
             }
         }
@@ -982,8 +1035,8 @@ mod tests {
     fn role_state_transitions_keep_both_metrics_anchored_to_the_right_inset() {
         let mut view = build_view();
         view.jobs = 1;
-        let telemetry = "cached 83% · next ~17.8k/100.0k";
-        for width in [80, 96] {
+        let telemetry = "Cache 82.9% (10.2k/12.3k) · Ctx 17.8k/128k (13.9%)";
+        for width in [102, 116] {
             let area = Rect::new(2, 1, width, 1);
             let mut terminal = Terminal::new(TestBackend::new(width + 4, 3)).unwrap();
             for state in [
@@ -1000,13 +1053,13 @@ mod tests {
                     .buffer;
                 let row = row_text(buffer, area);
                 assert!(row.ends_with(telemetry), "{width}: {row}");
-                assert_eq!(buffer[(area.right() - 1, area.y)].symbol(), "k");
+                assert_eq!(buffer[(area.right() - 1, area.y)].symbol(), ")");
                 assert_eq!(
                     buffer[(area.right() - 1, area.y)].fg,
                     theme().text.secondary
                 );
-                let name = if width == 80 && state.starts_with("Reconnecting") {
-                    "mo…"
+                let name = if width == 102 && state.starts_with("Reconnecting") {
+                    "model"
                 } else {
                     "test/model"
                 };
@@ -1034,8 +1087,9 @@ mod tests {
             ..StatusBarView::default()
         };
         for (width, expected) in [
-            (37, "Build  1 job · 2 subtasks  cached 83%"),
+            (38, "Build  1 job · 2 subtasks  Cache 82.9%"),
             (39, "Build  1 job · 2 subtasks · 1 side chat"),
+            (52, "Build  1 job · 2 subtasks · 1 side chat  Cache 82.9%"),
         ] {
             let buffer = render(&view, width);
             assert_eq!(row_text(&buffer, buffer.area), expected);
@@ -1069,23 +1123,29 @@ mod tests {
     }
 
     #[test]
-    fn cache_only_fits_when_there_is_no_context_snapshot() {
+    fn cache_only_fits_when_there_is_no_context_snapshot_or_full_context_fits() {
         let mut view = build_view();
-        // At 31 cells cache alone could fit, but the context ratio cannot.
-        let buffer = render(&view, 31);
+        // When context only fits in compact form, cache must not appear.
+        let buffer = render(&view, 35);
         let row = row_text(&buffer, buffer.area);
-        assert_eq!(row.trim_end(), "● Build · Normal  test/model");
+        assert!(row.ends_with("Ctx 13.9%"), "{row}");
+        assert!(!row.contains("Cache"), "{row}");
+
+        // Without any context snapshot, cache can appear alone (compact or full).
         view.context = None;
-        let buffer = render(&view, 31);
+        let buffer = render(&view, 32);
         let row = row_text(&buffer, buffer.area);
-        assert!(row.ends_with("cached 83%"), "{row}");
+        assert!(row.ends_with("Cache 82.9%"), "{row}");
         assert_style(
             &buffer,
             &row,
-            "cached 83%",
+            "Cache 82.9%",
             theme().text.muted,
             Modifier::empty(),
         );
+        let buffer = render(&view, 60);
+        let row = row_text(&buffer, buffer.area);
+        assert!(row.ends_with("Cache 82.9% (10.2k/12.3k)"), "{row}");
     }
 
     #[test]
@@ -1097,13 +1157,13 @@ mod tests {
             jobs: 1,
             ..build_view()
         };
-        let buffer = render(&view, 65);
+        let buffer = render(&view, 84);
         let row = row_text(&buffer, buffer.area);
         assert_eq!(
             row,
-            "Persistence degraded  mo…  1 job  cached 83% · next ~17.8k/100.0k"
+            "Persistence degraded  mo…  1 job  Cache 82.9% (10.2k/12.3k) · Ctx 17.8k/128k (13.9%)"
         );
-        let buffer = render(&view, 100);
+        let buffer = render(&view, 120);
         let row = row_text(&buffer, buffer.area);
         assert!(
             row.starts_with("● Persistence degraded  Build · Normal  test/model  1 job"),
@@ -1250,8 +1310,11 @@ mod tests {
                     row.contains(" · priority"),
                     "{row}"
                 );
-                if row.contains("next ") {
-                    assert!(row.ends_with("next ~17.8k/100.0k"), "{row}");
+                if row.contains("Ctx ") {
+                    assert!(
+                        row.ends_with("Ctx 17.8k/128k (13.9%)") || row.ends_with("Ctx 13.9%"),
+                        "{row}"
+                    );
                 }
                 if primary.is_empty() {
                     assert!(!row.contains('●'), "{row}");
@@ -1262,7 +1325,7 @@ mod tests {
                     );
                 } else {
                     assert!(
-                        !row.contains('●') && !row.contains("priority") && !row.contains("next "),
+                        !row.contains('●') && !row.contains("priority") && !row.contains("Ctx "),
                         "{row}"
                     );
                     if width == 1 {
@@ -1295,8 +1358,8 @@ mod tests {
             .unwrap()
             .buffer;
         let row = row_text(buffer, Rect::new(5, 1, 45, 1));
-        assert_eq!(row, "● Build · Normal  model    next ~17.8k/100.0k");
-        assert_eq!(buffer[(49, 1)].symbol(), "k");
+        assert_eq!(row, "● Build · Normal  mo…  Ctx 17.8k/128k (13.9%)");
+        assert_eq!(buffer[(49, 1)].symbol(), ")");
         assert_eq!(buffer[(4, 1)].bg, Color::Reset);
         assert!((0..50).all(|x| buffer[(x, 2)].bg == Color::Reset));
     }

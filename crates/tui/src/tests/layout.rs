@@ -231,11 +231,10 @@ fn footer_owns_state_and_accounting_while_composer_chrome_is_action_only() {
     let footer = rows.last().expect("footer");
     let body = rows[..rows.len() - 1].concat();
     assert!(footer.contains("test/model"));
-    assert!(footer.contains("cached 83%"));
-    assert!(!footer.contains("10.2k"));
+    assert!(footer.contains("Cache 82.9% (10.2k/12.3k)"));
     assert!(!footer.contains("total "));
     assert!(!body.contains("test/model"));
-    assert!(!body.contains("cached 83%"));
+    assert!(!body.contains("Cache 82.9%"));
 
     let artifact = test_plan_artifact();
     let version = artifact.version;

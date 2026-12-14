@@ -651,8 +651,8 @@ fn status_cache_yields_to_live_entries_and_network_warning_in_the_main_column(
     update_usage(model.clone(), 0, cx);
     interact(window, cx, |window, _| {
         assert!(window.find("status-cache-hit").visible());
-        assert!(painted(window, "Cache hit 0%"));
-        assert!(painted(window, "Context 12%"));
+        assert!(painted(window, "Cache 0.0% (0/100)"));
+        assert!(painted(window, "Ctx 15.4k/128k (12.0%)"));
     });
     let id =
         serde_json::from_str::<SideChatId>("\"52b8a180-5696-43cb-9db0-e3e2c401f4b7\"").unwrap();
@@ -722,37 +722,42 @@ fn status_cache_yields_to_live_entries_and_network_warning_in_the_main_column(
         cx,
     );
     interact(window, cx, |window, cx| window.click("status-jobs", cx));
-    let check = |window: &mut NativeWindow, _: &mut App| {
-        assert!(window.try_find("status-cache-hit").is_none());
-        let bar = window.find("status-bar").bounds();
-        for id in [
-            "status-model",
-            "status-network",
-            "status-context-label",
-            "status-context-gauge",
-            "status-jobs",
-            "status-side-chat",
-            "status-subtasks",
-        ] {
-            let element = window.find(id);
-            assert!(element.visible(), "{id}");
+    let check = |expected_ctx: &'static str| {
+        move |window: &mut NativeWindow, _: &mut App| {
+            assert!(window.try_find("status-cache-hit").is_none());
+            assert!(window.try_find("status-context-gauge").is_none());
+            let bar = window.find("status-bar").bounds();
+            for id in [
+                "status-model",
+                "status-network",
+                "status-context-label",
+                "status-jobs",
+                "status-side-chat",
+                "status-subtasks",
+            ] {
+                let element = window.find(id);
+                assert!(element.visible(), "{id}");
+                assert!(
+                    element.bounds().left() >= bar.left()
+                        && element.bounds().right() <= bar.right(),
+                    "{id}"
+                );
+            }
             assert!(
-                element.bounds().left() >= bar.left() && element.bounds().right() <= bar.right(),
-                "{id}"
+                window
+                    .find("status-context")
+                    .label()
+                    .unwrap()
+                    .contains("cached 83/100 (83.0%)")
             );
+            assert!(painted(window, expected_ctx));
         }
-        assert!(
-            window
-                .find("status-context")
-                .label()
-                .unwrap()
-                .contains("cached 83 (83%)")
-        );
-        assert!(painted(window, "Context 12%"));
     };
-    interact(window, cx, check);
+    interact(window, cx, check("Ctx 15.4k/128k (12.0%)"));
     cx.simulate_window_resize(window.into(), size(px(720.), px(520.)));
-    interact(window, cx, check);
+    interact(window, cx, check("Ctx 15.4k/128k (12.0%)"));
+    cx.simulate_window_resize(window.into(), size(px(520.), px(520.)));
+    interact(window, cx, check("Ctx 12.0%"));
 }
 
 #[gpui_kit::test]

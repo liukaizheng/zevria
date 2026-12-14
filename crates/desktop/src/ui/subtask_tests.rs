@@ -328,9 +328,9 @@ fn child_cache_is_isolated_and_title_return_restores_the_root_draft(cx: &mut Tes
         }
     };
     event(&controller, child(usage(ModelRole::Builder, 0)), cx);
-    interact(window, cx, assert_cache("Cache hit 0%"));
+    interact(window, cx, assert_cache("Cache 0.0% (0/100)"));
     interact(window, cx, |window, cx| window.click("back-to-root", cx));
-    interact(window, cx, assert_cache("Cache hit 83%"));
+    interact(window, cx, assert_cache("Cache 83.0% (83/100)"));
     interact(window, cx, |window, _| {
         assert!(window.find("subtasks-panel").visible())
     });

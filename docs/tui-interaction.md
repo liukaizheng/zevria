@@ -108,15 +108,17 @@ stay attached to the model. Whole work counts fit in jobs, subtasks, then Side
 Chats order. A context warning takes priority over model settings, which in
 turn take priority over ordinary context when they can't both fit.
 
-Native panes show projected input as `next used/limit` (`~` marks an estimate),
-using the input admission limit when available and the context window otherwise.
-An incomplete estimate says `next known` and adds unmeasured-media details only
-when there is room. The last response's `cached N%` comes before the context
-label if both fit; cache can appear alone only when there is no context snapshot.
-ACP panes show reported `context used/size` instead of native telemetry. A
-complete context label uses the warning color only when the raw usage is
-strictly above 80% of the displayed limit. Zero limits and incomplete estimates
-don't warn.
+Native panes show projected input against the model's context window (falling
+back to the input admission limit only if the window is zero) as `Ctx used/limit
+(N.N%)`, degrading to `Ctx N.N%` on narrow rows, without an inline `~` marker.
+An incomplete estimate says `Ctx known N` and adds unmeasured-media details only
+when there is room. The last response's `Cache N.N% (cached/input)` (degrading
+to `Cache N.N%`) comes before the context label only when full context fits or
+no context snapshot exists. ACP panes show reported `Ctx used/size (N.N%)`
+(degrading to `Ctx N.N%`) instead of native telemetry. A complete context label
+uses the warning color only when raw usage is strictly above 80% of the
+displayed limit. Zero limits omit the percentage and never warn, and incomplete
+estimates don't warn.
 
 ## Transactions and activation
 
