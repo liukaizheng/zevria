@@ -1456,7 +1456,27 @@ fn appearance_adapter_refreshes_palette_and_highlighter_and_named_themes_stay_pi
     assert_composer(&view, "Keep this draft", cx);
     cx.update(|cx| {
         let t = theme::palette(cx);
+        let s = theme::tones(cx).syntax;
         assert_eq!(t, zevria_theme::ZEVRIA_GRAPHITE_LIGHT.map(theme::color));
+        let keyword = gpui_kit::component::Theme::global(cx)
+            .highlight_theme
+            .style
+            .syntax
+            .style("keyword")
+            .unwrap();
+        assert_eq!(keyword.color, Some(s.keyword));
+        assert_eq!(keyword.font_weight, Some(gpui_kit::FontWeight::SEMIBOLD));
+        assert_ne!(s.keyword, t.text.primary);
+        theme::select(theme::Selection::Named(zevria_theme::ZEVRIA_DARK), cx);
+    });
+    cx.update(|cx| theme::apply_appearance(gpui_kit::WindowAppearance::Dark, cx));
+    render(window, cx);
+    cx.update(|cx| theme::apply_appearance(gpui_kit::WindowAppearance::Light, cx));
+    render(window, cx);
+    cx.update(|cx| {
+        let t = theme::palette(cx);
+        let s = theme::tones(cx).syntax;
+        assert_eq!(t, zevria_theme::ZEVRIA_DARK.map(theme::color));
         assert_eq!(
             gpui_kit::component::Theme::global(cx)
                 .highlight_theme
@@ -1465,18 +1485,8 @@ fn appearance_adapter_refreshes_palette_and_highlighter_and_named_themes_stay_pi
                 .style("keyword")
                 .unwrap()
                 .color,
-            theme::native_syntax_style(t, t.syntax.keyword).color
+            Some(s.keyword)
         );
-        theme::select(theme::Selection::Named(zevria_theme::ZEVRIA_DARK), cx);
-    });
-    cx.update(|cx| theme::apply_appearance(gpui_kit::WindowAppearance::Dark, cx));
-    render(window, cx);
-    cx.update(|cx| theme::apply_appearance(gpui_kit::WindowAppearance::Light, cx));
-    render(window, cx);
-    cx.update(|cx| {
-        assert_eq!(
-            theme::palette(cx),
-            zevria_theme::ZEVRIA_DARK.map(theme::color)
-        )
+        assert_ne!(s.keyword, t.text.primary);
     });
 }

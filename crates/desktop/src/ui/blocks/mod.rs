@@ -1148,7 +1148,7 @@ impl BlockView {
                         (
                             range.clone(),
                             HighlightStyle {
-                                color: Some(style::shell_ink(*token, &t)),
+                                color: Some(style::shell_ink(*token, cx)),
                                 ..Default::default()
                             },
                         )
@@ -1698,7 +1698,7 @@ impl BlockView {
                         (
                             range.clone(),
                             HighlightStyle {
-                                color: Some(style::shell_ink(*token, &t)),
+                                color: Some(style::shell_ink(*token, cx)),
                                 ..Default::default()
                             },
                         )

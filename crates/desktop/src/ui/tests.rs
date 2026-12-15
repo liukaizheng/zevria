@@ -1955,19 +1955,18 @@ fn shared_palette_drives_syntax_and_native_diff_card_expansion(cx: &mut TestAppC
     };
     let (window, view, controller, _) = setup(cx);
     cx.update(|cx| {
-        let t = theme::palette(cx);
+        let s = theme::tones(cx).syntax;
         let syntax = &gpui_kit::component::Theme::global(cx)
             .highlight_theme
             .style
             .syntax;
-        assert_eq!(
-            syntax.style("keyword").unwrap().color,
-            theme::native_syntax_style(t, t.syntax.keyword).color
-        );
-        assert_eq!(
-            syntax.style("string").unwrap().color,
-            theme::native_syntax_style(t, t.syntax.string).color
-        );
+        let keyword = syntax.style("keyword").unwrap();
+        assert_eq!(keyword.color, Some(s.keyword));
+        assert_eq!(keyword.font_weight, Some(gpui_kit::FontWeight::SEMIBOLD));
+        assert_eq!(syntax.style("string").unwrap().color, Some(s.string));
+        let comment = syntax.style("comment").unwrap();
+        assert_eq!(comment.color, Some(s.comment));
+        assert_eq!(comment.font_style, Some(gpui_kit::FontStyle::Italic));
     });
     let turn_id = TurnId::new(12);
     event(

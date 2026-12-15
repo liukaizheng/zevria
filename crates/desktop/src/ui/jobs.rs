@@ -334,12 +334,11 @@ impl DesktopWindow {
 }
 
 pub(super) fn job_command(command: &zevria_presentation::shell::ShellDisplay, cx: &App) -> Div {
-    let t = palette(cx);
     let spans = command.spans.iter().map(|(range, token)| {
         (
             range.clone(),
             HighlightStyle {
-                color: Some(style::shell_ink(*token, &t)),
+                color: Some(style::shell_ink(*token, cx)),
                 ..Default::default()
             },
         )

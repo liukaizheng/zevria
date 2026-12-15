@@ -12,6 +12,61 @@ pub struct Interaction {
     pub hover: Hsla,
     pub active: Hsla,
 }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SyntaxPalette {
+    pub keyword: Hsla,
+    pub preproc: Hsla,
+    pub tag: Hsla,
+    pub function: Hsla,
+    pub type_: Hsla,
+    pub string: Hsla,
+    pub string_escape: Hsla,
+    pub constant: Hsla,
+    pub attribute: Hsla,
+    pub property: Hsla,
+    pub variable_special: Hsla,
+    pub operator: Hsla,
+    pub comment: Hsla,
+    pub punctuation: Hsla,
+    pub title: Hsla,
+    pub emphasis_strong: Hsla,
+    pub link: Hsla,
+}
+impl SyntaxPalette {
+    fn new(t: ZevriaTheme<Hsla>) -> Self {
+        let surfaces = [t.surfaces.canvas, t.surfaces.panel, t.surfaces.overlay];
+        let dark = luminance(t.surfaces.canvas) <= luminance(t.text.primary);
+        let preproc = vivid_syntax_ink(t.feedback.error, surfaces, dark, -12.0);
+        let type_ = vivid_syntax_ink(t.syntax.r#type, surfaces, dark, 8.0);
+        let comment = quantize_srgb(seek(t.syntax.comment, t.text.secondary, |ink| {
+            surfaces.iter().all(|bg| contrast(ink, *bg) >= 4.5)
+        }));
+        let punctuation = quantize_srgb(seek(
+            t.text.secondary.mix_oklab(t.text.muted, 0.45),
+            t.text.secondary,
+            |ink| surfaces.iter().all(|bg| contrast(ink, *bg) >= 4.5),
+        ));
+        Self {
+            keyword: vivid_syntax_ink(t.syntax.keyword, surfaces, dark, 0.0),
+            preproc,
+            tag: preproc,
+            function: vivid_syntax_ink(t.syntax.function, surfaces, dark, -8.0),
+            type_,
+            string: vivid_syntax_ink(t.syntax.string, surfaces, dark, 0.0),
+            string_escape: preproc,
+            constant: vivid_syntax_ink(t.syntax.constant, surfaces, dark, -16.0),
+            attribute: vivid_syntax_ink(t.workflow.review, surfaces, dark, 10.0),
+            property: vivid_syntax_ink(t.workflow.build, surfaces, dark, 12.0),
+            variable_special: vivid_syntax_ink(t.feedback.error, surfaces, dark, 8.0),
+            operator: vivid_syntax_ink(t.roles.tools, surfaces, dark, -10.0),
+            comment,
+            punctuation,
+            title: vivid_syntax_ink(t.content.heading, surfaces, dark, 0.0),
+            emphasis_strong: type_,
+            link: vivid_syntax_ink(t.content.link, surfaces, dark, 0.0),
+        }
+    }
+}
 #[derive(Clone, Copy, Debug)]
 pub struct Tones {
     pub pencil: Hsla,
@@ -36,9 +91,11 @@ pub struct Tones {
     pub info: Interaction,
     pub link_hover: Hsla,
     pub graph_lanes: [Hsla; 8],
+    pub syntax: SyntaxPalette,
 }
 impl Tones {
     fn new(t: ZevriaTheme<Hsla>) -> Self {
+        let syntax = SyntaxPalette::new(t);
         let interaction = |ink: Hsla| Interaction {
             hover: seek(ink.mix_oklab(t.text.primary, 0.85), ink, |bg| {
                 contrast(t.surfaces.canvas, bg) >= 4.5
@@ -69,6 +126,11 @@ impl Tones {
                     t.syntax.string,
                     t.syntax.constant,
                     t.syntax.comment,
+                    syntax.function,
+                    syntax.keyword,
+                    syntax.string,
+                    syntax.constant,
+                    syntax.comment,
                     t.content.heading,
                     t.feedback.success,
                     t.feedback.info,
@@ -98,6 +160,11 @@ impl Tones {
                     t.text.muted,
                     t.syntax.function,
                     t.syntax.constant,
+                    syntax.function,
+                    syntax.constant,
+                    syntax.string,
+                    syntax.keyword,
+                    syntax.comment,
                     t.workflow.build,
                     t.workflow.explore,
                     t.feedback.success,
@@ -163,6 +230,7 @@ impl Tones {
             info: interaction(t.feedback.info),
             link_hover: t.content.link.mix_oklab(t.text.primary, 0.8),
             graph_lanes,
+            syntax,
         }
     }
 }
@@ -223,16 +291,119 @@ pub fn prepare(config: &zevria_host::Config) -> anyhow::Result<Selection> {
     Ok(Selection::System)
 }
 
+fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+fn linear_to_srgb(c: f32) -> f32 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.003_130_8 {
+        12.92 * c
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    }
+}
+fn quantize_srgb(ink: Hsla) -> Hsla {
+    let c = ink.to_rgb();
+    color(Rgb(
+        (c.r.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (c.g.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (c.b.clamp(0.0, 1.0) * 255.0).round() as u8,
+    ))
+}
+fn rgb_to_oklab(ink: Hsla) -> (f32, f32, f32) {
+    let c = ink.to_rgb();
+    let (r, g, b) = (
+        srgb_to_linear(c.r),
+        srgb_to_linear(c.g),
+        srgb_to_linear(c.b),
+    );
+    let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
+    let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+    let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+    (
+        0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s,
+        1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s,
+        0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s,
+    )
+}
+fn rgb_to_oklch(ink: Hsla) -> (f32, f32, f32) {
+    let (l, a, b) = rgb_to_oklab(ink);
+    (l, a.hypot(b), b.atan2(a).to_degrees().rem_euclid(360.0))
+}
+fn oklch_to_linear_rgb(lightness: f32, chroma: f32, hue_deg: f32) -> (f32, f32, f32) {
+    let rad = hue_deg.to_radians();
+    let (a, b) = (chroma * rad.cos(), chroma * rad.sin());
+    let l_ = lightness + 0.396_337_78 * a + 0.215_803_76 * b;
+    let m_ = lightness - 0.105_561_35 * a - 0.063_854_17 * b;
+    let s_ = lightness - 0.089_484_18 * a - 1.291_485_5 * b;
+    let (l, m, s) = (l_ * l_ * l_, m_ * m_ * m_, s_ * s_ * s_);
+    (
+        4.076_741_7 * l - 3.307_711_6 * m + 0.230_969_94 * s,
+        -1.268_438 * l + 2.609_757_4 * m - 0.341_319_4 * s,
+        -0.004_196_086 * l - 0.703_418_6 * m + 1.707_614_7 * s,
+    )
+}
+fn gamut_clamp_oklch(lightness: f32, chroma: f32, hue_deg: f32) -> Hsla {
+    let in_gamut = |(r, g, b): (f32, f32, f32)| {
+        (0.0..=1.0).contains(&r) && (0.0..=1.0).contains(&g) && (0.0..=1.0).contains(&b)
+    };
+    let mut lin = oklch_to_linear_rgb(lightness, chroma, hue_deg);
+    if !in_gamut(lin) {
+        let (mut lo, mut hi) = (0.0f32, chroma);
+        for _ in 0..24 {
+            let mid = (lo + hi) * 0.5;
+            if in_gamut(oklch_to_linear_rgb(lightness, mid, hue_deg)) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        lin = oklch_to_linear_rgb(lightness, lo, hue_deg);
+    }
+    color(Rgb(
+        (linear_to_srgb(lin.0) * 255.0).round() as u8,
+        (linear_to_srgb(lin.1) * 255.0).round() as u8,
+        (linear_to_srgb(lin.2) * 255.0).round() as u8,
+    ))
+}
+fn vivid_syntax_ink(seed: Hsla, surfaces: [Hsla; 3], dark: bool, hue_shift_deg: f32) -> Hsla {
+    let (_, chroma, hue) = rgb_to_oklch(seed);
+    let hue = (hue + hue_shift_deg).rem_euclid(360.0);
+    let target_chroma = chroma.max(if dark { 0.155 } else { 0.165 });
+    let start_l = if dark { 0.74 } else { 0.49 };
+    let step_l = if dark { 0.01 } else { -0.01 };
+    for step in 0..60 {
+        let lightness = (start_l + step as f32 * step_l).clamp(0.18, 0.95);
+        let candidate = gamut_clamp_oklch(lightness, target_chroma, hue);
+        if surfaces.iter().all(|bg| contrast(candidate, *bg) >= 4.55) {
+            return candidate;
+        }
+    }
+    for step in 0..=100 {
+        let frac = step as f32 / 100.0;
+        let lightness = if dark {
+            (0.95 + 0.05 * frac).min(1.0)
+        } else {
+            (0.18 * (1.0 - frac)).max(0.0)
+        };
+        let candidate = gamut_clamp_oklch(lightness, target_chroma * (1.0 - frac), hue);
+        if surfaces.iter().all(|bg| contrast(candidate, *bg) >= 4.5) {
+            return candidate;
+        }
+    }
+    if dark {
+        color(Rgb(0xff, 0xff, 0xff))
+    } else {
+        color(Rgb(0x00, 0x00, 0x00))
+    }
+}
 fn luminance(color: Hsla) -> f32 {
     let c = color.to_rgb();
-    let linear = |c: f32| {
-        if c <= 0.04045 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+    0.2126 * srgb_to_linear(c.r) + 0.7152 * srgb_to_linear(c.g) + 0.0722 * srgb_to_linear(c.b)
 }
 pub fn mode(tokens: ZevriaTheme) -> ThemeMode {
     if luminance(color(tokens.surfaces.canvas)) > luminance(color(tokens.text.primary)) {
@@ -400,48 +571,52 @@ pub fn apply(tokens: ZevriaTheme, cx: &mut App) {
         highlight.style.status =
             serde_json::from_value(status.into()).expect("mapped highlight status");
         let syntax = &mut highlight.style.syntax;
-        let syntax_style = |ink| native_syntax_style(t, ink);
-        syntax.keyword = Some(syntax_style(t.syntax.keyword));
-        syntax.operator = Some(syntax_style(t.syntax.keyword));
-        syntax.preproc = Some(syntax_style(t.syntax.keyword));
-        syntax.tag = Some(syntax_style(t.syntax.keyword));
-        syntax.tag_doctype = Some(syntax_style(t.syntax.keyword));
-        syntax.function = Some(syntax_style(t.syntax.function));
-        syntax.constructor = Some(syntax_style(t.syntax.function));
-        syntax.string = Some(syntax_style(t.syntax.string));
-        syntax.string_escape = Some(syntax_style(t.syntax.string));
-        syntax.string_regex = Some(syntax_style(t.syntax.string));
-        syntax.string_special = Some(syntax_style(t.syntax.string));
-        syntax.string_special_symbol = Some(syntax_style(t.syntax.string));
-        syntax.text_code_span = Some(syntax_style(t.syntax.string));
-        syntax.constant = Some(syntax_style(t.syntax.constant));
-        syntax.number = Some(syntax_style(t.syntax.constant));
-        syntax.boolean = Some(syntax_style(t.syntax.constant));
-        syntax.enum_ = Some(syntax_style(t.syntax.constant));
-        syntax.variant = Some(syntax_style(t.syntax.constant));
-        syntax.comment = Some(syntax_style(t.syntax.comment));
-        syntax.comment_doc = Some(syntax_style(t.syntax.comment));
-        syntax.hint = Some(syntax_style(t.syntax.comment));
-        syntax.predictive = Some(syntax_style(t.syntax.comment));
-        syntax.type_ = Some(syntax_style(t.syntax.r#type));
-        syntax.primary = Some(syntax_style(t.text.primary));
-        syntax.variable = Some(syntax_style(t.text.primary));
-        syntax.variable_special = Some(syntax_style(t.text.primary));
-        syntax.property = Some(syntax_style(t.text.primary));
-        syntax.attribute = Some(syntax_style(t.text.primary));
-        syntax.label = Some(syntax_style(t.text.primary));
-        syntax.embedded = Some(syntax_style(t.text.primary));
-        syntax.punctuation = Some(syntax_style(t.text.primary));
-        syntax.punctuation_bracket = Some(syntax_style(t.text.primary));
-        syntax.punctuation_delimiter = Some(syntax_style(t.text.primary));
-        syntax.punctuation_list_marker = Some(syntax_style(t.text.primary));
-        syntax.punctuation_special = Some(syntax_style(t.text.primary));
-        syntax.text_literal = Some(syntax_style(t.text.primary));
-        syntax.title = Some(syntax_style(t.text.primary));
-        syntax.emphasis = Some(syntax_style(t.text.primary));
-        syntax.emphasis_strong = Some(syntax_style(t.text.primary));
-        syntax.link_text = Some(syntax_style(t.content.link));
-        syntax.link_uri = Some(syntax_style(t.content.link));
+        let s = tones.syntax;
+        let plain = |ink| syntax_theme_style(ink, None, None);
+        let italic = |ink| syntax_theme_style(ink, Some("italic"), None);
+        let semibold = |ink| syntax_theme_style(ink, None, Some(600));
+        let bold = |ink| syntax_theme_style(ink, None, Some(700));
+        syntax.keyword = Some(semibold(s.keyword));
+        syntax.preproc = Some(semibold(s.preproc));
+        syntax.operator = Some(plain(s.operator));
+        syntax.tag = Some(plain(s.tag));
+        syntax.tag_doctype = Some(plain(s.tag));
+        syntax.function = Some(plain(s.function));
+        syntax.constructor = Some(plain(s.function));
+        syntax.type_ = Some(plain(s.type_));
+        syntax.string = Some(plain(s.string));
+        syntax.string_regex = Some(plain(s.string));
+        syntax.string_escape = Some(plain(s.string_escape));
+        syntax.string_special = Some(plain(s.string_escape));
+        syntax.string_special_symbol = Some(plain(s.string_escape));
+        syntax.text_code_span = Some(plain(s.string));
+        syntax.text_literal = Some(plain(s.string));
+        syntax.constant = Some(plain(s.constant));
+        syntax.number = Some(plain(s.constant));
+        syntax.boolean = Some(plain(s.constant));
+        syntax.enum_ = Some(plain(s.constant));
+        syntax.variant = Some(plain(s.constant));
+        syntax.attribute = Some(plain(s.attribute));
+        syntax.label = Some(plain(s.attribute));
+        syntax.property = Some(plain(s.property));
+        syntax.variable_special = Some(plain(s.variable_special));
+        syntax.comment = Some(italic(s.comment));
+        syntax.comment_doc = Some(italic(s.comment));
+        syntax.hint = Some(italic(s.comment));
+        syntax.predictive = Some(italic(s.comment));
+        syntax.punctuation = Some(plain(s.punctuation));
+        syntax.punctuation_bracket = Some(plain(s.punctuation));
+        syntax.punctuation_delimiter = Some(plain(s.punctuation));
+        syntax.punctuation_list_marker = Some(plain(s.punctuation));
+        syntax.punctuation_special = Some(plain(s.punctuation));
+        syntax.title = Some(semibold(s.title));
+        syntax.emphasis = Some(italic(t.text.primary));
+        syntax.emphasis_strong = Some(bold(s.emphasis_strong));
+        syntax.link_text = Some(plain(s.link));
+        syntax.link_uri = Some(italic(s.link));
+        syntax.primary = Some(plain(t.text.primary));
+        syntax.variable = Some(plain(t.text.primary));
+        syntax.embedded = Some(plain(t.text.primary));
     });
     cx.set_global(Palette { tokens: t, tones });
 }
@@ -506,19 +681,21 @@ fn diff_layers(t: ZevriaTheme<Hsla>) -> [(Hsla, Hsla); 2] {
     })
 }
 
-pub(super) fn native_syntax_style(
-    t: ZevriaTheme<Hsla>,
-    ink: Hsla,
+pub(super) fn syntax_theme_style(
+    color: Hsla,
+    font_style: Option<&'static str>,
+    font_weight: Option<u16>,
 ) -> gpui_kit::component::highlighter::ThemeStyle {
-    let layers = diff_layers(t);
-    let color = seek(ink, t.text.primary, |ink| {
-        layers
-            .iter()
-            .all(|(row, span)| contrast(ink, *row) >= 4.6 && contrast(ink, *span) >= 4.6)
-    });
     // Kit exposes the portable theme document as the construction boundary.
-    serde_json::from_value(serde_json::json!({"color": color}))
-        .expect("opaque mapped sRGB is a valid syntax style")
+    let mut obj = serde_json::Map::new();
+    obj.insert("color".into(), serde_json::json!(color));
+    if let Some(style) = font_style {
+        obj.insert("font_style".into(), serde_json::json!(style));
+    }
+    if let Some(weight) = font_weight {
+        obj.insert("font_weight".into(), serde_json::json!(weight));
+    }
+    serde_json::from_value(obj.into()).expect("opaque mapped sRGB is a valid syntax style")
 }
 
 #[cfg(test)]
@@ -627,20 +804,132 @@ mod tests {
                 {
                     assert!(contrast(kit.colors.muted_foreground, row) >= 4.5);
                     assert!(contrast(mark, row) >= 4.5);
-                    for ink in [
-                        &native.keyword,
-                        &native.function,
-                        &native.string,
-                        &native.constant,
-                        &native.comment,
-                    ]
-                    .into_iter()
-                    .map(|style| style.as_ref().unwrap().color.unwrap())
-                    .chain([t.text.primary])
-                    {
-                        assert!(contrast(ink, row) >= 4.5);
-                        assert!(contrast(ink, inline) >= 4.5);
+                    assert!(contrast(t.text.primary, row) >= 4.5);
+                    assert!(contrast(t.text.primary, inline) >= 4.5);
+                }
+                for style in [
+                    &native.keyword,
+                    &native.preproc,
+                    &native.tag,
+                    &native.operator,
+                    &native.function,
+                    &native.constructor,
+                    &native.type_,
+                    &native.string,
+                    &native.string_escape,
+                    &native.constant,
+                    &native.number,
+                    &native.boolean,
+                    &native.attribute,
+                    &native.label,
+                    &native.property,
+                    &native.variable_special,
+                    &native.comment,
+                    &native.comment_doc,
+                    &native.punctuation,
+                    &native.title,
+                    &native.emphasis,
+                    &native.emphasis_strong,
+                    &native.link_text,
+                    &native.link_uri,
+                ] {
+                    let ink = style.as_ref().unwrap().color.unwrap();
+                    for bg in [t.surfaces.canvas, t.surfaces.panel, t.surfaces.overlay] {
+                        assert!(contrast(ink, bg) >= 4.5);
                     }
+                }
+            }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn vivid_syntax_palette_preserves_chroma_separation_and_typography(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{FontStyle, FontWeight};
+        let oklab_distance = |a: Hsla, b: Hsla| {
+            let (la, aa, ba) = rgb_to_oklab(a);
+            let (lb, ab, bb) = rgb_to_oklab(b);
+            ((la - lb).powi(2) + (aa - ab).powi(2) + (ba - bb).powi(2)).sqrt()
+        };
+        let generated = ["#1E1E2E", "#F5EEDF"].map(|seed| {
+            zevria_theme::generate_theme(seed.parse().unwrap())
+                .unwrap()
+                .palette
+                .tokens()
+        });
+        let built_ins = [
+            zevria_theme::ZEVRIA_GRAPHITE,
+            zevria_theme::ZEVRIA_GRAPHITE_LIGHT,
+            zevria_theme::ZEVRIA_DARK,
+        ];
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            for tokens in built_ins.into_iter().chain(generated) {
+                apply(tokens, cx);
+                let t = palette(cx);
+                let s = tones(cx).syntax;
+                let native = &Theme::global(cx).highlight_theme.style.syntax;
+
+                for (name, ink) in [
+                    ("keyword", s.keyword),
+                    ("preproc", s.preproc),
+                    ("function", s.function),
+                    ("type", s.type_),
+                    ("string", s.string),
+                    ("constant", s.constant),
+                    ("attribute", s.attribute),
+                    ("property", s.property),
+                    ("variable_special", s.variable_special),
+                    ("operator", s.operator),
+                    ("title", s.title),
+                    ("link", s.link),
+                ] {
+                    let (_, chroma, _) = rgb_to_oklch(ink);
+                    assert_ne!(ink, t.text.primary, "{name} collapsed to primary text");
+                    assert!(
+                        chroma >= 0.08,
+                        "{name} chroma too low ({chroma:.3}); syntax highlighting would look washed out"
+                    );
+                    for bg in [t.surfaces.canvas, t.surfaces.panel, t.surfaces.overlay] {
+                        assert!(contrast(ink, bg) >= 4.5, "{name} failed AA contrast");
+                    }
+                }
+                for (name, ink) in [
+                    ("keyword", s.keyword),
+                    ("function", s.function),
+                    ("type", s.type_),
+                    ("string", s.string),
+                    ("constant", s.constant),
+                    ("variable_special", s.variable_special),
+                    ("property", s.property),
+                ] {
+                    let dist = oklab_distance(ink, t.text.primary);
+                    assert!(
+                        dist >= 0.20,
+                        "{name} is too close to primary text in OKLab ({dist:.3})"
+                    );
+                }
+                assert_ne!(s.punctuation, t.text.primary);
+                assert_ne!(s.comment, t.text.primary);
+
+                for name in ["keyword", "preproc", "title"] {
+                    assert_eq!(
+                        native.style(name).unwrap().font_weight,
+                        Some(FontWeight::SEMIBOLD),
+                        "{name} should use Semibold weight"
+                    );
+                }
+                assert_eq!(
+                    native.style("emphasis.strong").unwrap().font_weight,
+                    Some(FontWeight::BOLD)
+                );
+                for name in ["comment", "comment.doc", "emphasis", "link_uri"] {
+                    assert_eq!(
+                        native.style(name).unwrap().font_style,
+                        Some(FontStyle::Italic),
+                        "{name} should be italic"
+                    );
                 }
             }
         });

@@ -329,9 +329,9 @@ impl DesktopWindow {
                 .soft_wrap(false);
             e.set_readonly(true, cx);
             if file.text().len() <= 256 * 1024
-                && let Some(ext) = file.path.rsplit_once('.').map(|(_, e)| e)
+                && let Some(lang) = highlighter_language_for_path(&file.path)
             {
-                e.set_highlighter(ext.to_owned(), cx);
+                e.set_highlighter(lang, cx);
             }
             e.set_value(file.text().to_owned(), window, cx);
             e.set_selected_range(
@@ -877,5 +877,94 @@ impl DesktopWindow {
         };
         input.update(cx, |s, cx| s.focus(window, cx));
         cx.notify();
+    }
+}
+
+pub(super) fn highlighter_language_for_path(path: &str) -> Option<String> {
+    let name = path
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.is_empty())?;
+    let lower = name.to_ascii_lowercase();
+    let special = match lower.as_str() {
+        "makefile" | "gnumakefile" => Some("make"),
+        "dockerfile" | "containerfile" => Some("dockerfile"),
+        "cmakelists.txt" => Some("cmake"),
+        "cargo.lock" => Some("toml"),
+        ".gitignore" | ".dockerignore" | ".ignore" => Some("gitignore"),
+        ".bashrc" | ".zshrc" | ".profile" | ".bash_profile" | ".zprofile" | ".env" => Some("bash"),
+        "gemfile" | "rakefile" | "podfile" | "vagrantfile" => Some("ruby"),
+        _ => None,
+    };
+    if let Some(lang) = special {
+        return Some(lang.to_owned());
+    }
+    let (stem, ext) = lower.rsplit_once('.')?;
+    if stem.is_empty() || ext.is_empty() {
+        return None;
+    }
+    Some(match ext {
+        "ipp" | "tpp" | "inl" | "ixx" | "cppm" => "cpp".to_owned(),
+        other => other.to_owned(),
+    })
+}
+
+#[cfg(test)]
+mod highlighter_path_tests {
+    use super::highlighter_language_for_path;
+
+    #[test]
+    fn resolves_extensions_special_filenames_and_ignores_directory_dots() {
+        assert_eq!(
+            highlighter_language_for_path("include/gpf/project_polylines_on_mesh.hpp").as_deref(),
+            Some("hpp")
+        );
+        assert_eq!(
+            highlighter_language_for_path("Main.HPP").as_deref(),
+            Some("hpp")
+        );
+        assert_eq!(
+            highlighter_language_for_path("src/lib.rs").as_deref(),
+            Some("rs")
+        );
+        for cpp_header in [
+            "detail/impl.ipp",
+            "math.tpp",
+            "util.inl",
+            "mod.ixx",
+            "a.cppm",
+        ] {
+            assert_eq!(
+                highlighter_language_for_path(cpp_header).as_deref(),
+                Some("cpp"),
+                "{cpp_header}"
+            );
+        }
+        assert_eq!(
+            highlighter_language_for_path("Makefile").as_deref(),
+            Some("make")
+        );
+        assert_eq!(
+            highlighter_language_for_path("v1.0/Makefile").as_deref(),
+            Some("make")
+        );
+        assert_eq!(
+            highlighter_language_for_path("docker/Dockerfile").as_deref(),
+            Some("dockerfile")
+        );
+        assert_eq!(
+            highlighter_language_for_path("CMakeLists.txt").as_deref(),
+            Some("cmake")
+        );
+        assert_eq!(
+            highlighter_language_for_path("Cargo.lock").as_deref(),
+            Some("toml")
+        );
+        assert_eq!(
+            highlighter_language_for_path(".gitignore").as_deref(),
+            Some("gitignore")
+        );
+        assert_eq!(highlighter_language_for_path("a.b/README"), None);
+        assert_eq!(highlighter_language_for_path(".hidden"), None);
     }
 }

@@ -12,7 +12,6 @@ use gpui_kit::component::{
 use gpui_kit::{prelude::*, *};
 use std::{sync::Arc, time::Duration};
 use zevria_presentation::{shell::ShellToken, status_icon::StatusIcon};
-use zevria_theme::ZevriaTheme;
 
 pub const SIDEBAR: f32 = 256.;
 pub const TITLE_BAR: f32 = 40.;
@@ -732,13 +731,15 @@ pub fn thought_markdown(cx: &App) -> TextViewStyle {
         )
 }
 
-pub fn shell_ink(token: ShellToken, t: &ZevriaTheme<Hsla>) -> Hsla {
+pub fn shell_ink(token: ShellToken, cx: &App) -> Hsla {
+    let t = palette(cx);
+    let s = tones(cx).syntax;
     match token {
-        ShellToken::Program => t.syntax.function,
-        ShellToken::Flag | ShellToken::Number | ShellToken::Variable => t.syntax.constant,
-        ShellToken::String => t.syntax.string,
-        ShellToken::Operator | ShellToken::Keyword => t.syntax.keyword,
-        ShellToken::Comment | ShellToken::Routing => t.syntax.comment,
+        ShellToken::Program => s.function,
+        ShellToken::Flag | ShellToken::Number | ShellToken::Variable => s.constant,
+        ShellToken::String => s.string,
+        ShellToken::Operator | ShellToken::Keyword => s.keyword,
+        ShellToken::Comment | ShellToken::Routing => s.comment,
         ShellToken::Assignment => t.text.secondary,
     }
 }
@@ -913,8 +914,8 @@ mod tests {
                 status_color(StatusIcon::Done, t.text.primary, cx),
                 t.feedback.success
             );
-            assert_eq!(shell_ink(ShellToken::Program, &t), t.syntax.function);
-            assert_eq!(shell_ink(ShellToken::Routing, &t), t.syntax.comment);
+            assert_eq!(shell_ink(ShellToken::Program, cx), tone.syntax.function);
+            assert_eq!(shell_ink(ShellToken::Routing, cx), tone.syntax.comment);
             let mut ring = focus_ring(6., cx);
             assert_eq!(ring.style().corner_radii.top_left, Some(px(10.).into()));
         });

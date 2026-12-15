@@ -363,10 +363,10 @@ incomplete/streaming input; it is a presentation heuristic, not a shell parser.
 Desktop command headers, every TUI command row/fold header, and both frontends'
 Jobs surfaces and notices use the stripped display. The TUI
 runs its existing Bash grammar on that text, so the real program gets function
-ink. Desktop maps shell spans onto existing semantic tokens: programs to
-`syntax.function`; flags, numbers and expansions to `syntax.constant`; strings
-and heredocs to `syntax.string`; operators/keywords to `syntax.keyword`; comments
-and routing to `syntax.comment`; leading assignments to secondary ink. Ordinary
+ink. Desktop maps shell spans onto its derived desktop syntax palette: programs to
+function ink; flags, numbers and expansions to constant ink; strings and
+heredocs to string ink; operators/keywords to keyword ink; comments and routing
+to comment ink; leading assignments to secondary ink. Ordinary
 arguments keep primary ink. Path headers mute the directory and retain primary
 ink for the file name.
 
@@ -594,10 +594,13 @@ appearance. The light sibling is near-neutral paper, not cream: `#FBFAF8` plane,
 `#201E1B` plane and `#63DFB1` Build mint unchanged. A named theme pins one palette
 in **both** frontends; the TUI default remains Zevria Dark. See [themes](themes.md).
 
-Components consume semantic roles. Pencil, thread and focus tones are derived
-once per palette; pencil seeks APCA magnitude 75 between secondary and primary
-ink, thread seeks 3:1 against the plane, and focus uses the selection color.
-Reference palettes retain the shared 27-reference schema and validation contract.
+Components consume semantic roles. Pencil, thread, focus and vivid desktop
+syntax tones are derived once per palette; pencil seeks APCA magnitude 75
+between secondary and primary ink, thread seeks 3:1 against the plane, focus
+uses the selection color, and syntax inks boost chroma in OKLCH with distinct
+hue roles, italic comments, semibold keywords/headings, and softened
+punctuation while meeting WCAG AA (4.5:1) across code surfaces. Reference
+palettes retain the shared 27-reference schema and validation contract.
 Native appearance changes update Kit, Markdown, syntax/diff colors and the
 color-keyed math raster inputs, without changing transcript or provider data.
 
