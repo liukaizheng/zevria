@@ -238,3 +238,357 @@ fn windows_quit_shortcut_and_menu_stop_the_controller(cx: &mut TestAppContext) {
         );
     }
 }
+
+fn dispatch_mouse_down(
+    window: &mut NativeWindow,
+    button: gpui_kit::MouseButton,
+    position: Point<Pixels>,
+    cx: &mut App,
+) -> gpui_kit::DispatchEventResult {
+    window.dispatch_event(
+        gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+            button,
+            position,
+            modifiers: gpui_kit::Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }),
+        cx,
+    )
+}
+
+fn dispatch_mouse_up(
+    window: &mut NativeWindow,
+    button: gpui_kit::MouseButton,
+    position: Point<Pixels>,
+    cx: &mut App,
+) -> gpui_kit::DispatchEventResult {
+    window.dispatch_event(
+        gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+            button,
+            position,
+            modifiers: gpui_kit::Modifiers::default(),
+            click_count: 1,
+        }),
+        cx,
+    )
+}
+
+fn assert_title_bar_button_stops_caption_drag(
+    window: &mut NativeWindow,
+    id: &'static str,
+    cx: &mut App,
+) {
+    let center = window.find(id).bounds().center();
+    for button in [gpui_kit::MouseButton::Left, gpui_kit::MouseButton::Right] {
+        let down = dispatch_mouse_down(window, button, center, cx);
+        assert!(
+            !down.propagate,
+            "{id} must stop {button:?} mouse-down propagation so DefWindowProcW does not capture HTCAPTION"
+        );
+        // Release outside the button so the probe does not trigger the button's on_click side effects.
+        let outside = gpui_kit::point(px(0.), px(style::TITLE_BAR + 40.));
+        dispatch_mouse_up(window, button, outside, cx);
+    }
+}
+
+#[gpui_kit::test]
+fn title_bar_buttons_stop_caption_drag_while_empty_strip_remains_draggable(
+    cx: &mut TestAppContext,
+) {
+    use zevria_foundation::{SubtaskDescriptor, SubtaskId, SubtaskKind, SubtaskStatus};
+    use zevria_session_api::SubtaskEvent;
+
+    let (window, view, controller, _receiver) = setup(cx);
+
+    // 1. Default live session buttons + empty drag area.
+    interact(window, cx, |window, cx| {
+        for id in [
+            "toggle-sidebar",
+            "toggle-git-diff",
+            "toggle-git-graph",
+            "open-side-chat",
+            "toggle-details",
+            "open-shortcuts",
+        ] {
+            assert_title_bar_button_stops_caption_drag(window, id, cx);
+        }
+
+        let bar = window.find("title-bar").bounds();
+        let title = window.find("workspace-title").bounds();
+        let diff = window.find("toggle-git-diff").bounds();
+        let empty_strip = gpui_kit::point((title.right() + diff.left()) / 2., bar.center().y);
+        let down = dispatch_mouse_down(window, gpui_kit::MouseButton::Left, empty_strip, cx);
+        assert!(
+            down.propagate,
+            "empty title bar strip must keep propagating so Windows caption drag still works"
+        );
+        dispatch_mouse_up(window, gpui_kit::MouseButton::Left, empty_strip, cx);
+
+        // A real mouse-down + mouse-up click still triggers button actions.
+        let shortcuts = window.find("open-shortcuts").bounds().center();
+        let down = dispatch_mouse_down(window, gpui_kit::MouseButton::Left, shortcuts, cx);
+        assert!(!down.propagate);
+        dispatch_mouse_up(window, gpui_kit::MouseButton::Left, shortcuts, cx);
+    });
+    interact(window, cx, |window, cx| {
+        assert!(window.find("shortcuts-sheet").visible());
+        window.press("escape", cx);
+    });
+
+    // 2. Conditional "Review plan" button (submitted plan with dialog hidden).
+    event(
+        &controller,
+        E::Plan(PlanEvent::StateChanged {
+            state: Box::new(PlanWorkflowState::Ready {
+                artifact: PlanArtifact {
+                    version: PlanVersion {
+                        id: PlanId::new(),
+                        revision: 1,
+                    },
+                    title: "Plan".into(),
+                    markdown: "Review steps".into(),
+                    source_turn_id: TurnId::new(1),
+                },
+            }),
+        }),
+        cx,
+    );
+    controller.update(cx, |controller, cx| {
+        if let Some(slot) = controller.active_mut() {
+            slot.model.root.workflow.hide();
+        }
+        cx.notify();
+    });
+    interact(window, cx, |window, cx| {
+        assert_title_bar_button_stops_caption_drag(window, "review-plan", cx);
+    });
+
+    // 3. Conditional "Conversation" (`back-to-root`) button while inspecting a subtask.
+    let child_id = SubtaskId::new("child");
+    event(
+        &controller,
+        E::Subtask(SubtaskEvent::Launched {
+            turn_id: TurnId::new(2),
+            call_id: "child".into(),
+            entry_index: 0,
+            descriptor: Box::new(SubtaskDescriptor {
+                id: child_id.clone(),
+                parent_session_id: "session".into(),
+                title: "Inspect child".into(),
+                kind: SubtaskKind::Explore,
+                workspace: None,
+                status: SubtaskStatus::Running,
+            }),
+        }),
+        cx,
+    );
+    controller.update(cx, |controller, cx| {
+        controller.select_pane(Some(child_id), cx)
+    });
+    interact(window, cx, |window, cx| {
+        assert_title_bar_button_stops_caption_drag(window, "back-to-root", cx);
+        let back = window.find("back-to-root").bounds().center();
+        let down = dispatch_mouse_down(window, gpui_kit::MouseButton::Left, back, cx);
+        assert!(!down.propagate);
+        dispatch_mouse_up(window, gpui_kit::MouseButton::Left, back, cx);
+    });
+    interact(window, cx, |window, _| {
+        assert!(window.try_find("back-to-root").is_none());
+    });
+
+    // 4. Conditional narrow-window "Sessions" (`git-title-back-to-sessions`) button in Git workspace.
+    let (narrow_win, narrow_view, narrow_ctrl, _narrow_rx) = setup_at_size(cx, 720., 520.);
+    let temp = tempfile::tempdir().unwrap();
+    narrow_ctrl.update(cx, |c, cx| {
+        c.active_mut().unwrap().workspace = temp.path().into();
+        cx.notify();
+    });
+    interact(narrow_win, cx, |window, cx| {
+        let graph = window.find("toggle-git-graph").bounds().center();
+        let down = dispatch_mouse_down(window, gpui_kit::MouseButton::Left, graph, cx);
+        assert!(!down.propagate);
+        dispatch_mouse_up(window, gpui_kit::MouseButton::Left, graph, cx);
+    });
+    interact(narrow_win, cx, |window, cx| {
+        assert!(narrow_view.read(cx).git_diff_open());
+        assert_title_bar_button_stops_caption_drag(window, "git-title-back-to-sessions", cx);
+        let back = window.find("git-title-back-to-sessions").bounds().center();
+        let down = dispatch_mouse_down(window, gpui_kit::MouseButton::Left, back, cx);
+        assert!(!down.propagate);
+        dispatch_mouse_up(window, gpui_kit::MouseButton::Left, back, cx);
+    });
+    interact(narrow_win, cx, |_, cx| {
+        assert!(!narrow_view.read(cx).git_diff_open());
+        assert!(view.read(cx).sidebar_visible(1240.));
+    });
+}
+
+#[gpui_kit::test]
+fn title_bar_button_occludes_underlying_drag_hitbox(cx: &mut TestAppContext) {
+    use gpui_kit::{
+        Context, Hitbox, HitboxBehavior, IntoElement, ParentElement as _, Render, Styled as _,
+        canvas, div, point,
+    };
+    use std::cell::RefCell;
+
+    struct DragProbe {
+        drag_hitbox: Rc<RefCell<Option<Hitbox>>>,
+    }
+
+    impl Render for DragProbe {
+        fn render(&mut self, _: &mut NativeWindow, _: &mut Context<Self>) -> impl IntoElement {
+            let drag_hitbox = self.drag_hitbox.clone();
+            div()
+                .w(px(240.))
+                .h(px(style::TITLE_BAR))
+                .relative()
+                .flex()
+                .items_center()
+                .child(
+                    canvas(
+                        move |bounds, window, _| {
+                            // Mirrors `TitleBar`'s `bar` drag hitbox (`HitboxBehavior::Normal`).
+                            let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+                            *drag_hitbox.borrow_mut() = Some(hitbox);
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .child(super::super::window::title_bar_button(
+                    gpui_kit::component::button::Button::new("probe-button").label("Expand"),
+                ))
+        }
+    }
+
+    let drag_hitbox = Rc::new(RefCell::new(None));
+    let (window, _) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Point::default(),
+                    size: size(px(320.), px(120.)),
+                })),
+                ..Default::default()
+            },
+            cx,
+            {
+                let drag_hitbox = drag_hitbox.clone();
+                move |_, cx| cx.new(|_| DragProbe { drag_hitbox })
+            },
+        )
+        .unwrap()
+    });
+    let window = window.downcast::<gpui_kit::base::Root>().unwrap();
+
+    interact(window, cx, |window, cx| {
+        let hitbox = drag_hitbox
+            .borrow()
+            .clone()
+            .expect("background drag hitbox");
+        let button = window.find("probe-button").bounds();
+
+        // Moving over the button must exclude the underlying drag hitbox from
+        // `window.mouse_hit_test.ids` (`should_handle_scroll` checks `ids.contains`),
+        // which is the exact predicate GPUI's `on_hit_test_window_control` uses.
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: button.center(),
+                pressed_button: None,
+                modifiers: gpui_kit::Modifiers::default(),
+            }),
+            cx,
+        );
+        assert!(
+            !hitbox.should_handle_scroll(window),
+            "title_bar_button must occlude the underlying drag hitbox from WM_NCHITTEST"
+        );
+
+        // Moving onto the uncovered drag strip must still hit the drag hitbox.
+        let empty = point(button.right() + px(24.), button.center().y);
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: empty,
+                pressed_button: None,
+                modifiers: gpui_kit::Modifiers::default(),
+            }),
+            cx,
+        );
+        assert!(
+            hitbox.should_handle_scroll(window),
+            "uncovered drag strip must still hit the drag hitbox"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn open_side_chat_title_bar_button_preserves_and_quotes_transcript_selection(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::base::TextSelection;
+    use zevria_session_api::SideChatCommand;
+
+    let (window, _, controller, mut receiver) = setup(cx);
+    let turn_id = TurnId::new(1);
+    for turn in [
+        TurnEvent::Started {
+            turn_id,
+            mode: SessionMode::Build,
+            message: Message::user("Quote me"),
+            file_selections: Default::default(),
+            references: vec![],
+        },
+        TurnEvent::ModelCallStarted { turn_id, call: 1 },
+        TurnEvent::Completed {
+            turn_id,
+            message: Message::assistant("Quoted first line\n\nQuoted second line"),
+            attempt_id: None,
+        },
+    ] {
+        event(&controller, E::Turn(turn), cx);
+    }
+
+    // Drain startup management commands (e.g. initial skill discovery) before clicking Side Chat.
+    while receiver.try_recv().is_ok() {}
+
+    interact(window, cx, |window, cx| {
+        let answer = window.find("answer").bounds();
+        let start = gpui_kit::point(
+            answer.left() + px(1.),
+            answer.top() + px(style::READING.leading / 2.),
+        );
+        let end = gpui_kit::point(answer.right() - px(1.), answer.bottom() - px(1.));
+        dispatch_mouse_down(window, gpui_kit::MouseButton::Left, start, cx);
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: end,
+                pressed_button: Some(gpui_kit::MouseButton::Left),
+                modifiers: gpui_kit::Modifiers::default(),
+            }),
+            cx,
+        );
+        dispatch_mouse_up(window, gpui_kit::MouseButton::Left, end, cx);
+        assert!(TextSelection::has_selection(window, cx));
+
+        let side_chat = window.find("open-side-chat").bounds().center();
+        let down = dispatch_mouse_down(window, gpui_kit::MouseButton::Left, side_chat, cx);
+        assert!(!down.propagate);
+        dispatch_mouse_up(window, gpui_kit::MouseButton::Left, side_chat, cx);
+    });
+
+    match receiver.try_recv().unwrap() {
+        SessionCommand::Control(ControlCommand::SideChat(SideChatCommand::Create {
+            quoted_excerpt: Some(excerpt),
+            ..
+        })) => {
+            assert!(
+                excerpt.contains("Quoted first line"),
+                "expected selected transcript text to be preserved and quoted, got {excerpt:?}"
+            );
+        }
+        other => panic!("expected SideChatCommand::Create with quoted_excerpt, got {other:?}"),
+    }
+}

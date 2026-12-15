@@ -632,6 +632,21 @@ impl DesktopWindow {
         self.controller.update(cx, |this, cx| this.cancel(cx));
     }
 }
+/// Marks a button inside `TitleBar` as a non-draggable control on Windows.
+/// `.occlude()` (`HitboxBehavior::BlockMouse`) excludes the underlying
+/// `WindowControlArea::Drag` hitbox from `WM_NCHITTEST` (`HTCAPTION`), so
+/// clicks use client-area `WM_LBUTTONDOWN`/`WM_LBUTTONUP` (with pointer
+/// capture) and never trigger caption drag, double-click maximize, or the
+/// system title-bar context menu. Stopping mouse-down propagation also guards
+/// clicks that arrive before a preceding mouse-move refreshes GPUI's cached
+/// hit test.
+pub(super) fn title_bar_button(button: Button) -> Button {
+    button
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+}
+
 impl DesktopWindow {
     fn with_transcript(
         &mut self,
@@ -708,7 +723,7 @@ impl DesktopWindow {
                 )
             };
             if !visible {
-                main = main.child(
+                main = main.child(title_bar_button(
                     Button::new("git-title-back-to-sessions")
                         .ghost()
                         .xsmall()
@@ -718,7 +733,7 @@ impl DesktopWindow {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.close_git_diff(window, cx);
                         })),
-                );
+                ));
             }
             main = main.child(
                 style::CHROME
@@ -777,7 +792,7 @@ impl DesktopWindow {
                 .and_then(|id| model.children.iter().find(|c| &c.id == id))
         {
             main = main
-                .child(
+                .child(title_bar_button(
                     Button::new("back-to-root")
                         .ghost()
                         .small()
@@ -786,7 +801,7 @@ impl DesktopWindow {
                             this.controller
                                 .update(cx, |this, cx| this.select_pane(None, cx))
                         })),
-                )
+                ))
                 .child(style::label().text_color(t.text.muted).child("›"))
                 .child(
                     style::CHROME
@@ -827,7 +842,7 @@ impl DesktopWindow {
                 git_diff_open && git_tab == super::git_diff::GitWorkspaceTab::Changes;
             let graph_active = git_diff_open && git_tab == super::git_diff::GitWorkspaceTab::Graph;
             main = main
-                .child(
+                .child(title_bar_button(
                     style::icon_button(
                         "toggle-git-diff",
                         gpui_kit::assets::IconName::FileDiff,
@@ -837,8 +852,8 @@ impl DesktopWindow {
                     .when(changes_active, |b| b.bg(tone.list_selected))
                     .aria_expanded(changes_active)
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_git_diff(window, cx))),
-                )
-                .child(
+                ))
+                .child(title_bar_button(
                     style::icon_button(
                         "toggle-git-graph",
                         gpui_kit::assets::IconName::GitGraph,
@@ -848,26 +863,31 @@ impl DesktopWindow {
                     .when(graph_active, |b| b.bg(tone.list_selected))
                     .aria_expanded(graph_active)
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_git_graph(window, cx))),
-                );
+                ));
         }
         if transcript_shown && !git_diff_open {
             main = main.child(
-                div().keep_text_selection("preserve-title-selection").child(
-                    style::icon_button(
-                        "open-side-chat",
-                        gpui_kit::assets::IconName::MessageSquare,
-                        format!("Side Chat {}", Shortcut::TOGGLE_SIDE_CHAT.label()),
-                    )
-                    .tab_stop(false)
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_side_chat(window, cx))),
-                ),
+                div()
+                    .child(title_bar_button(
+                        style::icon_button(
+                            "open-side-chat",
+                            gpui_kit::assets::IconName::MessageSquare,
+                            format!("Side Chat {}", Shortcut::TOGGLE_SIDE_CHAT.label()),
+                        )
+                        .tab_stop(false)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_side_chat(window, cx)),
+                        ),
+                    ))
+                    // Paint after the occluded button so `KeepTextSelection` stays above its BlockMouse hitbox.
+                    .keep_text_selection("preserve-title-selection"),
             );
             let (label, shortcut) = if self.transcript.read(cx).has_expanded_details() {
                 ("Collapse details", Shortcut::COLLAPSE_ALL)
             } else {
                 ("Expand details", Shortcut::EXPAND_ALL)
             };
-            main = main.child(
+            main = main.child(title_bar_button(
                 Button::new("toggle-details")
                     .ghost()
                     .small()
@@ -878,14 +898,14 @@ impl DesktopWindow {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.with_transcript(cx, |view, cx| view.toggle_all_details(window, cx));
                     })),
-            );
+            ));
         }
         if transcript_shown
             && !git_diff_open
             && model.root.workflow.submitted_artifact().is_some()
             && model.root.workflow.dialog().is_none()
         {
-            main = main.child(
+            main = main.child(title_bar_button(
                 Button::new("review-plan")
                     .ghost()
                     .small()
@@ -905,9 +925,9 @@ impl DesktopWindow {
                         this.controller
                             .update(cx, |this, cx| this.open_plan_review(cx))
                     })),
-            );
+            ));
         }
-        main = main.child(
+        main = main.child(title_bar_button(
             style::icon_button(
                 "open-shortcuts",
                 gpui_kit::assets::IconName::Keyboard,
@@ -916,7 +936,7 @@ impl DesktopWindow {
             .flex_shrink_0()
             .aria_expanded(self.shortcuts_open())
             .on_click(cx.listener(|this, _, window, cx| this.toggle_shortcuts(window, cx))),
-        );
+        ));
         let background = if visible {
             0
         } else {
@@ -956,7 +976,7 @@ impl DesktopWindow {
             .child(
                 div()
                     .relative()
-                    .child(
+                    .child(title_bar_button(
                         style::icon_button("toggle-sidebar", IconName::PanelLeft, sidebar_tooltip)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.sidebar_override = Some(
@@ -964,7 +984,7 @@ impl DesktopWindow {
                                 );
                                 cx.notify();
                             })),
-                    )
+                    ))
                     .when(background != 0, |d| {
                         d.child(
                             style::active_dot(px(7.), t.feedback.info)
