@@ -12,7 +12,7 @@ use crate::{
 };
 use anyhow::{Result, anyhow};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -312,6 +312,226 @@ impl GitCompareDetail {
             .filter_map(|f| f.stats)
             .filter(|s| !s.binary)
             .fold((0, 0), |(a, d), s| (a + s.additions, d + s.deletions))
+    }
+}
+
+/// One file leaf in a [`CommitFileTree`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitFileTreeLeaf {
+    /// Index into the source `&[GitCommitFile]` slice.
+    pub file_index: usize,
+    /// Leaf filename (final path segment).
+    pub name: String,
+}
+
+/// One (possibly single-child compacted) directory node in a [`CommitFileTree`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitFileTreeFolder {
+    /// Canonical relative path key (e.g. `"include/gpf/predicates"`), unique within a tree.
+    pub key: String,
+    /// Compacted path segments (e.g. `["include", "gpf", "predicates"]`).
+    pub segments: Vec<String>,
+    /// Total number of changed files nested anywhere under this folder.
+    pub file_count: usize,
+    pub folders: Vec<CommitFileTreeFolder>,
+    pub files: Vec<CommitFileTreeLeaf>,
+}
+
+/// Payload of one visible row emitted by [`CommitFileTree::flatten`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommitFileTreeRowKind {
+    Folder {
+        key: String,
+        segments: Vec<String>,
+        expanded: bool,
+        file_count: usize,
+    },
+    File {
+        file_index: usize,
+        name: String,
+    },
+}
+
+/// One visible row in a flattened commit file tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitFileTreeRow {
+    pub depth: usize,
+    pub kind: CommitFileTreeRowKind,
+}
+
+/// Hierarchical, compact-folder representation of changed files in a commit or comparison.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommitFileTree {
+    pub folders: Vec<CommitFileTreeFolder>,
+    pub files: Vec<CommitFileTreeLeaf>,
+}
+
+#[derive(Default)]
+struct RawFileTreeDir {
+    dirs: BTreeMap<String, RawFileTreeDir>,
+    files: Vec<(String, usize)>,
+}
+
+fn cmp_tree_name(a: &str, b: &str) -> std::cmp::Ordering {
+    a.to_ascii_lowercase()
+        .cmp(&b.to_ascii_lowercase())
+        .then_with(|| a.cmp(b))
+}
+
+impl CommitFileTree {
+    /// Build a folders-first, single-child compacted file tree from `files`.
+    pub fn from_files(files: &[GitCommitFile]) -> Self {
+        let mut root = RawFileTreeDir::default();
+        for (file_index, file) in files.iter().enumerate() {
+            let source = if file.display_path.is_empty() {
+                file.repo_path.as_str()
+            } else {
+                file.display_path.as_str()
+            };
+            let parts: Vec<&str> = source.split('/').filter(|s| !s.is_empty()).collect();
+            let Some((&leaf_name, dir_parts)) = parts.split_last() else {
+                if !source.is_empty() {
+                    root.files.push((source.to_owned(), file_index));
+                }
+                continue;
+            };
+            let mut cursor = &mut root;
+            for dir in dir_parts {
+                cursor = cursor.dirs.entry((*dir).to_owned()).or_default();
+            }
+            cursor.files.push((leaf_name.to_owned(), file_index));
+        }
+
+        let (folders, root_files) = Self::finalize_children("", root);
+        Self {
+            folders,
+            files: root_files,
+        }
+    }
+
+    fn finalize_children(
+        parent_prefix: &str,
+        raw: RawFileTreeDir,
+    ) -> (Vec<CommitFileTreeFolder>, Vec<CommitFileTreeLeaf>) {
+        let mut folders: Vec<CommitFileTreeFolder> = raw
+            .dirs
+            .into_iter()
+            .map(|(name, dir)| Self::build_folder(parent_prefix, name, dir))
+            .collect();
+        folders.sort_by(|a, b| {
+            let a_first = a.segments.first().map(String::as_str).unwrap_or("");
+            let b_first = b.segments.first().map(String::as_str).unwrap_or("");
+            cmp_tree_name(a_first, b_first).then_with(|| a.key.cmp(&b.key))
+        });
+
+        let mut files: Vec<CommitFileTreeLeaf> = raw
+            .files
+            .into_iter()
+            .map(|(name, file_index)| CommitFileTreeLeaf { file_index, name })
+            .collect();
+        files.sort_by(|a, b| {
+            cmp_tree_name(&a.name, &b.name).then_with(|| a.file_index.cmp(&b.file_index))
+        });
+
+        (folders, files)
+    }
+
+    fn build_folder(
+        parent_prefix: &str,
+        name: String,
+        mut raw: RawFileTreeDir,
+    ) -> CommitFileTreeFolder {
+        let mut segments = vec![name];
+        while raw.dirs.len() == 1 && raw.files.is_empty() {
+            let (child_name, child_dir) = raw.dirs.into_iter().next().expect("single child dir");
+            segments.push(child_name);
+            raw = child_dir;
+        }
+        let joined = segments.join("/");
+        let key = if parent_prefix.is_empty() {
+            joined
+        } else {
+            format!("{parent_prefix}/{joined}")
+        };
+        let (folders, files) = Self::finalize_children(&key, raw);
+        let file_count = files.len() + folders.iter().map(|f| f.file_count).sum::<usize>();
+        CommitFileTreeFolder {
+            key,
+            segments,
+            file_count,
+            folders,
+            files,
+        }
+    }
+
+    /// Returns `true` if the tree contains at least one folder node.
+    pub fn has_folders(&self) -> bool {
+        !self.folders.is_empty()
+    }
+
+    /// Returns canonical keys for every folder node in depth-first order.
+    pub fn all_folder_keys(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        fn collect(folders: &[CommitFileTreeFolder], out: &mut Vec<String>) {
+            for folder in folders {
+                out.push(folder.key.clone());
+                collect(&folder.folders, out);
+            }
+        }
+        collect(&self.folders, &mut out);
+        out
+    }
+
+    /// Returns `true` if at least one currently visible folder is expanded.
+    pub fn has_any_expanded(&self, collapsed_dirs: &HashSet<String>) -> bool {
+        fn check(folders: &[CommitFileTreeFolder], collapsed: &HashSet<String>) -> bool {
+            for folder in folders {
+                if !collapsed.contains(&folder.key) {
+                    return true;
+                }
+            }
+            false
+        }
+        check(&self.folders, collapsed_dirs)
+    }
+
+    /// Flatten visible rows in display order, omitting descendants of collapsed folders.
+    pub fn flatten(&self, collapsed_dirs: &HashSet<String>) -> Vec<CommitFileTreeRow> {
+        let mut rows = Vec::new();
+        fn walk(
+            folders: &[CommitFileTreeFolder],
+            files: &[CommitFileTreeLeaf],
+            depth: usize,
+            collapsed: &HashSet<String>,
+            rows: &mut Vec<CommitFileTreeRow>,
+        ) {
+            for folder in folders {
+                let expanded = !collapsed.contains(&folder.key);
+                rows.push(CommitFileTreeRow {
+                    depth,
+                    kind: CommitFileTreeRowKind::Folder {
+                        key: folder.key.clone(),
+                        segments: folder.segments.clone(),
+                        expanded,
+                        file_count: folder.file_count,
+                    },
+                });
+                if expanded {
+                    walk(&folder.folders, &folder.files, depth + 1, collapsed, rows);
+                }
+            }
+            for file in files {
+                rows.push(CommitFileTreeRow {
+                    depth,
+                    kind: CommitFileTreeRowKind::File {
+                        file_index: file.file_index,
+                        name: file.name.clone(),
+                    },
+                });
+            }
+        }
+        walk(&self.folders, &self.files, 0, collapsed_dirs, &mut rows);
+        rows
     }
 }
 
@@ -1629,5 +1849,165 @@ mod tests {
         };
         assert_eq!(filtered.commit_count(), 2);
         assert_boundary_continuity(&filtered.rows);
+    }
+
+    fn synthetic_file(path: &str, status: GitFileStatus) -> GitCommitFile {
+        GitCommitFile {
+            repo_path: path.into(),
+            display_path: path.into(),
+            old_repo_path: None,
+            old_display_path: None,
+            status,
+            stats: None,
+        }
+    }
+
+    #[test]
+    fn commit_file_tree_compacts_single_child_folders_and_sorts_folders_first() {
+        let files = vec![
+            synthetic_file("Cargo.toml", GitFileStatus::Modified),
+            synthetic_file(
+                "include/gpf/predicates/filter/semi_static.hpp",
+                GitFileStatus::Modified,
+            ),
+            synthetic_file(
+                "include/gpf/predicates/core/sign.hpp",
+                GitFileStatus::Modified,
+            ),
+            synthetic_file(
+                "include/gpf/predicates/core/binary64.hpp",
+                GitFileStatus::Added,
+            ),
+            synthetic_file(
+                "include/gpf/predicates/arithmetic/interval.hpp",
+                GitFileStatus::Modified,
+            ),
+            synthetic_file("src/detail/grouped.hpp", GitFileStatus::Modified),
+            synthetic_file("src/lib.cpp", GitFileStatus::Modified),
+        ];
+
+        let tree = CommitFileTree::from_files(&files);
+        assert!(tree.has_folders());
+        assert_eq!(tree.folders.len(), 2);
+        assert_eq!(tree.files.len(), 1);
+        assert_eq!(tree.files[0].name, "Cargo.toml");
+        assert_eq!(tree.files[0].file_index, 0);
+
+        // `include/gpf/predicates` compacts into one folder because each step has 1 subfolder and 0 files.
+        let inc = &tree.folders[0];
+        assert_eq!(inc.key, "include/gpf/predicates");
+        assert_eq!(inc.segments, vec!["include", "gpf", "predicates"]);
+        assert_eq!(inc.file_count, 4);
+        assert_eq!(
+            inc.folders
+                .iter()
+                .map(|f| f.key.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "include/gpf/predicates/arithmetic",
+                "include/gpf/predicates/core",
+                "include/gpf/predicates/filter",
+            ]
+        );
+
+        // `src` has both a subfolder (`detail`) and a direct file (`lib.cpp`), so it does NOT compact.
+        let src = &tree.folders[1];
+        assert_eq!(src.key, "src");
+        assert_eq!(src.segments, vec!["src"]);
+        assert_eq!(src.file_count, 2);
+        assert_eq!(src.folders.len(), 1);
+        assert_eq!(src.folders[0].key, "src/detail");
+        assert_eq!(src.files.len(), 1);
+        assert_eq!(src.files[0].name, "lib.cpp");
+
+        // Expanded flatten emits folders before files at every level with exact depths.
+        let expanded = tree.flatten(&HashSet::new());
+        let labels: Vec<(usize, String)> = expanded
+            .iter()
+            .map(|row| match &row.kind {
+                CommitFileTreeRowKind::Folder { segments, .. } => {
+                    (row.depth, format!("D:{}", segments.join(" / ")))
+                }
+                CommitFileTreeRowKind::File { name, .. } => (row.depth, format!("F:{name}")),
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                (0, "D:include / gpf / predicates".into()),
+                (1, "D:arithmetic".into()),
+                (2, "F:interval.hpp".into()),
+                (1, "D:core".into()),
+                (2, "F:binary64.hpp".into()),
+                (2, "F:sign.hpp".into()),
+                (1, "D:filter".into()),
+                (2, "F:semi_static.hpp".into()),
+                (0, "D:src".into()),
+                (1, "D:detail".into()),
+                (2, "F:grouped.hpp".into()),
+                (1, "F:lib.cpp".into()),
+                (0, "F:Cargo.toml".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn commit_file_tree_flatten_respects_collapse_and_unique_nested_keys() {
+        let files = vec![
+            synthetic_file("a/common/mod.rs", GitFileStatus::Modified),
+            synthetic_file("a/lib.rs", GitFileStatus::Modified),
+            synthetic_file("b/common/mod.rs", GitFileStatus::Added),
+            synthetic_file("b/lib.rs", GitFileStatus::Modified),
+        ];
+
+        let tree = CommitFileTree::from_files(&files);
+        assert_eq!(
+            tree.all_folder_keys(),
+            vec!["a", "a/common", "b", "b/common"]
+        );
+
+        let mut collapsed = HashSet::new();
+        collapsed.insert("a/common".to_owned());
+        assert!(tree.has_any_expanded(&collapsed));
+
+        let rows = tree.flatten(&collapsed);
+        // `a/common` is collapsed (its `mod.rs` hidden), while `b/common/mod.rs` stays visible.
+        assert!(
+            !rows
+                .iter()
+                .any(|r| matches!(r.kind, CommitFileTreeRowKind::File { file_index: 0, .. }))
+        );
+        assert!(
+            rows.iter()
+                .any(|r| matches!(r.kind, CommitFileTreeRowKind::File { file_index: 2, .. }))
+        );
+
+        // Collapsing all top-level folders makes `has_any_expanded` return false.
+        let all: HashSet<String> = tree.all_folder_keys().into_iter().collect();
+        assert!(!tree.has_any_expanded(&all));
+        let top_only = tree.flatten(&all);
+        assert_eq!(top_only.len(), 2);
+    }
+
+    #[test]
+    fn commit_file_tree_handles_empty_and_root_only_lists() {
+        let empty = CommitFileTree::from_files(&[]);
+        assert!(!empty.has_folders());
+        assert!(empty.flatten(&HashSet::new()).is_empty());
+
+        let root_only = CommitFileTree::from_files(&[
+            synthetic_file("README.md", GitFileStatus::Modified),
+            synthetic_file("Cargo.toml", GitFileStatus::Modified),
+        ]);
+        assert!(!root_only.has_folders());
+        let rows = root_only.flatten(&HashSet::new());
+        assert_eq!(rows.len(), 2);
+        assert!(matches!(
+            &rows[0],
+            CommitFileTreeRow {
+                depth: 0,
+                kind: CommitFileTreeRowKind::File { name, file_index: 1 }
+            } if name == "Cargo.toml"
+        ));
     }
 }

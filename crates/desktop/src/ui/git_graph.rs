@@ -26,14 +26,18 @@ use gpui_kit::component::{
     tooltip::Tooltip,
 };
 use gpui_kit::{prelude::*, *};
-use std::{collections::HashSet, path::PathBuf, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+};
 use zevria_presentation::{
-    git_diff::GitDiffScope,
+    git_diff::{FileLineStats, GitDiffScope},
     git_graph::{
-        DEFAULT_GRAPH_LIMIT, GRAPH_PAGE_STEP, GitCommitDetail, GitCommitFile, GitCompareDetail,
-        GitGraphQuery, GitGraphRefFilter, GitGraphResult, GitGraphRow, GitGraphRowKind,
-        GitGraphSnapshot, GitRef, GitRefKind, GraphEdgeKind, GraphNodeKind, GraphRowLayout,
-        MAX_GRAPH_LIMIT, UncommittedSummary,
+        CommitFileTree, CommitFileTreeRowKind, DEFAULT_GRAPH_LIMIT, GRAPH_PAGE_STEP,
+        GitCommitDetail, GitCommitFile, GitCompareDetail, GitGraphQuery, GitGraphRefFilter,
+        GitGraphResult, GitGraphRow, GitGraphRowKind, GitGraphSnapshot, GitRef, GitRefKind,
+        GraphEdgeKind, GraphNodeKind, GraphRowLayout, MAX_GRAPH_LIMIT, UncommittedSummary,
     },
 };
 
@@ -43,6 +47,12 @@ const GRAPH_PAD_X: f32 = 12.;
 const DETAIL_DEFAULT_HEIGHT: f32 = 250.;
 const DETAIL_MIN_HEIGHT: f32 = 150.;
 const DETAIL_MAX_HEIGHT: f32 = 520.;
+const DETAIL_SPLIT_COMMIT_DEFAULT: f32 = 0.45;
+const DETAIL_SPLIT_COMPARE_DEFAULT: f32 = 0.38;
+const DETAIL_META_MIN_WIDTH: f32 = 220.;
+const DETAIL_FILES_MIN_WIDTH: f32 = 220.;
+const TREE_INDENT_STEP: f32 = 16.;
+const RAIL_TREE_INDENT_STEP: f32 = 12.;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum GraphCopyTarget {
@@ -57,6 +67,22 @@ impl Render for GraphDetailResize {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
     }
+}
+
+#[derive(Clone)]
+struct GraphDetailSplitResize;
+
+impl Render for GraphDetailSplitResize {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum CommitFilesViewMode {
+    #[default]
+    Tree,
+    List,
 }
 
 enum GitGraphLoadState {
@@ -139,6 +165,10 @@ pub(super) struct GitGraphView {
     detail_open: bool,
     detail_height: f32,
     detail_drag_grab: Pixels,
+    detail_split_ratio: Option<f32>,
+    detail_split_drag_grab: Pixels,
+    files_view_mode: CommitFilesViewMode,
+    collapsed_dirs: HashSet<String>,
     detail: CommitDetailState,
     detail_generation: u64,
     detail_task: Option<Task<()>>,
@@ -199,6 +229,10 @@ impl GitGraphView {
             detail_open: true,
             detail_height: DETAIL_DEFAULT_HEIGHT,
             detail_drag_grab: px(0.),
+            detail_split_ratio: None,
+            detail_split_drag_grab: px(0.),
+            files_view_mode: CommitFilesViewMode::Tree,
+            collapsed_dirs: HashSet::new(),
             detail: CommitDetailState::Idle,
             detail_generation: 0,
             detail_task: None,
@@ -248,6 +282,28 @@ impl GitGraphView {
             CommitDetailState::Compare(detail) => &detail.files,
             _ => &[],
         }
+    }
+
+    pub(super) fn detail_meta_width(&self, avail_width: f32, default_ratio: f32) -> f32 {
+        let min_w = DETAIL_META_MIN_WIDTH;
+        let max_w = (avail_width - DETAIL_FILES_MIN_WIDTH).max(min_w);
+        let ratio = self.detail_split_ratio.unwrap_or(default_ratio);
+        (avail_width * ratio).clamp(min_w, max_w)
+    }
+
+    #[cfg(test)]
+    pub(super) fn detail_split_ratio(&self) -> Option<f32> {
+        self.detail_split_ratio
+    }
+
+    #[cfg(test)]
+    pub(super) fn files_view_mode(&self) -> CommitFilesViewMode {
+        self.files_view_mode
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_folder_collapsed(&self, key: &str) -> bool {
+        self.collapsed_dirs.contains(key)
     }
 
     #[cfg(test)]
@@ -389,6 +445,7 @@ impl DesktopWindow {
         self.git_graph.selected = None;
         self.git_graph.compare = CompareState::Inactive;
         self.git_graph.detail = CommitDetailState::Idle;
+        self.git_graph.collapsed_dirs.clear();
         self.git_graph.file_diff = None;
         self.git_graph.search_matches.clear();
         self.git_graph.active_match = 0;
@@ -734,6 +791,7 @@ impl DesktopWindow {
         };
         self.git_graph.detail_generation = self.git_graph.detail_generation.wrapping_add(1);
         let generation = self.git_graph.detail_generation;
+        self.git_graph.collapsed_dirs.clear();
         self.git_graph.detail = CommitDetailState::Loading;
 
         let repo_root = snapshot.repo_root.clone();
@@ -771,6 +829,7 @@ impl DesktopWindow {
         };
         self.git_graph.detail_generation = self.git_graph.detail_generation.wrapping_add(1);
         let generation = self.git_graph.detail_generation;
+        self.git_graph.collapsed_dirs.clear();
         self.git_graph.detail = CommitDetailState::Loading;
 
         let repo_root = snapshot.repo_root.clone();
@@ -1058,6 +1117,56 @@ impl DesktopWindow {
             self.git_graph.detail_height = target;
             cx.notify();
         }
+    }
+
+    fn resize_git_graph_detail_split(
+        &mut self,
+        pointer_from_left: Pixels,
+        container_width: f32,
+        cx: &mut Context<Self>,
+    ) {
+        if container_width <= 0. {
+            return;
+        }
+        let min_w = DETAIL_META_MIN_WIDTH;
+        let max_w = (container_width - DETAIL_FILES_MIN_WIDTH).max(min_w);
+        let desired = f32::from(pointer_from_left - self.git_graph.detail_split_drag_grab);
+        let clamped = desired.clamp(min_w, max_w);
+        let ratio = (clamped / container_width).clamp(0.05, 0.95);
+        let prev_w = self
+            .git_graph
+            .detail_split_ratio
+            .map(|r| (container_width * r).clamp(min_w, max_w));
+        if prev_w.is_none_or(|prev| (prev - clamped).abs() > 0.25) {
+            self.git_graph.detail_split_ratio = Some(ratio);
+            cx.notify();
+        }
+    }
+
+    fn reset_git_graph_detail_split(&mut self, cx: &mut Context<Self>) {
+        if self.git_graph.detail_split_ratio.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn toggle_git_graph_folder(&mut self, key: String, cx: &mut Context<Self>) {
+        if !self.git_graph.collapsed_dirs.remove(&key) {
+            self.git_graph.collapsed_dirs.insert(key);
+        }
+        cx.notify();
+    }
+
+    fn toggle_all_git_graph_folders(&mut self, cx: &mut Context<Self>) {
+        let tree = CommitFileTree::from_files(self.git_graph.current_detail_files());
+        if !tree.has_folders() {
+            return;
+        }
+        if tree.has_any_expanded(&self.git_graph.collapsed_dirs) {
+            self.git_graph.collapsed_dirs.extend(tree.all_folder_keys());
+        } else {
+            self.git_graph.collapsed_dirs.clear();
+        }
+        cx.notify();
     }
 
     fn step_git_graph_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -1615,6 +1724,13 @@ impl DesktopWindow {
                     );
                 }),
             )
+            .on_drag_move(cx.listener(
+                |this, event: &DragMoveEvent<GraphDetailSplitResize>, _, cx| {
+                    let container_width = f32::from(event.bounds.size.width);
+                    let pointer_from_left = event.event.position.x - event.bounds.left();
+                    this.resize_git_graph_detail_split(pointer_from_left, container_width, cx);
+                },
+            ))
             .child(toolbar)
             .children(compare_banner)
             .child(
@@ -2620,8 +2736,41 @@ impl DesktopWindow {
             .bg(t.surfaces.panel)
             .border_t_1()
             .border_color(t.surfaces.border)
-            .child(handle)
             .child(content)
+            .child(handle)
+            .into_any_element()
+    }
+
+    fn detail_split_resize_handle(&self, default_ratio: f32, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity().downgrade();
+        resize_handle("git-graph-detail-split-resize", Axis::Horizontal)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    GlobalState::suppress_text_selection(cx);
+                    let width = f32::from(window.viewport_size().width);
+                    let sidebar_visible = this.sidebar_visible(width);
+                    let avail = width - if sidebar_visible { style::SIDEBAR } else { 0. };
+                    let workspace_left = px(width - avail);
+                    let current_w = this.git_graph.detail_meta_width(avail, default_ratio);
+                    let seam_x = workspace_left + px(current_w);
+                    this.git_graph.detail_split_drag_grab = event.position.x - seam_x;
+                }),
+            )
+            .on_drag(GraphDetailSplitResize, move |_, _, window, cx| {
+                let width = f32::from(window.viewport_size().width);
+                let mouse_x = window.mouse_position().x;
+                let _ = view.update(cx, |this, cx| {
+                    let sidebar_visible = this.sidebar_visible(width);
+                    let avail = width - if sidebar_visible { style::SIDEBAR } else { 0. };
+                    let workspace_left = px(width - avail);
+                    this.resize_git_graph_detail_split(mouse_x - workspace_left, avail, cx);
+                });
+                cx.new(|_| GraphDetailSplitResize)
+            })
+            .on_double_click(cx.listener(|this, _, _, cx| {
+                this.reset_git_graph_detail_split(cx);
+            }))
             .into_any_element()
     }
 
@@ -2704,15 +2853,15 @@ impl DesktopWindow {
             )
         };
 
+        let meta_width = self
+            .git_graph
+            .detail_meta_width(avail_width, DETAIL_SPLIT_COMMIT_DEFAULT);
+
         let meta_col = div()
             .id("git-graph-detail-meta")
             .test_support()
             .when(side_by_side, |d| {
-                d.w(relative(0.45))
-                    .min_w(px(240.))
-                    .h_full()
-                    .border_r_1()
-                    .border_color(tone.hairline)
+                d.w(px(meta_width)).flex_shrink_0().h_full()
             })
             .when(!side_by_side, |d| {
                 d.w_full()
@@ -2840,8 +2989,16 @@ impl DesktopWindow {
             .children(parents_row);
 
         let (total_add, total_del) = detail.totals();
-        let files_col =
-            self.render_detail_files_list(&detail.files, total_add, total_del, None, cx);
+        let split_handle =
+            side_by_side.then(|| self.detail_split_resize_handle(DETAIL_SPLIT_COMMIT_DEFAULT, cx));
+        let files_col = self.render_detail_files_list(
+            &detail.files,
+            total_add,
+            total_del,
+            None,
+            split_handle,
+            cx,
+        );
 
         div()
             .flex_1()
@@ -2864,15 +3021,15 @@ impl DesktopWindow {
         let tone = tones(cx);
         let side_by_side = avail_width >= 640.;
 
+        let meta_width = self
+            .git_graph
+            .detail_meta_width(avail_width, DETAIL_SPLIT_COMPARE_DEFAULT);
+
         let summary_col = div()
             .id("git-graph-compare-meta")
             .test_support()
             .when(side_by_side, |d| {
-                d.w(relative(0.38))
-                    .min_w(px(220.))
-                    .h_full()
-                    .border_r_1()
-                    .border_color(tone.hairline)
+                d.w(px(meta_width)).flex_shrink_0().h_full()
             })
             .when(!side_by_side, |d| {
                 d.w_full().border_b_1().border_color(tone.hairline)
@@ -2937,7 +3094,10 @@ impl DesktopWindow {
             );
 
         let (total_add, total_del) = cmp.totals();
-        let files_col = self.render_detail_files_list(&cmp.files, total_add, total_del, None, cx);
+        let split_handle =
+            side_by_side.then(|| self.detail_split_resize_handle(DETAIL_SPLIT_COMPARE_DEFAULT, cx));
+        let files_col =
+            self.render_detail_files_list(&cmp.files, total_add, total_del, None, split_handle, cx);
 
         div()
             .flex_1()
@@ -2956,10 +3116,16 @@ impl DesktopWindow {
         total_add: usize,
         total_del: usize,
         selected_path: Option<&str>,
+        split_handle: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> Div {
         let t = palette(cx);
         let tone = tones(cx);
+        let tree = CommitFileTree::from_files(files);
+        let tree_mode = self.git_graph.files_view_mode == CommitFilesViewMode::Tree;
+        let has_folders = tree.has_folders();
+        let any_expanded = tree.has_any_expanded(&self.git_graph.collapsed_dirs);
+
         let count_label = if files.len() == 1 {
             "1 changed file".to_owned()
         } else {
@@ -2969,14 +3135,17 @@ impl DesktopWindow {
         let header = div()
             .flex_shrink_0()
             .px(px(12.))
-            .py(px(6.))
+            .py(px(4.))
+            .min_h(px(30.))
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(px(6.))
             .border_b_1()
             .border_color(tone.hairline)
             .child(
                 style::meta()
+                    .min_w_0()
+                    .truncate()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(t.text.secondary)
                     .child(style::observed_text(count_label)),
@@ -2985,6 +3154,7 @@ impl DesktopWindow {
             .when(total_add > 0, |row| {
                 row.child(
                     style::meta()
+                        .flex_shrink_0()
                         .text_color(t.feedback.success)
                         .child(format!("+{total_add}")),
                 )
@@ -2992,8 +3162,54 @@ impl DesktopWindow {
             .when(total_del > 0, |row| {
                 row.child(
                     style::meta()
+                        .flex_shrink_0()
                         .text_color(t.feedback.error)
                         .child(format!("−{total_del}")),
+                )
+            })
+            .when(tree_mode && has_folders, |row| {
+                row.child(
+                    style::icon_button(
+                        "git-graph-files-toggle-collapse",
+                        if any_expanded {
+                            Lucide::ChevronsDownUp
+                        } else {
+                            Lucide::ChevronsUpDown
+                        },
+                        if any_expanded {
+                            "Collapse all folders"
+                        } else {
+                            "Expand all folders"
+                        },
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_all_git_graph_folders(cx);
+                    })),
+                )
+            })
+            .when(!files.is_empty(), |row| {
+                row.child(
+                    style::icon_button(
+                        "git-graph-files-toggle-view",
+                        if tree_mode {
+                            Lucide::ListTree
+                        } else {
+                            Lucide::List
+                        },
+                        if tree_mode {
+                            "Switch to flat file list"
+                        } else {
+                            "Switch to file tree"
+                        },
+                    )
+                    .selected(tree_mode)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.git_graph.files_view_mode = match this.git_graph.files_view_mode {
+                            CommitFilesViewMode::Tree => CommitFilesViewMode::List,
+                            CommitFilesViewMode::List => CommitFilesViewMode::Tree,
+                        };
+                        cx.notify();
+                    })),
                 )
             });
 
@@ -3007,7 +3223,7 @@ impl DesktopWindow {
             .p(px(6.))
             .flex()
             .flex_col()
-            .gap(px(2.));
+            .gap(px(if tree_mode { 0. } else { 2. }));
 
         if files.is_empty() {
             list = list.child(
@@ -3017,6 +3233,17 @@ impl DesktopWindow {
                     .text_color(t.text.muted)
                     .child("No files changed."),
             );
+        } else if tree_mode {
+            list = list.children(self.render_commit_file_tree_rows(
+                files,
+                &tree,
+                selected_path,
+                "git-graph-detail-folder",
+                "git-graph-detail-file",
+                TREE_INDENT_STEP,
+                true,
+                cx,
+            ));
         } else {
             for (idx, file) in files.iter().enumerate() {
                 let is_selected = selected_path == Some(file.repo_path.as_str());
@@ -3089,6 +3316,7 @@ impl DesktopWindow {
         }
 
         div()
+            .relative()
             .flex_1()
             .min_w_0()
             .min_h_0()
@@ -3097,6 +3325,209 @@ impl DesktopWindow {
             .flex_col()
             .child(header)
             .child(list)
+            .children(split_handle)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_commit_file_tree_rows(
+        &self,
+        files: &[GitCommitFile],
+        tree: &CommitFileTree,
+        selected_path: Option<&str>,
+        folder_id_prefix: &'static str,
+        file_id_prefix: &'static str,
+        indent_step: f32,
+        show_stats: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let t = palette(cx);
+        let tone = tones(cx);
+        let folder_ids: HashMap<String, usize> = tree
+            .all_folder_keys()
+            .into_iter()
+            .enumerate()
+            .map(|(i, k)| (k, i))
+            .collect();
+        let rows = tree.flatten(&self.git_graph.collapsed_dirs);
+        let mut elements = Vec::with_capacity(rows.len());
+
+        for row in rows {
+            let depth = row.depth;
+            match row.kind {
+                CommitFileTreeRowKind::Folder {
+                    key,
+                    segments,
+                    expanded,
+                    file_count,
+                } => {
+                    let folder_ix = folder_ids.get(&key).copied().unwrap_or(0);
+                    let label = segments.join(" / ");
+                    let tooltip = format!(
+                        "{key} ({file_count} {})",
+                        if file_count == 1 { "file" } else { "files" }
+                    );
+                    let toggle_key = key.clone();
+                    elements.push(
+                        div()
+                            .id((folder_id_prefix, folder_ix))
+                            .test_support()
+                            .aria_label(label.clone())
+                            .relative()
+                            .w_full()
+                            .h(px(24.))
+                            .px(px(6.))
+                            .rounded(px(style::RADIUS_S))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(tone.hover))
+                            .tooltip(move |w, cx| Tooltip::new(tooltip.clone()).build(w, cx))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_git_graph_folder(toggle_key.clone(), cx);
+                            }))
+                            .children(render_tree_indent_guides(depth, indent_step, tone.hairline))
+                            .when(depth > 0, |r| {
+                                r.child(div().w(px(depth as f32 * indent_step)).flex_shrink_0())
+                            })
+                            .child(
+                                div()
+                                    .w(px(12.))
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        Icon::new(if expanded {
+                                            Lucide::ChevronDown
+                                        } else {
+                                            Lucide::ChevronRight
+                                        })
+                                        .size(px(12.))
+                                        .text_color(t.text.muted),
+                                    ),
+                            )
+                            .child(
+                                Icon::new(if expanded {
+                                    Lucide::FolderOpen
+                                } else {
+                                    Lucide::Folder
+                                })
+                                .size(px(13.))
+                                .ml(px(3.))
+                                .flex_shrink_0()
+                                .text_color(t.text.muted),
+                            )
+                            .child(
+                                style::SECONDARY
+                                    .apply(div())
+                                    .flex_1()
+                                    .min_w_0()
+                                    .ml(px(5.))
+                                    .truncate()
+                                    .text_color(t.text.primary)
+                                    .child(style::observed_text(label)),
+                            )
+                            .when(!expanded, |r| {
+                                r.child(
+                                    style::meta()
+                                        .flex_shrink_0()
+                                        .ml(px(6.))
+                                        .text_color(t.text.muted)
+                                        .child(format!("{file_count}")),
+                                )
+                            })
+                            .into_any_element(),
+                    );
+                }
+                CommitFileTreeRowKind::File { file_index, name } => {
+                    let Some(file) = files.get(file_index) else {
+                        continue;
+                    };
+                    let is_selected = selected_path == Some(file.repo_path.as_str());
+                    let ink = status_color(file.status, cx);
+                    let tooltip = match &file.old_display_path {
+                        Some(old) if old != &file.display_path => {
+                            format!("{old} → {}\n{}", file.display_path, file.status.label())
+                        }
+                        _ => format!("{}\n{}", file.display_path, file.status.label()),
+                    };
+                    let clicked_file = file.clone();
+                    elements.push(
+                        div()
+                            .id((file_id_prefix, file_index))
+                            .test_support()
+                            .aria_label(file.display_path.clone())
+                            .relative()
+                            .w_full()
+                            .h(px(24.))
+                            .px(px(6.))
+                            .rounded(px(style::RADIUS_S))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .when(is_selected, |r| r.bg(tone.list_selected))
+                            .hover(move |s| {
+                                s.bg(if is_selected {
+                                    tone.list_selected
+                                } else {
+                                    tone.hover
+                                })
+                            })
+                            .tooltip(move |w, cx| Tooltip::new(tooltip.clone()).build(w, cx))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_git_graph_file_diff(clicked_file.clone(), window, cx);
+                            }))
+                            .children(render_tree_indent_guides(depth, indent_step, tone.hairline))
+                            .when(depth > 0, |r| {
+                                r.child(div().w(px(depth as f32 * indent_step)).flex_shrink_0())
+                            })
+                            .child(div().w(px(12.)).flex_shrink_0())
+                            .child(
+                                Icon::new(Lucide::File)
+                                    .size(px(13.))
+                                    .ml(px(3.))
+                                    .flex_shrink_0()
+                                    .text_color(t.text.muted),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .ml(px(5.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(
+                                        style::SECONDARY
+                                            .apply(div())
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_color(ink)
+                                            .child(style::observed_text(name)),
+                                    )
+                                    .children(
+                                        show_stats
+                                            .then(|| tree_line_stats_view(file.stats, cx))
+                                            .flatten(),
+                                    ),
+                            )
+                            .child(
+                                style::mono()
+                                    .w(px(14.))
+                                    .ml(px(6.))
+                                    .flex_shrink_0()
+                                    .text_center()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(ink)
+                                    .child(file.status.badge()),
+                            )
+                            .into_any_element(),
+                    );
+                }
+            }
+        }
+
+        elements
     }
 
     fn git_graph_file_diff_workspace(
@@ -3304,8 +3735,10 @@ impl DesktopWindow {
         let show_file_rail = avail_width >= 760. && files.len() > 1;
 
         let file_rail = show_file_rail.then(|| {
+            let tree_mode = self.git_graph.files_view_mode == CommitFilesViewMode::Tree;
             let mut rail = div()
                 .id("git-graph-diff-file-rail")
+                .test_support()
                 .w(px(224.))
                 .h_full()
                 .flex_shrink_0()
@@ -3317,53 +3750,67 @@ impl DesktopWindow {
                 .p(px(6.))
                 .flex()
                 .flex_col()
-                .gap(px(2.));
-            for (idx, file) in files.iter().enumerate() {
-                let is_sel = file.repo_path == overlay.selected_path;
-                let ink = status_color(file.status, cx);
-                let (_, name) = split_display_path(&file.display_path);
-                let clicked = file.clone();
-                rail = rail.child(
-                    Button::new(("git-graph-diff-rail-file", idx))
-                        .ghost()
-                        .xsmall()
-                        .w_full()
-                        .h(px(26.))
-                        .px(px(6.))
-                        .justify_start()
-                        .selected(is_sel)
-                        .when(is_sel, |b| b.bg(tone.list_selected))
-                        .tooltip(file.display_path.clone())
-                        .child(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.))
-                                .child(
-                                    style::mono()
-                                        .w(px(12.))
-                                        .flex_shrink_0()
-                                        .text_center()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(ink)
-                                        .child(file.status.badge()),
-                                )
-                                .child(
-                                    style::SECONDARY
-                                        .apply(div())
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_color(t.text.primary)
-                                        .child(name.to_owned()),
-                                ),
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_git_graph_file_diff(clicked.clone(), window, cx);
-                        })),
-                );
+                .gap(px(if tree_mode { 0. } else { 2. }));
+            if tree_mode {
+                let tree = CommitFileTree::from_files(&files);
+                rail = rail.children(self.render_commit_file_tree_rows(
+                    &files,
+                    &tree,
+                    Some(overlay.selected_path.as_str()),
+                    "git-graph-diff-rail-folder",
+                    "git-graph-diff-rail-file",
+                    RAIL_TREE_INDENT_STEP,
+                    false,
+                    cx,
+                ));
+            } else {
+                for (idx, file) in files.iter().enumerate() {
+                    let is_sel = file.repo_path == overlay.selected_path;
+                    let ink = status_color(file.status, cx);
+                    let (_, name) = split_display_path(&file.display_path);
+                    let clicked = file.clone();
+                    rail = rail.child(
+                        Button::new(("git-graph-diff-rail-file", idx))
+                            .ghost()
+                            .xsmall()
+                            .w_full()
+                            .h(px(26.))
+                            .px(px(6.))
+                            .justify_start()
+                            .selected(is_sel)
+                            .when(is_sel, |b| b.bg(tone.list_selected))
+                            .tooltip(file.display_path.clone())
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(
+                                        style::mono()
+                                            .w(px(12.))
+                                            .flex_shrink_0()
+                                            .text_center()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(ink)
+                                            .child(file.status.badge()),
+                                    )
+                                    .child(
+                                        style::SECONDARY
+                                            .apply(div())
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_color(t.text.primary)
+                                            .child(name.to_owned()),
+                                    ),
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_git_graph_file_diff(clicked.clone(), window, cx);
+                            })),
+                    );
+                }
             }
             rail
         });
@@ -3390,6 +3837,64 @@ impl DesktopWindow {
             )
             .into_any_element()
     }
+}
+
+fn render_tree_indent_guides(depth: usize, indent_step: f32, color: Hsla) -> Vec<Div> {
+    (0..depth)
+        .map(|level| {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(6. + level as f32 * indent_step + 6.))
+                .w(px(1.))
+                .bg(color)
+        })
+        .collect()
+}
+
+fn tree_line_stats_view(stats: Option<FileLineStats>, cx: &App) -> Option<Div> {
+    let FileLineStats {
+        additions,
+        deletions,
+        binary,
+    } = stats?;
+    let t = palette(cx);
+    if binary {
+        return Some(
+            style::meta()
+                .flex_shrink_0()
+                .text_color(t.text.muted)
+                .child("( BIN )"),
+        );
+    }
+    if additions == 0 && deletions == 0 {
+        return None;
+    }
+    let mut el = style::meta()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(3.))
+        .child(div().text_color(t.text.muted).child("("));
+    if additions > 0 {
+        el = el.child(
+            div()
+                .text_color(t.feedback.success)
+                .child(format!("+{additions}")),
+        );
+    }
+    if additions > 0 && deletions > 0 {
+        el = el.child(div().text_color(t.text.muted).child("|"));
+    }
+    if deletions > 0 {
+        el = el.child(
+            div()
+                .text_color(t.feedback.error)
+                .child(format!("−{deletions}")),
+        );
+    }
+    Some(el.child(div().text_color(t.text.muted).child(")")))
 }
 
 fn format_uncommitted_counts(s: UncommittedSummary) -> String {

@@ -1,9 +1,10 @@
 //! Headless regressions for the native GPUI Git Graph view and unified Changes/Graph workflow.
 use super::*;
 use crate::ui::git_diff::GitWorkspaceTab;
-use crate::ui::git_graph::{CompareState, SelectedGraphRow};
+use crate::ui::git_graph::{CommitFilesViewMode, CompareState, SelectedGraphRow};
 use gpui_kit::Focusable as _;
 use gpui_kit::component::diff::DiffMode;
+use gpui_kit::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, px};
 use std::path::Path;
 use zevria_presentation::git_graph::GitGraphRefFilter;
 
@@ -422,5 +423,351 @@ fn ref_filter_search_narrow_layout_and_non_git_empty_state_work(cx: &mut TestApp
     plain_view.read_with(cx, |v, _| {
         assert!(v.git_diff_open());
         assert!(v.git_graph.snapshot().is_none());
+    });
+}
+
+fn nested_tree_workspace(
+    controller: &Entity<SessionController>,
+    cx: &mut TestAppContext,
+) -> (tempfile::TempDir, String, String) {
+    let dir = tempfile::tempdir().unwrap();
+    run_git(dir.path(), &["init"]);
+    run_git(dir.path(), &["config", "user.name", "Test User"]);
+    run_git(dir.path(), &["config", "user.email", "test@example.com"]);
+
+    let write_rel = |rel: &str, body: &str| {
+        let full = dir.path().join(rel);
+        if let Some(parent) = full.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(full, body).unwrap();
+    };
+
+    write_rel(
+        "include/gpf/predicates/arithmetic/interval.hpp",
+        "int a = 1;\nint b = 2;\n",
+    );
+    write_rel(
+        "include/gpf/predicates/core/sign.hpp",
+        "int sign() { return 0; }\n",
+    );
+    write_rel(
+        "include/gpf/predicates/filter/semi_static.hpp",
+        "bool ok() { return true; }\n",
+    );
+    write_rel("src/detail/grouped.hpp", "struct G {};\n");
+    write_rel("src/lib.cpp", "int lib() { return 1; }\n");
+    run_git(dir.path(), &["add", "."]);
+    run_git(dir.path(), &["commit", "-m", "seed nested files"]);
+    let first_oid = run_git(dir.path(), &["rev-parse", "HEAD"]);
+
+    write_rel(
+        "include/gpf/predicates/arithmetic/interval.hpp",
+        "int a = 10;\nint b = 20;\n",
+    );
+    write_rel(
+        "include/gpf/predicates/core/binary64.hpp",
+        "double zero() { return 0.0; }\n",
+    );
+    write_rel(
+        "include/gpf/predicates/core/sign.hpp",
+        "int sign() { return 1; }\n",
+    );
+    write_rel(
+        "include/gpf/predicates/filter/semi_static.hpp",
+        "bool ok() { return false; }\n",
+    );
+    write_rel("src/detail/grouped.hpp", "struct G { int x; };\n");
+    write_rel("src/lib.cpp", "int lib() { return 2; }\n");
+    run_git(dir.path(), &["add", "."]);
+    run_git(
+        dir.path(),
+        &["commit", "-m", "update nested predicate tree"],
+    );
+    let second_oid = run_git(dir.path(), &["rev-parse", "HEAD"]);
+
+    controller.update(cx, |c, cx| {
+        c.active_mut().unwrap().workspace = dir.path().into();
+        cx.notify();
+    });
+
+    (dir, first_oid, second_oid)
+}
+
+fn assert_approx_px(actual: gpui_kit::Pixels, expected: f32, context: &str) {
+    let actual_f32 = f32::from(actual);
+    assert!(
+        (actual_f32 - expected).abs() <= 1.5,
+        "{context}: expected ~{expected}px, got {actual_f32}px"
+    );
+}
+
+fn drag_detail_split(
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::App,
+    meta_id: &'static str,
+    moves: &[(f32, f32)],
+) {
+    let start = window
+        .find("git-graph-detail-split-resize")
+        .bounds()
+        .center();
+    let button = MouseButton::Left;
+    let modifiers = window.modifiers();
+    window.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position: start,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        }),
+        cx,
+    );
+    window.render_frame(cx);
+    let mut position = start;
+    for &(delta, expected) in moves {
+        position.x = start.x + px(delta);
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: Some(button),
+                modifiers,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert_approx_px(
+            window.find(meta_id).bounds().size.width,
+            expected,
+            &format!("after split drag delta {delta}"),
+        );
+    }
+    window.dispatch_event(
+        PlatformInput::MouseUp(MouseUpEvent {
+            button,
+            position,
+            modifiers,
+            click_count: 1,
+        }),
+        cx,
+    );
+    window.render_frame(cx);
+}
+
+#[gpui_kit::test]
+fn commit_file_tree_compacts_collapses_expands_toggles_view_and_reuses_in_diff_rail(
+    cx: &mut TestAppContext,
+) {
+    let (window, view, controller, _) = setup(cx);
+    let (_dir, first_oid, _second_oid) = nested_tree_workspace(&controller, cx);
+
+    interact(window, cx, |w, cx| w.click("toggle-git-graph", cx));
+    settle(window, cx);
+
+    // Default mode is Tree with all folders expanded and single-child folders compacted.
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.git_graph.files_view_mode(), CommitFilesViewMode::Tree);
+        assert_eq!(v.git_graph.detail_files_len(), 6);
+    });
+    interact(window, cx, |w, _| {
+        let top_folder = w.find(("git-graph-detail-folder", 0usize));
+        assert!(top_folder.visible());
+        assert_eq!(top_folder.label(), Some("include / gpf / predicates"));
+        // `src` (folder index 4) has both `detail` and `lib.cpp`, so it stays separate.
+        let src_folder = w.find(("git-graph-detail-folder", 4usize));
+        assert_eq!(src_folder.label(), Some("src"));
+        assert!(w.find(("git-graph-detail-file", 0usize)).visible());
+        for i in 0..6usize {
+            assert!(w.try_find(("git-graph-detail-file", i)).is_some());
+        }
+    });
+
+    // Click top folder `include / gpf / predicates` -> hides its 4 nested files, keeps `src` files.
+    interact(window, cx, |w, cx| {
+        w.click(("git-graph-detail-folder", 0usize), cx)
+    });
+    settle(window, cx);
+    view.read_with(cx, |v, _| {
+        assert!(v.git_graph.is_folder_collapsed("include/gpf/predicates"));
+    });
+    interact(window, cx, |w, _| {
+        for i in 0..4usize {
+            assert!(w.try_find(("git-graph-detail-file", i)).is_none());
+        }
+        assert!(w.find(("git-graph-detail-file", 4usize)).visible());
+        assert!(w.find(("git-graph-detail-file", 5usize)).visible());
+    });
+
+    // Click again -> re-expands all 4 nested files.
+    interact(window, cx, |w, cx| {
+        w.click(("git-graph-detail-folder", 0usize), cx)
+    });
+    settle(window, cx);
+    interact(window, cx, |w, _| {
+        assert!(w.find(("git-graph-detail-file", 0usize)).visible());
+    });
+
+    // Collapse All -> hides all nested files; Expand All -> restores them.
+    interact(window, cx, |w, cx| {
+        w.click("git-graph-files-toggle-collapse", cx)
+    });
+    settle(window, cx);
+    interact(window, cx, |w, _| {
+        for i in 0..6usize {
+            assert!(w.try_find(("git-graph-detail-file", i)).is_none());
+        }
+    });
+    interact(window, cx, |w, cx| {
+        w.click("git-graph-files-toggle-collapse", cx)
+    });
+    settle(window, cx);
+    interact(window, cx, |w, _| {
+        assert!(w.find(("git-graph-detail-file", 0usize)).visible());
+        for i in 0..6usize {
+            assert!(w.try_find(("git-graph-detail-file", i)).is_some());
+        }
+    });
+
+    // Open a file diff -> left file rail also renders the collapsible folder tree.
+    interact(window, cx, |w, cx| {
+        w.click(("git-graph-detail-file", 0usize), cx)
+    });
+    settle(window, cx);
+    interact(window, cx, |w, _| {
+        assert!(w.find("git-graph-diff-file-rail").visible());
+        assert_eq!(
+            w.find(("git-graph-diff-rail-folder", 0usize)).label(),
+            Some("include / gpf / predicates")
+        );
+        assert!(w.find(("git-graph-diff-rail-file", 0usize)).visible());
+    });
+    interact(window, cx, |w, cx| w.press(Shortcut::ESCAPE.key(), cx));
+    settle(window, cx);
+
+    // Toggle to Flat List mode -> folder rows disappear, files stay visible and clickable.
+    interact(window, cx, |w, cx| {
+        w.click("git-graph-files-toggle-view", cx)
+    });
+    settle(window, cx);
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.git_graph.files_view_mode(), CommitFilesViewMode::List);
+    });
+    interact(window, cx, |w, _| {
+        assert!(w.try_find(("git-graph-detail-folder", 0usize)).is_none());
+        assert!(w.find(("git-graph-detail-file", 0usize)).visible());
+        for i in 0..6usize {
+            assert!(w.try_find(("git-graph-detail-file", i)).is_some());
+        }
+    });
+
+    // Toggle back to Tree mode, collapse a folder, then switch commit -> collapsed state resets.
+    interact(window, cx, |w, cx| {
+        w.click("git-graph-files-toggle-view", cx)
+    });
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        w.click(("git-graph-detail-folder", 0usize), cx)
+    });
+    settle(window, cx);
+    let first_row_ix = view.read_with(cx, |v, _| {
+        v.git_graph
+            .snapshot()
+            .unwrap()
+            .find_oid_index(&first_oid)
+            .unwrap()
+    });
+    interact(window, cx, |w, cx| {
+        w.click(("git-graph-row", first_row_ix), cx)
+    });
+    settle(window, cx);
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.git_graph.files_view_mode(), CommitFilesViewMode::Tree);
+        assert!(!v.git_graph.is_folder_collapsed("include/gpf/predicates"));
+    });
+}
+
+#[gpui_kit::test]
+fn detail_vertical_split_divider_drags_clamps_resets_and_works_in_compare_mode(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (window, view, controller, _) = setup(cx);
+    let repo = graph_workspace(&controller, cx);
+
+    interact(window, cx, |w, cx| w.click("toggle-git-graph", cx));
+    settle(window, cx);
+
+    // 1240 viewport - 256 sidebar = 984 avail -> 45% default = 442.8px; clamp [220, 764].
+    interact(window, cx, |w, cx| {
+        assert_approx_px(
+            w.find("git-graph-detail-meta").bounds().size.width,
+            442.8,
+            "initial commit detail meta width",
+        );
+        drag_detail_split(
+            w,
+            cx,
+            "git-graph-detail-meta",
+            &[(60., 502.8), (600., 764.), (-600., 220.)],
+        );
+    });
+    view.read_with(cx, |v, _| {
+        assert!(v.git_graph.detail_split_ratio().is_some());
+    });
+
+    // Double-click resets back to default 45% split.
+    interact(window, cx, |w, cx| {
+        w.double_click("git-graph-detail-split-resize", cx);
+        assert_approx_px(
+            w.find("git-graph-detail-meta").bounds().size.width,
+            442.8,
+            "reset commit detail meta width",
+        );
+    });
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.git_graph.detail_split_ratio(), None);
+    });
+
+    // Compare mode uses 38% default (373.92px) and supports the same draggable divider.
+    interact(window, cx, |w, cx| w.click("git-graph-start-compare", cx));
+    settle(window, cx);
+    let root_row_ix = view.read_with(cx, |v, _| {
+        v.git_graph
+            .snapshot()
+            .unwrap()
+            .find_oid_index(&repo.root_oid)
+            .unwrap()
+    });
+    interact(window, cx, |w, cx| {
+        w.click(("git-graph-row", root_row_ix), cx)
+    });
+    settle(window, cx);
+
+    interact(window, cx, |w, cx| {
+        assert_approx_px(
+            w.find("git-graph-compare-meta").bounds().size.width,
+            373.92,
+            "initial compare detail meta width",
+        );
+        drag_detail_split(w, cx, "git-graph-compare-meta", &[(80., 453.92)]);
+        w.double_click("git-graph-detail-split-resize", cx);
+        assert_approx_px(
+            w.find("git-graph-compare-meta").bounds().size.width,
+            373.92,
+            "reset compare detail meta width",
+        );
+    });
+
+    // Narrow stacked layout (< 640px available) omits the horizontal split divider.
+    let (narrow_win, _, narrow_ctrl, _) = setup_at_size(cx, 600., 520.);
+    let _narrow_repo = graph_workspace(&narrow_ctrl, cx);
+    interact(narrow_win, cx, |w, cx| {
+        w.press(Shortcut::TOGGLE_GIT_GRAPH.key(), cx)
+    });
+    settle(narrow_win, cx);
+    interact(narrow_win, cx, |w, _| {
+        assert!(w.find("git-graph-detail-meta").visible());
+        assert!(w.try_find("git-graph-detail-split-resize").is_none());
     });
 }
