@@ -771,3 +771,285 @@ fn detail_vertical_split_divider_drags_clamps_resets_and_works_in_compare_mode(
         assert!(w.try_find("git-graph-detail-split-resize").is_none());
     });
 }
+
+fn drag_horizontal_handle(
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::App,
+    handle_id: &'static str,
+    deltas: &[f32],
+    mut verify: impl FnMut(&gpui_kit::Window, f32),
+) {
+    let start = window.find(handle_id).bounds().center();
+    let button = MouseButton::Left;
+    let modifiers = window.modifiers();
+    window.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position: start,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        }),
+        cx,
+    );
+    window.render_frame(cx);
+    let mut position = start;
+    for &delta in deltas {
+        position.x = start.x + px(delta);
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: Some(button),
+                modifiers,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        verify(window, delta);
+    }
+    window.dispatch_event(
+        PlatformInput::MouseUp(MouseUpEvent {
+            button,
+            position,
+            modifiers,
+            click_count: 1,
+        }),
+        cx,
+    );
+    window.render_frame(cx);
+}
+
+fn split_diff_seam_x(window: &gpui_kit::Window, surface_id: &'static str) -> gpui_kit::Pixels {
+    let mut lefts: Vec<_> = window
+        .find_all(("line", 0usize))
+        .into_iter()
+        .map(|el| el.bounds().left())
+        .collect();
+    lefts.sort_by(|a, b| f32::from(*a).total_cmp(&f32::from(*b)));
+    assert_eq!(
+        lefts.len(),
+        2,
+        "expected Original and Modified line 0 gutters"
+    );
+    let original_col_width = lefts[1] - lefts[0];
+    window.find(surface_id).bounds().left() + original_col_width
+}
+
+#[gpui_kit::test]
+fn file_diff_rail_divider_drags_clamps_resets_persists_and_omits_when_hidden(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (window, _view, controller, _) = setup(cx);
+    let (_dir, _first_oid, _second_oid) = nested_tree_workspace(&controller, cx);
+
+    interact(window, cx, |w, cx| w.click("toggle-git-graph", cx));
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        w.click(("git-graph-detail-file", 0usize), cx)
+    });
+    settle(window, cx);
+
+    // 1240 viewport - 256 sidebar = 984 avail -> default 224px; clamp [160, 520].
+    interact(window, cx, |w, cx| {
+        assert_approx_px(
+            w.find("git-graph-diff-file-rail").bounds().size.width,
+            224.,
+            "initial diff file rail width",
+        );
+        let expected = [304., 520., 160., 300.];
+        let mut step = 0;
+        drag_horizontal_handle(
+            w,
+            cx,
+            "git-graph-diff-file-rail-resize",
+            &[80., 600., -600., 76.],
+            |w, delta| {
+                assert_approx_px(
+                    w.find("git-graph-diff-file-rail").bounds().size.width,
+                    expected[step],
+                    &format!("after file rail drag delta {delta}"),
+                );
+                step += 1;
+            },
+        );
+    });
+
+    // Switching files inside the rail preserves the resized rail width.
+    interact(window, cx, |w, cx| {
+        w.click(("git-graph-diff-rail-file", 2usize), cx)
+    });
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        assert_approx_px(
+            w.find("git-graph-diff-file-rail").bounds().size.width,
+            300.,
+            "file rail width persists across file switches",
+        );
+        w.double_click("git-graph-diff-file-rail-resize", cx);
+        assert_approx_px(
+            w.find("git-graph-diff-file-rail").bounds().size.width,
+            224.,
+            "double-click resets file rail width",
+        );
+    });
+
+    // Single-file commit omits the file rail and its resize handle while keeping split diff resize.
+    let (single_win, single_view, single_ctrl, _) = setup(cx);
+    let repo = graph_workspace(&single_ctrl, cx);
+    interact(single_win, cx, |w, cx| w.click("toggle-git-graph", cx));
+    settle(single_win, cx);
+    let main_row_ix = single_view.read_with(cx, |v, _| {
+        v.git_graph
+            .snapshot()
+            .unwrap()
+            .find_oid_index(&repo.main_oid)
+            .unwrap()
+    });
+    interact(single_win, cx, |w, cx| {
+        w.click(("git-graph-row", main_row_ix), cx)
+    });
+    settle(single_win, cx);
+    interact(single_win, cx, |w, cx| {
+        w.click(("git-graph-detail-file", 0usize), cx)
+    });
+    settle(single_win, cx);
+    interact(single_win, cx, |w, _| {
+        assert!(w.try_find("git-graph-diff-file-rail").is_none());
+        assert!(w.try_find("git-graph-diff-file-rail-resize").is_none());
+        assert!(w.find("git-graph-diff-split-resize").visible());
+    });
+
+    // Narrow window (< 760px available) omits the file rail handle while keeping split diff resize.
+    let (narrow_win, _, narrow_ctrl, _) = setup_at_size(cx, 720., 520.);
+    let (_narrow_dir, _, _) = nested_tree_workspace(&narrow_ctrl, cx);
+    interact(narrow_win, cx, |w, cx| {
+        w.press(Shortcut::TOGGLE_GIT_GRAPH.key(), cx)
+    });
+    settle(narrow_win, cx);
+    interact(narrow_win, cx, |w, cx| {
+        w.click(("git-graph-detail-file", 0usize), cx)
+    });
+    settle(narrow_win, cx);
+    interact(narrow_win, cx, |w, _| {
+        assert!(w.try_find("git-graph-diff-file-rail").is_none());
+        assert!(w.try_find("git-graph-diff-file-rail-resize").is_none());
+        assert!(w.find("git-graph-diff-split-resize").visible());
+    });
+}
+
+#[gpui_kit::test]
+fn file_diff_split_center_divider_drags_clamps_resets_tracks_rail_and_hides_in_unified(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (window, view, controller, _) = setup(cx);
+    let (_dir, _first_oid, _second_oid) = nested_tree_workspace(&controller, cx);
+
+    interact(window, cx, |w, cx| w.click("toggle-git-graph", cx));
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        w.click(("git-graph-detail-file", 0usize), cx)
+    });
+    settle(window, cx);
+
+    // 1240 - 256 sidebar - 224 file rail = 760px surface starting at x = 480.
+    // 50% split = 380px -> Modified gutter at x = 860; clamp [120, 640] -> x in [600, 1120].
+    interact(window, cx, |w, cx| {
+        let surface = w.find("git-graph-diff-surface").bounds();
+        assert_approx_px(surface.left(), 480., "initial diff surface left");
+        assert_approx_px(surface.size.width, 760., "initial diff surface width");
+        assert_approx_px(
+            split_diff_seam_x(w, "git-graph-diff-surface"),
+            860.,
+            "initial split diff modified column left",
+        );
+        assert_approx_px(
+            w.find("git-graph-diff-split-resize").bounds().center().x,
+            860.,
+            "initial split diff handle x",
+        );
+
+        let expected = [760., 600., 1120.];
+        let mut step = 0;
+        drag_horizontal_handle(
+            w,
+            cx,
+            "git-graph-diff-split-resize",
+            &[-100., -600., 700.],
+            |w, delta| {
+                assert_approx_px(
+                    split_diff_seam_x(w, "git-graph-diff-surface"),
+                    expected[step],
+                    &format!("modified column left after split drag {delta}"),
+                );
+                assert_approx_px(
+                    w.find("git-graph-diff-split-resize").bounds().center().x,
+                    expected[step],
+                    &format!("split handle x after drag {delta}"),
+                );
+                step += 1;
+            },
+        );
+    });
+    view.read_with(cx, |v, _| {
+        assert!(v.git_graph.diff_split_ratio().is_some());
+    });
+
+    // Double-click resets back to 50/50 (x = 860).
+    interact(window, cx, |w, cx| {
+        w.double_click("git-graph-diff-split-resize", cx);
+        assert_approx_px(
+            split_diff_seam_x(w, "git-graph-diff-surface"),
+            860.,
+            "reset split diff modified column left",
+        );
+    });
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.git_graph.diff_split_ratio(), None);
+    });
+
+    // Resizing the file rail (+120 -> 344px) shifts the surface to x = 600, width = 640px.
+    // The split center divider stays aligned at 50% (x = 920) and remains draggable.
+    interact(window, cx, |w, cx| {
+        drag_horizontal_handle(w, cx, "git-graph-diff-file-rail-resize", &[120.], |w, _| {
+            assert_approx_px(
+                w.find("git-graph-diff-file-rail").bounds().size.width,
+                344.,
+                "widened file rail width",
+            );
+        });
+        assert_approx_px(
+            split_diff_seam_x(w, "git-graph-diff-surface"),
+            920.,
+            "split diff follows resized file rail",
+        );
+        drag_horizontal_handle(w, cx, "git-graph-diff-split-resize", &[-80.], |w, _| {
+            assert_approx_px(
+                split_diff_seam_x(w, "git-graph-diff-surface"),
+                840.,
+                "split diff drags after file rail resize",
+            );
+        });
+    });
+
+    // Switching to Unified hides the center divider; switching back to Split restores it with ratio intact.
+    interact(window, cx, |w, cx| {
+        w.click("git-graph-diff-mode-unified", cx)
+    });
+    settle(window, cx);
+    interact(window, cx, |w, _| {
+        assert!(w.try_find("git-graph-diff-split-resize").is_none());
+    });
+
+    interact(window, cx, |w, cx| w.click("git-graph-diff-mode-split", cx));
+    settle(window, cx);
+    interact(window, cx, |w, _| {
+        assert!(w.find("git-graph-diff-split-resize").visible());
+        assert_approx_px(
+            split_diff_seam_x(w, "git-graph-diff-surface"),
+            840.,
+            "split diff ratio preserved across Unified toggle",
+        );
+    });
+}

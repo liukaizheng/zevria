@@ -4,15 +4,18 @@ use super::{
     style,
     theme::{palette, tones},
     time,
+    window::DesktopWindow,
 };
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::{GlobalState, InteractiveElementExt as _};
 use gpui_kit::component::{
     Disableable, Selectable, Sizable,
     button::{Button, ButtonVariants},
     diff::{
-        Diff, DiffChangeIndicator, DiffFile, DiffHoverHighlight, DiffHunkSeparator, DiffMode,
-        DiffState,
+        Diff, DiffChangeIndicator, DiffFile, DiffFileStatus, DiffHoverHighlight, DiffHunkSeparator,
+        DiffMode, DiffState,
     },
+    resizable::resize_handle,
 };
 use gpui_kit::{prelude::*, *};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -107,38 +110,241 @@ pub(super) fn line_stats_view(stats: Option<FileLineStats>, cx: &App) -> Div {
     el
 }
 
-pub(super) fn render_diff_surface(
-    id: &'static str,
-    state: &Entity<DiffState>,
-    full_context: bool,
-    soft_wrap: bool,
-    cx: &App,
-) -> AnyElement {
-    let t = palette(cx);
-    div()
-        .id(id)
-        .test_support()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .child(
-            Diff::new(state)
-                .header_visible(false)
-                .hunk_separator(if full_context {
-                    DiffHunkSeparator::LineInfo
+pub(super) const DIFF_SPLIT_DEFAULT_RATIO: f32 = 0.5;
+pub(super) const DIFF_SPLIT_MIN_RATIO: f32 = 0.1;
+pub(super) const DIFF_SPLIT_MAX_RATIO: f32 = 0.9;
+pub(super) const DIFF_SPLIT_MIN_PANE_WIDTH: f32 = 120.;
+
+#[derive(Clone, Copy)]
+pub(super) enum DiffSplitTarget {
+    Changes,
+    Graph,
+}
+
+#[derive(Clone)]
+struct DiffSplitResize;
+
+impl Render for DiffSplitResize {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+#[derive(Default)]
+pub(super) struct DiffSplitState {
+    ratio: Option<f32>,
+    drag_grab: Pixels,
+}
+
+impl DiffSplitState {
+    pub(super) fn ratio_bounds(surface_width: f32) -> (f32, f32) {
+        if !surface_width.is_finite() || surface_width <= 0. {
+            return (DIFF_SPLIT_DEFAULT_RATIO, DIFF_SPLIT_DEFAULT_RATIO);
+        }
+        let min_w = (surface_width * DIFF_SPLIT_MIN_RATIO).max(DIFF_SPLIT_MIN_PANE_WIDTH);
+        let max_w =
+            (surface_width * DIFF_SPLIT_MAX_RATIO).min(surface_width - DIFF_SPLIT_MIN_PANE_WIDTH);
+        if min_w >= max_w {
+            return (DIFF_SPLIT_DEFAULT_RATIO, DIFF_SPLIT_DEFAULT_RATIO);
+        }
+        let min_r = (min_w / surface_width).clamp(DIFF_SPLIT_MIN_RATIO, DIFF_SPLIT_DEFAULT_RATIO);
+        let max_r = (max_w / surface_width).clamp(DIFF_SPLIT_DEFAULT_RATIO, DIFF_SPLIT_MAX_RATIO);
+        (min_r, max_r)
+    }
+
+    pub(super) fn effective_ratio(&self, surface_width: f32) -> f32 {
+        let (min_r, max_r) = Self::ratio_bounds(surface_width);
+        self.ratio
+            .unwrap_or(DIFF_SPLIT_DEFAULT_RATIO)
+            .clamp(min_r, max_r)
+    }
+
+    pub(super) fn start_drag(
+        &mut self,
+        pointer_x: Pixels,
+        surface_left: Pixels,
+        surface_width: f32,
+    ) {
+        let seam_x = surface_left + px(surface_width * self.effective_ratio(surface_width));
+        self.drag_grab = pointer_x - seam_x;
+    }
+
+    pub(super) fn resize(&mut self, pointer_from_left: Pixels, surface_width: f32) -> bool {
+        if !surface_width.is_finite() || surface_width <= 0. {
+            return false;
+        }
+        let (min_r, max_r) = Self::ratio_bounds(surface_width);
+        let min_w = surface_width * min_r;
+        let max_w = surface_width * max_r;
+        let desired = f32::from(pointer_from_left - self.drag_grab);
+        let clamped = desired.clamp(min_w, max_w);
+        let next_ratio = (clamped / surface_width).clamp(min_r, max_r);
+        let prev_w = surface_width * self.effective_ratio(surface_width);
+        if (prev_w - clamped).abs() > 0.25 {
+            self.ratio = Some(next_ratio);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn reset(&mut self) -> bool {
+        self.ratio.take().is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn stored_ratio(&self) -> Option<f32> {
+        self.ratio
+    }
+}
+
+fn supports_split_divider(state: &Entity<DiffState>, cx: &App) -> bool {
+    let diff = state.read(cx);
+    diff.mode() == DiffMode::Split
+        && diff.files().iter().any(|file| {
+            !file.is_binary()
+                && !matches!(
+                    file.status(),
+                    DiffFileStatus::Unchanged | DiffFileStatus::Conflicted
+                )
+        })
+}
+
+impl DesktopWindow {
+    fn diff_split(&self, target: DiffSplitTarget) -> &DiffSplitState {
+        match target {
+            DiffSplitTarget::Changes => &self.git_diff.diff_split,
+            DiffSplitTarget::Graph => &self.git_graph.diff_split,
+        }
+    }
+
+    fn diff_split_mut(&mut self, target: DiffSplitTarget) -> &mut DiffSplitState {
+        match target {
+            DiffSplitTarget::Changes => &mut self.git_diff.diff_split,
+            DiffSplitTarget::Graph => &mut self.git_graph.diff_split,
+        }
+    }
+
+    fn diff_surface_horizontal_bounds(
+        &self,
+        target: DiffSplitTarget,
+        viewport_width: f32,
+    ) -> (Pixels, f32) {
+        let sidebar_w = if self.sidebar_visible(viewport_width) {
+            style::SIDEBAR
+        } else {
+            0.
+        };
+        let avail = (viewport_width - sidebar_w).max(0.);
+        match target {
+            DiffSplitTarget::Changes => (px(sidebar_w), avail),
+            DiffSplitTarget::Graph => {
+                let rail_w = if self.git_graph.shows_diff_file_rail(avail) {
+                    self.git_graph.diff_file_rail_width(avail)
                 } else {
-                    DiffHunkSeparator::Metadata
+                    0.
+                };
+                (px(sidebar_w + rail_w), (avail - rail_w).max(0.))
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn render_diff_surface(
+        &self,
+        id: &'static str,
+        split_handle_id: &'static str,
+        target: DiffSplitTarget,
+        state: &Entity<DiffState>,
+        full_context: bool,
+        soft_wrap: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = palette(cx);
+        let viewport_width = f32::from(window.viewport_size().width);
+        let (_, surface_width) = self.diff_surface_horizontal_bounds(target, viewport_width);
+        let effective_ratio = self.diff_split(target).effective_ratio(surface_width);
+        let show_split_handle =
+            supports_split_divider(state, cx) && surface_width > DIFF_SPLIT_MIN_PANE_WIDTH * 2.;
+
+        let split_handle = show_split_handle.then(|| {
+            let view = cx.entity().downgrade();
+            let handle = resize_handle(split_handle_id, Axis::Horizontal)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        GlobalState::suppress_text_selection(cx);
+                        let vw = f32::from(window.viewport_size().width);
+                        let (left, width) = this.diff_surface_horizontal_bounds(target, vw);
+                        this.diff_split_mut(target)
+                            .start_drag(event.position.x, left, width);
+                    }),
+                )
+                .on_drag(DiffSplitResize, move |_, _, window, cx| {
+                    let vw = f32::from(window.viewport_size().width);
+                    let mouse_x = window.mouse_position().x;
+                    let _ = view.update(cx, |this, cx| {
+                        let (left, width) = this.diff_surface_horizontal_bounds(target, vw);
+                        if this.diff_split_mut(target).resize(mouse_x - left, width) {
+                            cx.notify();
+                        }
+                    });
+                    cx.new(|_| DiffSplitResize)
                 })
-                .soft_wrap(soft_wrap)
-                .line_number(true)
-                .syntax_highlight(true)
-                .change_indicator(DiffChangeIndicator::Signs)
-                .hover_highlight(DiffHoverHighlight::Line)
-                .border_0()
-                .bg(t.surfaces.panel)
-                .size_full(),
-        )
-        .into_any_element()
+                .on_double_click(cx.listener(move |this, _, _, cx| {
+                    if this.diff_split_mut(target).reset() {
+                        cx.notify();
+                    }
+                }));
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(relative(effective_ratio))
+                .ml(px(-1.))
+                .w(px(0.))
+                .child(handle)
+        });
+
+        div()
+            .id(id)
+            .test_support()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .w_full()
+            .on_drag_move(cx.listener(
+                move |this, event: &DragMoveEvent<DiffSplitResize>, _, cx| {
+                    let width = f32::from(event.bounds.size.width);
+                    let pointer_from_left = event.event.position.x - event.bounds.left();
+                    if this.diff_split_mut(target).resize(pointer_from_left, width) {
+                        cx.notify();
+                    }
+                },
+            ))
+            .child(
+                Diff::new(state)
+                    .header_visible(false)
+                    .hunk_separator(if full_context {
+                        DiffHunkSeparator::LineInfo
+                    } else {
+                        DiffHunkSeparator::Metadata
+                    })
+                    .soft_wrap(soft_wrap)
+                    .split_ratio(effective_ratio)
+                    .line_number(true)
+                    .syntax_highlight(true)
+                    .change_indicator(DiffChangeIndicator::Signs)
+                    .hover_highlight(DiffHoverHighlight::Line)
+                    .border_0()
+                    .bg(t.surfaces.panel)
+                    .size_full(),
+            )
+            .children(split_handle)
+            .into_any_element()
+    }
 }
 
 pub(super) struct DiffControlIds {

@@ -3,8 +3,9 @@
 //! (refs sidebar + multi-lane DAG history, details, compare, and commit diffs).
 use super::{
     git_diff_surface::{
-        DiffControlIds, ParsedFileDiff, centered_state, line_stats_view, parse_loaded_file_diff,
-        render_diff_controls, render_diff_surface, split_display_path, status_color,
+        DiffControlIds, DiffSplitState, DiffSplitTarget, ParsedFileDiff, centered_state,
+        line_stats_view, parse_loaded_file_diff, render_diff_controls, split_display_path,
+        status_color,
     },
     sidebar::{middle_path, workspace_name},
     style,
@@ -81,6 +82,7 @@ pub(super) struct GitDiffView {
     mode: DiffMode,
     soft_wrap: bool,
     context_expanded: bool,
+    pub(super) diff_split: DiffSplitState,
     filter: Entity<TextareaState>,
     _filter_sub: Subscription,
     filter_query: String,
@@ -125,6 +127,7 @@ impl GitDiffView {
             mode: DiffMode::Split,
             soft_wrap: false,
             context_expanded: false,
+            diff_split: DiffSplitState::default(),
             filter,
             _filter_sub: filter_sub,
             filter_query: String::new(),
@@ -202,6 +205,11 @@ impl GitDiffView {
     #[cfg(test)]
     pub(super) fn selected_repo_path(&self) -> Option<&str> {
         self.selected_path.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(super) fn diff_split_ratio(&self) -> Option<f32> {
+        self.diff_split.stored_ratio()
     }
 }
 
@@ -1311,11 +1319,14 @@ impl DesktopWindow {
                     state,
                     full_context,
                     ..
-                } => render_diff_surface(
+                } => self.render_diff_surface(
                     "git-diff-surface",
+                    "git-diff-split-resize",
+                    DiffSplitTarget::Changes,
                     state,
                     *full_context,
                     self.git_diff.soft_wrap,
+                    window,
                     cx,
                 ),
                 FileDiffViewState::Loading { path } => centered_state(

@@ -2,6 +2,7 @@
 use super::*;
 use gpui_kit::Focusable as _;
 use gpui_kit::component::diff::DiffMode;
+use gpui_kit::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, px};
 use std::path::Path;
 use zevria_presentation::git_diff::GitDiffScope;
 
@@ -330,4 +331,147 @@ fn filter_escape_keyboard_navigation_and_refresh_work_end_to_end(cx: &mut TestAp
     interact(window, cx, |w, cx| w.press(Shortcut::ESCAPE.key(), cx));
     settle(window, cx);
     view.read_with(cx, |v, _| assert!(!v.git_diff_open()));
+}
+
+fn assert_approx_px(actual: gpui_kit::Pixels, expected: f32, context: &str) {
+    let actual_f32 = f32::from(actual);
+    assert!(
+        (actual_f32 - expected).abs() <= 1.5,
+        "{context}: expected ~{expected}px, got {actual_f32}px"
+    );
+}
+
+fn split_diff_seam_x(window: &gpui_kit::Window) -> gpui_kit::Pixels {
+    let mut lefts: Vec<_> = window
+        .find_all(("line", 0usize))
+        .into_iter()
+        .map(|el| el.bounds().left())
+        .collect();
+    lefts.sort_by(|a, b| f32::from(*a).total_cmp(&f32::from(*b)));
+    assert_eq!(
+        lefts.len(),
+        2,
+        "expected Original and Modified line 0 gutters"
+    );
+    let original_col_width = lefts[1] - lefts[0];
+    window.find("git-diff-surface").bounds().left() + original_col_width
+}
+
+#[gpui_kit::test]
+fn split_diff_center_divider_drags_clamps_resets_and_hides_in_unified_mode(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (window, view, controller, _) = setup(cx);
+    let _repo = git_workspace(&controller, cx);
+
+    interact(window, cx, |w, cx| w.click("toggle-git-diff", cx));
+    settle(window, cx);
+    // Select `src/alpha.rs` (modified on both Original and Modified sides).
+    interact(window, cx, |w, cx| w.click(("git-diff-file", 1usize), cx));
+    settle(window, cx);
+
+    // 1240 viewport - 256 sidebar = 984px surface starting at x = 256.
+    // 50% split = 492px -> Modified gutter at x = 748; clamp [120, 864] -> x in [376, 1120].
+    interact(window, cx, |w, cx| {
+        let surface = w.find("git-diff-surface").bounds();
+        assert_approx_px(surface.left(), 256., "initial changes diff surface left");
+        assert_approx_px(
+            surface.size.width,
+            984.,
+            "initial changes diff surface width",
+        );
+        assert_approx_px(
+            split_diff_seam_x(w),
+            748.,
+            "initial changes split diff modified column left",
+        );
+        assert_approx_px(
+            w.find("git-diff-split-resize").bounds().center().x,
+            748.,
+            "initial changes split diff handle x",
+        );
+
+        let start = w.find("git-diff-split-resize").bounds().center();
+        let button = MouseButton::Left;
+        let modifiers = w.modifiers();
+        w.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button,
+                position: start,
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        w.render_frame(cx);
+
+        let mut position = start;
+        for (delta, expected) in [(-120., 628.), (-600., 376.), (900., 1120.)] {
+            position.x = start.x + px(delta);
+            w.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position,
+                    pressed_button: Some(button),
+                    modifiers,
+                }),
+                cx,
+            );
+            w.render_frame(cx);
+            assert_approx_px(
+                split_diff_seam_x(w),
+                expected,
+                &format!("changes modified column left after drag {delta}"),
+            );
+            assert_approx_px(
+                w.find("git-diff-split-resize").bounds().center().x,
+                expected,
+                &format!("changes split handle x after drag {delta}"),
+            );
+        }
+
+        w.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button,
+                position,
+                modifiers,
+                click_count: 1,
+            }),
+            cx,
+        );
+        w.render_frame(cx);
+    });
+    view.read_with(cx, |v, _| {
+        assert!(v.git_diff.diff_split_ratio().is_some());
+    });
+
+    // Unified mode omits the center divider; returning to Split restores it with ratio preserved.
+    interact(window, cx, |w, cx| w.click("git-diff-mode-unified", cx));
+    settle(window, cx);
+    interact(window, cx, |w, _| {
+        assert!(w.try_find("git-diff-split-resize").is_none());
+    });
+
+    interact(window, cx, |w, cx| w.click("git-diff-mode-split", cx));
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        assert!(w.find("git-diff-split-resize").visible());
+        assert_approx_px(
+            split_diff_seam_x(w),
+            1120.,
+            "changes split ratio preserved across Unified toggle",
+        );
+
+        // Double-click resets back to 50/50 (x = 748).
+        w.double_click("git-diff-split-resize", cx);
+        assert_approx_px(
+            split_diff_seam_x(w),
+            748.,
+            "double-click resets changes split diff",
+        );
+    });
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.git_diff.diff_split_ratio(), None);
+    });
 }

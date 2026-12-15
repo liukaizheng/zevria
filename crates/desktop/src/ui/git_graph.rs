@@ -4,9 +4,9 @@
 use super::{
     git_diff::GitWorkspaceTab,
     git_diff_surface::{
-        DiffControlIds, ParsedFileDiff, centered_state, format_unix_utc, line_stats_view,
-        parse_loaded_file_diff, relative_unix_time, render_diff_controls, render_diff_surface,
-        split_display_path, status_color,
+        DiffControlIds, DiffSplitState, DiffSplitTarget, ParsedFileDiff, centered_state,
+        format_unix_utc, line_stats_view, parse_loaded_file_diff, relative_unix_time,
+        render_diff_controls, split_display_path, status_color,
     },
     sidebar::{middle_path, workspace_name},
     style,
@@ -51,6 +51,11 @@ const DETAIL_SPLIT_COMMIT_DEFAULT: f32 = 0.45;
 const DETAIL_SPLIT_COMPARE_DEFAULT: f32 = 0.38;
 const DETAIL_META_MIN_WIDTH: f32 = 220.;
 const DETAIL_FILES_MIN_WIDTH: f32 = 220.;
+const DIFF_FILE_RAIL_DEFAULT_WIDTH: f32 = 224.;
+const DIFF_FILE_RAIL_MIN_WIDTH: f32 = 160.;
+const DIFF_FILE_RAIL_MAX_WIDTH: f32 = 520.;
+const DIFF_SURFACE_MIN_WIDTH: f32 = 360.;
+const DIFF_FILE_RAIL_MIN_AVAIL_WIDTH: f32 = 760.;
 const TREE_INDENT_STEP: f32 = 16.;
 const RAIL_TREE_INDENT_STEP: f32 = 12.;
 
@@ -73,6 +78,15 @@ impl Render for GraphDetailResize {
 struct GraphDetailSplitResize;
 
 impl Render for GraphDetailSplitResize {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+#[derive(Clone)]
+struct GraphDiffFileRailResize;
+
+impl Render for GraphDiffFileRailResize {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
     }
@@ -167,6 +181,9 @@ pub(super) struct GitGraphView {
     detail_drag_grab: Pixels,
     detail_split_ratio: Option<f32>,
     detail_split_drag_grab: Pixels,
+    diff_file_rail_width: f32,
+    diff_file_rail_drag_grab: Pixels,
+    pub(super) diff_split: DiffSplitState,
     files_view_mode: CommitFilesViewMode,
     collapsed_dirs: HashSet<String>,
     detail: CommitDetailState,
@@ -231,6 +248,9 @@ impl GitGraphView {
             detail_drag_grab: px(0.),
             detail_split_ratio: None,
             detail_split_drag_grab: px(0.),
+            diff_file_rail_width: DIFF_FILE_RAIL_DEFAULT_WIDTH,
+            diff_file_rail_drag_grab: px(0.),
+            diff_split: DiffSplitState::default(),
             files_view_mode: CommitFilesViewMode::Tree,
             collapsed_dirs: HashSet::new(),
             detail: CommitDetailState::Idle,
@@ -291,9 +311,29 @@ impl GitGraphView {
         (avail_width * ratio).clamp(min_w, max_w)
     }
 
+    pub(super) fn shows_diff_file_rail(&self, avail_width: f32) -> bool {
+        avail_width >= DIFF_FILE_RAIL_MIN_AVAIL_WIDTH && self.current_detail_files().len() > 1
+    }
+
+    pub(super) fn diff_file_rail_max_width(avail_width: f32) -> f32 {
+        (avail_width - DIFF_SURFACE_MIN_WIDTH)
+            .clamp(DIFF_FILE_RAIL_MIN_WIDTH, DIFF_FILE_RAIL_MAX_WIDTH)
+    }
+
+    pub(super) fn diff_file_rail_width(&self, avail_width: f32) -> f32 {
+        let max_w = Self::diff_file_rail_max_width(avail_width);
+        self.diff_file_rail_width
+            .clamp(DIFF_FILE_RAIL_MIN_WIDTH, max_w)
+    }
+
     #[cfg(test)]
     pub(super) fn detail_split_ratio(&self) -> Option<f32> {
         self.detail_split_ratio
+    }
+
+    #[cfg(test)]
+    pub(super) fn diff_split_ratio(&self) -> Option<f32> {
+        self.diff_split.stored_ratio()
     }
 
     #[cfg(test)]
@@ -1145,6 +1185,32 @@ impl DesktopWindow {
 
     fn reset_git_graph_detail_split(&mut self, cx: &mut Context<Self>) {
         if self.git_graph.detail_split_ratio.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn resize_git_graph_diff_file_rail(
+        &mut self,
+        pointer_from_left: Pixels,
+        container_width: f32,
+        cx: &mut Context<Self>,
+    ) {
+        if container_width <= 0. {
+            return;
+        }
+        let max_w = GitGraphView::diff_file_rail_max_width(container_width);
+        let desired = f32::from(pointer_from_left - self.git_graph.diff_file_rail_drag_grab);
+        let clamped = desired.clamp(DIFF_FILE_RAIL_MIN_WIDTH, max_w);
+        let prev_w = self.git_graph.diff_file_rail_width(container_width);
+        if (prev_w - clamped).abs() > 0.25 {
+            self.git_graph.diff_file_rail_width = clamped;
+            cx.notify();
+        }
+    }
+
+    fn reset_git_graph_diff_file_rail(&mut self, cx: &mut Context<Self>) {
+        if (self.git_graph.diff_file_rail_width - DIFF_FILE_RAIL_DEFAULT_WIDTH).abs() > 0.25 {
+            self.git_graph.diff_file_rail_width = DIFF_FILE_RAIL_DEFAULT_WIDTH;
             cx.notify();
         }
     }
@@ -2774,6 +2840,39 @@ impl DesktopWindow {
             .into_any_element()
     }
 
+    fn diff_file_rail_resize_handle(&self, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity().downgrade();
+        resize_handle("git-graph-diff-file-rail-resize", Axis::Horizontal)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    GlobalState::suppress_text_selection(cx);
+                    let width = f32::from(window.viewport_size().width);
+                    let sidebar_visible = this.sidebar_visible(width);
+                    let avail = width - if sidebar_visible { style::SIDEBAR } else { 0. };
+                    let workspace_left = px(width - avail);
+                    let current_w = this.git_graph.diff_file_rail_width(avail);
+                    let seam_x = workspace_left + px(current_w);
+                    this.git_graph.diff_file_rail_drag_grab = event.position.x - seam_x;
+                }),
+            )
+            .on_drag(GraphDiffFileRailResize, move |_, _, window, cx| {
+                let width = f32::from(window.viewport_size().width);
+                let mouse_x = window.mouse_position().x;
+                let _ = view.update(cx, |this, cx| {
+                    let sidebar_visible = this.sidebar_visible(width);
+                    let avail = width - if sidebar_visible { style::SIDEBAR } else { 0. };
+                    let workspace_left = px(width - avail);
+                    this.resize_git_graph_diff_file_rail(mouse_x - workspace_left, avail, cx);
+                });
+                cx.new(|_| GraphDiffFileRailResize)
+            })
+            .on_double_click(cx.listener(|this, _, _, cx| {
+                this.reset_git_graph_diff_file_rail(cx);
+            }))
+            .into_any_element()
+    }
+
     fn render_commit_detail_body(
         &self,
         snapshot: &GitGraphSnapshot,
@@ -3692,11 +3791,14 @@ impl DesktopWindow {
                 state,
                 full_context,
                 ..
-            } => render_diff_surface(
+            } => self.render_diff_surface(
                 "git-graph-diff-surface",
+                "git-graph-diff-split-resize",
+                DiffSplitTarget::Graph,
                 state,
                 *full_context,
                 overlay.soft_wrap,
+                window,
                 cx,
             ),
             CommitFileDiffLoad::Loading { path } => centered_state(
@@ -3732,21 +3834,21 @@ impl DesktopWindow {
         let width = f32::from(window.viewport_size().width);
         let sidebar_visible = self.sidebar_visible(width);
         let avail_width = width - if sidebar_visible { style::SIDEBAR } else { 0. };
-        let show_file_rail = avail_width >= 760. && files.len() > 1;
+        let show_file_rail = self.git_graph.shows_diff_file_rail(avail_width);
+        let rail_width = self.git_graph.diff_file_rail_width(avail_width);
+        let rail_handle = show_file_rail.then(|| self.diff_file_rail_resize_handle(cx));
 
         let file_rail = show_file_rail.then(|| {
             let tree_mode = self.git_graph.files_view_mode == CommitFilesViewMode::Tree;
             let mut rail = div()
                 .id("git-graph-diff-file-rail")
                 .test_support()
-                .w(px(224.))
+                .w(px(rail_width))
                 .h_full()
                 .flex_shrink_0()
                 .overflow_y_scroll()
                 .track_scroll(&overlay.file_list_scroll)
                 .bg(t.surfaces.panel)
-                .border_r_1()
-                .border_color(tone.hairline)
                 .p(px(6.))
                 .flex()
                 .flex_col()
@@ -3825,6 +3927,13 @@ impl DesktopWindow {
             .flex()
             .flex_col()
             .bg(t.surfaces.canvas)
+            .on_drag_move(cx.listener(
+                |this, event: &DragMoveEvent<GraphDiffFileRailResize>, _, cx| {
+                    let container_width = f32::from(event.bounds.size.width);
+                    let pointer_from_left = event.event.position.x - event.bounds.left();
+                    this.resize_git_graph_diff_file_rail(pointer_from_left, container_width, cx);
+                },
+            ))
             .child(header)
             .child(
                 div()
@@ -3833,7 +3942,17 @@ impl DesktopWindow {
                     .w_full()
                     .flex()
                     .children(file_rail)
-                    .child(div().flex_1().min_w_0().h_full().flex().child(diff_body)),
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .child(diff_body)
+                            .children(rail_handle),
+                    ),
             )
             .into_any_element()
     }

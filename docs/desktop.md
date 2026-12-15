@@ -475,7 +475,8 @@ without interrupting running turns or altering Git state.
     `+additions −deletions` counts. Narrow windows automatically reveal the file
     list and restore their prior sidebar state on exit.
   - The right workspace displays the selected file in **Split** (two-column) mode
-    by default, with syntax highlighting, inline word emphasis, **Split / Unified**
+    by default, with a draggable center column divider (double-click to reset to
+    50/50), syntax highlighting, inline word emphasis, **Split / Unified**
     switching, previous/next change navigation, full-context expansion (falling
     back to 3-line context for files over 2 MiB), soft wrap, and native line/text
     selection copy.
@@ -498,8 +499,10 @@ without interrupting running turns or altering Git state.
     jumps, and changed files. Click **Compare…** (or `Shift+Click` a second
     commit) to compare any two commits (`base..target`, with one-click swap).
   - Click any changed file in a commit or comparison to inspect its **Split /
-    Unified** diff alongside the commit's file rail; press `Escape` or choose
-    **← Graph** to return with your graph selection and scroll intact.
+    Unified** diff alongside the commit's resizable file rail (with draggable
+    file-rail and split-diff column dividers, both double-click to reset); press
+    `Escape` or choose **← Graph** to return with your graph selection and scroll
+    intact.
 - Choose **← Sessions**, click the active title bar toggle, or press `Escape`
   (clearing commit diff, search, compare, or file filters first) to return to
   the sessions list and conversation.
