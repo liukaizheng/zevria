@@ -75,6 +75,7 @@ pub struct DesktopWindow {
     #[cfg(windows)]
     menu_bar: Entity<gpui_kit::component::menu::AppMenuBar>,
     picker: Option<Task<()>>,
+    last_window_title: Option<String>,
     was_live: bool,
     _input: Subscription,
     _controller: Subscription,
@@ -216,6 +217,7 @@ impl DesktopWindow {
             #[cfg(windows)]
             menu_bar: gpui_kit::component::menu::AppMenuBar::new(cx),
             picker: None,
+            last_window_title: None,
             was_live: false,
             _input: input,
             _controller: watch,
@@ -225,8 +227,16 @@ impl DesktopWindow {
         this.sync(window, cx);
         this
     }
+    fn sync_window_title(&mut self, window: &mut Window, cx: &App) {
+        let title = zevria_presentation::paths::window_title(self.controller.read(cx).workspace());
+        if self.last_window_title.as_deref() != Some(title.as_str()) {
+            window.set_window_title(&title);
+            self.last_window_title = Some(title);
+        }
+    }
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         super::theme::follow_appearance(window, cx);
+        self.sync_window_title(window, cx);
         let controller = self.controller.read(cx);
         let active_slot = controller.active_slot_id();
         let slot_changed = self.last_active_slot != active_slot

@@ -176,6 +176,76 @@ impl Drop for AlternateScrollGuard {
     }
 }
 
+/// XTWINOPS title-stack commands paired with OSC 0 (`SetTitle`) so terminals
+/// with title stacks restore the exact prior title while terminals without
+/// stack support (such as older ConPTY / Alacritty / Terminal.app) still clear
+/// the temporary title on exit.
+struct PushTerminalTitle;
+struct PopTerminalTitle;
+
+impl crossterm::Command for PushTerminalTitle {
+    fn write_ansi(&self, f: &mut impl std::fmt::Write) -> std::fmt::Result {
+        f.write_str("\x1b[22;0t")
+    }
+
+    #[cfg(windows)]
+    fn execute_winapi(&self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl crossterm::Command for PopTerminalTitle {
+    fn write_ansi(&self, f: &mut impl std::fmt::Write) -> std::fmt::Result {
+        f.write_str("\x1b[23;0t")
+    }
+
+    #[cfg(windows)]
+    fn execute_winapi(&self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Scoped terminal window/tab title for the interactive TUI lifetime.
+struct TerminalTitleGuard {
+    active: bool,
+}
+
+impl TerminalTitleGuard {
+    fn set(workspace: &Path) -> Self {
+        let title = zevria_presentation::paths::window_title(Some(workspace));
+        match crossterm::execute!(
+            io::stdout(),
+            PushTerminalTitle,
+            crossterm::terminal::SetTitle(&title)
+        ) {
+            Ok(()) => Self { active: true },
+            Err(error) => {
+                tracing::warn!(%error, "failed to set terminal title");
+                Self { active: false }
+            }
+        }
+    }
+
+    fn restore(&mut self) {
+        if !std::mem::take(&mut self.active) {
+            return;
+        }
+        if let Err(error) = crossterm::execute!(
+            io::stdout(),
+            crossterm::terminal::SetTitle(""),
+            PopTerminalTitle
+        ) {
+            tracing::warn!(%error, "failed to restore terminal title");
+        }
+    }
+}
+
+impl Drop for TerminalTitleGuard {
+    fn drop(&mut self) {
+        self.restore();
+    }
+}
+
 #[cfg(test)]
 #[path = "sessions_cli_tests.rs"]
 mod sessions_cli_tests;
@@ -265,6 +335,7 @@ async fn main() -> anyhow::Result<()> {
     };
 
     let mut terminal = ratatui::try_init()?;
+    let mut terminal_title = TerminalTitleGuard::set(&workspace);
     let mut terminal_events = TerminalEvents::new();
     let mut alternate_scroll = AlternateScrollGuard::enable();
     let mut bracketed_paste = BracketedPasteGuard::enable();
@@ -291,6 +362,7 @@ async fn main() -> anyhow::Result<()> {
     keyboard_enhancement.pop();
     bracketed_paste.disable();
     alternate_scroll.disable();
+    terminal_title.restore();
     ratatui::restore();
     tracing::info!("shutting down");
 
@@ -530,6 +602,29 @@ mod tests {
         crossterm::Command::write_ansi(&DisableAlternateScroll, &mut disable)
             .expect("alternate-scroll disable should serialize");
         assert_eq!(disable.as_bytes(), b"\x1b[?1007l");
+    }
+
+    #[test]
+    fn terminal_title_commands_write_exact_sanitized_ansi_sequences() {
+        let mut enter = String::new();
+        crossterm::Command::write_ansi(&PushTerminalTitle, &mut enter)
+            .expect("title push should serialize");
+        let title = zevria_presentation::paths::window_title(Some(Path::new(
+            "/work/demo\x1b]0;spoof\x07repo",
+        )));
+        crossterm::Command::write_ansi(&crossterm::terminal::SetTitle(&title), &mut enter)
+            .expect("title set should serialize");
+        assert_eq!(
+            enter.as_bytes(),
+            "\x1b[22;0t\x1b]0;Zevria — demo]0;spoofrepo\x07".as_bytes()
+        );
+
+        let mut restore = String::new();
+        crossterm::Command::write_ansi(&crossterm::terminal::SetTitle(""), &mut restore)
+            .expect("title clear should serialize");
+        crossterm::Command::write_ansi(&PopTerminalTitle, &mut restore)
+            .expect("title pop should serialize");
+        assert_eq!(restore.as_bytes(), b"\x1b]0;\x07\x1b[23;0t");
     }
 
     #[test]

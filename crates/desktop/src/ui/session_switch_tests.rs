@@ -595,3 +595,78 @@ fn non_live_slot_hides_live_title_controls_and_earlier_sessions_excludes_live_sl
         assert!(window.find("restart-session").visible());
     });
 }
+
+#[gpui_kit::test]
+fn os_window_title_tracks_active_workspace_across_switches_and_empty_state(
+    cx: &mut TestAppContext,
+) {
+    let (window, _, controller, _) = setup(cx);
+    let mut visual = gpui_kit::VisualTestContext::from_window(window.into(), cx);
+    assert_eq!(visual.window_title().as_deref(), Some("Zevria — tmp"));
+
+    let (tx_alpha, _rx_alpha) = tokio::sync::mpsc::unbounded_channel();
+    let (tx_beta, _rx_beta) = tokio::sync::mpsc::unbounded_channel();
+    let (alpha, beta) = controller.update(cx, |c, cx| {
+        let alpha = c.fixture_add_slot(std::path::PathBuf::from("/work/alpha"), tx_alpha, cx);
+        let beta = c.fixture_add_slot(std::path::PathBuf::from("/work/beta"), tx_beta, cx);
+        // Keep alpha retained in the background when switching away.
+        c.fixture_event_for(alpha, started(TurnId::new(1), "Alpha work"), cx);
+        assert!(c.activate_slot(alpha, cx));
+        (alpha, beta)
+    });
+    assert_eq!(visual.window_title().as_deref(), Some("Zevria — alpha"));
+
+    controller.update(cx, |c, cx| {
+        assert!(c.activate_slot(beta, cx));
+    });
+    assert_eq!(visual.window_title().as_deref(), Some("Zevria — beta"));
+
+    controller.update(cx, |c, cx| {
+        assert!(c.activate_slot(alpha, cx));
+    });
+    assert_eq!(visual.window_title().as_deref(), Some("Zevria — alpha"));
+
+    controller.update(cx, |c, cx| {
+        c.fixture_clear_workspace();
+        cx.notify();
+    });
+    assert_eq!(visual.window_title().as_deref(), Some("Zevria"));
+}
+
+#[gpui_kit::test]
+fn os_window_title_starts_with_app_name_when_no_workspace_and_updates_on_open(
+    cx: &mut TestAppContext,
+) {
+    let (window, controller) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::apply(zevria_theme::ZEVRIA_GRAPHITE, cx);
+        actions::install(cx);
+        let controller = cx.new(|cx| {
+            let mut controller = SessionController::new(Err("fixture".into()), None, cx);
+            controller.config_error = None;
+            controller
+        });
+        let (window, _) = gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Point::default(),
+                    size: size(px(1240.), px(840.)),
+                })),
+                ..Default::default()
+            },
+            cx,
+            |window, cx| cx.new(|cx| DesktopWindow::new(controller.clone(), window, cx)),
+        )
+        .unwrap();
+        (window, controller)
+    });
+    let mut visual = gpui_kit::VisualTestContext::from_window(window, cx);
+    assert_eq!(visual.window_title().as_deref(), Some("Zevria"));
+
+    let (tx_gamma, _rx_gamma) = tokio::sync::mpsc::unbounded_channel();
+    controller.update(cx, |c, cx| {
+        let gamma = c.fixture_add_slot(std::path::PathBuf::from("/work/gamma"), tx_gamma, cx);
+        assert!(c.activate_slot(gamma, cx));
+    });
+    assert_eq!(visual.window_title().as_deref(), Some("Zevria — gamma"));
+}

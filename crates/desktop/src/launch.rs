@@ -73,6 +73,8 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
                 cx.set_global(LogGuard(Some(guard)));
             }
             let controller = cx.new(|cx| SessionController::new(config, workspace, cx));
+            let initial_title =
+                zevria_presentation::paths::window_title(controller.read(cx).workspace());
             let weak = controller.downgrade();
             cx.on_action(move |_: &actions::Quit, cx| {
                 let _ = weak.update(cx, |this, cx| this.request_quit(cx));
@@ -84,7 +86,7 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
                     cx,
                 ))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Zevria".into()),
+                    title: Some(initial_title.into()),
                     traffic_light_position: if cfg!(target_os = "macos") {
                         Some(point(px(16.), px(13.)))
                     } else {

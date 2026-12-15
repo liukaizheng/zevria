@@ -11263,6 +11263,7 @@ dependencies = [
  "zevria-host",
  "zevria-instructions",
  "zevria-model",
+ "zevria-presentation",
  "zevria-session-api",
  "zevria-theme",
  "zevria-transcript",

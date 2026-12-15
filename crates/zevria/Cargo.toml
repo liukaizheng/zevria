@@ -9,6 +9,7 @@ cache-diagnostics = ["zevria-host/cache-diagnostics"]
 
 [dependencies]
 zevria-host = { workspace = true }
+zevria-presentation = { workspace = true }
 zevria-tui-widgets = { workspace = true }
 zevria-theme = { workspace = true }
 zevria-foundation = { workspace = true }

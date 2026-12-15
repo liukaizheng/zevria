@@ -16,12 +16,14 @@ use gpui_kit::component::{
 use gpui_kit::{prelude::*, *};
 use std::time::SystemTime;
 use zevria_host::sessions::SessionSummary;
-use zevria_presentation::paths::display_path;
+use zevria_presentation::paths::{
+    APP_TITLE, display_path, workspace_name as format_workspace_name,
+};
 pub(super) fn workspace_name(controller: &crate::controller::SessionController) -> String {
     controller
         .workspace()
-        .and_then(|p| p.file_name())
-        .map_or_else(|| "Zevria".into(), |n| n.to_string_lossy().into_owned())
+        .and_then(format_workspace_name)
+        .unwrap_or_else(|| APP_TITLE.into())
 }
 
 pub(super) fn session_preview(session: &SessionSummary) -> &str {
@@ -354,13 +356,8 @@ fn background_row(
         SessionActivityBadge::Idle => ("Idle", None),
     };
     let can_dismiss = !slot.has_active_work();
-    let subtitle = cross_workspace.then(|| {
-        slot.workspace
-            .file_name()
-            .unwrap_or(slot.workspace.as_os_str())
-            .to_string_lossy()
-            .into_owned()
-    });
+    let subtitle = cross_workspace
+        .then(|| format_workspace_name(&slot.workspace).unwrap_or_else(|| APP_TITLE.into()));
     let path = display_path(&slot.workspace, home);
     let identity = if slot.model.session_id.is_empty() {
         String::new()

@@ -2,6 +2,8 @@
 
 use std::path::{MAIN_SEPARATOR, Path};
 
+pub const APP_TITLE: &str = "Zevria";
+
 pub fn display_path(path: &Path, home: Option<&Path>) -> String {
     #[cfg(windows)]
     let (path, home) = (without_verbatim(path), home.map(without_verbatim));
@@ -19,6 +21,47 @@ pub fn display_path(path: &Path, home: Option<&Path>) -> String {
     } else {
         path.display().to_string()
     }
+}
+
+/// User-facing workspace leaf name for chrome and OS/terminal window titles.
+/// Falls back to the normalized root path (such as `/` or `C:\`) when no leaf
+/// component exists, and sanitizes control characters so the result is safe in
+/// both single-line UI chrome and terminal OSC title sequences.
+pub fn workspace_name(path: &Path) -> Option<String> {
+    #[cfg(windows)]
+    let path = without_verbatim(path);
+    #[cfg(windows)]
+    let path = path.as_ref();
+
+    let raw = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+    let sanitized = sanitize_title_component(&raw);
+    (!sanitized.is_empty()).then_some(sanitized)
+}
+
+/// Format the OS window or terminal tab title for an optional workspace.
+pub fn window_title(workspace: Option<&Path>) -> String {
+    match workspace.and_then(workspace_name) {
+        Some(name) => format!("{APP_TITLE} — {name}"),
+        None => APP_TITLE.to_owned(),
+    }
+}
+
+fn sanitize_title_component(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if matches!(
+            ch,
+            '\n' | '\r' | '\t' | '\u{000b}' | '\u{000c}' | '\u{0085}' | '\u{2028}' | '\u{2029}'
+        ) {
+            out.push(' ');
+        } else if !ch.is_control() {
+            out.push(ch);
+        }
+    }
+    out.trim().to_owned()
 }
 
 // Normalize both sides before matching components: canonicalize returns a
@@ -97,5 +140,60 @@ mod tests {
     fn backslashes_in_unix_filenames_are_untouched() {
         let path = r"/work/\\?\C:\notes";
         assert_eq!(display_path(Path::new(path), None), path);
+    }
+
+    #[test]
+    fn window_title_formats_workspace_leaf_and_fallbacks() {
+        let root = Path::new(if cfg!(windows) { r"C:\" } else { "/" });
+        let workspace = root.join("codes").join("My workspace 雪");
+        assert_eq!(
+            workspace_name(&workspace).as_deref(),
+            Some("My workspace 雪")
+        );
+        assert_eq!(window_title(Some(&workspace)), "Zevria — My workspace 雪");
+        assert_eq!(
+            window_title(Some(Path::new("/codes/rust/zevria/"))),
+            "Zevria — zevria"
+        );
+        assert_eq!(
+            window_title(Some(root)),
+            format!("Zevria — {}", root.display())
+        );
+        assert_eq!(window_title(None), "Zevria");
+        assert_eq!(window_title(Some(Path::new(""))), "Zevria");
+    }
+
+    #[test]
+    fn window_title_sanitizes_control_characters() {
+        assert_eq!(
+            window_title(Some(Path::new("/work/bad\x1b]0;pwn\x07dir"))),
+            "Zevria — bad]0;pwndir"
+        );
+        assert_eq!(
+            window_title(Some(Path::new("/work/line1\nline2\t\r"))),
+            "Zevria — line1 line2"
+        );
+        assert_eq!(
+            window_title(Some(Path::new("/work/\x1b\x07  \n"))),
+            "Zevria"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_verbatim_paths_produce_clean_window_titles() {
+        assert_eq!(
+            window_title(Some(Path::new(r"\\?\D:\codes\rust\zevria"))),
+            "Zevria — zevria"
+        );
+        assert_eq!(window_title(Some(Path::new(r"\\?\C:\"))), r"Zevria — C:\");
+        assert_eq!(
+            window_title(Some(Path::new(r"\\?\UNC\server\share\repo"))),
+            "Zevria — repo"
+        );
+        assert_eq!(
+            window_title(Some(Path::new(r"\\?\UNC\server\share"))),
+            r"Zevria — \\server\share"
+        );
     }
 }
