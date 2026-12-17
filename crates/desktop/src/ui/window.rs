@@ -1,4 +1,5 @@
 use super::{
+    git_diff::GitWorkspaceTab,
     selection::{PaneSelection, SelectionPane},
     side_chat::{compute_inspector_layout, compute_side_chat_layout},
     style,
@@ -691,9 +692,34 @@ impl DesktopWindow {
         }
     }
     pub(super) fn sidebar_visible(&self, width: f32) -> bool {
+        if self.git_diff.changes_active()
+            && let Some(visible) = self.git_diff.changes_sidebar_override
+        {
+            return visible;
+        }
         self.sidebar_override.unwrap_or(width >= 900.)
     }
-    fn title_strip(&self, width: f32, visible: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.git_graph_file_diff_active() {
+            self.toggle_git_graph_diff_branches(window, cx);
+        } else {
+            let visible = !self.sidebar_visible(f32::from(window.viewport_size().width));
+            if self.git_diff.changes_active() {
+                self.git_diff.changes_sidebar_override = Some(visible);
+            } else {
+                self.sidebar_override = Some(visible);
+            }
+            cx.notify();
+        }
+    }
+
+    fn title_strip(
+        &self,
+        width: f32,
+        visible: bool,
+        graph_file_diff: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = palette(cx);
         let tone = tones(cx);
         let path = self.workspace_display(cx).unwrap_or_default();
@@ -701,6 +727,7 @@ impl DesktopWindow {
         // room for the breadcrumb and (on Windows) the menu and caption buttons.
         let leading = if visible { style::SIDEBAR } else { 176. };
         let show_detail_label = width - leading >= 480.;
+        let wide_diff_title = graph_file_diff && width >= 900.;
         let mut main = div()
             .flex_1()
             .min_w_0()
@@ -708,7 +735,18 @@ impl DesktopWindow {
             .flex()
             .items_center()
             .gap(px(8.))
-            .px(px(style::COLUMN_INSET));
+            .px(px(style::COLUMN_INSET))
+            .when(
+                graph_file_diff && self.git_graph.diff_navigation_open(),
+                |d| {
+                    d.on_any_mouse_down(cx.listener(|this, _, window, cx| {
+                        if this.dismiss_git_graph_diff_navigation(window, cx) {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        }
+                    }))
+                },
+            );
         let transcript_shown = *self.controller.read(cx).phase() == Phase::Live;
         let controller = self.controller.read(cx);
         let model = controller.model();
@@ -719,8 +757,8 @@ impl DesktopWindow {
         let git_tab = self.git_workspace_tab();
         if git_diff_open {
             let mode_name = match git_tab {
-                super::git_diff::GitWorkspaceTab::Changes => "Git diff",
-                super::git_diff::GitWorkspaceTab::Graph => "Git graph",
+                GitWorkspaceTab::Changes => "Git diff",
+                GitWorkspaceTab::Graph => "Git graph",
             };
             let title = if visible {
                 mode_name.to_owned()
@@ -735,11 +773,29 @@ impl DesktopWindow {
                     Button::new("git-title-back-to-sessions")
                         .ghost()
                         .xsmall()
+                        .flex_shrink_0()
                         .icon(Icon::new(gpui_kit::assets::IconName::ArrowLeft).size(px(13.)))
                         .label("Sessions")
                         .tooltip("Back to sessions")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.close_git_diff(window, cx);
+                        })),
+                ));
+            }
+            if wide_diff_title {
+                main = main.child(title_bar_button(
+                    Button::new("git-title-changes")
+                        .ghost()
+                        .xsmall()
+                        .flex_shrink_0()
+                        .icon(Icon::new(gpui_kit::assets::IconName::FileDiff).size(px(13.)))
+                        .label(self.git_changes_label())
+                        .tooltip(format!(
+                            "Working-tree changes {}",
+                            Shortcut::TOGGLE_GIT_DIFF.label()
+                        ))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.switch_git_tab(GitWorkspaceTab::Changes, window, cx);
                         })),
                 ));
             }
@@ -757,23 +813,28 @@ impl DesktopWindow {
                     .child(style::observed_text(title)),
             );
             let meta = match git_tab {
-                super::git_diff::GitWorkspaceTab::Changes => {
-                    self.git_diff_title_meta().map(|(branch, count)| {
-                        let summary = if count == 1 {
-                            "1 file".to_owned()
-                        } else {
-                            format!("{count} files")
-                        };
-                        (branch, summary)
-                    })
-                }
-                super::git_diff::GitWorkspaceTab::Graph => self.git_graph_title_meta(),
+                GitWorkspaceTab::Changes => self.git_diff_title_meta().map(|(branch, count)| {
+                    let summary = if count == 1 {
+                        "1 file".to_owned()
+                    } else {
+                        format!("{count} files")
+                    };
+                    (branch, summary)
+                }),
+                GitWorkspaceTab::Graph => self.git_graph_title_meta(),
             };
-            if let Some((branch, summary)) = meta {
+            if let Some((branch, summary)) = meta
+                && (!graph_file_diff || wide_diff_title)
+            {
+                let branch_tooltip = branch.clone();
                 main = main
                     .child(
                         style::meta()
+                            .id("git-title-branch")
+                            .test_support()
                             .flex()
+                            .min_w_0()
+                            .when(graph_file_diff, |badge| badge.max_w(px(168.)))
                             .items_center()
                             .gap(px(4.))
                             .px(px(6.))
@@ -783,14 +844,27 @@ impl DesktopWindow {
                             .border_1()
                             .border_color(tone.hairline)
                             .text_color(t.text.secondary)
-                            .child(Icon::new(gpui_kit::assets::IconName::GitBranch).size(px(11.)))
-                            .child(style::observed_text(branch)),
+                            .tooltip(move |w, cx| Tooltip::new(branch_tooltip.clone()).build(w, cx))
+                            .child(
+                                Icon::new(gpui_kit::assets::IconName::GitBranch)
+                                    .size(px(11.))
+                                    .flex_shrink_0(),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(style::observed_text(branch)),
+                            ),
                     )
-                    .child(
-                        style::meta()
-                            .text_color(t.text.muted)
-                            .child(style::observed_text(summary)),
-                    );
+                    .when(!graph_file_diff || width >= 1080., |row| {
+                        row.child(
+                            style::meta()
+                                .truncate()
+                                .text_color(t.text.muted)
+                                .child(style::observed_text(summary)),
+                        )
+                    });
             }
         } else if transcript_shown
             && let Some(child) = model
@@ -846,21 +920,24 @@ impl DesktopWindow {
         }
         main = main.child(div().flex_1());
         if can_git_diff {
-            let changes_active =
-                git_diff_open && git_tab == super::git_diff::GitWorkspaceTab::Changes;
-            let graph_active = git_diff_open && git_tab == super::git_diff::GitWorkspaceTab::Graph;
+            let changes_active = git_diff_open && git_tab == GitWorkspaceTab::Changes;
+            let graph_active = git_diff_open && git_tab == GitWorkspaceTab::Graph;
             main = main
-                .child(title_bar_button(
-                    style::icon_button(
-                        "toggle-git-diff",
-                        gpui_kit::assets::IconName::FileDiff,
-                        format!("Git diff {}", Shortcut::TOGGLE_GIT_DIFF.label()),
-                    )
-                    .selected(changes_active)
-                    .when(changes_active, |b| b.bg(tone.list_selected))
-                    .aria_expanded(changes_active)
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_git_diff(window, cx))),
-                ))
+                .when(!wide_diff_title, |row| {
+                    row.child(title_bar_button(
+                        style::icon_button(
+                            "toggle-git-diff",
+                            gpui_kit::assets::IconName::FileDiff,
+                            format!("Git diff {}", Shortcut::TOGGLE_GIT_DIFF.label()),
+                        )
+                        .selected(changes_active)
+                        .when(changes_active, |b| b.bg(tone.list_selected))
+                        .aria_expanded(changes_active)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_git_diff(window, cx)),
+                        ),
+                    ))
+                })
                 .child(title_bar_button(
                     style::icon_button(
                         "toggle-git-graph",
@@ -950,7 +1027,11 @@ impl DesktopWindow {
         } else {
             controller.background_activity_count()
         };
-        let sidebar_tooltip = if visible {
+        let branches_open = graph_file_diff && self.git_graph.diff_branches_open();
+        let sidebar_tooltip = if graph_file_diff {
+            let verb = if branches_open { "Hide" } else { "Show" };
+            format!("{verb} branches {}", Shortcut::TOGGLE_SIDEBAR.label())
+        } else if visible {
             format!("Hide sidebar {}", Shortcut::TOGGLE_SIDEBAR.label())
         } else if background != 0 {
             format!(
@@ -977,21 +1058,28 @@ impl DesktopWindow {
                     .border_color(tone.hairline)
             })
             .when(cfg!(target_os = "macos"), |d| {
+                // Preserve room for the traffic lights, but let the Branches
+                // label and caret size the rest of the leading group.
                 d.child(div().w(px(80.)).flex_shrink_0())
-                    .when(!visible, |d| d.w(px(120.)))
+                    .when(!visible, |d| d.min_w(px(120.)))
             })
             .when(cfg!(windows), |d| d.pl(px(8.)).gap(px(4.)))
             .child(
                 div()
                     .relative()
+                    .flex_shrink_0()
                     .child(title_bar_button(
                         style::icon_button("toggle-sidebar", IconName::PanelLeft, sidebar_tooltip)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.sidebar_override = Some(
-                                    !this.sidebar_visible(f32::from(window.viewport_size().width)),
-                                );
-                                cx.notify();
-                            })),
+                            .when(graph_file_diff, |b| {
+                                b.aria_expanded(branches_open)
+                                    .selected(branches_open)
+                                    .when(branches_open, |b| b.bg(tone.list_selected))
+                                    .when(wide_diff_title, |b| b.label("Branches"))
+                                    .dropdown_caret(true)
+                            })
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)),
+                            ),
                     ))
                     .when(background != 0, |d| {
                         d.child(
@@ -1059,7 +1147,14 @@ impl Render for DesktopWindow {
         let full_screen = controller.config_error.is_some()
             || controller.workspace().is_none()
             || controller.is_quitting();
-        let visible = !full_screen && self.sidebar_visible(width);
+        let graph_file_diff = !full_screen && self.git_graph_file_diff_active();
+        let visible = !full_screen && !graph_file_diff && self.sidebar_visible(width);
+        if !full_screen
+            && self.git_diff_open()
+            && self.git_workspace_tab() == GitWorkspaceTab::Graph
+        {
+            self.sync_git_graph_file_diff(window, cx);
+        }
         let main_width = width - if visible { style::SIDEBAR } else { 0. };
         self.constrain_file_split_width(main_width, window, cx);
         let split = self.files.viewer.as_ref().is_some_and(|v| v.split());
@@ -1185,11 +1280,7 @@ impl Render for DesktopWindow {
             ))
             .on_action(background_action(
                 cx,
-                |this, _: &actions::ToggleSidebar, window, cx| {
-                    this.sidebar_override =
-                        Some(!this.sidebar_visible(f32::from(window.viewport_size().width)));
-                    cx.notify();
-                },
+                |this, _: &actions::ToggleSidebar, window, cx| this.toggle_sidebar(window, cx),
             ))
             .on_action(background_action(
                 cx,
@@ -1416,7 +1507,7 @@ impl Render for DesktopWindow {
                     }
                 },
             ));
-        root = root.child(self.title_strip(width, visible, cx));
+        root = root.child(self.title_strip(width, visible, graph_file_diff, cx));
         if !full_screen && self.git_diff_open() {
             let mut body = div().flex_1().min_h_0().flex().relative();
             if visible {

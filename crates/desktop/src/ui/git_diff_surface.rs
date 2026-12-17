@@ -230,22 +230,19 @@ impl DesktopWindow {
         target: DiffSplitTarget,
         viewport_width: f32,
     ) -> (Pixels, f32) {
-        let sidebar_w = if self.sidebar_visible(viewport_width) {
-            style::SIDEBAR
-        } else {
-            0.
-        };
-        let avail = (viewport_width - sidebar_w).max(0.);
         match target {
-            DiffSplitTarget::Changes => (px(sidebar_w), avail),
-            DiffSplitTarget::Graph => {
-                let rail_w = if self.git_graph.shows_diff_file_rail(avail) {
-                    self.git_graph.diff_file_rail_width(avail)
+            DiffSplitTarget::Changes => {
+                let sidebar_w = if self.sidebar_visible(viewport_width) {
+                    style::SIDEBAR
                 } else {
                     0.
                 };
-                (px(sidebar_w + rail_w), (avail - rail_w).max(0.))
+                (px(sidebar_w), (viewport_width - sidebar_w).max(0.))
             }
+            DiffSplitTarget::Graph => self
+                .git_graph
+                .file_diff_layout(viewport_width)
+                .code_bounds(),
         }
     }
 
@@ -316,9 +313,17 @@ impl DesktopWindow {
             .min_h_0()
             .w_full()
             .on_drag_move(cx.listener(
-                move |this, event: &DragMoveEvent<DiffSplitResize>, _, cx| {
-                    let width = f32::from(event.bounds.size.width);
-                    let pointer_from_left = event.event.position.x - event.bounds.left();
+                move |this, event: &DragMoveEvent<DiffSplitResize>, window, cx| {
+                    let (left, width) = match target {
+                        DiffSplitTarget::Changes => {
+                            (event.bounds.left(), f32::from(event.bounds.size.width))
+                        }
+                        DiffSplitTarget::Graph => this.diff_surface_horizontal_bounds(
+                            target,
+                            f32::from(window.viewport_size().width),
+                        ),
+                    };
+                    let pointer_from_left = event.event.position.x - left;
                     if this.diff_split_mut(target).resize(pointer_from_left, width) {
                         cx.notify();
                     }

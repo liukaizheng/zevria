@@ -75,6 +75,7 @@ fn load_parsed_file_diff(
 pub(super) struct GitDiffView {
     pub(super) open: bool,
     pub(super) tab: GitWorkspaceTab,
+    pub(super) changes_sidebar_override: Option<bool>,
     previous_sidebar_override: Option<Option<bool>>,
     return_focus: Option<WeakFocusHandle>,
     workspace: Option<PathBuf>,
@@ -120,6 +121,7 @@ impl GitDiffView {
         Self {
             open: false,
             tab: GitWorkspaceTab::Changes,
+            changes_sidebar_override: None,
             previous_sidebar_override: None,
             return_focus: None,
             workspace: None,
@@ -142,6 +144,10 @@ impl GitDiffView {
             diff_generation: 0,
             diff_task: None,
         }
+    }
+
+    pub(super) fn changes_active(&self) -> bool {
+        self.open && self.tab == GitWorkspaceTab::Changes
     }
 
     pub(super) fn snapshot(&self) -> Option<&Arc<GitRepoSnapshot>> {
@@ -222,8 +228,14 @@ impl DesktopWindow {
         self.git_diff.tab
     }
 
+    pub(super) fn git_graph_file_diff_active(&self) -> bool {
+        self.git_diff.open
+            && self.git_diff.tab == GitWorkspaceTab::Graph
+            && self.git_graph.file_diff_open()
+    }
+
     pub(super) fn toggle_git_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.git_diff.open && self.git_diff.tab == GitWorkspaceTab::Changes {
+        if self.git_diff.changes_active() {
             self.close_git_diff(window, cx);
         } else {
             self.open_git_diff(None, window, cx);
@@ -274,10 +286,15 @@ impl DesktopWindow {
             self.selection.cancel_pending();
             self.git_diff.open = true;
         }
+        if tab_changed {
+            self.git_graph.clear_diff_navigation();
+            self.git_diff.changes_sidebar_override = None;
+        }
         self.git_diff.tab = GitWorkspaceTab::Changes;
         let width = f32::from(window.viewport_size().width);
         if !self.sidebar_visible(width) {
-            self.sidebar_override = Some(true);
+            // Changes opens its file list without altering Graph or Sessions.
+            self.git_diff.changes_sidebar_override = Some(true);
         }
         if tab_changed {
             window.focus(&self.git_diff.list_focus, cx);
@@ -313,22 +330,18 @@ impl DesktopWindow {
             TextSelection::clear(window, cx);
             self.selection.cancel_pending();
             self.git_diff.open = true;
-        } else if tab_changed {
-            // If Changes auto-expanded the sidebar on a narrow window, restore the prior
-            // sidebar preference so the commit graph keeps horizontal breathing room.
-            if let Some(previous) = self.git_diff.previous_sidebar_override {
-                let width = f32::from(window.viewport_size().width);
-                if width < 900. && self.sidebar_override == Some(true) && previous.is_none() {
-                    self.sidebar_override = previous;
-                }
-            }
         }
         self.git_diff.tab = GitWorkspaceTab::Graph;
         self.git_diff.workspace = workspace;
+        self.open_git_graph_state(ref_arg, window, cx);
         if tab_changed {
-            window.focus(&self.git_graph.list_focus, cx);
+            let focus = if self.git_graph_file_diff_active() {
+                &self.git_graph.file_diff_focus
+            } else {
+                &self.git_graph.list_focus
+            };
+            window.focus(focus, cx);
         }
-        self.open_git_graph_state(ref_arg, cx);
         cx.notify();
     }
 
@@ -337,6 +350,7 @@ impl DesktopWindow {
             return;
         }
         self.git_diff.open = false;
+        self.git_graph.clear_diff_navigation();
         self.git_diff.status_generation = self.git_diff.status_generation.wrapping_add(1);
         self.git_diff.status_task = None;
         self.git_diff.diff_generation = self.git_diff.diff_generation.wrapping_add(1);
@@ -649,14 +663,7 @@ impl DesktopWindow {
         ))
     }
 
-    pub(super) fn git_mode_switcher(
-        &self,
-        id_prefix: &'static str,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let t = palette(cx);
-        let tone = tones(cx);
-        let tab = self.git_diff.tab;
+    pub(super) fn git_changes_label(&self) -> String {
         let changes_count = self
             .git_diff
             .snapshot()
@@ -666,10 +673,20 @@ impl DesktopWindow {
                     .snapshot()
                     .and_then(|s| s.uncommitted.map(|u| u.total_count))
             });
-        let changes_label = match changes_count {
+        match changes_count {
             Some(n) if n > 0 => format!("Changes {n}"),
             _ => "Changes".to_owned(),
-        };
+        }
+    }
+
+    pub(super) fn git_mode_switcher(
+        &self,
+        id_prefix: &'static str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = palette(cx);
+        let tone = tones(cx);
+        let tab = self.git_diff.tab;
         div()
             .id(format!("{id_prefix}-mode-switch"))
             .test_support()
@@ -688,7 +705,7 @@ impl DesktopWindow {
                     .flex_1()
                     .min_w_0()
                     .icon(Icon::new(Lucide::FileDiff).size(px(12.)))
-                    .label(changes_label)
+                    .label(self.git_changes_label())
                     .selected(tab == GitWorkspaceTab::Changes)
                     .when(tab == GitWorkspaceTab::Changes, |b| {
                         b.bg(tone.list_selected)
@@ -720,7 +737,7 @@ impl DesktopWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if self.git_diff.tab == GitWorkspaceTab::Graph {
-            return self.git_graph_sidebar(window, cx);
+            return self.git_graph_sidebar(cx);
         }
         let t = palette(cx);
         let tone = tones(cx);

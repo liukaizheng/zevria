@@ -15,7 +15,7 @@ use super::{
 };
 use crate::actions::Shortcut;
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::base::{GlobalState, InteractiveElementExt as _};
+use gpui_kit::base::{FocusTrapElement as _, GlobalState, InteractiveElementExt as _};
 use gpui_kit::component::{
     Disableable, Icon, Selectable, Sizable,
     button::{Button, ButtonVariants},
@@ -137,7 +137,7 @@ enum CommitDetailState {
 
 enum CommitFileDiffLoad {
     Loading {
-        path: String,
+        _task: Task<()>,
     },
     Loaded {
         state: Entity<DiffState>,
@@ -150,15 +150,46 @@ enum CommitFileDiffLoad {
     Error(String),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GraphDiffNavigation {
+    Branches,
+    Files,
+}
+
+pub(super) struct GraphFileDiffLayout {
+    workspace_width: f32,
+    file_count: usize,
+    rail_width: f32,
+}
+
+impl GraphFileDiffLayout {
+    fn has_files_button(&self) -> bool {
+        self.file_count > 1
+    }
+
+    fn files_float(&self) -> bool {
+        self.has_files_button() && self.workspace_width < DIFF_FILE_RAIL_MIN_AVAIL_WIDTH
+    }
+
+    fn max_rail_width(&self) -> f32 {
+        (self.workspace_width - DIFF_SURFACE_MIN_WIDTH)
+            .clamp(DIFF_FILE_RAIL_MIN_WIDTH, DIFF_FILE_RAIL_MAX_WIDTH)
+    }
+
+    pub(super) fn code_bounds(&self) -> (Pixels, f32) {
+        (px(self.rail_width), self.workspace_width - self.rail_width)
+    }
+}
+
 struct CommitFileDiffOverlay {
     selected_path: String,
     file_list_scroll: ScrollHandle,
+    file_rail_collapsed: bool,
+    navigation: Option<GraphDiffNavigation>,
     mode: DiffMode,
     soft_wrap: bool,
     context_expanded: bool,
     diff: CommitFileDiffLoad,
-    generation: u64,
-    task: Option<Task<()>>,
 }
 
 pub(super) struct GitGraphView {
@@ -193,9 +224,11 @@ pub(super) struct GitGraphView {
     detail_files_scroll: ScrollHandle,
     refs_scroll: ScrollHandle,
     file_diff: Option<CommitFileDiffOverlay>,
+    file_diff_generation: u64,
     copy_feedback: style::CopyFeedback<GraphCopyTarget>,
     pub(super) list_focus: FocusHandle,
-    file_diff_focus: FocusHandle,
+    pub(super) file_diff_focus: FocusHandle,
+    diff_navigation_focus: FocusHandle,
     list_scroll: UniformListScrollHandle,
     show_local_group: bool,
     show_remote_group: bool,
@@ -260,9 +293,11 @@ impl GitGraphView {
             detail_files_scroll: ScrollHandle::new(),
             refs_scroll: ScrollHandle::new(),
             file_diff: None,
+            file_diff_generation: 0,
             copy_feedback: style::CopyFeedback::default(),
             list_focus: cx.focus_handle(),
             file_diff_focus: cx.focus_handle(),
+            diff_navigation_focus: cx.focus_handle(),
             list_scroll: UniformListScrollHandle::new(),
             show_local_group: true,
             show_remote_group: false,
@@ -311,19 +346,44 @@ impl GitGraphView {
         (avail_width * ratio).clamp(min_w, max_w)
     }
 
-    pub(super) fn shows_diff_file_rail(&self, avail_width: f32) -> bool {
-        avail_width >= DIFF_FILE_RAIL_MIN_AVAIL_WIDTH && self.current_detail_files().len() > 1
+    // A Graph file diff owns the full Git workspace width. Only a docked file
+    // list consumes any of it; neither temporary panel changes the code bounds.
+    pub(super) fn file_diff_layout(&self, workspace_width: f32) -> GraphFileDiffLayout {
+        let mut layout = GraphFileDiffLayout {
+            workspace_width,
+            file_count: self.current_detail_files().len(),
+            rail_width: 0.,
+        };
+        if layout.has_files_button()
+            && !layout.files_float()
+            && self
+                .file_diff
+                .as_ref()
+                .is_some_and(|o| !o.file_rail_collapsed)
+        {
+            layout.rail_width = self
+                .diff_file_rail_width
+                .clamp(DIFF_FILE_RAIL_MIN_WIDTH, layout.max_rail_width());
+        }
+        layout
     }
 
-    pub(super) fn diff_file_rail_max_width(avail_width: f32) -> f32 {
-        (avail_width - DIFF_SURFACE_MIN_WIDTH)
-            .clamp(DIFF_FILE_RAIL_MIN_WIDTH, DIFF_FILE_RAIL_MAX_WIDTH)
+    fn diff_navigation(&self) -> Option<GraphDiffNavigation> {
+        self.file_diff.as_ref().and_then(|o| o.navigation)
     }
 
-    pub(super) fn diff_file_rail_width(&self, avail_width: f32) -> f32 {
-        let max_w = Self::diff_file_rail_max_width(avail_width);
-        self.diff_file_rail_width
-            .clamp(DIFF_FILE_RAIL_MIN_WIDTH, max_w)
+    pub(super) fn diff_branches_open(&self) -> bool {
+        self.diff_navigation() == Some(GraphDiffNavigation::Branches)
+    }
+
+    pub(super) fn diff_navigation_open(&self) -> bool {
+        self.diff_navigation().is_some()
+    }
+
+    pub(super) fn clear_diff_navigation(&mut self) -> bool {
+        self.file_diff
+            .as_mut()
+            .is_some_and(|o| o.navigation.take().is_some())
     }
 
     #[cfg(test)]
@@ -356,9 +416,18 @@ impl GitGraphView {
         &self.compare
     }
 
-    #[cfg(test)]
     pub(super) fn file_diff_open(&self) -> bool {
         self.file_diff.is_some()
+    }
+
+    fn reset_detail(&mut self, state: CommitDetailState) -> u64 {
+        // File diffs are scoped to the loaded commit or ordered comparison.
+        // Drop the patch (and its pending task) before replacing that context.
+        self.file_diff = None;
+        self.detail_task = None;
+        self.detail_generation = self.detail_generation.wrapping_add(1);
+        self.detail = state;
+        self.detail_generation
     }
 
     #[cfg(test)]
@@ -439,12 +508,20 @@ impl DesktopWindow {
         Some((snapshot.branch.clone(), summary))
     }
 
-    pub(super) fn open_git_graph_state(&mut self, ref_arg: Option<String>, cx: &mut Context<Self>) {
+    pub(super) fn open_git_graph_state(
+        &mut self,
+        ref_arg: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let workspace = self.controller.read(cx).workspace().map(PathBuf::from);
         if self.git_graph.workspace != workspace {
             self.reset_git_graph_for_workspace(workspace);
         }
         if let Some(arg) = ref_arg {
+            // An explicit /graph <ref> opens history, not the file left open
+            // before the requested ref was resolved.
+            self.close_git_graph_file_diff(window, cx);
             self.git_graph.pending_ref_arg = Some(arg);
         }
         self.refresh_git_graph(cx);
@@ -455,9 +532,15 @@ impl DesktopWindow {
         self.git_graph.graph_task = None;
         self.git_graph.detail_generation = self.git_graph.detail_generation.wrapping_add(1);
         self.git_graph.detail_task = None;
-        if let Some(overlay) = self.git_graph.file_diff.as_mut() {
-            overlay.generation = overlay.generation.wrapping_add(1);
-            overlay.task = None;
+        // A loaded patch can be restored in the same context. A canceled
+        // load cannot: dropping its overlay leaves the file list usable on return.
+        if self
+            .git_graph
+            .file_diff
+            .as_ref()
+            .is_some_and(|o| matches!(o.diff, CommitFileDiffLoad::Loading { .. }))
+        {
+            self.git_graph.file_diff = None;
         }
     }
 
@@ -468,6 +551,9 @@ impl DesktopWindow {
         cx: &mut Context<Self>,
     ) {
         if self.git_graph.workspace != workspace {
+            if self.git_graph_file_diff_active() {
+                self.close_git_graph_file_diff(window, cx);
+            }
             self.reset_git_graph_for_workspace(workspace);
             self.clear_git_graph_search(window, cx);
             if self.git_diff.open && self.git_diff.tab == GitWorkspaceTab::Graph {
@@ -492,11 +578,11 @@ impl DesktopWindow {
         self.git_graph.copy_feedback.clear();
     }
 
-    /// Layered Escape inside Graph mode:
-    /// 1) close commit file diff overlay -> 2) clear search -> 3) exit compare -> 4) close Git workspace.
+    /// Escape dismisses temporary navigation before leaving a file diff,
+    /// then clears search, exits compare, or closes the Git workspace.
     pub(super) fn cancel_git_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.git_graph.file_diff.is_some() {
-            self.close_git_graph_file_diff(window, cx);
+        if self.git_graph.file_diff_open() {
+            self.back_from_git_graph_file_diff(window, cx);
             return true;
         }
         if !self.git_graph.search_query.is_empty() {
@@ -591,7 +677,7 @@ impl DesktopWindow {
             .or_else(|| self.git_graph.workspace.clone())
         else {
             self.git_graph.state = GitGraphLoadState::Idle;
-            self.git_graph.detail = CommitDetailState::Idle;
+            self.git_graph.reset_detail(CommitDetailState::Idle);
             return;
         };
         self.git_graph.workspace = Some(workspace.clone());
@@ -631,20 +717,17 @@ impl DesktopWindow {
                     Ok(GitGraphResult::NotAGitRepo) => {
                         this.git_graph.state = GitGraphLoadState::NotAGitRepo;
                         this.git_graph.selected = None;
-                        this.git_graph.detail = CommitDetailState::Idle;
-                        this.git_graph.file_diff = None;
+                        this.git_graph.reset_detail(CommitDetailState::Idle);
                     }
                     Ok(GitGraphResult::GitUnavailable(msg)) => {
                         this.git_graph.state = GitGraphLoadState::Unavailable(msg);
                         this.git_graph.selected = None;
-                        this.git_graph.detail = CommitDetailState::Idle;
-                        this.git_graph.file_diff = None;
+                        this.git_graph.reset_detail(CommitDetailState::Idle);
                     }
                     Err(error) => {
                         this.git_graph.state = GitGraphLoadState::Error(format!("{error:#}"));
                         this.git_graph.selected = None;
-                        this.git_graph.detail = CommitDetailState::Idle;
-                        this.git_graph.file_diff = None;
+                        this.git_graph.reset_detail(CommitDetailState::Idle);
                     }
                 }
                 cx.notify();
@@ -655,12 +738,12 @@ impl DesktopWindow {
     fn reconcile_git_graph_selection(&mut self, cx: &mut Context<Self>) {
         let Some(snapshot) = self.git_graph.snapshot().cloned() else {
             self.git_graph.selected = None;
-            self.git_graph.detail = CommitDetailState::Idle;
+            self.git_graph.reset_detail(CommitDetailState::Idle);
             return;
         };
         if snapshot.rows.is_empty() {
             self.git_graph.selected = None;
-            self.git_graph.detail = CommitDetailState::Idle;
+            self.git_graph.reset_detail(CommitDetailState::Idle);
             return;
         }
 
@@ -669,9 +752,14 @@ impl DesktopWindow {
             target_oid,
         } = &self.git_graph.compare
         {
-            let base = base_oid.clone();
-            let target = target_oid.clone();
-            self.load_git_graph_compare_detail(base, target, cx);
+            let already_loaded = matches!(
+                &self.git_graph.detail,
+                CommitDetailState::Compare(detail)
+                    if detail.base_oid == *base_oid && detail.target_oid == *target_oid
+            );
+            if !already_loaded {
+                self.load_git_graph_compare_detail(base_oid.clone(), target_oid.clone(), cx);
+            }
             return;
         }
 
@@ -708,9 +796,7 @@ impl DesktopWindow {
                 }
             }
             Some(SelectedGraphRow::Uncommitted) | None => {
-                self.git_graph.detail_generation = self.git_graph.detail_generation.wrapping_add(1);
-                self.git_graph.detail_task = None;
-                self.git_graph.detail = CommitDetailState::Idle;
+                self.git_graph.reset_detail(CommitDetailState::Idle);
             }
         }
     }
@@ -763,9 +849,7 @@ impl DesktopWindow {
 
         match row {
             SelectedGraphRow::Uncommitted => {
-                self.git_graph.detail_generation = self.git_graph.detail_generation.wrapping_add(1);
-                self.git_graph.detail_task = None;
-                self.git_graph.detail = CommitDetailState::Idle;
+                self.git_graph.reset_detail(CommitDetailState::Idle);
             }
             SelectedGraphRow::Commit(oid) => {
                 if !same
@@ -829,10 +913,8 @@ impl DesktopWindow {
         let Some(snapshot) = self.git_graph.snapshot().cloned() else {
             return;
         };
-        self.git_graph.detail_generation = self.git_graph.detail_generation.wrapping_add(1);
-        let generation = self.git_graph.detail_generation;
+        let generation = self.git_graph.reset_detail(CommitDetailState::Loading);
         self.git_graph.collapsed_dirs.clear();
-        self.git_graph.detail = CommitDetailState::Loading;
 
         let repo_root = snapshot.repo_root.clone();
         let prefix = snapshot.workspace_prefix.clone();
@@ -867,10 +949,8 @@ impl DesktopWindow {
         let Some(snapshot) = self.git_graph.snapshot().cloned() else {
             return;
         };
-        self.git_graph.detail_generation = self.git_graph.detail_generation.wrapping_add(1);
-        let generation = self.git_graph.detail_generation;
+        let generation = self.git_graph.reset_detail(CommitDetailState::Loading);
         self.git_graph.collapsed_dirs.clear();
-        self.git_graph.detail = CommitDetailState::Loading;
 
         let repo_root = snapshot.repo_root.clone();
         let prefix = snapshot.workspace_prefix.clone();
@@ -907,52 +987,42 @@ impl DesktopWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mode = self
-            .git_graph
-            .file_diff
-            .as_ref()
-            .map_or(DiffMode::Split, |o| o.mode);
-        let soft_wrap = self
-            .git_graph
-            .file_diff
-            .as_ref()
-            .is_some_and(|o| o.soft_wrap);
-        let prev_gen = self
-            .git_graph
-            .file_diff
-            .as_ref()
-            .map_or(0, |o| o.generation);
-        let generation = prev_gen.wrapping_add(1);
-        let path = file.repo_path.clone();
-
+        if self.git_graph.file_diff.as_ref().is_some_and(|o| {
+            o.selected_path == file.repo_path && !matches!(o.diff, CommitFileDiffLoad::Error(_))
+        }) {
+            self.dismiss_git_graph_diff_navigation(window, cx);
+            window.focus(&self.git_graph.file_diff_focus, cx);
+            return;
+        }
+        let generation = self.git_graph.file_diff_generation.wrapping_add(1);
+        let selected_path = file.repo_path.clone();
+        let Some(task) = self.load_git_graph_file_diff(file, generation, cx) else {
+            return;
+        };
+        self.git_graph.file_diff_generation = generation;
+        let previous = self.git_graph.file_diff.as_ref();
         self.git_graph.file_diff = Some(CommitFileDiffOverlay {
-            selected_path: path.clone(),
-            file_list_scroll: self
-                .git_graph
-                .file_diff
-                .as_ref()
+            selected_path,
+            file_list_scroll: previous
                 .map_or_else(ScrollHandle::new, |o| o.file_list_scroll.clone()),
-            mode,
-            soft_wrap,
+            file_rail_collapsed: previous.is_some_and(|o| o.file_rail_collapsed),
+            navigation: None,
+            mode: previous.map_or(DiffMode::Split, |o| o.mode),
+            soft_wrap: previous.is_some_and(|o| o.soft_wrap),
             context_expanded: false,
-            diff: CommitFileDiffLoad::Loading { path },
-            generation,
-            task: None,
+            diff: CommitFileDiffLoad::Loading { _task: task },
         });
         window.focus(&self.git_graph.file_diff_focus, cx);
-        self.load_git_graph_file_diff(file, generation, cx);
         cx.notify();
     }
 
     fn load_git_graph_file_diff(
-        &mut self,
+        &self,
         file: GitCommitFile,
         generation: u64,
         cx: &mut Context<Self>,
-    ) {
-        let Some(snapshot) = self.git_graph.snapshot().cloned() else {
-            return;
-        };
+    ) -> Option<Task<()>> {
+        let snapshot = self.git_graph.snapshot()?;
         let repo_root = snapshot.repo_root.clone();
         let empty_tree = snapshot.empty_tree_oid.clone();
 
@@ -982,19 +1052,19 @@ impl DesktopWindow {
                     parse_loaded_file_diff(loaded)
                 })
             }
-            _ => return,
+            _ => return None,
         };
 
-        let task = cx.spawn(async move |owner, cx| {
+        Some(cx.spawn(async move |owner, cx| {
             let result = job.await;
             let _ = owner.update(cx, |this, cx| {
+                if !this.git_diff.open || this.git_graph.file_diff_generation != generation {
+                    return;
+                }
                 let Some(overlay) = this.git_graph.file_diff.as_mut() else {
                     return;
                 };
-                if !this.git_diff.open || overlay.generation != generation {
-                    return;
-                }
-                match result {
+                overlay.diff = match result {
                     Ok(ParsedFileDiff::Files {
                         files,
                         full_context,
@@ -1007,36 +1077,82 @@ impl DesktopWindow {
                                 .with_mode(mode)
                                 .with_context_lines(Some(3))
                         });
-                        overlay.diff = CommitFileDiffLoad::Loaded {
+                        CommitFileDiffLoad::Loaded {
                             state,
                             full_context,
                             additions,
                             deletions,
-                        };
+                        }
                     }
-                    Ok(ParsedFileDiff::Empty(msg)) => {
-                        overlay.diff = CommitFileDiffLoad::Empty(msg);
-                    }
-                    Ok(ParsedFileDiff::Notice(msg)) => {
-                        overlay.diff = CommitFileDiffLoad::Notice(msg);
-                    }
-                    Err(err) => {
-                        overlay.diff = CommitFileDiffLoad::Error(format!("{err:#}"));
-                    }
-                }
+                    Ok(ParsedFileDiff::Empty(msg)) => CommitFileDiffLoad::Empty(msg),
+                    Ok(ParsedFileDiff::Notice(msg)) => CommitFileDiffLoad::Notice(msg),
+                    Err(err) => CommitFileDiffLoad::Error(format!("{err:#}")),
+                };
                 cx.notify();
             });
-        });
+        }))
+    }
 
+    pub(super) fn toggle_git_graph_diff_branches(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_git_graph_diff_navigation(GraphDiffNavigation::Branches, window, cx);
+    }
+
+    fn toggle_git_graph_diff_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let layout = self
+            .git_graph
+            .file_diff_layout(f32::from(window.viewport_size().width));
+        if layout.files_float() {
+            self.toggle_git_graph_diff_navigation(GraphDiffNavigation::Files, window, cx);
+        } else if let Some(overlay) = self.git_graph.file_diff.as_mut() {
+            overlay.navigation = None;
+            overlay.file_rail_collapsed = !overlay.file_rail_collapsed;
+            window.focus(&self.git_graph.file_diff_focus, cx);
+            cx.notify();
+        }
+    }
+
+    fn toggle_git_graph_diff_navigation(
+        &mut self,
+        navigation: GraphDiffNavigation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(overlay) = self.git_graph.file_diff.as_mut() {
-            overlay.task = Some(task);
+            if overlay.navigation == Some(navigation) {
+                self.dismiss_git_graph_diff_navigation(window, cx);
+            } else {
+                overlay.navigation = Some(navigation);
+                window.focus(&self.git_graph.diff_navigation_focus, cx);
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn dismiss_git_graph_diff_navigation(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.git_graph.clear_diff_navigation() {
+            return false;
+        }
+        window.focus(&self.git_graph.file_diff_focus, cx);
+        cx.notify();
+        true
+    }
+
+    fn back_from_git_graph_file_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.dismiss_git_graph_diff_navigation(window, cx) {
+            self.close_git_graph_file_diff(window, cx);
         }
     }
 
     fn close_git_graph_file_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(mut overlay) = self.git_graph.file_diff.take() {
-            overlay.generation = overlay.generation.wrapping_add(1);
-            overlay.task = None;
+        if self.git_graph.file_diff.take().is_some() {
             window.focus(&self.git_graph.list_focus, cx);
             cx.notify();
         }
@@ -1129,13 +1245,18 @@ impl DesktopWindow {
         }
     }
 
-    fn set_git_graph_ref_filter(&mut self, filter: GitGraphRefFilter, cx: &mut Context<Self>) {
+    fn set_git_graph_ref_filter(
+        &mut self,
+        filter: GitGraphRefFilter,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.git_graph.query.ref_filter == filter {
             return;
         }
         self.git_graph.query.ref_filter = filter;
         self.git_graph.query.limit = DEFAULT_GRAPH_LIMIT;
-        self.git_graph.file_diff = None;
+        self.close_git_graph_file_diff(window, cx);
         self.refresh_git_graph(cx);
         cx.notify();
     }
@@ -1191,18 +1312,19 @@ impl DesktopWindow {
 
     fn resize_git_graph_diff_file_rail(
         &mut self,
-        pointer_from_left: Pixels,
-        container_width: f32,
+        pointer_x: Pixels,
+        window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if container_width <= 0. {
+        let layout = self
+            .git_graph
+            .file_diff_layout(f32::from(window.viewport_size().width));
+        if layout.rail_width == 0. {
             return;
         }
-        let max_w = GitGraphView::diff_file_rail_max_width(container_width);
-        let desired = f32::from(pointer_from_left - self.git_graph.diff_file_rail_drag_grab);
-        let clamped = desired.clamp(DIFF_FILE_RAIL_MIN_WIDTH, max_w);
-        let prev_w = self.git_graph.diff_file_rail_width(container_width);
-        if (prev_w - clamped).abs() > 0.25 {
+        let desired = f32::from(pointer_x - self.git_graph.diff_file_rail_drag_grab);
+        let clamped = desired.clamp(DIFF_FILE_RAIL_MIN_WIDTH, layout.max_rail_width());
+        if (layout.rail_width - clamped).abs() > 0.25 {
             self.git_graph.diff_file_rail_width = clamped;
             cx.notify();
         }
@@ -1268,11 +1390,7 @@ impl DesktopWindow {
         self.select_git_graph_row(target, false, cx);
     }
 
-    pub(super) fn git_graph_sidebar(
-        &mut self,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(super) fn git_graph_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = palette(cx);
         let tone = tones(cx);
         let controller = self.controller.read(cx);
@@ -1329,7 +1447,8 @@ impl DesktopWindow {
                             Lucide::RotateCw,
                             "Refresh Git graph",
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.dismiss_git_graph_diff_navigation(window, cx);
                             this.refresh_git_graph(cx);
                             cx.notify();
                         })),
@@ -1390,8 +1509,8 @@ impl DesktopWindow {
                         .when(active_filter == GitGraphRefFilter::All, |b| {
                             b.bg(tone.list_selected)
                         })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.set_git_graph_ref_filter(GitGraphRefFilter::All, cx);
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.set_git_graph_ref_filter(GitGraphRefFilter::All, window, cx);
                         })),
                 )
                 .child(
@@ -1408,8 +1527,8 @@ impl DesktopWindow {
                         .when(active_filter == GitGraphRefFilter::Head, |b| {
                             b.bg(tone.list_selected)
                         })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.set_git_graph_ref_filter(GitGraphRefFilter::Head, cx);
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.set_git_graph_ref_filter(GitGraphRefFilter::Head, window, cx);
                         })),
                 )
                 .child(
@@ -1430,7 +1549,8 @@ impl DesktopWindow {
                         .label("First-parent only")
                         .selected(first_parent)
                         .when(first_parent, |b| b.bg(tone.list_selected))
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.close_git_graph_file_diff(window, cx);
                             this.git_graph.query.first_parent_only =
                                 !this.git_graph.query.first_parent_only;
                             this.refresh_git_graph(cx);
@@ -1516,9 +1636,10 @@ impl DesktopWindow {
                                         row.child(style::active_dot(px(8.), t.workflow.build))
                                     }),
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 this.set_git_graph_ref_filter(
                                     GitGraphRefFilter::Ref(full.clone()),
+                                    window,
                                     cx,
                                 );
                             })),
@@ -1591,10 +1712,11 @@ impl DesktopWindow {
                                                 .child(name),
                                         ),
                                 )
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_click(cx.listener(move |this, _, window, cx| {
                                     this.git_graph.query.include_remotes = true;
                                     this.set_git_graph_ref_filter(
                                         GitGraphRefFilter::Ref(full.clone()),
+                                        window,
                                         cx,
                                     );
                                 })),
@@ -1666,16 +1788,18 @@ impl DesktopWindow {
                                                 .child(name),
                                         ),
                                 )
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_click(cx.listener(move |this, _, window, cx| {
                                     if this
                                         .git_graph
                                         .snapshot()
                                         .is_some_and(|s| s.find_oid_index(&oid).is_some())
                                     {
+                                        this.close_git_graph_file_diff(window, cx);
                                         this.jump_to_git_graph_oid(&oid, cx);
                                     } else {
                                         this.set_git_graph_ref_filter(
                                             GitGraphRefFilter::Ref(full.clone()),
+                                            window,
                                             cx,
                                         );
                                     }
@@ -1860,9 +1984,9 @@ impl DesktopWindow {
                 menu = menu.item(
                     PopupMenuItem::new("All branches")
                         .checked(active_filter == GitGraphRefFilter::All)
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, window, cx| {
                             let _ = owner_all.update(cx, |this, cx| {
-                                this.set_git_graph_ref_filter(GitGraphRefFilter::All, cx);
+                                this.set_git_graph_ref_filter(GitGraphRefFilter::All, window, cx);
                             });
                         }),
                 );
@@ -1870,9 +1994,9 @@ impl DesktopWindow {
                 menu = menu.item(
                     PopupMenuItem::new("Current branch (HEAD)")
                         .checked(active_filter == GitGraphRefFilter::Head)
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, window, cx| {
                             let _ = owner_head.update(cx, |this, cx| {
-                                this.set_git_graph_ref_filter(GitGraphRefFilter::Head, cx);
+                                this.set_git_graph_ref_filter(GitGraphRefFilter::Head, window, cx);
                             });
                         }),
                 );
@@ -1886,10 +2010,11 @@ impl DesktopWindow {
                             menu = menu.item(
                                 PopupMenuItem::new(b.name.clone())
                                     .checked(checked)
-                                    .on_click(move |_, _, cx| {
+                                    .on_click(move |_, window, cx| {
                                         let _ = owner_b.update(cx, |this, cx| {
                                             this.set_git_graph_ref_filter(
                                                 GitGraphRefFilter::Ref(full.clone()),
+                                                window,
                                                 cx,
                                             );
                                         });
@@ -1906,11 +2031,12 @@ impl DesktopWindow {
                             menu = menu.item(
                                 PopupMenuItem::new(r.name.clone())
                                     .checked(checked)
-                                    .on_click(move |_, _, cx| {
+                                    .on_click(move |_, window, cx| {
                                         let _ = owner_r.update(cx, |this, cx| {
                                             this.git_graph.query.include_remotes = true;
                                             this.set_git_graph_ref_filter(
                                                 GitGraphRefFilter::Ref(full.clone()),
+                                                window,
                                                 cx,
                                             );
                                         });
@@ -2847,23 +2973,16 @@ impl DesktopWindow {
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     GlobalState::suppress_text_selection(cx);
-                    let width = f32::from(window.viewport_size().width);
-                    let sidebar_visible = this.sidebar_visible(width);
-                    let avail = width - if sidebar_visible { style::SIDEBAR } else { 0. };
-                    let workspace_left = px(width - avail);
-                    let current_w = this.git_graph.diff_file_rail_width(avail);
-                    let seam_x = workspace_left + px(current_w);
-                    this.git_graph.diff_file_rail_drag_grab = event.position.x - seam_x;
+                    let layout = this
+                        .git_graph
+                        .file_diff_layout(f32::from(window.viewport_size().width));
+                    this.git_graph.diff_file_rail_drag_grab =
+                        event.position.x - layout.code_bounds().0;
                 }),
             )
             .on_drag(GraphDiffFileRailResize, move |_, _, window, cx| {
-                let width = f32::from(window.viewport_size().width);
-                let mouse_x = window.mouse_position().x;
                 let _ = view.update(cx, |this, cx| {
-                    let sidebar_visible = this.sidebar_visible(width);
-                    let avail = width - if sidebar_visible { style::SIDEBAR } else { 0. };
-                    let workspace_left = px(width - avail);
-                    this.resize_git_graph_diff_file_rail(mouse_x - workspace_left, avail, cx);
+                    this.resize_git_graph_diff_file_rail(window.mouse_position().x, window, cx);
                 });
                 cx.new(|_| GraphDiffFileRailResize)
             })
@@ -3471,6 +3590,13 @@ impl DesktopWindow {
                             .id((folder_id_prefix, folder_ix))
                             .test_support()
                             .aria_label(label.clone())
+                            .when(selected_path.is_some(), |row| {
+                                row.focusable()
+                                    .tab_stop(true)
+                                    .role(accesskit::Role::Button)
+                                    .aria_expanded(expanded)
+                                    .focus_visible(move |s| s.border_1().border_color(tone.focus))
+                            })
                             .relative()
                             .w_full()
                             .h(px(24.))
@@ -3556,6 +3682,12 @@ impl DesktopWindow {
                             .id((file_id_prefix, file_index))
                             .test_support()
                             .aria_label(file.display_path.clone())
+                            .when(selected_path.is_some(), |row| {
+                                row.focusable()
+                                    .tab_stop(true)
+                                    .role(accesskit::Role::Button)
+                                    .focus_visible(move |s| s.border_1().border_color(tone.focus))
+                            })
                             .relative()
                             .w_full()
                             .h(px(24.))
@@ -3629,6 +3761,47 @@ impl DesktopWindow {
         elements
     }
 
+    pub(super) fn sync_git_graph_file_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.git_graph.file_diff_open() {
+            // A background graph refresh can invalidate the focused file.
+            if self.git_graph.file_diff_focus.contains_focused(window, cx) {
+                let focus = if self
+                    .git_graph
+                    .snapshot()
+                    .is_some_and(|s| !s.rows.is_empty())
+                {
+                    &self.git_graph.list_focus
+                } else {
+                    &self.window_focus
+                };
+                window.focus(focus, cx);
+            }
+            return;
+        }
+        if self.git_graph.diff_navigation() == Some(GraphDiffNavigation::Files)
+            && !self
+                .git_graph
+                .file_diff_layout(f32::from(window.viewport_size().width))
+                .files_float()
+        {
+            self.dismiss_git_graph_diff_navigation(window, cx);
+        }
+    }
+
+    fn git_graph_diff_dismiss_area(&self, cx: &mut Context<Self>) -> Div {
+        // Consume the first outside press (including a press on a resize handle)
+        // and keep wheel input out of the diff until navigation is dismissed.
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_any_mouse_down(cx.listener(|this, _, window, cx| {
+                this.dismiss_git_graph_diff_navigation(window, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+            }))
+    }
+
     fn git_graph_file_diff_workspace(
         &self,
         window: &mut Window,
@@ -3640,11 +3813,11 @@ impl DesktopWindow {
             return div().into_any_element();
         };
 
-        let files = self.git_graph.current_detail_files().to_vec();
-        let selected_file = files
-            .iter()
-            .find(|f| f.repo_path == overlay.selected_path)
-            .cloned();
+        let layout = self
+            .git_graph
+            .file_diff_layout(f32::from(window.viewport_size().width));
+        let files = self.git_graph.current_detail_files();
+        let selected_file = files.iter().find(|f| f.repo_path == overlay.selected_path);
 
         let context_badge = match &self.git_graph.detail {
             CommitDetailState::Commit(c) => c.short_oid.clone(),
@@ -3671,21 +3844,24 @@ impl DesktopWindow {
         let (additions, deletions) = loaded_counts
             .or_else(|| {
                 selected_file
-                    .as_ref()
                     .and_then(|f| f.stats)
                     .filter(|s| !s.binary)
                     .map(|s| (s.additions, s.deletions))
             })
             .unwrap_or((0, 0));
 
-        let path_label = selected_file
-            .as_ref()
-            .map(|f| match &f.old_display_path {
-                Some(old) if old != &f.display_path => format!("{old} → {}", f.display_path),
-                _ => f.display_path.clone(),
-            })
-            .unwrap_or_else(|| overlay.selected_path.clone());
-        let path_tooltip = path_label.clone();
+        let path = selected_file.map_or(overlay.selected_path.as_str(), |f| &f.display_path);
+        let (dir, name) = split_display_path(path);
+        let mut prefix = selected_file
+            .and_then(|f| f.old_display_path.as_deref())
+            .filter(|old| *old != path)
+            .map_or_else(String::new, |old| format!("{old} → "));
+        if let Some(dir) = dir {
+            prefix.push_str(dir);
+            prefix.push('/');
+        }
+        let path_tooltip = format!("{prefix}{name}");
+        let wide_header = layout.workspace_width >= 900.;
 
         let controls = render_diff_controls(
             DiffControlIds {
@@ -3715,50 +3891,67 @@ impl DesktopWindow {
             cx,
         );
 
-        let header = div()
-            .id("git-graph-file-diff-header")
-            .test_support()
-            .flex_shrink_0()
-            .min_h(px(44.))
-            .px(px(12.))
-            .py(px(6.))
+        let navigation = self.git_graph.diff_navigation();
+        let files_expanded =
+            layout.rail_width > 0. || navigation == Some(GraphDiffNavigation::Files);
+        let files_button = layout.has_files_button().then(|| {
+            Button::new("git-graph-diff-toggle-files")
+                .ghost()
+                .small()
+                .h(px(28.))
+                .px(px(8.))
+                .flex_shrink_0()
+                .label(format!("Files {}", layout.file_count))
+                .aria_expanded(files_expanded)
+                .selected(files_expanded)
+                .tooltip(if files_expanded {
+                    "Hide changed files"
+                } else {
+                    "Show changed files"
+                })
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.toggle_git_graph_diff_files(window, cx)),
+                )
+        });
+        let header_tail = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
             .flex()
             .items_center()
             .gap(px(8.))
-            .bg(t.surfaces.canvas)
-            .border_b_1()
-            .border_color(tone.hairline)
-            .child(
-                Button::new("git-graph-back-to-graph")
-                    .ghost()
-                    .small()
-                    .h(px(28.))
-                    .px(px(8.))
-                    .icon(Icon::new(Lucide::ArrowLeft).size(px(14.)))
-                    .label("Graph")
-                    .tooltip("Back to commit graph (Esc)")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.close_git_graph_file_diff(window, cx);
-                    })),
-            )
             .child(style::tag(context_badge, t.workflow.plan, cx))
-            .children(
-                selected_file
-                    .as_ref()
-                    .map(|f| style::tag(f.status.label(), status_color(f.status, cx), cx)),
-            )
+            .when(wide_header, |row| {
+                row.children(
+                    selected_file
+                        .map(|f| style::tag(f.status.label(), status_color(f.status, cx), cx)),
+                )
+            })
             .child(
                 style::mono()
                     .id("git-graph-diff-active-path")
                     .test_support()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
+                    .flex()
                     .text_color(t.text.primary)
+                    .aria_label(path_tooltip.clone())
                     .tooltip(move |w, cx| Tooltip::new(path_tooltip.clone()).build(w, cx))
-                    .child(style::observed_text(path_label)),
+                    // The directory (and rename source) yields space before the filename.
+                    .when(!prefix.is_empty(), |path| {
+                        path.child(div().min_w_0().truncate().child(prefix))
+                    })
+                    .child(
+                        div()
+                            .id("git-graph-diff-active-filename")
+                            .test_support()
+                            .max_w_full()
+                            .flex_shrink_0()
+                            .truncate()
+                            .child(style::observed_text(name.to_owned())),
+                    ),
             )
-            .when(additions > 0 || deletions > 0, |row| {
+            .when(wide_header && (additions > 0 || deletions > 0), |row| {
                 row.child(
                     style::meta()
                         .flex_shrink_0()
@@ -3781,10 +3974,45 @@ impl DesktopWindow {
                         }),
                 )
             })
-            .when(fallback_context, |row| {
+            .when(wide_header && fallback_context, |row| {
                 row.child(style::tag("3-line context", t.text.muted, cx))
             })
-            .child(controls);
+            .child(controls)
+            .children(navigation.map(|_| self.git_graph_diff_dismiss_area(cx)));
+
+        let header = div()
+            .id("git-graph-file-diff-header")
+            .test_support()
+            .flex_shrink_0()
+            .min_h(px(44.))
+            .px(px(12.))
+            .py(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .bg(t.surfaces.canvas)
+            .border_b_1()
+            .border_color(tone.hairline)
+            .child(
+                Button::new("git-graph-back-to-graph")
+                    .ghost()
+                    .small()
+                    .h(px(28.))
+                    .px(px(8.))
+                    .flex_shrink_0()
+                    .icon(Icon::new(Lucide::ArrowLeft).size(px(14.)))
+                    .label("Graph")
+                    .tooltip(if navigation.is_some() {
+                        "Close navigation (Esc)"
+                    } else {
+                        "Back to commit graph (Esc)"
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.back_from_git_graph_file_diff(window, cx);
+                    })),
+            )
+            .children(files_button)
+            .child(header_tail);
 
         let diff_body: AnyElement = match &overlay.diff {
             CommitFileDiffLoad::Loaded {
@@ -3801,10 +4029,10 @@ impl DesktopWindow {
                 window,
                 cx,
             ),
-            CommitFileDiffLoad::Loading { path } => centered_state(
+            CommitFileDiffLoad::Loading { .. } => centered_state(
                 "git-graph-diff-empty",
                 "Loading diff…",
-                Some(path.as_str()),
+                Some(overlay.selected_path.as_str()),
                 None,
                 cx,
             ),
@@ -3831,14 +4059,10 @@ impl DesktopWindow {
             ),
         };
 
-        let width = f32::from(window.viewport_size().width);
-        let sidebar_visible = self.sidebar_visible(width);
-        let avail_width = width - if sidebar_visible { style::SIDEBAR } else { 0. };
-        let show_file_rail = self.git_graph.shows_diff_file_rail(avail_width);
-        let rail_width = self.git_graph.diff_file_rail_width(avail_width);
+        let show_file_rail = layout.rail_width > 0.;
         let rail_handle = show_file_rail.then(|| self.diff_file_rail_resize_handle(cx));
 
-        let file_rail = show_file_rail.then(|| {
+        let file_rail = |rail_width, cx: &mut Context<Self>| {
             let tree_mode = self.git_graph.files_view_mode == CommitFilesViewMode::Tree;
             let mut rail = div()
                 .id("git-graph-diff-file-rail")
@@ -3854,9 +4078,9 @@ impl DesktopWindow {
                 .flex_col()
                 .gap(px(if tree_mode { 0. } else { 2. }));
             if tree_mode {
-                let tree = CommitFileTree::from_files(&files);
+                let tree = CommitFileTree::from_files(files);
                 rail = rail.children(self.render_commit_file_tree_rows(
-                    &files,
+                    files,
                     &tree,
                     Some(overlay.selected_path.as_str()),
                     "git-graph-diff-rail-folder",
@@ -3915,7 +4139,15 @@ impl DesktopWindow {
                 }
             }
             rail
-        });
+        };
+        let docked_files = show_file_rail.then(|| file_rail(layout.rail_width, cx));
+        let floating_panel = match navigation {
+            Some(GraphDiffNavigation::Branches) => Some(self.git_graph_sidebar(cx)),
+            Some(GraphDiffNavigation::Files) => {
+                Some(file_rail(style::SIDEBAR, cx).into_any_element())
+            }
+            None => None,
+        };
 
         div()
             .id("git-graph-file-diff-workspace")
@@ -3928,20 +4160,19 @@ impl DesktopWindow {
             .flex_col()
             .bg(t.surfaces.canvas)
             .on_drag_move(cx.listener(
-                |this, event: &DragMoveEvent<GraphDiffFileRailResize>, _, cx| {
-                    let container_width = f32::from(event.bounds.size.width);
-                    let pointer_from_left = event.event.position.x - event.bounds.left();
-                    this.resize_git_graph_diff_file_rail(pointer_from_left, container_width, cx);
+                |this, event: &DragMoveEvent<GraphDiffFileRailResize>, window, cx| {
+                    this.resize_git_graph_diff_file_rail(event.event.position.x, window, cx);
                 },
             ))
             .child(header)
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .w_full()
                     .flex()
-                    .children(file_rail)
+                    .children(docked_files)
                     .child(
                         div()
                             .relative()
@@ -3952,7 +4183,26 @@ impl DesktopWindow {
                             .flex_col()
                             .child(diff_body)
                             .children(rail_handle),
-                    ),
+                    )
+                    .when_some(floating_panel, |body, panel| {
+                        body.child(self.git_graph_diff_dismiss_area(cx)).child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .bottom_0()
+                                .w(px(style::SIDEBAR))
+                                .occlude()
+                                .shadow_lg()
+                                .tab_group()
+                                .child(panel)
+                                .focus_trap(
+                                    "git-graph-diff-navigation",
+                                    &self.git_graph.diff_navigation_focus,
+                                )
+                                .test_support(),
+                        )
+                    }),
             )
             .into_any_element()
     }

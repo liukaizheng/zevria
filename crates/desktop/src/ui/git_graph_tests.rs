@@ -4,7 +4,10 @@ use crate::ui::git_diff::GitWorkspaceTab;
 use crate::ui::git_graph::{CommitFilesViewMode, CompareState, SelectedGraphRow};
 use gpui_kit::Focusable as _;
 use gpui_kit::component::diff::DiffMode;
-use gpui_kit::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, px};
+use gpui_kit::{
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta, point,
+    px,
+};
 use std::path::Path;
 use zevria_presentation::git_graph::GitGraphRefFilter;
 
@@ -241,6 +244,115 @@ fn slash_graph_commit_file_diff_and_parent_navigation_work_end_to_end(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn reselected_commit_never_reuses_a_diff_for_the_same_path(cx: &mut TestAppContext) {
+    for explicit_ref in [true, false] {
+        let (window, view, controller, _) = setup(cx);
+        let (dir, first_oid, second_oid) = nested_tree_workspace(&controller, cx);
+        run_git(dir.path(), &["branch", "feature/older", &first_oid]);
+        interact(window, cx, |w, cx| {
+            w.input(
+                if explicit_ref {
+                    "/graph"
+                } else {
+                    "/graph HEAD"
+                },
+                cx,
+            );
+            w.press(Shortcut::ENTER.key(), cx);
+        });
+        settle(window, cx);
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.git_graph.selected_commit_oid(), Some(second_oid.as_str()));
+        });
+        interact(window, cx, |w, cx| {
+            w.click(("git-graph-detail-file", 0usize), cx)
+        });
+        settle(window, cx);
+        let old_diff = view.read_with(cx, |v, cx| {
+            let diff = v
+                .git_graph
+                .file_diff_state()
+                .expect("patch for the second commit");
+            let file = &diff.read(cx).files()[0];
+            assert_eq!(file.path().as_str(), INTERVAL_FILE);
+            assert_eq!(file.deletions(), 2);
+            diff
+        });
+        interact(window, cx, |w, cx| {
+            w.click("git-title-back-to-sessions", cx)
+        });
+
+        if explicit_ref {
+            interact(window, cx, |w, cx| {
+                w.input("/graph feature/older", cx);
+                w.press(Shortcut::ENTER.key(), cx);
+                assert!(w.try_find("git-graph-file-diff-workspace").is_none());
+            });
+        } else {
+            // Exercise async reselection without an explicit ref argument.
+            run_git(dir.path(), &["checkout", "feature/older"]);
+            interact(window, cx, |w, cx| {
+                w.press(Shortcut::TOGGLE_GIT_GRAPH.key(), cx)
+            });
+        }
+        settle(window, cx);
+        interact(window, cx, |w, cx| {
+            let graph = &view.read(cx).git_graph;
+            assert_eq!(graph.selected_commit_oid(), Some(first_oid.as_str()));
+            assert!(graph.list_focus.is_focused(w));
+            assert!(w.try_find("git-graph-file-diff-workspace").is_none());
+            w.click(("git-graph-detail-file", 0usize), cx);
+        });
+        settle(window, cx);
+        view.read_with(cx, |v, cx| {
+            let diff = v
+                .git_graph
+                .file_diff_state()
+                .expect("new patch for the first commit");
+            assert_ne!(diff, old_diff);
+            let file = &diff.read(cx).files()[0];
+            assert_eq!(file.path().as_str(), INTERVAL_FILE);
+            assert_eq!((file.additions(), file.deletions()), (2, 0));
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn leaving_graph_during_patch_load_allows_opening_the_same_file_again(cx: &mut TestAppContext) {
+    let (window, view, controller, _) = setup(cx);
+    let _repo = graph_workspace(&controller, cx);
+    interact(window, cx, |w, cx| {
+        w.press(Shortcut::TOGGLE_GIT_GRAPH.key(), cx)
+    });
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        // Keep both clicks in one update so the patch completion cannot run between them.
+        w.click(("git-graph-detail-file", 0usize), cx);
+        assert!(w.find("git-graph-diff-empty").visible());
+        assert!(view.read(cx).git_graph.file_diff_state().is_none());
+        w.click("git-title-back-to-sessions", cx);
+    });
+    view.read_with(cx, |v, _| {
+        assert!(!v.git_diff_open());
+        assert!(!v.git_graph.file_diff_open());
+    });
+    interact(window, cx, |w, cx| {
+        w.press(Shortcut::TOGGLE_GIT_GRAPH.key(), cx)
+    });
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        assert!(w.find("git-graph-workspace").visible());
+        assert!(w.try_find("git-graph-diff-empty").is_none());
+        w.click(("git-graph-detail-file", 0usize), cx);
+    });
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        assert!(view.read(cx).git_graph.file_diff_state().is_some());
+        assert!(w.find("git-graph-diff-surface").visible());
+    });
+}
+
+#[gpui_kit::test]
 fn two_commit_compare_swap_and_escape_stack_work_cleanly(cx: &mut TestAppContext) {
     let (window, view, controller, _) = setup(cx);
     let repo = graph_workspace(&controller, cx);
@@ -248,7 +360,12 @@ fn two_commit_compare_swap_and_escape_stack_work_cleanly(cx: &mut TestAppContext
     interact(window, cx, |w, cx| w.click("toggle-git-graph", cx));
     settle(window, cx);
 
-    // Start Compare from the selected HEAD merge commit.
+    // The original Graph search stays in place while comparing and reading files.
+    interact(window, cx, |w, cx| {
+        w.click("git-graph-search", cx);
+        w.input("Merge", cx);
+    });
+    settle(window, cx);
     interact(window, cx, |w, cx| w.click("git-graph-start-compare", cx));
     settle(window, cx);
     view.read_with(cx, |v, _| {
@@ -309,8 +426,21 @@ fn two_commit_compare_swap_and_escape_stack_work_cleanly(cx: &mut TestAppContext
         assert!(v.git_graph.file_diff_state().is_some());
     });
 
-    // Layered Escape: 1) closes diff -> 2) clears compare -> 3) closes Git workspace.
-    interact(window, cx, |w, cx| w.press(Shortcut::ESCAPE.key(), cx));
+    // Layered Escape: floating branches -> file diff -> search -> compare -> Sessions.
+    let diff_focus = view.read_with(cx, |v, _| v.git_graph.file_diff_focus.clone());
+    interact(window, cx, |w, cx| {
+        assert_eq!(
+            w.find("git-graph-diff-toggle-files").label(),
+            Some("Files 2")
+        );
+        w.press(Shortcut::TOGGLE_SIDEBAR.key(), cx);
+        assert!(w.find("git-graph-diff-navigation").visible());
+        w.press(Shortcut::ESCAPE.key(), cx);
+        assert!(w.try_find("git-graph-diff-navigation").is_none());
+        assert!(w.find("git-graph-file-diff-workspace").visible());
+        assert!(diff_focus.is_focused(w));
+        w.press(Shortcut::ESCAPE.key(), cx);
+    });
     settle(window, cx);
     view.read_with(cx, |v, _| {
         assert!(v.git_diff_open());
@@ -321,6 +451,23 @@ fn two_commit_compare_swap_and_escape_stack_work_cleanly(cx: &mut TestAppContext
         ));
     });
 
+    interact(window, cx, |w, cx| {
+        assert!(w.find("git-graph-sidebar").visible());
+        assert!(view.read(cx).git_graph.list_focus.is_focused(w));
+        assert_eq!(view.read(cx).git_graph.search_match_count(), 1);
+        assert_eq!(
+            view.read(cx).git_graph.selected_commit_oid(),
+            Some(repo.root_oid.as_str())
+        );
+        w.press(Shortcut::ESCAPE.key(), cx);
+    });
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.git_graph.search_match_count(), 0);
+        assert!(matches!(
+            v.git_graph.compare_state(),
+            CompareState::Comparing { .. }
+        ));
+    });
     interact(window, cx, |w, cx| w.press(Shortcut::ESCAPE.key(), cx));
     settle(window, cx);
     view.read_with(cx, |v, _| {
@@ -426,6 +573,8 @@ fn ref_filter_search_narrow_layout_and_non_git_empty_state_work(cx: &mut TestApp
     });
 }
 
+const INTERVAL_FILE: &str = "include/gpf/predicates/arithmetic/robust_for_low_precision_and_near_coincident_points/interval.hpp";
+
 fn nested_tree_workspace(
     controller: &Entity<SessionController>,
     cx: &mut TestAppContext,
@@ -443,10 +592,7 @@ fn nested_tree_workspace(
         std::fs::write(full, body).unwrap();
     };
 
-    write_rel(
-        "include/gpf/predicates/arithmetic/interval.hpp",
-        "int a = 1;\nint b = 2;\n",
-    );
+    write_rel(INTERVAL_FILE, "int a = 1;\nint b = 2;\n");
     write_rel(
         "include/gpf/predicates/core/sign.hpp",
         "int sign() { return 0; }\n",
@@ -461,10 +607,7 @@ fn nested_tree_workspace(
     run_git(dir.path(), &["commit", "-m", "seed nested files"]);
     let first_oid = run_git(dir.path(), &["rev-parse", "HEAD"]);
 
-    write_rel(
-        "include/gpf/predicates/arithmetic/interval.hpp",
-        "int a = 10;\nint b = 20;\n",
-    );
+    write_rel(INTERVAL_FILE, "int a = 10;\nint b = 20;\n");
     write_rel(
         "include/gpf/predicates/core/binary64.hpp",
         "double zero() { return 0.0; }\n",
@@ -805,6 +948,8 @@ fn drag_horizontal_handle(
             cx,
         );
         window.render_frame(cx);
+        // The Diff component reads the viewport measured by its list on the previous paint.
+        window.render_frame(cx);
         verify(window, delta);
     }
     window.dispatch_event(
@@ -835,6 +980,26 @@ fn split_diff_seam_x(window: &gpui_kit::Window, surface_id: &'static str) -> gpu
     window.find(surface_id).bounds().left() + original_col_width
 }
 
+fn assert_graph_diff_split(window: &gpui_kit::Window, left: f32, width: f32, seam: f32) {
+    let surface = window.find("git-graph-diff-surface").bounds();
+    assert_approx_px(surface.left(), left, "diff surface left");
+    assert_approx_px(surface.size.width, width, "diff surface width");
+    assert_approx_px(
+        split_diff_seam_x(window, "git-graph-diff-surface"),
+        seam,
+        "modified code column left",
+    );
+    assert_approx_px(
+        window
+            .find("git-graph-diff-split-resize")
+            .bounds()
+            .center()
+            .x,
+        seam,
+        "split handle x",
+    );
+}
+
 #[gpui_kit::test]
 fn file_diff_rail_divider_drags_clamps_resets_persists_and_omits_when_hidden(
     cx: &mut TestAppContext,
@@ -850,7 +1015,7 @@ fn file_diff_rail_divider_drags_clamps_resets_persists_and_omits_when_hidden(
     });
     settle(window, cx);
 
-    // 1240 viewport - 256 sidebar = 984 avail -> default 224px; clamp [160, 520].
+    // Full 1240px viewport -> default 224px; clamp [160, 520].
     interact(window, cx, |w, cx| {
         assert_approx_px(
             w.find("git-graph-diff-file-rail").bounds().size.width,
@@ -875,9 +1040,13 @@ fn file_diff_rail_divider_drags_clamps_resets_persists_and_omits_when_hidden(
         );
     });
 
-    // Switching files inside the rail preserves the resized rail width.
+    // File switches and hiding/reopening the rail preserve the collapsed tree and width.
     interact(window, cx, |w, cx| {
-        w.click(("git-graph-diff-rail-file", 2usize), cx)
+        w.click(("git-graph-diff-rail-folder", 0usize), cx);
+        w.click("git-graph-diff-toggle-files", cx);
+        w.click("git-graph-diff-toggle-files", cx);
+        assert!(w.try_find(("git-graph-diff-rail-file", 0usize)).is_none());
+        w.click(("git-graph-diff-rail-file", 5usize), cx);
     });
     settle(window, cx);
     interact(window, cx, |w, cx| {
@@ -915,26 +1084,10 @@ fn file_diff_rail_divider_drags_clamps_resets_persists_and_omits_when_hidden(
     });
     settle(single_win, cx);
     interact(single_win, cx, |w, _| {
+        assert!(w.try_find("git-graph-diff-toggle-files").is_none());
         assert!(w.try_find("git-graph-diff-file-rail").is_none());
         assert!(w.try_find("git-graph-diff-file-rail-resize").is_none());
-        assert!(w.find("git-graph-diff-split-resize").visible());
-    });
-
-    // Narrow window (< 760px available) omits the file rail handle while keeping split diff resize.
-    let (narrow_win, _, narrow_ctrl, _) = setup_at_size(cx, 720., 520.);
-    let (_narrow_dir, _, _) = nested_tree_workspace(&narrow_ctrl, cx);
-    interact(narrow_win, cx, |w, cx| {
-        w.press(Shortcut::TOGGLE_GIT_GRAPH.key(), cx)
-    });
-    settle(narrow_win, cx);
-    interact(narrow_win, cx, |w, cx| {
-        w.click(("git-graph-detail-file", 0usize), cx)
-    });
-    settle(narrow_win, cx);
-    interact(narrow_win, cx, |w, _| {
-        assert!(w.try_find("git-graph-diff-file-rail").is_none());
-        assert!(w.try_find("git-graph-diff-file-rail-resize").is_none());
-        assert!(w.find("git-graph-diff-split-resize").visible());
+        assert_graph_diff_split(w, 0., 1240., 620.);
     });
 }
 
@@ -953,41 +1106,29 @@ fn file_diff_split_center_divider_drags_clamps_resets_tracks_rail_and_hides_in_u
     });
     settle(window, cx);
 
-    // 1240 - 256 sidebar - 224 file rail = 760px surface starting at x = 480.
-    // 50% split = 380px -> Modified gutter at x = 860; clamp [120, 640] -> x in [600, 1120].
+    // Branches float over the workspace: 1240 - 224 file rail = 1016px of code.
     interact(window, cx, |w, cx| {
-        let surface = w.find("git-graph-diff-surface").bounds();
-        assert_approx_px(surface.left(), 480., "initial diff surface left");
-        assert_approx_px(surface.size.width, 760., "initial diff surface width");
-        assert_approx_px(
-            split_diff_seam_x(w, "git-graph-diff-surface"),
-            860.,
-            "initial split diff modified column left",
-        );
-        assert_approx_px(
-            w.find("git-graph-diff-split-resize").bounds().center().x,
-            860.,
-            "initial split diff handle x",
-        );
+        assert!(w.try_find("git-graph-sidebar").is_none());
+        assert_graph_diff_split(w, 224., 1016., 732.);
+        w.click("toggle-sidebar", cx);
+        assert!(w.find("git-graph-sidebar").visible());
+        assert_graph_diff_split(w, 224., 1016., 732.);
+        w.click("toggle-sidebar", cx);
+        assert!(w.try_find("git-graph-sidebar").is_none());
+        assert_graph_diff_split(w, 224., 1016., 732.);
+    });
 
-        let expected = [760., 600., 1120.];
+    // Clamp each pane to at least 120px -> seam x in [344, 1120].
+    interact(window, cx, |w, cx| {
+        let expected = [632., 344., 1120.];
         let mut step = 0;
         drag_horizontal_handle(
             w,
             cx,
             "git-graph-diff-split-resize",
             &[-100., -600., 700.],
-            |w, delta| {
-                assert_approx_px(
-                    split_diff_seam_x(w, "git-graph-diff-surface"),
-                    expected[step],
-                    &format!("modified column left after split drag {delta}"),
-                );
-                assert_approx_px(
-                    w.find("git-graph-diff-split-resize").bounds().center().x,
-                    expected[step],
-                    &format!("split handle x after drag {delta}"),
-                );
+            |w, _| {
+                assert_graph_diff_split(w, 224., 1016., expected[step]);
                 step += 1;
             },
         );
@@ -996,41 +1137,43 @@ fn file_diff_split_center_divider_drags_clamps_resets_tracks_rail_and_hides_in_u
         assert!(v.git_graph.diff_split_ratio().is_some());
     });
 
-    // Double-click resets back to 50/50 (x = 860).
+    // Double-click resets back to 50/50.
     interact(window, cx, |w, cx| {
         w.double_click("git-graph-diff-split-resize", cx);
-        assert_approx_px(
-            split_diff_seam_x(w, "git-graph-diff-surface"),
-            860.,
-            "reset split diff modified column left",
-        );
+        assert_graph_diff_split(w, 224., 1016., 732.);
     });
     view.read_with(cx, |v, _| {
         assert_eq!(v.git_graph.diff_split_ratio(), None);
     });
 
-    // Resizing the file rail (+120 -> 344px) shifts the surface to x = 600, width = 640px.
-    // The split center divider stays aligned at 50% (x = 920) and remains draggable.
+    // Collapse and reopen without reloading the patch or losing the resized width.
+    let diff = view.read_with(cx, |v, _| v.git_graph.file_diff_state().unwrap());
     interact(window, cx, |w, cx| {
         drag_horizontal_handle(w, cx, "git-graph-diff-file-rail-resize", &[120.], |w, _| {
             assert_approx_px(
-                w.find("git-graph-diff-file-rail").bounds().size.width,
+                w.find("git-graph-diff-file-rail-resize")
+                    .bounds()
+                    .center()
+                    .x,
                 344.,
-                "widened file rail width",
+                "file rail handle x",
             );
+            assert_graph_diff_split(w, 344., 896., 792.);
         });
-        assert_approx_px(
-            split_diff_seam_x(w, "git-graph-diff-surface"),
-            920.,
-            "split diff follows resized file rail",
-        );
+        w.click("git-graph-diff-toggle-files", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("git-graph-diff-file-rail").is_none());
+        assert!(w.try_find("git-graph-diff-file-rail-resize").is_none());
+        assert_graph_diff_split(w, 0., 1240., 620.);
+        w.click("git-graph-diff-toggle-files", cx);
+        w.render_frame(cx);
+        assert_graph_diff_split(w, 344., 896., 792.);
         drag_horizontal_handle(w, cx, "git-graph-diff-split-resize", &[-80.], |w, _| {
-            assert_approx_px(
-                split_diff_seam_x(w, "git-graph-diff-surface"),
-                840.,
-                "split diff drags after file rail resize",
-            );
+            assert_graph_diff_split(w, 344., 896., 712.);
         });
+    });
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.git_graph.file_diff_state().unwrap(), diff)
     });
 
     // Switching to Unified hides the center divider; switching back to Split restores it with ratio intact.
@@ -1045,11 +1188,321 @@ fn file_diff_split_center_divider_drags_clamps_resets_tracks_rail_and_hides_in_u
     interact(window, cx, |w, cx| w.click("git-graph-diff-mode-split", cx));
     settle(window, cx);
     interact(window, cx, |w, _| {
-        assert!(w.find("git-graph-diff-split-resize").visible());
-        assert_approx_px(
-            split_diff_seam_x(w, "git-graph-diff-surface"),
-            840.,
-            "split diff ratio preserved across Unified toggle",
+        assert_graph_diff_split(w, 344., 896., 712.);
+    });
+}
+
+#[track_caller]
+fn assert_active_filename(window: &NativeWindow, name: &str) {
+    let filename = window.find("git-graph-diff-active-filename");
+    assert!(
+        test_support::texts(window).iter().any(|text| {
+            text.visible() && text.path().starts_with(filename.path()) && text.text() == name
+        }),
+        "filename {name} is not visible"
+    );
+}
+
+#[track_caller]
+fn assert_title_navigation_fits(window: &NativeWindow) {
+    let branches = window.find("toggle-sidebar");
+    let sessions = window.find("git-title-back-to-sessions");
+    assert!(branches.visible() && sessions.visible());
+    assert!(
+        branches.bounds().right() <= sessions.bounds().left(),
+        "Branches overlaps Sessions: {branches:?}, {sessions:?}"
+    );
+    #[cfg(target_os = "macos")]
+    assert!(
+        branches.bounds().left() >= px(80.),
+        "Branches overlaps traffic lights"
+    );
+}
+
+#[track_caller]
+fn assert_diff_navigation_traps_tab(window: &mut NativeWindow, cx: &mut App) {
+    let trap = gpui_kit::base::active_focus_trap(window, cx).expect("floating panel traps focus");
+    window.press("tab", cx);
+    let first = window.focused(cx).unwrap();
+    assert!(trap.contains(&first, window));
+    assert_ne!(first, trap, "Tab should reach a control in the panel");
+    window.press("shift-tab", cx);
+    let previous = window.focused(cx).unwrap();
+    assert!(trap.contains(&previous, window));
+    assert_ne!(first, previous);
+    window.press("tab", cx);
+    assert_eq!(window.focused(cx), Some(first));
+}
+
+#[gpui_kit::test]
+fn narrow_file_picker_switches_files_and_docks_at_760_without_losing_rail_state(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (window, view, controller, _) = setup_at_size(cx, 720., 520.);
+    let (dir, _, _) = nested_tree_workspace(&controller, cx);
+    for i in 0..24 {
+        std::fs::write(
+            dir.path().join(format!("src/sample_{i:02}.cpp")),
+            "int sample;\n",
+        )
+        .unwrap();
+    }
+    run_git(dir.path(), &["add", "."]);
+    run_git(dir.path(), &["commit", "--amend", "--no-edit"]);
+    let branch =
+        "feature/measure/long_branch_for_verifying_truncation_in_the_reading_view_title_bar";
+    run_git(dir.path(), &["checkout", "-b", branch]);
+
+    interact(window, cx, |w, cx| {
+        w.press(Shortcut::TOGGLE_GIT_GRAPH.key(), cx)
+    });
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        w.click("git-graph-files-toggle-view", cx);
+        w.click(("git-graph-detail-file", 0usize), cx);
+        // The sidebar never reserves width, even while the patch is loading.
+        assert!(w.try_find("git-graph-sidebar").is_none());
+        assert!(w.find("git-title-back-to-sessions").visible());
+    });
+    settle(window, cx);
+
+    interact(window, cx, |w, cx| {
+        assert_graph_diff_split(w, 0., 720., 360.);
+        assert_title_navigation_fits(w);
+        assert!(w.try_find("git-graph-diff-file-rail").is_none());
+        assert!(w.try_find("git-graph-diff-file-rail-resize").is_none());
+        assert_eq!(
+            w.find("git-graph-diff-toggle-files").label(),
+            Some("Files 30")
         );
+        assert_eq!(
+            w.find("git-graph-diff-active-path").label(),
+            Some(INTERVAL_FILE)
+        );
+        assert_active_filename(w, "interval.hpp");
+        assert!(w.find("git-graph-diff-active-filename").bounds().size.width > px(80.));
+        let header_right = w.find("git-graph-file-diff-header").bounds().right();
+        let mut last = px(0.);
+        for id in [
+            "git-graph-back-to-graph",
+            "git-graph-diff-toggle-files",
+            "git-graph-diff-active-filename",
+            "git-graph-diff-prev-change",
+            "git-graph-diff-next-change",
+            "git-graph-diff-toggle-context",
+            "git-graph-diff-toggle-wrap",
+            "git-graph-diff-mode-split",
+            "git-graph-diff-mode-unified",
+        ] {
+            let bounds = w.find(id).bounds();
+            assert!(
+                last <= bounds.left() && bounds.right() <= header_right,
+                "{id} overlaps or clips"
+            );
+            last = bounds.right();
+        }
+
+        w.click("git-graph-diff-toggle-files", cx);
+        assert!(w.find("git-graph-diff-file-rail").visible());
+        assert!(w.try_find(("git-graph-diff-rail-folder", 0usize)).is_none());
+        assert_graph_diff_split(w, 0., 720., 360.);
+        assert_diff_navigation_traps_tab(w, cx);
+        // The outside press is consumed instead of reaching the code behind the list.
+        w.click("git-graph-diff-surface", cx);
+        assert!(w.try_find("git-graph-diff-navigation").is_none());
+        assert!(gpui_kit::base::active_focus_trap(w, cx).is_none());
+        assert!(view.read(cx).git_graph.file_diff_focus.is_focused(w));
+        w.click("git-graph-diff-toggle-files", cx);
+        w.press(Shortcut::TOGGLE_SIDEBAR.key(), cx);
+        assert!(w.find("git-graph-refs-list").visible());
+        assert!(w.try_find("git-graph-diff-file-rail").is_none());
+        w.click("git-graph-diff-toggle-files", cx);
+        assert!(w.try_find("git-graph-sidebar").is_none());
+        assert!(w.find("git-graph-diff-file-rail").visible());
+    });
+
+    // Resizing across the exact threshold dismisses the popup and docks the same flat list.
+    cx.simulate_window_resize(window.into(), size(px(760.), px(520.)));
+    interact(window, cx, |w, cx| {
+        assert!(w.try_find("git-graph-diff-navigation").is_none());
+        assert!(view.read(cx).git_graph.file_diff_focus.is_focused(w));
+        w.render_frame(cx);
+        assert_graph_diff_split(w, 224., 536., 492.);
+        drag_horizontal_handle(w, cx, "git-graph-diff-file-rail-resize", &[500.], |w, _| {
+            assert_graph_diff_split(w, 400., 360., 580.);
+        });
+        w.scroll(
+            "git-graph-diff-file-rail",
+            ScrollDelta::Pixels(point(px(0.), px(-52.))),
+            cx,
+        );
+    });
+    let row = ("git-graph-diff-rail-file", 3usize);
+    let mut list_top = px(0.);
+    interact(window, cx, |w, cx| {
+        list_top = w.find(row).bounds().top();
+        assert!(list_top - w.find("git-graph-diff-file-rail").bounds().top() < px(60.));
+        w.click("toggle-sidebar", cx);
+        // Scroll over the branches panel must not scroll the docked file list underneath it.
+        w.scroll(
+            "git-graph-sidebar",
+            ScrollDelta::Pixels(point(px(0.), px(-52.))),
+            cx,
+        );
+        // The underlying toolbar control must not switch modes on the dismissing click.
+        w.click("git-graph-diff-mode-unified", cx);
+        assert!(w.try_find("git-graph-diff-navigation").is_none());
+        assert_graph_diff_split(w, 400., 360., 580.);
+        assert_approx_px(
+            w.find(row).bounds().top(),
+            f32::from(list_top),
+            "docked list offset",
+        );
+        w.click("git-graph-diff-toggle-files", cx);
+        w.render_frame(cx);
+        assert_graph_diff_split(w, 0., 760., 380.);
+    });
+    cx.simulate_window_resize(window.into(), size(px(720.), px(520.)));
+    interact(window, cx, |w, cx| {
+        w.click("git-graph-diff-toggle-files", cx);
+        assert_approx_px(
+            w.find(row).bounds().top(),
+            f32::from(list_top),
+            "floating list offset",
+        );
+        w.click(row, cx);
+        assert!(w.try_find("git-graph-diff-navigation").is_none());
+        assert_active_filename(w, "semi_static.hpp");
+        assert!(view.read(cx).git_graph.file_diff_focus.is_focused(w));
+    });
+    settle(window, cx);
+
+    cx.simulate_window_resize(window.into(), size(px(1240.), px(520.)));
+    interact(window, cx, |w, cx| {
+        // The temporary narrow picker never changes the wide collapsed preference.
+        w.render_frame(cx);
+        assert_graph_diff_split(w, 0., 1240., 620.);
+        assert_title_navigation_fits(w);
+        let branch_badge = w.find("git-title-branch").bounds();
+        assert!(branch_badge.size.width <= px(168.));
+        assert!(branch_badge.right() <= w.find("toggle-git-graph").bounds().left());
+        w.click("git-graph-diff-toggle-files", cx);
+        w.render_frame(cx);
+        assert_graph_diff_split(w, 400., 840., 820.);
+        assert_approx_px(
+            w.find(row).bounds().top(),
+            f32::from(list_top),
+            "restored list offset",
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn branch_navigation_filters_without_checkout_and_does_not_leak_out_of_graph_files(
+    cx: &mut TestAppContext,
+) {
+    let (window, view, controller, _) = setup(cx);
+    let (dir, first_oid, second_oid) = nested_tree_workspace(&controller, cx);
+    run_git(dir.path(), &["branch", "feature/history", &first_oid]);
+    std::fs::write(dir.path().join("notes.md"), "# Uncommitted\n").unwrap();
+
+    interact(window, cx, |w, cx| {
+        w.click("toggle-sidebar", cx); // explicitly hide the sidebar before entering Graph
+        w.press(Shortcut::TOGGLE_GIT_GRAPH.key(), cx);
+    });
+    settle(window, cx);
+    let branch_index = view.read_with(cx, |v, _| {
+        v.git_graph
+            .snapshot()
+            .unwrap()
+            .local_branches
+            .iter()
+            .position(|branch| branch.name == "feature/history")
+            .unwrap()
+    });
+    interact(window, cx, |w, cx| {
+        w.click(("git-graph-detail-file", 0usize), cx);
+        w.click("toggle-sidebar", cx);
+        w.click("git-graph-back-to-graph", cx);
+        assert!(w.try_find("git-graph-diff-navigation").is_none());
+        assert!(view.read(cx).git_graph.file_diff_focus.is_focused(w));
+        w.click("git-graph-back-to-graph", cx);
+        assert!(w.find("git-graph-workspace").visible());
+        assert!(w.try_find("git-graph-sidebar").is_none());
+        assert_eq!(view.read(cx).sidebar_override, Some(false));
+        assert!(view.read(cx).git_graph.list_focus.is_focused(w));
+        w.click(("git-graph-detail-file", 0usize), cx);
+        w.press(Shortcut::TOGGLE_SIDEBAR.key(), cx);
+        w.click(("git-graph-local-branch", branch_index), cx);
+    });
+    settle(window, cx);
+    assert_eq!(run_git(dir.path(), &["rev-parse", "HEAD"]), second_oid);
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.sidebar_override, Some(false));
+        assert_eq!(
+            v.git_graph.ref_filter(),
+            &GitGraphRefFilter::Ref("refs/heads/feature/history".into())
+        );
+        assert_eq!(v.git_graph.selected_commit_oid(), Some(first_oid.as_str()));
+        assert!(!v.git_graph.file_diff_open());
+    });
+
+    interact(window, cx, |w, cx| {
+        w.click(("git-graph-detail-file", 0usize), cx);
+        assert_eq!(w.find("git-title-changes").label(), Some("Changes 1"));
+        w.click("toggle-sidebar", cx);
+        w.click("git-title-changes", cx);
+        assert!(w.find("git-diff-sidebar").visible());
+        assert!(w.find("git-diff-workspace").visible());
+        assert!(w.try_find("git-graph-diff-navigation").is_none());
+        assert_eq!(view.read(cx).sidebar_override, Some(false));
+    });
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        w.click("git-sidebar-tab-graph", cx);
+        assert!(w.find("git-graph-file-diff-workspace").visible());
+        assert!(w.try_find("git-graph-sidebar").is_none());
+        assert!(view.read(cx).git_graph.file_diff_focus.is_focused(w));
+        w.press(Shortcut::ESCAPE.key(), cx);
+        assert!(w.find("git-graph-workspace").visible());
+        assert!(w.try_find("git-graph-sidebar").is_none());
+        assert_eq!(view.read(cx).sidebar_override, Some(false));
+        assert!(view.read(cx).git_graph.list_focus.is_focused(w));
+        w.click(("git-graph-detail-file", 0usize), cx);
+    });
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        w.click("toggle-sidebar", cx);
+        assert!(w.find("git-sidebar-tab-changes").visible());
+        assert_diff_navigation_traps_tab(w, cx);
+        w.click("git-title-back-to-sessions", cx);
+        assert!(w.try_find("git-graph-diff-navigation").is_none());
+        assert!(w.try_find("sidebar").is_none());
+        assert!(view.read(cx).composer.focus_handle(cx).is_focused(w));
+    });
+    view.read_with(cx, |v, _| assert_eq!(v.sidebar_override, Some(false)));
+
+    interact(window, cx, |w, cx| {
+        w.press(Shortcut::TOGGLE_GIT_GRAPH.key(), cx)
+    });
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        assert!(w.find("git-graph-file-diff-workspace").visible());
+        assert!(w.try_find("git-graph-diff-navigation").is_none());
+        w.click("toggle-sidebar", cx);
+        assert!(w.find("git-graph-diff-navigation").visible());
+    });
+    let new_repo = graph_workspace(&controller, cx);
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        assert!(w.try_find("git-graph-diff-navigation").is_none());
+        assert!(w.try_find("git-graph-file-diff-workspace").is_none());
+        assert!(w.try_find("git-graph-sidebar").is_none());
+        assert_eq!(
+            view.read(cx).git_graph.selected_commit_oid(),
+            Some(new_repo.merge_oid.as_str())
+        );
+        assert!(view.read(cx).git_graph.list_focus.is_focused(w));
     });
 }
