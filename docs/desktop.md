@@ -482,15 +482,31 @@ without interrupting running turns or altering Git state.
     selection copy.
 - **Graph (Git graph)**: open from the title bar **Git graph** button, **View →
   Toggle Git graph**, `Option+Cmd+G` (`Alt+Shift+G` on Windows), `/graph` (or
-  `/gitgraph`, optionally `/graph <branch>`), or the **Changes / Graph** switch.
+  `/gitgraph`, optionally `/graph <ref>` for a branch or tag), or the
+  **Changes / Graph** switch.
   - Renders a virtualized multi-lane commit DAG with smooth Bézier branch/merge
     curves, theme-derived lane colors, distinct node markers for HEAD, merges,
     stashes, and an **Uncommitted Changes** row (when dirty) that links straight
     to the working-tree diff.
-  - Ref badges mark HEAD, local branches (collapsed cleanly with matching remote
-    tracking refs), remote branches, and peeled tags. Use the refs sidebar or
-    toolbar dropdown to switch between **All branches**, **Current (HEAD)**,
-    specific branches, **First-parent only**, and remote visibility.
+  - **All branches** starts with local branches, tags, HEAD and visible
+    remote-tracking branches. Check a branch in the sidebar or toolbar picker
+    to see just its history. Check more branches to combine them on the same
+    timeline. Uncheck the last one or choose **All branches** to reset. The dot
+    marks the checked-out branch, not a filter. **Current (HEAD)** and individual
+    tags are separate scopes. In the picker, type to find a ref, use `↑` / `↓`
+    and `Enter` to toggle choices, and press `Esc` to close it.
+  - Selecting a remote-tracking branch turns on remote visibility. Hiding
+    remotes removes remote checks and keeps local checks, or returns to
+    **All branches** without remotes. These controls never fetch or check out.
+  - Commits follow Git date order (committer time, children before parents).
+    Shared ancestors appear once, and merged commits remain reachable. Use
+    **First-parent only** to follow just the first parent of merges. Older tips
+    may require scrolling or loading more (300 commits at a time, up to 5,000
+    across the graph). The working tree connects only to a visible HEAD.
+  - Selected branch names come first on a commit. A local and matching remote
+    tip can share a badge; hover a badge or **+N** to see the full names. For a
+    wide graph, use the Graph header arrows, horizontal scrolling over the lanes,
+    or `←` / `→` with the commit list focused. The text columns stay fixed.
   - Search by commit subject, author, SHA, or ref to highlight and step through
     matches (`Enter` / `Shift+Enter`) on the intact graph, or toggle filter mode
     to narrow rows.

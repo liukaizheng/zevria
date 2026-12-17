@@ -480,6 +480,322 @@ fn two_commit_compare_swap_and_escape_stack_work_cleanly(cx: &mut TestAppContext
     view.read_with(cx, |v, _| assert!(!v.git_diff_open()));
 }
 
+fn assert_scope_label(w: &NativeWindow, expected: &str) {
+    let trigger = w.find("git-graph-branch-dropdown");
+    assert!(
+        test_support::texts(w).iter().any(|text| {
+            text.visible() && text.path().starts_with(trigger.path()) && text.text() == expected
+        }),
+        "expected graph scope {expected}"
+    );
+}
+
+#[gpui_kit::test]
+fn branch_picker_and_sidebar_share_live_selection_and_escape(cx: &mut TestAppContext) {
+    let (window, view, controller, _) = setup(cx);
+    let repo = graph_workspace(&controller, cx);
+    let current = run_git(repo._dir.path(), &["symbolic-ref", "HEAD"]);
+    let feature = "refs/heads/feature/graph";
+    interact(window, cx, |w, cx| w.click("toggle-git-graph", cx));
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        assert_scope_label(w, "All branches");
+        w.click(("git-graph-local-branch", 1usize), cx);
+    });
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        assert_scope_label(w, "feature/graph");
+        assert_eq!(
+            view.read(cx).git_graph.selected_commit_oid(),
+            Some(repo.feature_oid.as_str())
+        );
+        w.click("git-graph-branch-dropdown", cx);
+        // All, Current (HEAD), checked-out branch, feature/graph.
+        w.press("down", cx);
+        w.press("down", cx);
+        w.press("enter", cx);
+    });
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        assert_eq!(
+            w.find(view.read(cx).git_graph.scope_picker_id()).expanded(),
+            Some(true)
+        );
+        let graph = &view.read(cx).git_graph;
+        assert_eq!(
+            graph.ref_filter(),
+            &GitGraphRefFilter::from_branches([current.clone(), feature.into()])
+        );
+        assert_scope_label(w, "2 branches");
+        assert_eq!(graph.snapshot().unwrap().commit_count(), 4);
+        assert_eq!(graph.selected_commit_oid(), Some(repo.feature_oid.as_str()));
+        w.press("down", cx);
+        w.press("enter", cx);
+    });
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        assert_eq!(
+            view.read(cx).git_graph.ref_filter(),
+            &GitGraphRefFilter::Ref(current.clone())
+        );
+        w.press("escape", cx);
+    });
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        assert_eq!(
+            w.find(view.read(cx).git_graph.scope_picker_id()).expanded(),
+            Some(false)
+        );
+        assert!(view.read(cx).git_diff_open());
+        w.click(("git-graph-local-branch", 0usize), cx);
+        assert_eq!(
+            view.read(cx).git_graph.ref_filter(),
+            &GitGraphRefFilter::All
+        );
+        // Queue several loads before giving the executor a chance to settle.
+        w.click(("git-graph-local-branch", 1usize), cx);
+        w.click(("git-graph-local-branch", 0usize), cx);
+        w.click("git-graph-scope-all", cx);
+        w.click(("git-graph-local-branch", 1usize), cx);
+    });
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        assert_scope_label(w, "feature/graph");
+        let snap = view.read(cx).git_graph.snapshot().unwrap();
+        assert_eq!(snap.ref_filter, GitGraphRefFilter::Ref(feature.into()));
+        assert_eq!(snap.commit_count(), 2);
+        w.click("git-graph-scope-head", cx);
+        w.click(("git-graph-local-branch", 1usize), cx);
+        w.click("git-graph-group-tags", cx);
+        w.click(("git-graph-tag", 0usize), cx);
+    });
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        assert_scope_label(w, "v0.1.0");
+        assert_eq!(
+            view.read(cx).git_graph.snapshot().unwrap().commit_count(),
+            1
+        );
+        w.click(("git-graph-local-branch", 0usize), cx);
+        w.click(("git-graph-local-branch", 1usize), cx);
+    });
+    settle(window, cx);
+    run_git(repo._dir.path(), &["branch", "-D", "feature/graph"]);
+    interact(window, cx, |w, cx| w.click("git-graph-toolbar-refresh", cx));
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        assert_eq!(
+            view.read(cx).git_graph.ref_filter(),
+            &GitGraphRefFilter::Ref(current.clone())
+        );
+        assert_scope_label(w, current.strip_prefix("refs/heads/").unwrap());
+    });
+    assert_eq!(
+        run_git(repo._dir.path(), &["rev-parse", "HEAD"]),
+        repo.merge_oid
+    );
+}
+
+#[gpui_kit::test]
+fn hiding_remotes_prunes_only_remote_checks_and_workspace_changes_reset_scope(
+    cx: &mut TestAppContext,
+) {
+    let (window, view, controller, _) = setup(cx);
+    let repo = graph_workspace(&controller, cx);
+    let remote = "refs/remotes/origin/next";
+    run_git(repo._dir.path(), &["update-ref", remote, &repo.main_oid]);
+    interact(window, cx, |w, cx| w.click("toggle-git-graph", cx));
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        w.click("git-graph-toggle-remotes", cx);
+        w.click(("git-graph-local-branch", 1usize), cx);
+        w.click("git-graph-group-remote", cx);
+        w.click(("git-graph-remote-branch", 0usize), cx);
+    });
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        assert_scope_label(w, "2 branches");
+        let snap = view.read(cx).git_graph.snapshot().unwrap();
+        assert_eq!(snap.commit_count(), 3);
+        assert!(
+            snap.rows
+                .iter()
+                .filter_map(|r| r.commit())
+                .any(|c| c.refs.iter().any(|r| r.full_name == remote))
+        );
+        w.click("git-graph-toggle-remotes", cx);
+    });
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        assert_scope_label(w, "feature/graph");
+        assert_eq!(
+            view.read(cx).git_graph.snapshot().unwrap().commit_count(),
+            2
+        );
+        w.click("git-graph-scope-all", cx);
+        w.click(("git-graph-remote-branch", 0usize), cx);
+        w.click("git-graph-toggle-remotes", cx);
+    });
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        assert_scope_label(w, "All branches");
+        assert_eq!(
+            view.read(cx).git_graph.snapshot().unwrap().commit_count(),
+            4
+        );
+        w.click(("git-graph-remote-branch", 0usize), cx);
+    });
+    settle(window, cx);
+    let next = graph_workspace(&controller, cx);
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        assert_scope_label(w, "All branches");
+        let graph = &view.read(cx).git_graph;
+        assert_eq!(graph.ref_filter(), &GitGraphRefFilter::All);
+        assert_eq!(
+            graph.snapshot().unwrap().repo_root.canonicalize().unwrap(),
+            next._dir.path().canonicalize().unwrap()
+        );
+        assert!(graph.snapshot().unwrap().remote_branches.is_empty());
+    });
+    assert_eq!(
+        run_git(repo._dir.path(), &["rev-parse", "HEAD"]),
+        repo.merge_oid
+    );
+}
+
+#[gpui_kit::test]
+fn picker_search_reaches_late_local_and_remote_refs(cx: &mut TestAppContext) {
+    let (window, view, controller, _) = setup_at_size(cx, 720., 520.);
+    let repo = graph_workspace(&controller, cx);
+    for (prefix, count) in [("heads", 42), ("remotes/origin", 32)] {
+        for i in 0..count {
+            run_git(
+                repo._dir.path(),
+                &[
+                    "update-ref",
+                    &format!("refs/{prefix}/topic-{i:02}"),
+                    &repo.main_oid,
+                ],
+            );
+        }
+    }
+    interact(window, cx, |w, cx| {
+        w.press(Shortcut::TOGGLE_GIT_GRAPH.key(), cx)
+    });
+    settle(window, cx);
+    let (local, remote) = view.read_with(cx, |v, _| {
+        let snap = v.git_graph.snapshot().unwrap();
+        (
+            snap.local_branches
+                .iter()
+                .rev()
+                .find(|branch| branch.name.starts_with("topic-"))
+                .unwrap()
+                .clone(),
+            snap.remote_branches.last().unwrap().clone(),
+        )
+    });
+    interact(window, cx, |w, cx| {
+        w.click("git-graph-toggle-remotes", cx);
+        w.click("git-graph-branch-dropdown", cx);
+    });
+    for item in [&local, &remote] {
+        interact(window, cx, |w, cx| {
+            w.press("secondary-a", cx);
+            w.input(&item.name, cx);
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(350));
+        settle(window, cx);
+        interact(window, cx, |w, cx| {
+            w.press("down", cx);
+            w.press("enter", cx);
+        });
+        settle(window, cx);
+        view.read_with(cx, |v, _| {
+            assert!(v.git_graph.ref_filter().contains_ref(&item.full_name))
+        });
+    }
+    interact(window, cx, |w, cx| {
+        assert_scope_label(w, "2 branches");
+        assert_eq!(
+            view.read(cx).git_graph.snapshot().unwrap().commit_count(),
+            2
+        );
+        w.press("escape", cx);
+    });
+}
+
+#[gpui_kit::test]
+fn wide_graph_pans_as_one_column_and_prioritizes_checked_refs_on_narrow_windows(
+    cx: &mut TestAppContext,
+) {
+    let (window, view, controller, _) = setup_at_size(cx, 720., 520.);
+    let repo = graph_workspace(&controller, cx);
+    let dir = repo._dir.path();
+    let tree = run_git(dir, &["rev-parse", "HEAD^{tree}"]);
+    let parents: Vec<_> = (0..17)
+        .map(|i| {
+            run_git(
+                dir,
+                &[
+                    "commit-tree",
+                    &tree,
+                    "-m",
+                    &format!("Part {i}"),
+                    "-p",
+                    &repo.merge_oid,
+                ],
+            )
+        })
+        .collect();
+    let mut args = vec!["commit-tree", &tree, "-m", "Merge all parts"];
+    for parent in &parents {
+        args.extend(["-p", parent.as_str()]);
+    }
+    let merge = run_git(dir, &args);
+    run_git(dir, &["update-ref", "HEAD", &merge]);
+    for name in ["alpha", "beta", "gamma", "zeta"] {
+        run_git(dir, &["branch", name, &merge]);
+    }
+    interact(window, cx, |w, cx| {
+        w.input("/graph zeta", cx);
+        w.press("enter", cx);
+    });
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        assert_scope_label(w, "zeta");
+        assert_eq!(view.read(cx).git_graph.snapshot().unwrap().max_lanes, 17);
+        let graph = w.find(("git-graph-lanes", 1usize)).bounds();
+        assert_eq!(graph.size.width, px(248.));
+        let row = w.find(("git-graph-row", 1usize));
+        let subject = |w: &NativeWindow| {
+            let text = test_support::texts(w);
+            let cell = |label: &str| {
+                text.iter()
+                    .find(|t| t.visible() && t.path().starts_with(row.path()) && t.text() == label)
+                    .unwrap()
+                    .bounds()
+            };
+            let badge = cell("zeta");
+            let title = cell("Merge all parts");
+            assert!(graph.right() <= badge.left() && badge.right() <= title.left());
+            title.left()
+        };
+        let before = subject(w);
+        w.click("git-graph-lanes-right", cx);
+        assert_eq!(w.find("git-graph-lanes-right").disabled(), Some(true));
+        assert_eq!(subject(w), before);
+        w.click("git-graph-lanes-left", cx);
+        assert_eq!(w.find("git-graph-lanes-left").disabled(), Some(true));
+        w.click(("git-graph-row", 1usize), cx);
+        w.press("right", cx);
+        assert_ne!(w.find("git-graph-lanes-left").disabled(), Some(true));
+        assert_eq!(subject(w), before);
+    });
+}
+
 #[gpui_kit::test]
 fn ref_filter_search_narrow_layout_and_non_git_empty_state_work(cx: &mut TestAppContext) {
     let (window, view, controller, _) = setup(cx);

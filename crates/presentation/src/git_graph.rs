@@ -12,7 +12,7 @@ use crate::{
 };
 use anyhow::{Result, anyhow};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -83,6 +83,76 @@ pub enum GitGraphRefFilter {
     Head,
     /// A specific branch or tag (stored as its full ref name, e.g. `refs/heads/main`).
     Ref(String),
+    /// Two or more explicit local or remote-tracking branch tips, by full ref name.
+    Branches(BTreeSet<String>),
+}
+
+impl GitGraphRefFilter {
+    pub fn from_branches(names: impl IntoIterator<Item = String>) -> Self {
+        let mut names: BTreeSet<_> = names.into_iter().collect();
+        match names.len() {
+            0 => Self::All,
+            1 => Self::Ref(names.pop_first().unwrap()),
+            _ => Self::Branches(names),
+        }
+    }
+
+    pub fn contains_ref(&self, full_name: &str) -> bool {
+        match self {
+            Self::Ref(name) => name == full_name,
+            Self::Branches(names) => names.contains(full_name),
+            Self::All | Self::Head => false,
+        }
+    }
+
+    /// All, HEAD and tags are independent modes, not members of a branch selection.
+    pub fn toggle_branch(&self, full_name: &str) -> Self {
+        let mut names = match self {
+            Self::Ref(name) if !name.starts_with("refs/tags/") => BTreeSet::from([name.clone()]),
+            Self::Branches(names) => names.clone(),
+            _ => BTreeSet::new(),
+        };
+        if !names.remove(full_name) {
+            names.insert(full_name.to_owned());
+        }
+        Self::from_branches(names)
+    }
+
+    fn selects_remote(&self) -> bool {
+        match self {
+            Self::Ref(name) => name.starts_with("refs/remotes/"),
+            Self::Branches(names) => names.iter().any(|name| name.starts_with("refs/remotes/")),
+            _ => false,
+        }
+    }
+
+    pub fn without_remotes(&self) -> Self {
+        match self {
+            Self::Ref(name) if name.starts_with("refs/remotes/") => Self::All,
+            Self::Branches(names) => Self::from_branches(
+                names
+                    .iter()
+                    .filter(|name| !name.starts_with("refs/remotes/"))
+                    .cloned(),
+            ),
+            _ => self.clone(),
+        }
+    }
+
+    /// Intersect with the current ref inventory before passing any revision to Git.
+    fn resolve(&self, local: &[GitRef], remote: &[GitRef], tags: &[GitRef]) -> Self {
+        match self {
+            Self::All | Self::Head => self.clone(),
+            Self::Ref(name) if tags.iter().any(|tag| tag.full_name == *name) => self.clone(),
+            Self::Ref(_) | Self::Branches(_) => Self::from_branches(
+                local
+                    .iter()
+                    .chain(remote)
+                    .filter(|branch| self.contains_ref(&branch.full_name))
+                    .map(|branch| branch.full_name.clone()),
+            ),
+        }
+    }
 }
 
 /// Query parameters for loading the repository commit graph.
@@ -92,6 +162,16 @@ pub struct GitGraphQuery {
     pub include_remotes: bool,
     pub first_parent_only: bool,
     pub limit: usize,
+}
+
+impl GitGraphQuery {
+    pub fn select_ref(&mut self, filter: GitGraphRefFilter) {
+        if self.ref_filter != filter {
+            self.include_remotes |= filter.selects_remote();
+            self.ref_filter = filter;
+            self.limit = DEFAULT_GRAPH_LIMIT;
+        }
+    }
 }
 
 impl Default for GitGraphQuery {
@@ -114,7 +194,7 @@ pub struct GitCommitSummary {
     pub subject: String,
     pub author_name: String,
     pub author_email: String,
-    pub author_timestamp: i64,
+    pub committer_timestamp: i64,
     pub refs: Vec<GitRef>,
     pub is_head: bool,
     pub is_merge: bool,
@@ -202,6 +282,8 @@ impl GitGraphRow {
 /// Loaded snapshot of the repository commit graph and refs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitGraphSnapshot {
+    /// Actual log roots after dropping hidden or deleted branches.
+    pub ref_filter: GitGraphRefFilter,
     pub repo_root: PathBuf,
     pub workspace_prefix: String,
     pub branch: String,
@@ -231,20 +313,34 @@ impl GitGraphSnapshot {
     /// Resolve a user-provided short/full ref name (e.g. `"main"`, `"origin/main"`, `"v0.8.0"`)
     /// to a `GitGraphRefFilter`.
     pub fn resolve_ref_filter(&self, query: &str) -> Option<GitGraphRefFilter> {
-        let trimmed = query.trim();
-        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("all") {
-            return Some(GitGraphRefFilter::All);
-        }
-        if trimmed.eq_ignore_ascii_case("head") {
-            return Some(GitGraphRefFilter::Head);
-        }
-        self.local_branches
-            .iter()
-            .chain(self.remote_branches.iter())
-            .chain(self.tags.iter())
-            .find(|r| r.name == trimmed || r.full_name == trimmed)
-            .map(|r| GitGraphRefFilter::Ref(r.full_name.clone()))
+        resolve_ref_arg(
+            query,
+            &self.local_branches,
+            &self.remote_branches,
+            &self.tags,
+        )
     }
+}
+
+fn resolve_ref_arg(
+    query: &str,
+    local: &[GitRef],
+    remote: &[GitRef],
+    tags: &[GitRef],
+) -> Option<GitGraphRefFilter> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("all") {
+        return Some(GitGraphRefFilter::All);
+    }
+    if trimmed.eq_ignore_ascii_case("head") {
+        return Some(GitGraphRefFilter::Head);
+    }
+    local
+        .iter()
+        .chain(remote)
+        .chain(tags)
+        .find(|r| r.name == trimmed || r.full_name == trimmed)
+        .map(|r| GitGraphRefFilter::Ref(r.full_name.clone()))
 }
 
 /// Result of loading a workspace's Git commit graph.
@@ -566,6 +662,7 @@ pub fn compute_graph_layout(
     commits: Vec<GitCommitSummary>,
     uncommitted: Option<UncommittedSummary>,
     head_oid: Option<&str>,
+    first_parent_only: bool,
 ) -> (Vec<GitGraphRow>, usize) {
     let mut rows = Vec::with_capacity(commits.len() + usize::from(uncommitted.is_some()));
     let mut lanes: Vec<Option<ActiveLane>> = Vec::new();
@@ -663,15 +760,21 @@ pub fn compute_graph_layout(
 
         // Deduplicate parent OIDs while preserving parent order.
         let mut seen_parents = HashSet::new();
-        let parents: Vec<&str> = commit
+        // `%P` still lists all parents with --first-parent. Keep the merge metadata
+        // but don't open lanes for edges that Git didn't traverse.
+        let parents = commit
             .parents
             .iter()
+            .take(if first_parent_only {
+                1
+            } else {
+                commit.parents.len()
+            })
             .map(String::as_str)
-            .filter(|p| seen_parents.insert(*p))
-            .collect();
+            .filter(|p| seen_parents.insert(*p));
 
         let mut outgoing_targets: Vec<(usize, usize)> = Vec::new();
-        for (p_idx, parent_oid) in parents.into_iter().enumerate() {
+        for (p_idx, parent_oid) in parents.enumerate() {
             let existing = tentative.iter().position(|slot| {
                 slot.as_ref()
                     .is_some_and(|t| t.lane.target_oid == parent_oid)
@@ -798,6 +901,16 @@ pub fn compute_graph_layout(
 
 /// Inspect the Git repository commit graph, refs, and dirty summary for `workspace`.
 pub fn load_graph(workspace: &Path, query: &GitGraphQuery) -> Result<GitGraphResult> {
+    load_graph_with_ref(workspace, query.clone(), None)
+}
+
+/// Resolve an optional `/graph <ref>` against the same inventory as the log,
+/// so opening a specific ref doesn't first walk the whole repository.
+pub fn load_graph_with_ref(
+    workspace: &Path,
+    mut query: GitGraphQuery,
+    ref_arg: Option<&str>,
+) -> Result<GitGraphResult> {
     let RepoInfo {
         repo_root,
         workspace_prefix,
@@ -815,21 +928,30 @@ pub fn load_graph(workspace: &Path, query: &GitGraphQuery) -> Result<GitGraphRes
         load_refs(&repo_root, head_oid.as_deref())?;
 
     let uncommitted = load_uncommitted_summary(&repo_root, &workspace_prefix);
+    if let Some(filter) =
+        ref_arg.and_then(|arg| resolve_ref_arg(arg, &local_branches, &remote_branches, &tags))
+    {
+        query.select_ref(filter);
+    }
 
-    let limit = query.limit.clamp(1, MAX_GRAPH_LIMIT);
-    let (mut commits, has_more) = if has_head {
-        load_commits(
-            &repo_root,
-            query,
-            limit,
-            &local_branches,
-            &remote_branches,
-            &tags,
-            head_oid.as_deref(),
-        )?
+    let visible_remotes = if query.include_remotes {
+        remote_branches.as_slice()
     } else {
-        (Vec::new(), false)
+        &[]
     };
+    query.select_ref(
+        query
+            .ref_filter
+            .resolve(&local_branches, visible_remotes, &tags),
+    );
+    // An unborn checkout can still have other branch tips (e.g. a local orphan).
+    let has_refs = !local_branches.is_empty() || !visible_remotes.is_empty() || !tags.is_empty();
+    let (mut commits, has_more) =
+        if has_head || (has_refs && query.ref_filter != GitGraphRefFilter::Head) {
+            load_commits(&repo_root, &query, has_head)?
+        } else {
+            (Vec::new(), false)
+        };
 
     for commit in &mut commits {
         if let Some(mut commit_refs) = refs_by_oid.remove(&commit.oid) {
@@ -848,9 +970,15 @@ pub fn load_graph(workspace: &Path, query: &GitGraphQuery) -> Result<GitGraphRes
         commit.is_head = head_oid.as_deref() == Some(commit.oid.as_str());
     }
 
-    let (rows, max_lanes) = compute_graph_layout(commits, uncommitted, head_oid.as_deref());
+    let (rows, max_lanes) = compute_graph_layout(
+        commits,
+        uncommitted,
+        head_oid.as_deref(),
+        query.first_parent_only,
+    );
 
     Ok(GitGraphResult::Ready(Box::new(GitGraphSnapshot {
+        ref_filter: query.ref_filter,
         repo_root,
         workspace_prefix,
         branch,
@@ -1062,19 +1190,16 @@ pub(crate) fn parse_for_each_ref(bytes: &[u8]) -> Vec<GitRef> {
 fn load_commits(
     repo_root: &Path,
     query: &GitGraphQuery,
-    limit: usize,
-    local_branches: &[GitRef],
-    remote_branches: &[GitRef],
-    tags: &[GitRef],
-    head_oid: Option<&str>,
+    has_head: bool,
 ) -> Result<(Vec<GitCommitSummary>, bool)> {
+    let limit = query.limit.clamp(1, MAX_GRAPH_LIMIT);
     let mut args: Vec<String> = vec![
         "-c".into(),
         "core.quotepath=false".into(),
         "log".into(),
-        "--topo-order".into(),
+        "--date-order".into(),
         format!("--max-count={}", limit + 1),
-        "--format=%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1e".into(),
+        "--format=%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%ct%x1f%s%x1e".into(),
     ];
     if query.first_parent_only {
         args.push("--first-parent".into());
@@ -1087,26 +1212,15 @@ fn load_commits(
             if query.include_remotes {
                 args.push("--remotes".into());
             }
-            if head_oid.is_some() {
+            if has_head {
                 args.push("HEAD".into());
             }
         }
-        GitGraphRefFilter::Head => {
-            args.push("HEAD".into());
-        }
-        GitGraphRefFilter::Ref(target) => {
-            let known = local_branches
-                .iter()
-                .chain(remote_branches.iter())
-                .chain(tags.iter())
-                .any(|r| r.full_name == *target);
-            if known && !target.starts_with('-') {
-                args.push(target.clone());
-            } else {
-                args.push("HEAD".into());
-            }
-        }
+        GitGraphRefFilter::Head => args.push("HEAD".into()),
+        GitGraphRefFilter::Ref(target) => args.push(target.clone()),
+        GitGraphRefFilter::Branches(names) => args.extend(names.iter().cloned()),
     }
+    args.push("--".into());
 
     let out = run_git(repo_root, &args, MAX_GRAPH_BYTES, GIT_TIMEOUT)
         .map_err(|err| anyhow!("Failed to load Git log: {err}"))?;
@@ -1159,7 +1273,7 @@ pub(crate) fn parse_log_records(bytes: &[u8]) -> Vec<GitCommitSummary> {
             .map(str::to_owned)
             .collect();
         let is_merge = parents.len() > 1;
-        let author_timestamp = ts_str.trim().parse::<i64>().unwrap_or(0);
+        let committer_timestamp = ts_str.trim().parse::<i64>().unwrap_or(0);
         commits.push(GitCommitSummary {
             oid: oid.to_owned(),
             short_oid: short_oid.to_owned(),
@@ -1167,7 +1281,7 @@ pub(crate) fn parse_log_records(bytes: &[u8]) -> Vec<GitCommitSummary> {
             subject: subject.trim_end_matches(['\r', '\n']).to_owned(),
             author_name: author_name.to_owned(),
             author_email: author_email.to_owned(),
-            author_timestamp,
+            committer_timestamp,
             refs: Vec::new(),
             is_head: false,
             is_merge,
@@ -1504,7 +1618,6 @@ pub fn load_range_file_diff(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
     use std::fs;
 
     fn git(dir: &Path, args: &[&str]) -> String {
@@ -1534,7 +1647,7 @@ mod tests {
             subject: format!("commit {oid}"),
             author_name: "Alice".into(),
             author_email: "alice@example.com".into(),
-            author_timestamp: 1_700_000_000,
+            committer_timestamp: 1_700_000_000,
             refs: Vec::new(),
             is_head,
             is_merge: parents.len() > 1,
@@ -1660,7 +1773,7 @@ mod tests {
             untracked_count: 0,
             total_count: 3,
         };
-        let (rows, max_lanes) = compute_graph_layout(commits, Some(dirty), Some("c8"));
+        let (rows, max_lanes) = compute_graph_layout(commits, Some(dirty), Some("c8"), false);
         assert_eq!(rows.len(), 10);
         assert!(max_lanes >= 3);
         assert_eq!(rows[0].layout.node_kind, GraphNodeKind::Uncommitted);
@@ -1684,7 +1797,7 @@ mod tests {
             synthetic_commit("m1", &["base"], false),
             synthetic_commit("base", &[], false),
         ];
-        let (rows, _) = compute_graph_layout(commits, Some(dirty), Some("head_commit"));
+        let (rows, _) = compute_graph_layout(commits, Some(dirty), Some("head_commit"), false);
         assert_eq!(rows[0].layout.node_kind, GraphNodeKind::Uncommitted);
         assert_eq!(rows[2].layout.node_kind, GraphNodeKind::Head);
         assert_boundary_continuity(&rows);
@@ -1713,6 +1826,141 @@ mod tests {
 
     fn rows_first(snap: &GitGraphSnapshot) -> &GitGraphRowKind {
         &snap.rows[0].kind
+    }
+
+    fn ready(dir: &Path, query: &GitGraphQuery) -> Box<GitGraphSnapshot> {
+        let GitGraphResult::Ready(snapshot) = load_graph(dir, query).unwrap() else {
+            panic!("expected graph snapshot");
+        };
+        assert_boundary_continuity(&snapshot.rows);
+        snapshot
+    }
+
+    #[test]
+    fn selected_histories_interleave_by_committer_time_across_one_global_page() {
+        let repo = init_repo();
+        let dir = repo.path();
+        let tree = git(dir, &["write-tree"]);
+        let commit = |subject: &str, second: i64, parent: Option<&str>| {
+            let mut cmd = std::process::Command::new(zevria_foundation::shell::git_executable());
+            #[cfg(windows)]
+            zevria_foundation::windows_process::configure_captured_std_command(&mut cmd);
+            cmd.current_dir(dir)
+                .env(
+                    "GIT_COMMITTER_DATE",
+                    format!("{} +0000", 1_700_000_000 + second),
+                )
+                .env(
+                    "GIT_AUTHOR_DATE",
+                    format!("{} +0000", 1_690_000_000 - second),
+                )
+                .args(["commit-tree", &tree, "-m", subject]);
+            if let Some(parent) = parent {
+                cmd.args(["-p", parent]);
+            }
+            let out = cmd.output().unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        // Deliberately skew the root's clock: children must still precede it.
+        let root = commit("root", 60, None);
+        let a1 = commit("a1", 10, Some(&root));
+        let b1 = commit("b1", 20, Some(&root));
+        let a2 = commit("a2", 30, Some(&a1));
+        let b2 = commit("b2", 40, Some(&b1));
+        let other = commit("not selected", 50, Some(&root));
+        let orphan = commit("disconnected", 25, None);
+        git(dir, &["symbolic-ref", "HEAD", "refs/heads/other"]);
+        for (name, tip) in [
+            ("refs/heads/other", &other),
+            ("refs/heads/a", &a2),
+            ("refs/heads/b", &b2),
+            ("refs/remotes/origin/a", &a2),
+            ("refs/remotes/origin/orphan", &orphan),
+            ("refs/tags/other", &other),
+        ] {
+            git(dir, &["update-ref", name, tip]);
+        }
+        fs::write(dir.join("untracked"), "dirty").unwrap();
+        let branches = GitGraphRefFilter::All
+            .toggle_branch("refs/heads/b")
+            .toggle_branch("refs/heads/a");
+        assert_eq!(
+            branches,
+            GitGraphRefFilter::from_branches([
+                "refs/heads/a".into(),
+                "refs/heads/b".into(),
+                "refs/heads/a".into()
+            ])
+        );
+        let mut query = GitGraphQuery {
+            ref_filter: branches.clone(),
+            limit: 3,
+            ..Default::default()
+        };
+        let first = ready(dir, &query);
+        assert!(first.has_more);
+        assert_eq!(first.commit_count(), 3);
+        assert!(first.rows[0].layout.edges.is_empty()); // dirty, but HEAD isn't in this graph
+        query.limit = 5;
+        let full = ready(dir, &query);
+        assert!(!full.has_more);
+        assert_eq!(first.rows, full.rows[..first.rows.len()]);
+        let commits: Vec<_> = full.rows.iter().filter_map(GitGraphRow::commit).collect();
+        assert_eq!(
+            commits
+                .iter()
+                .map(|c| c.subject.as_str())
+                .collect::<Vec<_>>(),
+            ["b2", "a2", "b1", "a1", "root"]
+        );
+        assert_eq!(commits[0].committer_timestamp, 1_700_000_040);
+        let detail = load_commit_detail(dir, "", &b2).unwrap();
+        assert_eq!(detail.author_timestamp, 1_689_999_960);
+        assert_eq!(detail.committer_timestamp, commits[0].committer_timestamp);
+        assert_eq!(full.max_lanes, 2);
+        assert!(full.find_oid_index(&other).is_none());
+
+        query.ref_filter =
+            GitGraphRefFilter::Ref("refs/heads/a".into()).toggle_branch("refs/remotes/origin/a");
+        let same_tip = ready(dir, &query);
+        assert_eq!(same_tip.max_lanes, 1);
+        assert_eq!(same_tip.commit_count(), 3);
+        assert_eq!(same_tip.rows[1].commit().unwrap().refs.len(), 2);
+        query.ref_filter = query.ref_filter.toggle_branch("refs/remotes/origin/orphan");
+        let disconnected = ready(dir, &query);
+        let row = &disconnected.rows[disconnected.find_oid_index(&orphan).unwrap()];
+        assert!(
+            row.layout
+                .edges
+                .iter()
+                .all(|e| e.kind == GraphEdgeKind::PassThrough)
+        );
+        assert_eq!(disconnected.commit_count(), 4);
+
+        query.include_remotes = false;
+        let local = ready(dir, &query);
+        assert_eq!(
+            local.ref_filter,
+            GitGraphRefFilter::Ref("refs/heads/a".into())
+        );
+        assert_eq!(local.commit_count(), 3);
+        assert_eq!(local.rows[1].commit().unwrap().refs.len(), 1);
+        assert_eq!(local.remote_branches.len(), 2); // still selectable in the picker
+        git(dir, &["update-ref", "-d", "refs/heads/b"]);
+        query.ref_filter = branches
+            .toggle_branch("refs/tags/other")
+            .toggle_branch("--all");
+        assert_eq!(ready(dir, &query).ref_filter, local.ref_filter);
+        git(dir, &["update-ref", "-d", "refs/heads/a"]);
+        let all_local = ready(dir, &query);
+        assert_eq!(all_local.ref_filter, GitGraphRefFilter::All);
+        assert_eq!(all_local.commit_count(), 2);
+        assert!(all_local.find_oid_index(&orphan).is_none());
     }
 
     #[test]
@@ -1758,6 +2006,25 @@ mod tests {
             ],
         );
         let merge_oid = git(dir.path(), &["rev-parse", "HEAD"]);
+
+        let mut query = GitGraphQuery {
+            ref_filter: GitGraphRefFilter::Head,
+            ..Default::default()
+        };
+        let merged = ready(dir.path(), &query);
+        assert_eq!(merged.commit_count(), 4);
+        assert_eq!(merged.rows[0].layout.edges.len(), 2);
+        query.first_parent_only = true;
+        let line = ready(dir.path(), &query);
+        assert_eq!(line.commit_count(), 3);
+        assert!(line.find_oid_index(&feat_oid).is_none());
+        assert_eq!(line.max_lanes, 1);
+        assert!(line.rows[0].commit().unwrap().is_merge);
+        assert_eq!(line.rows[0].layout.edges.len(), 1);
+        query.ref_filter = GitGraphRefFilter::All;
+        let separate = ready(dir.path(), &query);
+        assert!(separate.find_oid_index(&feat_oid).is_some());
+        assert_eq!(separate.rows[0].layout.edges.len(), 1);
 
         // Dirty working tree file
         fs::write(dir.path().join("dirty.txt"), "uncommitted\n").unwrap();

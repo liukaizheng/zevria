@@ -17,12 +17,13 @@ use crate::actions::Shortcut;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{FocusTrapElement as _, GlobalState, InteractiveElementExt as _};
 use gpui_kit::component::{
-    Disableable, Icon, Selectable, Sizable,
+    Disableable, Icon, IndexPath, Selectable, Sizable,
     button::{Button, ButtonVariants},
+    combobox::{Combobox, ComboboxEvent, ComboboxState},
     diff::{DiffFile, DiffMode, DiffState},
     input::{InputEvent, Textarea, TextareaState},
-    menu::{DropdownMenu as _, PopupMenuItem},
     resizable::{HandleEdge, resize_handle},
+    select::{SearchableVec, SelectItem},
     tooltip::Tooltip,
 };
 use gpui_kit::{prelude::*, *};
@@ -44,6 +45,56 @@ use zevria_presentation::{
 const ROW_HEIGHT: f32 = 30.;
 const LANE_WIDTH: f32 = 16.;
 const GRAPH_PAD_X: f32 = 12.;
+const MAX_VISIBLE_LANES: usize = 14;
+
+/// One viewport for every virtual row. Only the graph pans; commit text and
+/// metadata stay aligned with their headers regardless of the number of lanes.
+#[derive(Clone, Copy)]
+struct GraphColumns {
+    width: f32,
+    max_offset: f32,
+    offset: f32,
+    filtered: bool,
+    show_author: bool,
+    show_date: bool,
+    show_sha: bool,
+    badge_budget: f32,
+}
+
+impl GraphColumns {
+    fn new(available: f32, lanes: usize, filtered: bool, offset: f32) -> Self {
+        let lane_width = |count: usize| count as f32 * LANE_WIDTH + GRAPH_PAD_X * 2.;
+        let full_width = if filtered {
+            28.
+        } else {
+            lane_width(lanes.max(1))
+        };
+        // Even with the sidebar forced open, leave room for a badge and subject.
+        let width = full_width
+            .min(lane_width(MAX_VISIBLE_LANES))
+            .min((available - 290.).max(110.));
+        let max_offset = full_width - width;
+        let remaining = available - width - 24.; // row insets and graph gap
+        let show_date = remaining >= 380.;
+        let show_sha = remaining >= 480.;
+        let show_author = remaining >= 620.;
+        let commit_width = remaining
+            - if show_date { 100. } else { 0. }
+            - if show_sha { 72. } else { 0. }
+            - if show_author { 128. } else { 0. };
+        Self {
+            width,
+            max_offset,
+            offset: offset.min(max_offset),
+            filtered,
+            show_author,
+            show_date,
+            show_sha,
+            badge_budget: commit_width * 0.54,
+        }
+    }
+}
+
 const DETAIL_DEFAULT_HEIGHT: f32 = 250.;
 const DETAIL_MIN_HEIGHT: f32 = 150.;
 const DETAIL_MAX_HEIGHT: f32 = 520.;
@@ -97,6 +148,95 @@ pub(super) enum CommitFilesViewMode {
     #[default]
     Tree,
     List,
+}
+
+#[derive(Clone)]
+struct GraphScopeItem {
+    filter: GitGraphRefFilter,
+    name: SharedString,
+    icon: Lucide,
+    current: bool,
+}
+
+impl SelectItem for GraphScopeItem {
+    type Value = GitGraphRefFilter;
+
+    fn value(&self) -> &Self::Value {
+        &self.filter
+    }
+
+    fn title(&self) -> SharedString {
+        self.name.clone()
+    }
+
+    fn render(&self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = palette(cx);
+        div()
+            .flex()
+            .min_w_0()
+            .gap(px(6.))
+            .items_center()
+            .child(
+                Icon::new(self.icon)
+                    .size(px(13.))
+                    .text_color(t.text.muted)
+                    .flex_shrink_0(),
+            )
+            .child(div().min_w_0().truncate().child(self.name.clone()))
+            .when(self.current, |row| {
+                row.child(style::active_dot(px(8.), t.workflow.build))
+            })
+    }
+}
+
+type GraphScopes = SearchableVec<GraphScopeItem>;
+
+fn graph_scope_items(snapshot: Option<&GitGraphSnapshot>) -> GraphScopes {
+    let mut items = vec![
+        GraphScopeItem {
+            filter: GitGraphRefFilter::All,
+            name: "All branches".into(),
+            icon: Lucide::GitGraph,
+            current: false,
+        },
+        GraphScopeItem {
+            filter: GitGraphRefFilter::Head,
+            name: "Current (HEAD)".into(),
+            icon: Lucide::GitCommitHorizontal,
+            current: false,
+        },
+    ];
+    if let Some(snapshot) = snapshot {
+        for (refs, icon) in [
+            (&snapshot.local_branches, Lucide::GitBranch),
+            (&snapshot.remote_branches, Lucide::Cloud),
+            (&snapshot.tags, Lucide::Tag),
+        ] {
+            items.extend(refs.iter().map(|r| GraphScopeItem {
+                filter: GitGraphRefFilter::Ref(r.full_name.clone()),
+                name: r.name.clone().into(),
+                icon,
+                current: r.is_current,
+            }));
+        }
+    }
+    SearchableVec::new(items)
+}
+
+/// The Kit appends the toggled item. Modes are exclusive; a branch replaces
+/// any previous mode, then subsequent branch checks accumulate.
+fn graph_picker_filter(values: &[GitGraphRefFilter]) -> GitGraphRefFilter {
+    match values.last() {
+        Some(GitGraphRefFilter::Ref(name)) if !name.starts_with("refs/tags/") => {
+            GitGraphRefFilter::from_branches(values.iter().filter_map(|item| match item {
+                GitGraphRefFilter::Ref(name) if !name.starts_with("refs/tags/") => {
+                    Some(name.clone())
+                }
+                _ => None,
+            }))
+        }
+        other => other.cloned().unwrap_or_default(),
+    }
 }
 
 enum GitGraphLoadState {
@@ -199,6 +339,8 @@ pub(super) struct GitGraphView {
     state: GitGraphLoadState,
     graph_generation: u64,
     graph_task: Option<Task<()>>,
+    scope_picker: Entity<ComboboxState<GraphScopes>>,
+    _scope_sub: Subscription,
     search_input: Entity<TextareaState>,
     _search_sub: Subscription,
     search_query: String,
@@ -230,6 +372,7 @@ pub(super) struct GitGraphView {
     pub(super) file_diff_focus: FocusHandle,
     diff_navigation_focus: FocusHandle,
     list_scroll: UniformListScrollHandle,
+    lane_offset: f32,
     show_local_group: bool,
     show_remote_group: bool,
     show_tags_group: bool,
@@ -237,6 +380,25 @@ pub(super) struct GitGraphView {
 
 impl GitGraphView {
     pub(super) fn new(window: &mut Window, cx: &mut Context<DesktopWindow>) -> Self {
+        let scope_picker = cx.new(|cx| {
+            ComboboxState::new(
+                graph_scope_items(None),
+                vec![IndexPath::default()],
+                window,
+                cx,
+            )
+            .multiple(true)
+            .searchable(true)
+        });
+        let scope_sub = cx.subscribe_in(
+            &scope_picker,
+            window,
+            |this, _, event: &ComboboxEvent<GraphScopes>, window, cx| {
+                if let ComboboxEvent::Change(values) = event {
+                    this.set_git_graph_ref_filter(graph_picker_filter(values), window, cx);
+                }
+            },
+        );
         let search_input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 1)
@@ -268,6 +430,8 @@ impl GitGraphView {
             state: GitGraphLoadState::Idle,
             graph_generation: 0,
             graph_task: None,
+            scope_picker,
+            _scope_sub: scope_sub,
             search_input,
             _search_sub: search_sub,
             search_query: String::new(),
@@ -299,6 +463,7 @@ impl GitGraphView {
             file_diff_focus: cx.focus_handle(),
             diff_navigation_focus: cx.focus_handle(),
             list_scroll: UniformListScrollHandle::new(),
+            lane_offset: 0.,
             show_local_group: true,
             show_remote_group: false,
             show_tags_group: false,
@@ -310,6 +475,38 @@ impl GitGraphView {
             GitGraphLoadState::Ready(snap) => Some(snap),
             _ => None,
         }
+    }
+
+    /// Don't replace the delegate or clear the user's live picker search when
+    /// a background log refresh has only changed the displayed commits.
+    fn sync_scope_picker(&self, replace_items: bool, window: &mut Window, cx: &mut App) {
+        let filter = &self.query.ref_filter;
+        let selected = self.scope_picker.read(cx).selection();
+        let synced = match filter {
+            GitGraphRefFilter::Branches(names) => selected.len() == names.len() && selected.iter().all(|(_, item)| {
+                matches!(&item.filter, GitGraphRefFilter::Ref(name) if names.contains(name))
+            }),
+            _ => selected.len() == 1 && selected[0].1.filter == *filter,
+        };
+        if synced && !replace_items {
+            return;
+        }
+        let values = match filter {
+            GitGraphRefFilter::Branches(names) => {
+                names.iter().cloned().map(GitGraphRefFilter::Ref).collect()
+            }
+            _ => vec![filter.clone()],
+        };
+        self.scope_picker.update(cx, |picker, cx| {
+            if replace_items {
+                picker.set_items(
+                    graph_scope_items(self.snapshot().map(Arc::as_ref)),
+                    window,
+                    cx,
+                );
+            }
+            picker.set_selected_values(&values, window, cx);
+        });
     }
 
     /// Indices into `snapshot.rows` currently displayed in the graph list.
@@ -449,6 +646,11 @@ impl GitGraphView {
     }
 
     #[cfg(test)]
+    pub(super) fn scope_picker_id(&self) -> ElementId {
+        ("multi-combo-box", self.scope_picker.entity_id()).into()
+    }
+
+    #[cfg(test)]
     pub(super) fn ref_filter(&self) -> &GitGraphRefFilter {
         &self.query.ref_filter
     }
@@ -516,7 +718,7 @@ impl DesktopWindow {
     ) {
         let workspace = self.controller.read(cx).workspace().map(PathBuf::from);
         if self.git_graph.workspace != workspace {
-            self.reset_git_graph_for_workspace(workspace);
+            self.reset_git_graph_for_workspace(workspace, window, cx);
         }
         if let Some(arg) = ref_arg {
             // An explicit /graph <ref> opens history, not the file left open
@@ -524,7 +726,7 @@ impl DesktopWindow {
             self.close_git_graph_file_diff(window, cx);
             self.git_graph.pending_ref_arg = Some(arg);
         }
-        self.refresh_git_graph(cx);
+        self.refresh_git_graph(window, cx);
     }
 
     pub(super) fn cancel_git_graph_tasks(&mut self) {
@@ -554,20 +756,28 @@ impl DesktopWindow {
             if self.git_graph_file_diff_active() {
                 self.close_git_graph_file_diff(window, cx);
             }
-            self.reset_git_graph_for_workspace(workspace);
+            self.reset_git_graph_for_workspace(workspace, window, cx);
             self.clear_git_graph_search(window, cx);
             if self.git_diff.open && self.git_diff.tab == GitWorkspaceTab::Graph {
-                self.refresh_git_graph(cx);
+                self.refresh_git_graph(window, cx);
             }
         }
     }
 
-    fn reset_git_graph_for_workspace(&mut self, workspace: Option<PathBuf>) {
+    fn reset_git_graph_for_workspace(
+        &mut self,
+        workspace: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.cancel_git_graph_tasks();
         self.git_graph.workspace = workspace;
         self.git_graph.query = GitGraphQuery::default();
         self.git_graph.pending_ref_arg = None;
         self.git_graph.state = GitGraphLoadState::Idle;
+        self.git_graph.sync_scope_picker(true, window, cx);
+        self.git_graph.list_scroll = UniformListScrollHandle::new();
+        self.git_graph.lane_offset = 0.;
         self.git_graph.selected = None;
         self.git_graph.compare = CompareState::Inactive;
         self.git_graph.detail = CommitDetailState::Idle;
@@ -668,7 +878,7 @@ impl DesktopWindow {
         }
     }
 
-    pub(super) fn refresh_git_graph(&mut self, cx: &mut Context<Self>) {
+    fn refresh_git_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(workspace) = self
             .controller
             .read(cx)
@@ -687,30 +897,36 @@ impl DesktopWindow {
             self.git_graph.state = GitGraphLoadState::Loading;
         }
         let query = self.git_graph.query.clone();
-        let job = cx
-            .background_executor()
-            .spawn(async move { zevria_presentation::git_graph::load_graph(&workspace, &query) });
-        self.git_graph.graph_task = Some(cx.spawn(async move |owner, cx| {
+        let pending = self.git_graph.pending_ref_arg.clone();
+        let job = cx.background_executor().spawn(async move {
+            zevria_presentation::git_graph::load_graph_with_ref(
+                &workspace,
+                query,
+                pending.as_deref(),
+            )
+        });
+        self.git_graph.graph_task = Some(cx.spawn_in(window, async move |owner, cx| {
             let result = job.await;
-            let _ = owner.update(cx, |this, cx| {
+            let _ = owner.update_in(cx, |this, window, cx| {
                 if !this.git_diff.open || this.git_graph.graph_generation != generation {
                     return;
                 }
                 match result {
                     Ok(GitGraphResult::Ready(snapshot)) => {
                         let snap: Arc<GitGraphSnapshot> = Arc::from(snapshot);
-                        // Resolve any pending `/graph <ref>` argument once refs are known.
-                        if let Some(pending) = this.git_graph.pending_ref_arg.take()
-                            && let Some(resolved) = snap.resolve_ref_filter(&pending)
-                            && resolved != this.git_graph.query.ref_filter
-                        {
-                            this.git_graph.query.ref_filter = resolved;
-                            this.git_graph.state = GitGraphLoadState::Ready(snap);
-                            this.refresh_git_graph(cx);
-                            cx.notify();
-                            return;
+                        let refs_changed = this.git_graph.snapshot().is_none_or(|prev| {
+                            prev.local_branches != snap.local_branches
+                                || prev.remote_branches != snap.remote_branches
+                                || prev.tags != snap.tags
+                        });
+                        this.git_graph.pending_ref_arg = None;
+                        // Adopt `/graph <ref>` or a pruned selection without a second log.
+                        if snap.ref_filter != this.git_graph.query.ref_filter {
+                            this.git_graph.query.select_ref(snap.ref_filter.clone());
+                            this.reset_git_graph_scope(window, cx);
                         }
                         this.git_graph.state = GitGraphLoadState::Ready(snap);
+                        this.git_graph.sync_scope_picker(refs_changed, window, cx);
                         this.recompute_graph_search_matches(false, cx);
                         this.reconcile_git_graph_selection(cx);
                     }
@@ -742,11 +958,24 @@ impl DesktopWindow {
             return;
         };
         if snapshot.rows.is_empty() {
+            self.git_graph.compare = CompareState::Inactive;
             self.git_graph.selected = None;
             self.git_graph.reset_detail(CommitDetailState::Idle);
             return;
         }
 
+        let in_graph = |oid: &str| snapshot.find_oid_index(oid).is_some();
+        let comparison_visible = match &self.git_graph.compare {
+            CompareState::Inactive => true,
+            CompareState::PickingTarget { base_oid, .. } => in_graph(base_oid),
+            CompareState::Comparing {
+                base_oid,
+                target_oid,
+            } => in_graph(base_oid) && in_graph(target_oid),
+        };
+        if !comparison_visible {
+            self.git_graph.compare = CompareState::Inactive;
+        }
         if let CompareState::Comparing {
             base_oid,
             target_oid,
@@ -1207,7 +1436,7 @@ impl DesktopWindow {
         }
     }
 
-    fn jump_to_git_graph_oid(&mut self, oid: &str, cx: &mut Context<Self>) {
+    fn jump_to_git_graph_oid(&mut self, oid: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(snapshot) = self.git_graph.snapshot() else {
             return;
         };
@@ -1216,7 +1445,7 @@ impl DesktopWindow {
             if snapshot.has_more && self.git_graph.query.limit < MAX_GRAPH_LIMIT {
                 self.git_graph.query.limit =
                     (self.git_graph.query.limit + GRAPH_PAGE_STEP).min(MAX_GRAPH_LIMIT);
-                self.refresh_git_graph(cx);
+                self.refresh_git_graph(window, cx);
             }
             return;
         };
@@ -1238,10 +1467,10 @@ impl DesktopWindow {
         self.select_git_graph_row(SelectedGraphRow::Commit(oid.to_owned()), false, cx);
     }
 
-    fn jump_to_git_graph_head(&mut self, cx: &mut Context<Self>) {
+    fn jump_to_git_graph_head(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let head = self.git_graph.snapshot().and_then(|s| s.head_oid.clone());
         if let Some(oid) = head {
-            self.jump_to_git_graph_oid(&oid, cx);
+            self.jump_to_git_graph_oid(&oid, window, cx);
         }
     }
 
@@ -1251,23 +1480,40 @@ impl DesktopWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.git_graph.query.ref_filter == filter {
-            return;
-        }
-        self.git_graph.query.ref_filter = filter;
-        self.git_graph.query.limit = DEFAULT_GRAPH_LIMIT;
-        self.close_git_graph_file_diff(window, cx);
-        self.refresh_git_graph(cx);
-        cx.notify();
+        self.update_git_graph_scope(window, cx, |query| query.select_ref(filter));
     }
 
-    fn load_more_git_graph_commits(&mut self, cx: &mut Context<Self>) {
+    fn reset_git_graph_scope(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.git_graph.query.limit = DEFAULT_GRAPH_LIMIT;
+        self.git_graph.list_scroll = UniformListScrollHandle::new();
+        self.git_graph.lane_offset = 0.;
+        self.close_git_graph_file_diff(window, cx);
+    }
+
+    fn update_git_graph_scope(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut GitGraphQuery),
+    ) {
+        self.git_graph.pending_ref_arg = None;
+        let previous = self.git_graph.query.clone();
+        change(&mut self.git_graph.query);
+        self.git_graph.sync_scope_picker(false, window, cx);
+        if self.git_graph.query != previous {
+            self.reset_git_graph_scope(window, cx);
+            self.refresh_git_graph(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn load_more_git_graph_commits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.git_graph.query.limit >= MAX_GRAPH_LIMIT {
             return;
         }
         self.git_graph.query.limit =
             (self.git_graph.query.limit + GRAPH_PAGE_STEP).min(MAX_GRAPH_LIMIT);
-        self.refresh_git_graph(cx);
+        self.refresh_git_graph(window, cx);
         cx.notify();
     }
 
@@ -1449,7 +1695,7 @@ impl DesktopWindow {
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.dismiss_git_graph_diff_navigation(window, cx);
-                            this.refresh_git_graph(cx);
+                            this.refresh_git_graph(window, cx);
                             cx.notify();
                         })),
                     ),
@@ -1522,7 +1768,7 @@ impl DesktopWindow {
                         .px(px(8.))
                         .justify_start()
                         .icon(Icon::new(Lucide::GitCommitHorizontal).size(px(13.)))
-                        .label("Current branch (HEAD)")
+                        .label("Current (HEAD)")
                         .selected(active_filter == GitGraphRefFilter::Head)
                         .when(active_filter == GitGraphRefFilter::Head, |b| {
                             b.bg(tone.list_selected)
@@ -1550,116 +1796,44 @@ impl DesktopWindow {
                         .selected(first_parent)
                         .when(first_parent, |b| b.bg(tone.list_selected))
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.close_git_graph_file_diff(window, cx);
-                            this.git_graph.query.first_parent_only =
-                                !this.git_graph.query.first_parent_only;
-                            this.refresh_git_graph(cx);
-                            cx.notify();
+                            this.update_git_graph_scope(window, cx, |query| {
+                                query.first_parent_only = !query.first_parent_only;
+                            });
                         })),
                 );
 
         if let Some(snap) = snapshot.as_ref() {
-            // Local branches
-            let show_local = self.git_graph.show_local_group;
-            refs_list = refs_list.child(
-                Button::new("git-graph-group-local")
-                    .ghost()
-                    .xsmall()
-                    .w_full()
-                    .mt(px(6.))
-                    .px(px(6.))
-                    .justify_start()
-                    .icon(
-                        Icon::new(if show_local {
-                            Lucide::ChevronDown
-                        } else {
-                            Lucide::ChevronRight
-                        })
-                        .size(px(12.))
-                        .text_color(t.text.muted),
-                    )
-                    .label(format!("Local branches ({})", snap.local_branches.len()))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.git_graph.show_local_group = !this.git_graph.show_local_group;
-                        cx.notify();
-                    })),
-            );
-            if show_local {
-                for (i, branch) in snap.local_branches.iter().enumerate() {
-                    let full = branch.full_name.clone();
-                    let is_selected = active_filter == GitGraphRefFilter::Ref(full.clone());
-                    let is_current = branch.is_current;
-                    let name = branch.name.clone();
-                    refs_list = refs_list.child(
-                        Button::new(("git-graph-local-branch", i))
-                            .ghost()
-                            .xsmall()
-                            .w_full()
-                            .h(px(26.))
-                            .px(px(10.))
-                            .justify_start()
-                            .selected(is_selected)
-                            .when(is_selected, |b| b.bg(tone.list_selected))
-                            .tooltip(full.clone())
-                            .child(
-                                div()
-                                    .w_full()
-                                    .min_w_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .child(
-                                        Icon::new(Lucide::GitBranch)
-                                            .size(px(12.))
-                                            .flex_shrink_0()
-                                            .text_color(if is_current {
-                                                t.workflow.build
-                                            } else {
-                                                t.text.muted
-                                            }),
-                                    )
-                                    .child(
-                                        style::SECONDARY
-                                            .apply(div())
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .font_weight(if is_current {
-                                                FontWeight::SEMIBOLD
-                                            } else {
-                                                FontWeight::NORMAL
-                                            })
-                                            .text_color(t.text.primary)
-                                            .child(style::observed_text(name)),
-                                    )
-                                    .when(is_current, |row| {
-                                        row.child(style::active_dot(px(8.), t.workflow.build))
-                                    }),
-                            )
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.set_git_graph_ref_filter(
-                                    GitGraphRefFilter::Ref(full.clone()),
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    );
+            for (branches, remote, expanded, group_id, row_id, label) in [
+                (
+                    &snap.local_branches,
+                    false,
+                    self.git_graph.show_local_group,
+                    "git-graph-group-local",
+                    "git-graph-local-branch",
+                    "Local branches",
+                ),
+                (
+                    &snap.remote_branches,
+                    true,
+                    self.git_graph.show_remote_group,
+                    "git-graph-group-remote",
+                    "git-graph-remote-branch",
+                    "Remotes",
+                ),
+            ] {
+                if branches.is_empty() {
+                    continue;
                 }
-            }
-
-            // Remote branches
-            if !snap.remote_branches.is_empty() {
-                let show_remote = self.git_graph.show_remote_group;
                 refs_list = refs_list.child(
-                    Button::new("git-graph-group-remote")
+                    Button::new(group_id)
                         .ghost()
                         .xsmall()
                         .w_full()
-                        .mt(px(4.))
+                        .mt(px(6.))
                         .px(px(6.))
                         .justify_start()
                         .icon(
-                            Icon::new(if show_remote {
+                            Icon::new(if expanded {
                                 Lucide::ChevronDown
                             } else {
                                 Lucide::ChevronRight
@@ -1667,61 +1841,90 @@ impl DesktopWindow {
                             .size(px(12.))
                             .text_color(t.text.muted),
                         )
-                        .label(format!("Remotes ({})", snap.remote_branches.len()))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.git_graph.show_remote_group = !this.git_graph.show_remote_group;
+                        .label(format!("{label} ({})", branches.len()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if remote {
+                                this.git_graph.show_remote_group = !expanded;
+                            } else {
+                                this.git_graph.show_local_group = !expanded;
+                            }
                             cx.notify();
                         })),
                 );
-                if show_remote {
-                    for (i, remote) in snap.remote_branches.iter().enumerate() {
-                        let full = remote.full_name.clone();
-                        let is_selected = active_filter == GitGraphRefFilter::Ref(full.clone());
-                        let name = remote.name.clone();
-                        refs_list = refs_list.child(
-                            Button::new(("git-graph-remote-branch", i))
-                                .ghost()
-                                .xsmall()
-                                .w_full()
-                                .h(px(26.))
-                                .px(px(10.))
-                                .justify_start()
-                                .selected(is_selected)
-                                .when(is_selected, |b| b.bg(tone.list_selected))
-                                .tooltip(full.clone())
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .min_w_0()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.))
-                                        .child(
-                                            Icon::new(Lucide::Cloud)
-                                                .size(px(12.))
-                                                .flex_shrink_0()
-                                                .text_color(t.text.muted),
-                                        )
-                                        .child(
-                                            style::SECONDARY
-                                                .apply(div())
-                                                .flex_1()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_color(t.text.secondary)
-                                                .child(name),
-                                        ),
-                                )
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.git_graph.query.include_remotes = true;
-                                    this.set_git_graph_ref_filter(
-                                        GitGraphRefFilter::Ref(full.clone()),
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        );
-                    }
+                if !expanded {
+                    continue;
+                }
+                for (i, branch) in branches.iter().enumerate() {
+                    let full = branch.full_name.clone();
+                    let checked = active_filter.contains_ref(&full);
+                    let checkbox = div()
+                        .size(px(13.))
+                        .flex_shrink_0()
+                        .rounded(px(3.))
+                        .border_1()
+                        .border_color(if checked {
+                            t.workflow.build
+                        } else {
+                            t.text.muted
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(checked, |b| {
+                            b.child(
+                                Icon::new(Lucide::Check)
+                                    .size(px(11.))
+                                    .text_color(t.workflow.build),
+                            )
+                        });
+                    refs_list = refs_list.child(
+                        Button::new((row_id, i))
+                            .ghost()
+                            .xsmall()
+                            .w_full()
+                            .h(px(26.))
+                            .px(px(10.))
+                            .justify_start()
+                            .selected(checked)
+                            .when(checked, |b| b.bg(tone.list_selected))
+                            .tooltip(if branch.is_current {
+                                format!("{full} (HEAD)")
+                            } else {
+                                full.clone()
+                            })
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(checkbox)
+                                    .child(
+                                        style::SECONDARY
+                                            .apply(div())
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .when(branch.is_current, |text| {
+                                                text.font_weight(FontWeight::SEMIBOLD)
+                                            })
+                                            .text_color(if remote {
+                                                t.text.secondary
+                                            } else {
+                                                t.text.primary
+                                            })
+                                            .child(style::observed_text(branch.name.clone())),
+                                    )
+                                    .when(branch.is_current, |row| {
+                                        row.child(style::active_dot(px(8.), t.workflow.build))
+                                    }),
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let filter = this.git_graph.query.ref_filter.toggle_branch(&full);
+                                this.set_git_graph_ref_filter(filter, window, cx);
+                            })),
+                    );
                 }
             }
 
@@ -1753,7 +1956,6 @@ impl DesktopWindow {
                 );
                 if show_tags {
                     for (i, tag) in snap.tags.iter().enumerate() {
-                        let oid = tag.commit_oid.clone();
                         let name = tag.name.clone();
                         let full = tag.full_name.clone();
                         refs_list = refs_list.child(
@@ -1764,7 +1966,11 @@ impl DesktopWindow {
                                 .h(px(26.))
                                 .px(px(10.))
                                 .justify_start()
-                                .tooltip(format!("Jump to tag {name}"))
+                                .selected(active_filter.contains_ref(&full))
+                                .when(active_filter.contains_ref(&full), |b| {
+                                    b.bg(tone.list_selected)
+                                })
+                                .tooltip(full.clone())
                                 .child(
                                     div()
                                         .w_full()
@@ -1789,20 +1995,11 @@ impl DesktopWindow {
                                         ),
                                 )
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    if this
-                                        .git_graph
-                                        .snapshot()
-                                        .is_some_and(|s| s.find_oid_index(&oid).is_some())
-                                    {
-                                        this.close_git_graph_file_diff(window, cx);
-                                        this.jump_to_git_graph_oid(&oid, cx);
-                                    } else {
-                                        this.set_git_graph_ref_filter(
-                                            GitGraphRefFilter::Ref(full.clone()),
-                                            window,
-                                            cx,
-                                        );
-                                    }
+                                    this.set_git_graph_ref_filter(
+                                        GitGraphRefFilter::Ref(full.clone()),
+                                        window,
+                                        cx,
+                                    );
                                 })),
                         );
                     }
@@ -1874,8 +2071,8 @@ impl DesktopWindow {
                         .outline()
                         .small()
                         .label("Retry")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.refresh_git_graph(cx);
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.refresh_git_graph(window, cx);
                             cx.notify();
                         })),
                 ),
@@ -1942,111 +2139,56 @@ impl DesktopWindow {
         let tone = tones(cx);
         let snapshot = self.git_graph.snapshot().cloned();
 
-        let scope_label = match &self.git_graph.query.ref_filter {
-            GitGraphRefFilter::All => "All branches".to_owned(),
-            GitGraphRefFilter::Head => "Current (HEAD)".to_owned(),
-            GitGraphRefFilter::Ref(full) => snapshot
-                .as_ref()
-                .and_then(|s| {
-                    s.local_branches
-                        .iter()
-                        .chain(s.remote_branches.iter())
-                        .chain(s.tags.iter())
-                        .find(|r| r.full_name == *full)
-                        .map(|r| r.name.clone())
-                })
-                .unwrap_or_else(|| {
-                    full.strip_prefix("refs/heads/")
-                        .or_else(|| full.strip_prefix("refs/remotes/"))
-                        .or_else(|| full.strip_prefix("refs/tags/"))
-                        .unwrap_or(full)
-                        .to_owned()
-                }),
-        };
-
-        let active_filter = self.git_graph.query.ref_filter.clone();
-        let owner = cx.weak_entity();
-        let snap_for_menu = snapshot.clone();
-        let branch_dropdown = Button::new("git-graph-branch-dropdown")
-            .ghost()
-            .xsmall()
+        let branch_dropdown = div()
+            .id("git-graph-branch-dropdown")
+            .test_support()
+            .w(px(168.))
+            .flex_shrink_0()
             .h(px(26.))
-            .px(px(8.))
-            .bg(t.surfaces.panel)
-            .border_1()
-            .border_color(tone.hairline)
-            .icon(Icon::new(Lucide::GitBranch).size(px(12.)))
-            .label(scope_label)
-            .tooltip("Filter commits by branch or ref")
-            .dropdown_menu(move |menu, _, _| {
-                let mut menu = menu.max_w(px(280.)).max_h(px(340.)).scrollable(true);
-                let owner_all = owner.clone();
-                menu = menu.item(
-                    PopupMenuItem::new("All branches")
-                        .checked(active_filter == GitGraphRefFilter::All)
-                        .on_click(move |_, window, cx| {
-                            let _ = owner_all.update(cx, |this, cx| {
-                                this.set_git_graph_ref_filter(GitGraphRefFilter::All, window, cx);
-                            });
-                        }),
-                );
-                let owner_head = owner.clone();
-                menu = menu.item(
-                    PopupMenuItem::new("Current branch (HEAD)")
-                        .checked(active_filter == GitGraphRefFilter::Head)
-                        .on_click(move |_, window, cx| {
-                            let _ = owner_head.update(cx, |this, cx| {
-                                this.set_git_graph_ref_filter(GitGraphRefFilter::Head, window, cx);
-                            });
-                        }),
-                );
-                if let Some(snap) = snap_for_menu.as_ref() {
-                    if !snap.local_branches.is_empty() {
-                        menu = menu.separator().label("Local branches");
-                        for b in snap.local_branches.iter().take(40) {
-                            let full = b.full_name.clone();
-                            let checked = active_filter == GitGraphRefFilter::Ref(full.clone());
-                            let owner_b = owner.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(b.name.clone())
-                                    .checked(checked)
-                                    .on_click(move |_, window, cx| {
-                                        let _ = owner_b.update(cx, |this, cx| {
-                                            this.set_git_graph_ref_filter(
-                                                GitGraphRefFilter::Ref(full.clone()),
-                                                window,
-                                                cx,
-                                            );
-                                        });
-                                    }),
-                            );
-                        }
-                    }
-                    if !snap.remote_branches.is_empty() {
-                        menu = menu.separator().label("Remote branches");
-                        for r in snap.remote_branches.iter().take(30) {
-                            let full = r.full_name.clone();
-                            let checked = active_filter == GitGraphRefFilter::Ref(full.clone());
-                            let owner_r = owner.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(r.name.clone())
-                                    .checked(checked)
-                                    .on_click(move |_, window, cx| {
-                                        let _ = owner_r.update(cx, |this, cx| {
-                                            this.git_graph.query.include_remotes = true;
-                                            this.set_git_graph_ref_filter(
-                                                GitGraphRefFilter::Ref(full.clone()),
-                                                window,
-                                                cx,
-                                            );
-                                        });
-                                    }),
-                            );
-                        }
-                    }
-                }
-                menu
-            });
+            .child(
+                Combobox::new(&self.git_graph.scope_picker)
+                    .xsmall()
+                    .h(px(26.))
+                    .px(px(8.))
+                    .rounded(px(style::RADIUS_M))
+                    .border_color(tone.hairline)
+                    .bg(t.surfaces.panel)
+                    .menu_width(px(320.))
+                    .menu_max_h(px(310.))
+                    .search_placeholder("Find a branch or tag…")
+                    .render_trigger(|trigger, _, cx| {
+                        let (icon, label) = match trigger.selection() {
+                            [] => (Lucide::GitGraph, "All branches".to_owned()),
+                            [(_, item)] => (item.icon, item.name.to_string()),
+                            items => (Lucide::GitBranch, format!("{} branches", items.len())),
+                        };
+                        style::SECONDARY
+                            .apply(div())
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .min_w_0()
+                            .w_full()
+                            .text_color(palette(cx).text.primary)
+                            .child(Icon::new(icon).size(px(12.)).flex_shrink_0())
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(style::observed_text(label)),
+                            )
+                            .child(
+                                Icon::new(if trigger.is_open() {
+                                    Lucide::ChevronUp
+                                } else {
+                                    Lucide::ChevronDown
+                                })
+                                .size(px(12.))
+                                .flex_shrink_0(),
+                            )
+                    }),
+            );
 
         let has_query = !self.git_graph.search_query.is_empty();
         let match_count = self.git_graph.search_matches.len();
@@ -2177,17 +2319,20 @@ impl DesktopWindow {
                 )
                 .selected(include_remotes)
                 .when(include_remotes, |b| b.bg(tone.list_selected))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.git_graph.query.include_remotes = !this.git_graph.query.include_remotes;
-                    this.refresh_git_graph(cx);
-                    cx.notify();
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.update_git_graph_scope(window, cx, |query| {
+                        query.include_remotes = !query.include_remotes;
+                        if !query.include_remotes {
+                            query.ref_filter = query.ref_filter.without_remotes();
+                        }
+                    });
                 })),
             )
             .child(
                 style::icon_button("git-graph-jump-head", Lucide::LocateFixed, "Jump to HEAD")
                     .disabled(!has_head)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.jump_to_git_graph_head(cx);
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.jump_to_git_graph_head(window, cx);
                     })),
             )
             .child(
@@ -2215,8 +2360,8 @@ impl DesktopWindow {
                     Lucide::RotateCw,
                     "Refresh Git graph",
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.refresh_git_graph(cx);
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.refresh_git_graph(window, cx);
                     cx.notify();
                 })),
             )
@@ -2328,6 +2473,14 @@ impl DesktopWindow {
         }
     }
 
+    fn pan_git_graph(&mut self, delta: f32, max_offset: f32, cx: &mut Context<Self>) {
+        let next = (self.git_graph.lane_offset + delta).clamp(0., max_offset);
+        if next != self.git_graph.lane_offset {
+            self.git_graph.lane_offset = next;
+            cx.notify();
+        }
+    }
+
     fn git_graph_split_content(
         &mut self,
         snapshot: Arc<GitGraphSnapshot>,
@@ -2344,16 +2497,38 @@ impl DesktopWindow {
             && !self.git_graph.filter_matches_only;
         let total_items = visible_indices.len() + usize::from(show_load_more);
 
-        let graph_cols = snapshot.max_lanes.clamp(1, 14);
-        let graph_col_width = if self.git_graph.filter_matches_only
-            && !self.git_graph.search_query.trim().is_empty()
-        {
-            28.
-        } else {
-            graph_cols as f32 * LANE_WIDTH + GRAPH_PAD_X * 2.
+        let filtered =
+            self.git_graph.filter_matches_only && !self.git_graph.search_query.trim().is_empty();
+        let columns = GraphColumns::new(
+            avail_width,
+            snapshot.max_lanes,
+            filtered,
+            self.git_graph.lane_offset,
+        );
+        if !filtered {
+            self.git_graph.lane_offset = columns.offset;
+        }
+        let pan_button = |id: &'static str,
+                          icon,
+                          tooltip: &'static str,
+                          direction: f32,
+                          disabled,
+                          cx: &mut Context<Self>| {
+            Button::new(id)
+                .ghost()
+                .xsmall()
+                .size(px(20.))
+                .icon(Icon::new(icon).size(px(13.)))
+                .tooltip(tooltip)
+                .disabled(disabled)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.pan_git_graph(
+                        direction * (columns.width - 2. * LANE_WIDTH),
+                        columns.max_offset,
+                        cx,
+                    );
+                }))
         };
-        let show_author = avail_width >= 680.;
-        let show_date = avail_width >= 520.;
 
         let col_header = div()
             .id("git-graph-columns")
@@ -2368,10 +2543,32 @@ impl DesktopWindow {
             .border_color(tone.hairline)
             .child(
                 style::meta()
-                    .w(px(graph_col_width))
+                    .w(px(columns.width))
                     .flex_shrink_0()
+                    .flex()
+                    .items_center()
                     .text_color(t.text.muted)
-                    .child("Graph"),
+                    .child("Graph")
+                    .when(columns.max_offset > 0., |header| {
+                        header
+                            .child(div().flex_1())
+                            .child(pan_button(
+                                "git-graph-lanes-left",
+                                Lucide::ChevronLeft,
+                                "Scroll graph left",
+                                -1.,
+                                columns.offset == 0.,
+                                cx,
+                            ))
+                            .child(pan_button(
+                                "git-graph-lanes-right",
+                                Lucide::ChevronRight,
+                                "Scroll graph right",
+                                1.,
+                                columns.offset == columns.max_offset,
+                                cx,
+                            ))
+                    }),
             )
             .child(
                 style::meta()
@@ -2380,7 +2577,7 @@ impl DesktopWindow {
                     .text_color(t.text.muted)
                     .child("Commit"),
             )
-            .when(show_author, |row| {
+            .when(columns.show_author, |row| {
                 row.child(
                     style::meta()
                         .w(px(120.))
@@ -2389,7 +2586,7 @@ impl DesktopWindow {
                         .child("Author"),
                 )
             })
-            .when(show_date, |row| {
+            .when(columns.show_date, |row| {
                 row.child(
                     style::meta()
                         .w(px(92.))
@@ -2398,14 +2595,16 @@ impl DesktopWindow {
                         .child("Date"),
                 )
             })
-            .child(
-                style::meta()
-                    .w(px(64.))
-                    .flex_shrink_0()
-                    .text_right()
-                    .text_color(t.text.muted)
-                    .child("SHA"),
-            );
+            .when(columns.show_sha, |row| {
+                row.child(
+                    style::meta()
+                        .w(px(64.))
+                        .flex_shrink_0()
+                        .text_right()
+                        .text_color(t.text.muted)
+                        .child("SHA"),
+                )
+            });
 
         let selected = self.git_graph.selected.clone();
         let compare = self.git_graph.compare.clone();
@@ -2416,8 +2615,6 @@ impl DesktopWindow {
             .search_matches
             .get(self.git_graph.active_match)
             .copied();
-        let filtered_mode =
-            self.git_graph.filter_matches_only && !self.git_graph.search_query.trim().is_empty();
         let snap_for_list = Arc::clone(&snapshot);
         let vis_for_list = Arc::clone(&visible_indices);
         let matches_for_list = Arc::clone(&matched_set);
@@ -2443,8 +2640,8 @@ impl DesktopWindow {
                                         .ghost()
                                         .xsmall()
                                         .label(format!("Load {GRAPH_PAGE_STEP} more commits…"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.load_more_git_graph_commits(cx);
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.load_more_git_graph_commits(window, cx);
                                         })),
                                 )
                                 .into_any_element(),
@@ -2477,10 +2674,7 @@ impl DesktopWindow {
                     elements.push(this.render_git_graph_row(
                         list_ix,
                         row,
-                        graph_col_width,
-                        show_author,
-                        show_date,
-                        filtered_mode,
+                        columns,
                         is_selected,
                         is_compare_base,
                         is_compare_target,
@@ -2505,12 +2699,23 @@ impl DesktopWindow {
             .w_full()
             .flex()
             .flex_col()
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                 if Shortcut::UP.is_pressed(&event.keystroke) {
                     this.step_git_graph_selection(-1, cx);
                     cx.stop_propagation();
                 } else if Shortcut::DOWN.is_pressed(&event.keystroke) {
                     this.step_git_graph_selection(1, cx);
+                    cx.stop_propagation();
+                } else if columns.max_offset > 0.
+                    && (Shortcut::LEFT.is_pressed(&event.keystroke)
+                        || Shortcut::RIGHT.is_pressed(&event.keystroke))
+                {
+                    let step = if Shortcut::LEFT.is_pressed(&event.keystroke) {
+                        -LANE_WIDTH
+                    } else {
+                        LANE_WIDTH
+                    };
+                    this.pan_git_graph(step, columns.max_offset, cx);
                     cx.stop_propagation();
                 } else if Shortcut::COPY_DISCLOSURE.is_pressed(&event.keystroke)
                     && let Some(oid) = this.git_graph.selected_commit_oid().map(str::to_owned)
@@ -2562,10 +2767,7 @@ impl DesktopWindow {
         &self,
         list_ix: usize,
         row: &GitGraphRow,
-        graph_col_width: f32,
-        show_author: bool,
-        show_date: bool,
-        filtered_mode: bool,
+        columns: GraphColumns,
         is_selected: bool,
         is_compare_base: bool,
         is_compare_target: bool,
@@ -2593,10 +2795,27 @@ impl DesktopWindow {
         let warning_color = t.feedback.warning;
         let review_color = t.workflow.review;
         let graph_cell = div()
-            .w(px(graph_col_width))
+            .id(("git-graph-lanes", list_ix))
+            .test_support()
+            .w(px(columns.width))
             .h(px(ROW_HEIGHT))
             .flex_shrink_0()
             .relative()
+            .overflow_hidden()
+            .when(columns.max_offset > 0., |cell| {
+                cell.on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
+                    let delta = event.delta.pixel_delta(px(LANE_WIDTH));
+                    let dx = if event.modifiers.shift && delta.x == px(0.) {
+                        delta.y
+                    } else {
+                        delta.x
+                    };
+                    if dx != px(0.) {
+                        this.pan_git_graph(-f32::from(dx), columns.max_offset, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+            })
             .child(
                 canvas(
                     |_, _, _| (),
@@ -2604,7 +2823,7 @@ impl DesktopWindow {
                         paint_graph_cell(
                             bounds,
                             &layout,
-                            filtered_mode,
+                            columns.filtered,
                             row_bg,
                             &lane_colors,
                             warning_color,
@@ -2613,7 +2832,11 @@ impl DesktopWindow {
                         );
                     },
                 )
-                .size_full(),
+                .absolute()
+                .left(px(-columns.offset))
+                .top_0()
+                .w(px(columns.width + columns.max_offset))
+                .h_full(),
             );
 
         let lane_color = tone.graph_lanes[row.layout.node_color % tone.graph_lanes.len()];
@@ -2667,10 +2890,10 @@ impl DesktopWindow {
                                     ))),
                             ),
                     );
-                if show_author {
+                if columns.show_author {
                     row_el = row_el.child(div().w(px(120.)).flex_shrink_0());
                 }
-                if show_date {
+                if columns.show_date {
                     row_el = row_el.child(
                         style::meta()
                             .w(px(92.))
@@ -2679,21 +2902,29 @@ impl DesktopWindow {
                             .child("Local"),
                     );
                 }
-                row_el = row_el.child(
-                    style::mono()
-                        .w(px(64.))
-                        .flex_shrink_0()
-                        .text_right()
-                        .text_color(t.feedback.warning)
-                        .child("DIRTY"),
-                );
+                row_el = row_el.when(columns.show_sha, |row| {
+                    row.child(
+                        style::mono()
+                            .w(px(64.))
+                            .flex_shrink_0()
+                            .text_right()
+                            .text_color(t.feedback.warning)
+                            .child("DIRTY"),
+                    )
+                });
                 row_el.into_any_element()
             }
             GitGraphRowKind::Commit(commit) => {
                 let oid = commit.oid.clone();
-                let badges = render_ref_badges(&commit.refs, lane_color, cx);
-                let rel_time = relative_unix_time(commit.author_timestamp);
-                let utc_time = format_unix_utc(commit.author_timestamp);
+                let badges = render_ref_badges(
+                    &commit.refs,
+                    &self.git_graph.query.ref_filter,
+                    columns.badge_budget,
+                    lane_color,
+                    cx,
+                );
+                let rel_time = relative_unix_time(commit.committer_timestamp);
+                let utc_time = format_unix_utc(commit.committer_timestamp);
                 let subject_tooltip = format!(
                     "{}\n{} · {} · {}",
                     commit.subject, commit.short_oid, commit.author_name, utc_time
@@ -2763,7 +2994,7 @@ impl DesktopWindow {
                                     .child(style::observed_text(commit.subject.clone())),
                             ),
                     );
-                if show_author {
+                if columns.show_author {
                     row_el = row_el.child(
                         style::meta()
                             .w(px(120.))
@@ -2773,7 +3004,7 @@ impl DesktopWindow {
                             .child(commit.author_name.clone()),
                     );
                 }
-                if show_date {
+                if columns.show_date {
                     row_el = row_el.child(
                         style::meta()
                             .w(px(92.))
@@ -2783,18 +3014,20 @@ impl DesktopWindow {
                             .child(rel_time),
                     );
                 }
-                row_el = row_el.child(
-                    style::mono()
-                        .w(px(64.))
-                        .flex_shrink_0()
-                        .text_right()
-                        .text_color(if commit.is_head {
-                            lane_color
-                        } else {
-                            t.text.muted
-                        })
-                        .child(style::observed_text(commit.short_oid.clone())),
-                );
+                row_el = row_el.when(columns.show_sha, |row| {
+                    row.child(
+                        style::mono()
+                            .w(px(64.))
+                            .flex_shrink_0()
+                            .text_right()
+                            .text_color(if commit.is_head {
+                                lane_color
+                            } else {
+                                t.text.muted
+                            })
+                            .child(style::observed_text(commit.short_oid.clone())),
+                    )
+                });
                 row_el.into_any_element()
             }
         }
@@ -3064,8 +3297,8 @@ impl DesktopWindow {
                             .border_color(tone.hairline)
                             .label(short.to_owned())
                             .tooltip(format!("Jump to parent commit {p_oid}"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.jump_to_git_graph_oid(&target_oid, cx);
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.jump_to_git_graph_oid(&target_oid, window, cx);
                             }))
                     })),
             )
@@ -3173,7 +3406,13 @@ impl DesktopWindow {
                         .flex_wrap()
                         .items_center()
                         .gap(px(4.))
-                        .children(render_ref_badges(&commit_refs, t.workflow.build, cx)),
+                        .children(render_ref_badges(
+                            &commit_refs,
+                            &self.git_graph.query.ref_filter,
+                            meta_width - 32.,
+                            t.workflow.build,
+                            cx,
+                        )),
                 )
             })
             .child(
@@ -4284,74 +4523,61 @@ fn format_uncommitted_counts(s: UncommittedSummary) -> String {
     }
 }
 
-/// Build compact ref badges for a commit row, collapsing matching `branch` + `origin/branch` pairs.
-fn render_ref_badges(refs: &[GitRef], lane_color: Hsla, cx: &App) -> Vec<AnyElement> {
+/// Only combine refs that actually point to this commit. If multiple remotes
+/// share a local name, keep all but the paired one as separate badges.
+fn render_ref_badges(
+    refs: &[GitRef],
+    filter: &GitGraphRefFilter,
+    budget: f32,
+    lane_color: Hsla,
+    cx: &App,
+) -> Vec<AnyElement> {
     if refs.is_empty() {
         return Vec::new();
     }
     let t = palette(cx);
     let tone = tones(cx);
-
-    let local_names: HashSet<&str> = refs
-        .iter()
-        .filter(|r| r.kind == GitRefKind::LocalBranch)
-        .map(|r| r.name.as_str())
-        .collect();
-
-    let mut collapsed_remotes: HashSet<&str> = HashSet::new();
-    let mut display_items: Vec<(GitRefKind, String, bool, String)> = Vec::new();
-
+    let mut remotes = HashMap::new();
     for r in refs {
-        if r.kind == GitRefKind::LocalBranch {
-            let matching_remote = refs.iter().find(|other| {
-                other.kind == GitRefKind::RemoteBranch
-                    && other
-                        .name
-                        .split_once('/')
-                        .is_some_and(|(_, tail)| tail == r.name)
-            });
-            if let Some(remote) = matching_remote {
-                let remote_prefix = remote.name.split_once('/').map_or("remote", |(p, _)| p);
-                collapsed_remotes.insert(remote.full_name.as_str());
-                display_items.push((
-                    GitRefKind::LocalBranch,
-                    format!("{} · {remote_prefix}", r.name),
-                    r.is_current,
-                    format!("{}, {}", r.name, remote.name),
-                ));
+        if r.kind == GitRefKind::RemoteBranch
+            && let Some((prefix, name)) = r.name.split_once('/')
+        {
+            if filter.contains_ref(&r.full_name) {
+                remotes.insert(name, (prefix, r));
             } else {
-                display_items.push((
-                    GitRefKind::LocalBranch,
-                    r.name.clone(),
-                    r.is_current,
-                    r.name.clone(),
-                ));
+                remotes.entry(name).or_insert((prefix, r));
             }
-        } else if r.kind == GitRefKind::RemoteBranch {
-            if collapsed_remotes.contains(r.full_name.as_str()) {
-                continue;
-            }
-            if r.name
-                .split_once('/')
-                .is_some_and(|(_, tail)| local_names.contains(tail))
-            {
-                // Already represented by a matching local branch pair.
-                continue;
-            }
-            display_items.push((
-                GitRefKind::RemoteBranch,
-                r.name.clone(),
-                false,
-                r.name.clone(),
-            ));
-        } else {
-            display_items.push((r.kind, r.name.clone(), r.is_current, r.name.clone()));
         }
     }
-
-    const MAX_INLINE_REFS: usize = 3;
+    let mut paired = HashSet::new();
+    let mut badges = Vec::new();
+    for r in refs {
+        let selected = filter.contains_ref(&r.full_name);
+        if r.kind == GitRefKind::LocalBranch
+            && let Some(&(prefix, remote)) = remotes.get(r.name.as_str())
+        {
+            paired.insert(remote.full_name.as_str());
+            badges.push((
+                r,
+                format!("{} · {prefix}", r.name),
+                format!("{}\n{}", r.name, remote.name),
+                selected || filter.contains_ref(&remote.full_name),
+            ));
+        } else {
+            badges.push((r, r.name.clone(), r.name.clone(), selected));
+        }
+    }
+    badges.retain(|(r, ..)| !paired.contains(r.full_name.as_str()));
+    badges.sort_by_key(|(_, _, _, selected)| !selected);
+    let count = ((budget / 108.) as usize).clamp(1, 3).min(badges.len());
+    let extra = badges.len() - count;
+    let reserve = if extra > 0 { 42. } else { 0. };
+    let badge_width = ((budget - reserve) / count as f32 - 5.).clamp(64., 160.);
     let mut elements = Vec::new();
-    for (kind, label, is_current, _tip) in display_items.iter().take(MAX_INLINE_REFS) {
+    for (index, (r, label, tip, _)) in badges.iter().take(count).enumerate() {
+        let kind = r.kind;
+        let is_current = r.is_current;
+        let tip = tip.clone();
         let (icon, fg, border, bg) = match kind {
             GitRefKind::Head => (
                 Lucide::GitCommitHorizontal,
@@ -4359,7 +4585,7 @@ fn render_ref_badges(refs: &[GitRef], lane_color: Hsla, cx: &App) -> Vec<AnyElem
                 lane_color,
                 t.surfaces.canvas.blend(lane_color.alpha(0.18)),
             ),
-            GitRefKind::LocalBranch if *is_current => (
+            GitRefKind::LocalBranch if is_current => (
                 Lucide::GitBranch,
                 lane_color,
                 lane_color,
@@ -4392,8 +4618,10 @@ fn render_ref_badges(refs: &[GitRef], lane_color: Hsla, cx: &App) -> Vec<AnyElem
         };
         elements.push(
             style::meta()
+                .id(("git-graph-badge", index))
+                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                 .flex_shrink_0()
-                .max_w(px(160.))
+                .max_w(px(badge_width))
                 .flex()
                 .items_center()
                 .gap(px(3.))
@@ -4404,7 +4632,7 @@ fn render_ref_badges(refs: &[GitRef], lane_color: Hsla, cx: &App) -> Vec<AnyElem
                 .border_1()
                 .border_color(border)
                 .text_color(fg)
-                .when(*is_current, |pill| pill.font_weight(FontWeight::SEMIBOLD))
+                .when(is_current, |pill| pill.font_weight(FontWeight::SEMIBOLD))
                 .child(Icon::new(icon).size(px(10.)).flex_shrink_0())
                 .child(
                     div()
@@ -4416,10 +4644,17 @@ fn render_ref_badges(refs: &[GitRef], lane_color: Hsla, cx: &App) -> Vec<AnyElem
         );
     }
 
-    if display_items.len() > MAX_INLINE_REFS {
-        let extra = display_items.len() - MAX_INLINE_REFS;
+    if extra > 0 {
+        let names = badges[count..]
+            .iter()
+            .map(|(_, _, tip, _)| tip.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
         elements.push(
             style::meta()
+                .id("git-graph-extra-refs")
+                .test_support()
+                .tooltip(move |w, cx| Tooltip::new(names.clone()).build(w, cx))
                 .flex_shrink_0()
                 .px(px(4.))
                 .py(px(1.))
