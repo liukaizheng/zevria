@@ -165,6 +165,7 @@ pub struct App {
     side_excerpt: Option<String>,
     side_error: Option<String>,
     side_starting: bool,
+    engine_stopped: bool,
     mode_command_draft: Option<(crate::composer::ComposerDraft, u64)>,
     pane_id: crate::input::PaneId,
     view: ViewState,
@@ -750,8 +751,21 @@ impl App {
         self.model.session.install_reasoning(role, level);
     }
 
+    pub(crate) fn model_picker_available(&self) -> bool {
+        !self.engine_stopped
+            && self.pane.is_root()
+            && self.capabilities().edit_draft.is_ok()
+            && self.edit.is_none()
+            && (self.model.session.has_deferred_model_picker()
+                || self.model.model_selection_available().is_ok())
+    }
+
+    pub(crate) fn model_picker_turn(&self) -> Option<TurnId> {
+        self.model.session.model_change_turn().map(|(turn, _)| turn)
+    }
+
     pub(crate) fn begin_model_management(&mut self) -> Option<SessionMode> {
-        if self.capabilities().manage_session.is_err() || self.model.workflow.dialog().is_some() {
+        if !self.model_picker_available() {
             return None;
         }
         self.model.begin_model_management()
@@ -858,7 +872,10 @@ impl App {
                 zevria_workflow::PlanWorkflowState::Ready { .. }
             ) {
                 Err(PlanDecisionRequired)
-            } else if !self.model.session.has_turn_work() && !self.queue.is_running_nonempty() {
+            } else if !self.model.session.has_turn_work()
+                && !self.model.session.has_deferred_model_picker()
+                && !self.queue.is_running_nonempty()
+            {
                 Err(NothingPending)
             } else if self.queue.len() == MAX_QUEUED_FOLLOW_UPS {
                 Err(QueueFull)
@@ -962,11 +979,7 @@ impl App {
                 Action::Cancel,
             ),
             (self.can_edit_draft(), Action::Insert),
-            (
-                self.capabilities().manage_session.is_ok()
-                    && self.model.workflow.dialog().is_none(),
-                Action::ModelPicker,
-            ),
+            (self.model_picker_available(), Action::ModelPicker),
             (self.can_recall_selected(), Action::Edit),
             (
                 job.is_some_and(JobsInspector::can_terminate),
@@ -1333,7 +1346,12 @@ impl App {
         self.model.pending_prompt().is_some()
     }
 
+    pub(crate) fn engine_stopped(&self) -> bool {
+        self.engine_stopped
+    }
+
     pub(crate) fn engine_disconnected(&mut self) {
+        self.engine_stopped = true;
         // An idle session can still have an open jobs inspector and pending job requests.
         self.view.capture_conversation_anchor();
         self.view.invalidate_rendered_geometry();

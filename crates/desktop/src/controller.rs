@@ -22,7 +22,7 @@ use zevria_host::{
     Config, SessionStart,
     sessions::{self, SessionSummary},
 };
-use zevria_presentation::{blocks::PresentationBlockId, edit::RecallEdit};
+use zevria_presentation::{blocks::PresentationBlockId, edit::RecallEdit, models::ModelPicker};
 use zevria_session_api::{ControlCommand, SessionCommand, SideChatCommand};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -675,7 +675,7 @@ impl SessionController {
         if slot.edit.is_active() {
             return Err("Cancel or finish editing the message before changing models.");
         }
-        if slot.draft_slot.has_pending() || slot.cancelling {
+        if slot.model.controls.models.is_settled() && slot.draft_slot.has_pending() {
             return Err("Wait for the pending operation before changing models.");
         }
         slot.model.model_selection_available()
@@ -767,11 +767,39 @@ impl SessionController {
         }
     }
     pub fn cancel_model_selection(&mut self, cx: &mut Context<Self>) {
-        let Some(slot) = self.active_mut() else {
+        self.dismiss_model_picker(ModelPicker::cancel, cx);
+    }
+    pub fn close_model_picker(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_model_picker(ModelPicker::close, cx);
+    }
+    pub fn continue_with_current_model(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_model_picker(
+            |picker| {
+                picker.continue_with_current();
+            },
+            cx,
+        );
+    }
+    fn dismiss_model_picker(
+        &mut self,
+        dismiss: impl FnOnce(&mut ModelPicker),
+        cx: &mut Context<Self>,
+    ) {
+        let Some(slot) = self.active_mut().filter(|slot| slot.phase == Phase::Live) else {
             return;
         };
-        slot.model.controls.models.cancel();
+        let picker = &mut slot.model.controls.models;
+        if picker.is_settled() {
+            return;
+        }
+        dismiss(picker);
+        let settled_locally = picker.is_settled();
+        slot.model.finish_model_picker_if_settled();
         self.flush_model_commands(cx);
+        if settled_locally {
+            // No engine acknowledgement will arrive to recheck the offer.
+            self.dispatch_active_job_continuation(cx);
+        }
     }
     pub fn flush_job_commands(&mut self, cx: &mut Context<Self>) {
         if let Some(slot) = self.active_mut() {
@@ -1383,8 +1411,8 @@ impl SessionController {
         let Some(slot) = self.active_mut() else {
             return;
         };
-        if slot.model.controls.models.is_open() {
-            self.cancel_model_selection(cx);
+        if slot.model.controls.models.is_open() && slot.model.controls.question.is_none() {
+            self.close_model_picker(cx);
             return;
         }
         if slot.phase != Phase::Live || slot.cancelling {

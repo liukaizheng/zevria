@@ -1,7 +1,7 @@
 //! Provider-neutral runtime model management. Management never becomes a turn.
 
 use crate::{ContextTokenEstimate, ModelContextPolicy, ModelProfileRef, ModelRole, SessionMode};
-use zevria_foundation::{ReasoningLevel, ServiceTier};
+use zevria_foundation::{ReasoningLevel, ServiceTier, policy::TurnId};
 
 /// An exact profile identity and its selected request settings. Reasoning and
 /// service tier are not part of the profile/cache identity.
@@ -172,10 +172,26 @@ pub enum ModelManagementRequest {
         target: ModelSelection,
         revision: String,
     },
+    /// Register against the exact accepted turn, or retry its paused change.
+    SelectAfterTurn(DeferredModelSelection),
     Confirm {
         preview: ModelSelectionPreview,
     },
     Cancel,
+    /// Release only the model-change pause, without installing a new route.
+    ContinueWithCurrent,
+}
+
+/// In-memory intent, never part of a conversation or a provider request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeferredModelSelection {
+    pub turn_id: TurnId,
+    /// Turn ids are local to one runtime, even when reopening the same session.
+    pub session_generation: String,
+    pub mode: SessionMode,
+    pub scope: ModelSelectionScope,
+    pub target: ModelSelection,
+    pub revision: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,7 +216,10 @@ pub enum ModelManagementResult {
         current: ModelSelection,
         profiles: Vec<ModelCandidate>,
         revision: String,
+        session_generation: String,
     },
+    /// Accepted for the turn boundary, not installed or persisted.
+    Registered(DeferredModelSelection),
     ConfirmationRequired(ModelSelectionPreview),
     Changed {
         role: ModelRole,
@@ -213,12 +232,15 @@ pub enum ModelManagementResult {
         unchanged: bool,
     },
     Cancelled,
+    ContinuedWithCurrent,
     Rejected {
         code: String,
         message: String,
         checkpoint_installed: bool,
         /// Present after config committed but the session header failed.
         current_revision: Option<String>,
+        /// The FIFO is still held by this deferred change.
+        queue_paused: bool,
     },
 }
 
@@ -229,6 +251,17 @@ impl ModelManagementResult {
             message: message.into(),
             checkpoint_installed: false,
             current_revision: None,
+            queue_paused: false,
+        }
+    }
+
+    pub fn paused(code: &str, message: impl Into<String>) -> Self {
+        Self::Rejected {
+            code: code.into(),
+            message: message.into(),
+            checkpoint_installed: false,
+            current_revision: None,
+            queue_paused: true,
         }
     }
 }

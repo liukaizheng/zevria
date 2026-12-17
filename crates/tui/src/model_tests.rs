@@ -31,6 +31,7 @@ fn load(picker: &mut ModelPicker, current: ModelSelection, profiles: Vec<ModelCa
     assert!(picker.accept(
         &id,
         &Result::Catalog {
+            session_generation: "test-runtime".into(),
             mode: picker.mode.unwrap(),
             scope: picker.scope.unwrap(),
             current,
@@ -117,6 +118,7 @@ fn partial_save_rejection_only_adopts_a_global_revision_for_global_scope() {
                 message: "Session unchanged".into(),
                 checkpoint_installed: true,
                 current_revision: Some("committed-global-revision".into()),
+                queue_paused: false,
             },
         );
         assert!(picker.is_open());
@@ -162,6 +164,7 @@ fn wrong_scope_mode_and_preview_identity_do_not_change_pending_state() {
     ] {
         for invalid in [
             Result::Catalog {
+                session_generation: "test-runtime".into(),
                 mode,
                 scope,
                 current: selection(1),
@@ -588,6 +591,7 @@ fn late_catalog_cannot_replace_inline_edits_or_a_pending_change() {
     picker.handle_key(KeyCode::Right);
     let id = picker.request_id.clone();
     let late_catalog = Result::Catalog {
+        session_generation: "test-runtime".into(),
         mode: SessionMode::Build,
         scope: SessionOnly,
         current: selection(1),

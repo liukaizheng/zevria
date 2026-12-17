@@ -54,6 +54,7 @@ fn request_settings_update_only_matching_role_without_touching_profiles_history_
         views.apply(SessionEvent::Manage(ManagementEvent::ModelsResult {
             request_id: request_id.clone(),
             result: Box::new(Result::Catalog {
+                session_generation: "test-runtime".into(),
                 mode: SessionMode::Plan,
                 scope,
                 current: ModelSelection::new(profile.clone(), Level::Medium),

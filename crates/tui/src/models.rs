@@ -64,12 +64,20 @@ impl ModelPicker {
         self.details.invalidate_geometry();
     }
 
+    #[cfg(test)]
     pub fn show(&mut self, mode: SessionMode, scope: ModelSelectionScope) {
-        if self.state.is_open() {
-            return;
+        self.show_at(mode, scope, None);
+    }
+    pub fn show_at(
+        &mut self,
+        mode: SessionMode,
+        scope: ModelSelectionScope,
+        turn: Option<zevria_foundation::TurnId>,
+    ) {
+        if self.state.is_settled() {
+            *self = Self::default();
+            self.state.show_at(mode, scope, turn);
         }
-        *self = Self::default();
-        self.state.show(mode, scope);
     }
     pub fn accept(&mut self, request_id: &str, result: &Result) -> bool {
         if !self.state.accept(request_id, result) {
@@ -148,11 +156,33 @@ impl ModelPicker {
                     .extend([Action::ServiceTierPrevious, Action::ServiceTierNext]);
             }
         }
+        if !self.can_continue_with_current() {
+            hints.disabled.push(Action::ContinueCurrentModel);
+        }
+        if self.turn_bound() && self.deferred_status().is_some() {
+            hints.labels.push((Action::Close, "hide"));
+            hints.labels.push((
+                Action::Cancel,
+                if self.preview().is_some() {
+                    "decline conversion"
+                } else {
+                    "withdraw"
+                },
+            ));
+            if !self.can_withdraw() {
+                hints.disabled.push(Action::Cancel);
+            }
+            if self.can_continue_with_current() {
+                hints.promoted.push((Action::ContinueCurrentModel, 2));
+            }
+        }
         hints.labels.push((
             Action::Confirm,
             match context {
                 KeyContext::TextEntry => "done",
                 KeyContext::ModelConfirm => "convert",
+                _ if self.can_continue_with_current() => "retry / apply",
+                _ if self.turn_bound() => "next turn",
                 _ => "apply",
             },
         ));
@@ -216,7 +246,11 @@ impl ModelPicker {
 
     fn handle_action(&mut self, action: Action) {
         if action == Action::Close {
-            self.cancel();
+            self.close();
+            return;
+        }
+        if action == Action::ContinueCurrentModel {
+            self.continue_with_current();
             return;
         }
         if self.pending() || !self.is_open() {
@@ -288,13 +322,12 @@ impl ModelPicker {
         }
         if self.pending() {
             frame.render_widget(
-                Paragraph::new(
-                    if matches!(self.state.phase, ModelPhase::Cancelling { .. }) {
-                        "Cancelling model maintenance…"
-                    } else {
-                        "Preparing model selection…"
-                    },
-                )
+                Paragraph::new(match self.state.phase {
+                    ModelPhase::Cancelling { .. } => "Cancelling model maintenance…".into(),
+                    ModelPhase::ContinuingWithCurrent => "Continuing with the current model…".into(),
+                    ModelPhase::Registered { .. } => format!("{}\nThe current turn finishes on its original model. Esc hides this picker; Ctrl+C withdraws the selection before application.", self.deferred_status().unwrap_or_default()),
+                    _ => "Preparing model selection…".into(),
+                })
                 .style(style)
                 .wrap(Wrap { trim: false }),
                 inner,

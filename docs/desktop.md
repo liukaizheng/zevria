@@ -982,19 +982,28 @@ The status bar shows the active tier as a separate tag only when explicitly set.
 Long model names shorten independently, so they cannot cut off the effort or
 service tier.
 
-The header’s close button and the footer’s **Cancel** request the same
-cancellation. Escape cancels the picker before completion or turn cancellation.
-Focus returns to the previous valid control on authoritative settlement.
-Cancellation racing an already-committed update still installs that acknowledged
-selection.
+An idle picker keeps its normal Apply/Cancel behavior. During an accepted
+ordinary Build/Plan turn, **Apply next turn** hides the sheet immediately and
+returns focus; the active stream, tools, timers and draft are unchanged. The
+status area shows **Current** and **Next turn (pending)**. The current model
+finishes the entire turn; only an acknowledged switch changes the current label.
+Click the status control or use the shortcut again to review the choice. Escape
+or the header close button hides it without cancelling; **Withdraw** explicitly
+requests cancellation. A racing durable result is still applied or reported.
 
-Model selection is idle-only, never queued behind an active turn. Only a live,
-writable root with no pending operation, Plan approval (including a hidden Ready
-Plan), question or capturing dialog can open it. Conflicting submission, mode and
-session-switching controls are blocked while it is open. A shortcut/click leaves the
-draft untouched; an accepted slash open consumes only its command, while rejected
-opens retain it. Management does not start a turn: its activity appears in the
-model sheet and status bar, not the live strip or transcript.
+A conversion prompt or failed change returns the interaction to the sheet, even
+if the original sheet was hidden or the session is now in the background.
+Declining conversion or closing the sheet keeps subsequent work paused. Retry,
+choose another model, or choose **Continue with current model** to release only
+the model-change pause. Switching sessions while the sheet is hidden does not
+move its pending state to the newly selected session.
+
+Only live writable roots can open a new picker. Pending submission, recall/edit,
+manual compaction, ensembles, other maintenance, Plan approval (including a
+hidden Ready Plan), questions and capturing dialogs still block it. Questions
+take precedence over the picker. A shortcut/click leaves the draft untouched;
+an accepted slash open consumes only its command, while rejected opens retain
+it. Model settings do not start a turn or add transcript entries.
 
 Changing only thinking effort or service tier on the same profile and context
 policy changes request settings, not conversation content. Thinking disclosures,

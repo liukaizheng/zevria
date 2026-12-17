@@ -284,9 +284,20 @@ impl SessionViews {
             .owns(kind, self.workspace.root.jobs_inspector().is_open())
     }
 
+    pub(crate) fn engine_disconnected(&mut self) {
+        // These overlays and their outboxes belong to the workspace, not App.
+        self.workspace.controls.models = Default::default();
+        if self.workspace.controls.question().is_some() {
+            self.workspace.controls.set_question(None);
+        }
+        self.workspace.root.engine_disconnected();
+    }
+
     /// Root follow-ups drain from any pane, but not while a modal captures input.
     pub(crate) fn dispatch_queued_root_work(&mut self) -> Option<UiAction> {
-        if self.surface_snapshot(&self.workspace.root).owner.captures {
+        if self.surface_snapshot(&self.workspace.root).owner.captures
+            || !self.workspace.controls.models.is_settled()
+        {
             return None;
         }
         let action = self
@@ -958,7 +969,17 @@ impl SessionViews {
         let snapshot = self.surface_snapshot(self.visible_app());
         let owner = snapshot.owner;
         let cursor = !owner.captures && owner.cursor;
-        let layout = self.visible_app_mut().render_surface(frame, true, cursor);
+        let pending_model = self
+            .visible
+            .is_none()
+            .then(|| self.workspace.controls.models.deferred_status())
+            .flatten();
+        let layout = self.visible_app_mut().render_surface_with_model_change(
+            frame,
+            true,
+            cursor,
+            pending_model,
+        );
         if self.visible.is_none() && layout.header_enabled {
             let accent = self.workspace.root.status_accent().color();
             self.workspace_header
@@ -983,21 +1004,34 @@ impl SessionViews {
     }
 
     pub(crate) fn open_model_picker(&mut self, scope: ModelSelectionScope) {
+        if self.workspace.root.engine_stopped() {
+            self.show_root_error(
+                "The session engine has stopped; model selection is unavailable.".into(),
+            );
+            return;
+        }
         if self.workspace.controls.models.is_open() {
             return;
         }
-        if zevria_presentation::workspace::model_picker_gate(
+        let gate = zevria_presentation::workspace::model_picker_gate(
             self.visible.is_none(),
             false,
             self.workspace.controls.question().is_some(),
-        )
-        .is_ok()
-            && !self.surface_snapshot(&self.workspace.root).owner.captures
+        );
+        if let Err(reason) = gate {
+            self.show_root_error(reason.into());
+            return;
+        }
+        if self.workspace.controls.reopen_models() {
+            return;
+        }
+        let turn = self.workspace.root.model_picker_turn();
+        if !self.surface_snapshot(&self.workspace.root).owner.captures
             && let Some(mode) = self.workspace.root.begin_model_management()
         {
-            self.workspace.controls.show_models(mode, scope);
+            self.workspace.controls.show_models(mode, scope, turn);
         } else {
-            self.show_root_error("Model selection requires an idle interactive root session with no pending Plan approval.".into());
+            self.show_root_error("Model selection requires an idle or started interactive root conversation with no pending Plan or question.".into());
         }
     }
 
@@ -1064,7 +1098,7 @@ impl SessionViews {
                     self.workspace.root.push_error(notice);
                 }
                 self.model_profiles = self.workspace.root.shared_model_profiles();
-                if !self.workspace.controls.models.is_open() {
+                if self.workspace.controls.models.is_settled() {
                     self.workspace.root.finish_model_management();
                 }
             }
@@ -1570,6 +1604,11 @@ impl SessionViews {
                     busy,
                     mode,
                 );
+                if owner.id.kind == SurfaceKind::Models
+                    && self.workspace.controls.models.is_settled()
+                {
+                    self.workspace.root.finish_model_management();
+                }
                 match action {
                     Some(UiAction::Session(SessionCommand::Turn(command)))
                         if matches!(

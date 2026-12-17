@@ -19,6 +19,7 @@ fn selection(index: usize) -> ModelSelection {
 }
 fn catalog(picker: &mut ModelPicker) -> Result {
     Result::Catalog {
+        session_generation: "test-runtime".into(),
         mode: picker.mode.unwrap(),
         scope: picker.scope.unwrap(),
         current: selection(0),
@@ -188,6 +189,7 @@ fn catalog_falls_back_to_first_selectable_profile_or_stages_nothing() {
             vec![]
         };
         let result = Result::Catalog {
+            session_generation: "test-runtime".into(),
             mode: SessionMode::Build,
             scope: SessionOnly,
             current: selection(given_current).with_service_tier(Some(ServiceTier::Priority)),
@@ -337,7 +339,8 @@ fn partial_save_error_and_disconnect_new_session_retire_old_identity() {
                 code: "session_save_failed".into(),
                 message: "Fix transcript persistence and retry".into(),
                 checkpoint_installed: false,
-                current_revision: Some("saved-global".into())
+                current_revision: Some("saved-global".into()),
+                queue_paused: false,
             }
         ));
         assert!(picker.error().is_some());
@@ -376,7 +379,8 @@ fn cancelling_partial_save_failures_retain_an_authoritative_notice_after_settlem
                 code: "session_save_failed".into(),
                 message: message.into(),
                 checkpoint_installed,
-                current_revision: revision
+                current_revision: revision,
+                queue_paused: false,
             }
         ));
         assert!(!picker.is_open());
@@ -390,4 +394,139 @@ fn changed_for_reset() -> Result {
     p.choose_model(1);
     p.apply();
     changed(&p)
+}
+
+fn submitted_for_turn() -> (ModelPicker, DeferredModelSelection) {
+    let mut picker = ModelPicker::default();
+    let turn = TurnId::new(13);
+    assert!(picker.show_at(SessionMode::Plan, SessionAndDefault, Some(turn)));
+    let id = picker.request_id.clone();
+    let catalog = catalog(&mut picker);
+    assert!(picker.accept(&id, &catalog));
+    picker.commands.clear();
+    assert!(picker.choose_model(1));
+    assert!(picker.apply());
+    assert!(!picker.is_open());
+    assert!(!picker.is_settled());
+    let Some(SessionCommand::Manage(ManagementCommand::Models {
+        request_id,
+        request: Request::SelectAfterTurn(selection),
+    })) = picker.commands.pop_front()
+    else {
+        panic!("turn-bound selection")
+    };
+    assert_eq!(request_id, id);
+    assert_eq!(selection.turn_id, turn);
+    assert_eq!(selection.mode, SessionMode::Plan);
+    assert_eq!(selection.scope, SessionAndDefault);
+    (picker, selection)
+}
+
+#[test]
+fn hidden_selection_rejects_late_or_unrelated_results_and_retains_authority() {
+    let (mut picker, selection) = submitted_for_turn();
+    let id = picker.request_id.clone();
+    let mut wrong = selection.clone();
+    wrong.turn_id = TurnId::new(14);
+    assert!(!picker.accept(&id, &Result::Registered(wrong)));
+    assert!(picker.accept(&id, &Result::Registered(selection)));
+    assert!(!picker.is_open());
+    assert!(!picker.show(SessionMode::Build, SessionOnly));
+    assert!(picker.deferred_status().unwrap().contains("(pending)"));
+    assert!(picker.reopen());
+    picker.cancel();
+    picker.close();
+    assert!(matches!(
+        picker.commands.pop_front(),
+        Some(SessionCommand::Manage(ManagementCommand::Models {
+            request: Request::Cancel,
+            ..
+        }))
+    ));
+    let changed = changed(&picker);
+    assert!(!picker.accept("another session", &changed));
+    assert!(
+        picker.accept(&id, &changed),
+        "durable success wins the withdrawal race"
+    );
+    assert!(picker.is_settled());
+    assert!(!picker.accept(&id, &Result::Cancelled));
+}
+
+#[test]
+fn closing_registration_failure_requires_explicit_recovery_even_without_an_engine_barrier() {
+    for queue_paused in [false, true] {
+        let (mut picker, _) = submitted_for_turn();
+        let id = picker.request_id.clone();
+        let result = if queue_paused {
+            Result::paused("question_pending", "Answer the question first.")
+        } else {
+            Result::rejected("stale_selection", "The captured turn ended.")
+        };
+        assert!(picker.accept(&id, &result));
+        picker.close();
+        assert!(!picker.is_open());
+        assert!(!picker.is_settled());
+        assert!(picker.deferred_status().unwrap().contains("(paused)"));
+        assert!(picker.commands.is_empty());
+        assert!(picker.reopen());
+        assert!(picker.continue_with_current());
+        if queue_paused {
+            assert!(!picker.is_settled());
+            assert!(matches!(
+                picker.commands.pop_front(),
+                Some(SessionCommand::Manage(ManagementCommand::Models {
+                    request: Request::ContinueWithCurrent,
+                    ..
+                }))
+            ));
+            assert!(picker.accept(&id, &Result::ContinuedWithCurrent));
+        }
+        assert!(picker.is_settled());
+        assert!(picker.commands.is_empty());
+    }
+
+    let mut browsing = ModelPicker::default();
+    assert!(browsing.show_at(SessionMode::Plan, SessionOnly, Some(TurnId::new(13))));
+    assert!(browsing.accept(
+        &browsing.request_id.clone(),
+        &Result::rejected("question_pending", "Answer the question first.")
+    ));
+    assert!(!browsing.can_continue_with_current());
+    browsing.close();
+    assert!(
+        browsing.is_settled(),
+        "a catalog failure never submitted a change"
+    );
+}
+
+#[test]
+fn closing_or_declining_never_releases_a_deferred_change() {
+    let (mut picker, selection) = submitted_for_turn();
+    let id = picker.request_id.clone();
+    let mut preview = preview(&picker);
+    assert!(!picker.accept(&id, &Result::ConfirmationRequired(preview.clone())));
+    preview.session_generation = selection.session_generation.clone();
+    assert!(picker.accept(&id, &Result::Registered(selection)));
+    assert!(picker.accept(&id, &Result::ConfirmationRequired(preview)));
+    assert!(picker.is_open());
+    picker.close();
+    assert!(picker.commands.is_empty());
+    assert!(!picker.is_settled());
+    assert!(picker.reopen());
+    picker.cancel();
+    assert!(picker.accept(
+        &id,
+        &Result::paused("conversion_declined", "The queue is still paused.")
+    ));
+    assert!(picker.can_continue_with_current());
+    assert!(picker.choose_effort(2));
+    assert!(
+        picker.can_continue_with_current(),
+        "staging a different target is not applying it"
+    );
+    assert!(picker.continue_with_current());
+    assert!(!picker.is_settled());
+    assert!(picker.accept(&id, &Result::ContinuedWithCurrent));
+    assert!(picker.is_settled());
 }

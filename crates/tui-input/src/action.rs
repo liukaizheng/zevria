@@ -27,6 +27,7 @@ pub enum Action {
     Down,
     Left,
     Right,
+    ContinueCurrentModel,
     EffortPrevious,
     EffortNext,
     ServiceTierPrevious,

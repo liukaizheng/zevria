@@ -183,6 +183,7 @@ fn model_telemetry_changes_only_after_matching_scope_mode_and_request_success() 
         views.apply(SessionEvent::Manage(ManagementEvent::ModelsResult {
             request_id: request_id.clone(),
             result: Box::new(Result::Catalog {
+                session_generation: "test-runtime".into(),
                 mode: SessionMode::Plan,
                 scope,
                 current: ModelSelection::new(old.clone(), Level::Medium),
@@ -305,4 +306,242 @@ fn inspect_panes_cannot_open_either_scope_and_cancel_preserves_profiles() {
         assert_eq!(views.model_profiles, profiles);
         assert!(!views.workspace.controls.models.is_open() && !views.workspace.root.is_busy());
     }
+}
+
+#[test]
+fn streaming_model_picker_keeps_turn_and_draft_and_gates_both_queue_paths() {
+    use crate::app::FocusState;
+    use ratatui::crossterm::event::KeyEvent;
+    use rig_core::message::Message;
+    use zevria_foundation::TurnId;
+    use zevria_session_api::{
+        ManagementCommand, SessionStreamBatch, SessionStreamState, TurnCommand, TurnEvent,
+    };
+
+    let key = |code, modifiers| Event::Key(KeyEvent::new(code, modifiers));
+    let mut root = App::new();
+    root.set_focus_for_test(FocusState::Insert);
+    let mut views = SessionViews::new(root, PathBuf::from("."));
+    let turn_id = TurnId::new(7);
+    views.apply(SessionEvent::Turn(TurnEvent::Started {
+        turn_id,
+        mode: SessionMode::Build,
+        message: Message::user("first"),
+        file_selections: Default::default(),
+        references: Vec::new(),
+    }));
+    views.apply(SessionEvent::Turn(TurnEvent::ModelCallStarted {
+        turn_id,
+        call: 1,
+    }));
+    views
+        .workspace
+        .root
+        .set_input_for_test("queued message", 14);
+    assert!(
+        views
+            .handle_event(key(KeyCode::Enter, KeyModifiers::CONTROL))
+            .is_none()
+    );
+    assert_eq!(views.workspace.root.queue_for_test().len, 1);
+    views.workspace.root.set_focus_for_test(FocusState::Insert);
+    views
+        .workspace
+        .root
+        .set_input_for_test("unrelated draft", 5);
+    let draft = views.workspace.root.draft_for_test();
+    let owner = views.workspace.root.surface().id;
+    let shortcut = || key(KeyCode::Char('m'), KeyModifiers::ALT);
+
+    views.handle_event(shortcut());
+    let Some(SessionCommand::Manage(ManagementCommand::Models {
+        request_id,
+        request: Request::List { mode, scope },
+    })) = views.workspace.controls.models.commands.pop_front()
+    else {
+        panic!("list while streaming")
+    };
+    let context = ModelContextPolicy {
+        profile: ModelProfileRef::new("p", "running"),
+        context_window_tokens: 10_000,
+        input_token_limit: 9_000,
+        retained_user_tokens: 100,
+        image_accounting: Default::default(),
+    };
+    let reply = |result| {
+        SessionEvent::Manage(ManagementEvent::ModelsResult {
+            request_id: request_id.clone(),
+            result: Box::new(result),
+        })
+    };
+    views.apply(reply(Result::Catalog {
+        mode,
+        scope,
+        current: ModelSelection::new(context.profile.clone(), Level::Medium),
+        profiles: vec![ModelCandidate {
+            context,
+            reasoning_levels: vec![Level::Medium, Level::High],
+            service_tiers: Vec::new(),
+        }],
+        revision: "r".into(),
+        session_generation: "runtime".into(),
+    }));
+    views.handle_event(key(KeyCode::Right, KeyModifiers::NONE));
+    views.handle_event(key(KeyCode::Enter, KeyModifiers::NONE));
+    let Some(SessionCommand::Manage(ManagementCommand::Models {
+        request: Request::SelectAfterTurn(selection),
+        ..
+    })) = views.workspace.controls.models.commands.pop_front()
+    else {
+        panic!("turn-bound choice")
+    };
+    assert_eq!(selection.turn_id, turn_id);
+    assert_eq!(selection.target.reasoning_level, Level::High);
+    assert!(!views.workspace.controls.models.is_open());
+    views.apply(reply(Result::Registered(selection)));
+    views.apply_streams(SessionStreamBatch {
+        root: Some(SessionStreamState::new(
+            turn_id,
+            Message::assistant("A is still streaming").into(),
+        )),
+        ..Default::default()
+    });
+    assert_eq!(views.workspace.root.cancel_target(), Some(Some(turn_id)));
+    assert_eq!(views.workspace.root.surface().id, owner);
+    assert_eq!(views.workspace.root.draft_for_test(), draft);
+
+    views.apply(SessionEvent::Turn(TurnEvent::Completed {
+        turn_id,
+        message: Message::assistant("done on A"),
+        attempt_id: None,
+    }));
+    views.apply(SessionEvent::EngineIdle);
+    assert!(views.dispatch_queued_root_work().is_none());
+    assert!(views.workspace.root.dispatch_next_queued().is_none());
+    views.apply(reply(Result::paused("save_failed", "could not save B")));
+    assert!(views.workspace.controls.models.is_open());
+    views.handle_event(key(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(!views.workspace.controls.models.is_open());
+    assert!(views.dispatch_queued_root_work().is_none());
+    assert_eq!(views.workspace.root.queue_for_test().len, 1);
+    views.handle_event(shortcut());
+    views.handle_event(key(KeyCode::Char('u'), KeyModifiers::NONE));
+    assert!(matches!(
+        views.workspace.controls.models.commands.pop_front(),
+        Some(SessionCommand::Manage(ManagementCommand::Models {
+            request: Request::ContinueWithCurrent,
+            ..
+        }))
+    ));
+    assert!(views.dispatch_queued_root_work().is_none());
+    views.apply(reply(Result::ContinuedWithCurrent));
+    assert!(
+        matches!(views.dispatch_queued_root_work(), Some(UiAction::Session(SessionCommand::Turn(TurnCommand::Submit { text, .. }))) if text.text_projection() == "queued message")
+    );
+    assert_eq!(views.workspace.root.draft_for_test(), draft);
+}
+
+#[test]
+fn tui_disconnect_retires_hidden_deferred_selection() {
+    use rig_core::message::Message;
+    use zevria_foundation::TurnId;
+    use zevria_session_api::{ManagementCommand, TurnEvent, session_event_channel};
+
+    let mut root = App::new();
+    root.set_input_for_test("unsent draft", 5);
+    let draft = root.draft_for_test();
+    let mut views = SessionViews::new(root, PathBuf::from("."));
+    let turn_id = TurnId::new(8);
+    let mode = SessionMode::Build;
+    let scope = ModelSelectionScope::SessionOnly;
+    views.apply(SessionEvent::Turn(TurnEvent::Started {
+        turn_id,
+        mode,
+        message: Message::user("first"),
+        file_selections: Default::default(),
+        references: Vec::new(),
+    }));
+    views.open_model_picker(scope);
+    let Some(SessionCommand::Manage(ManagementCommand::Models {
+        request_id,
+        request: Request::List { .. },
+    })) = views.workspace.controls.models.commands.pop_front()
+    else {
+        panic!("list")
+    };
+    let context = ModelContextPolicy {
+        profile: ModelProfileRef::new("p", "destination"),
+        context_window_tokens: 10_000,
+        input_token_limit: 9_000,
+        retained_user_tokens: 100,
+        image_accounting: Default::default(),
+    };
+    let reply = |result| {
+        SessionEvent::Manage(ManagementEvent::ModelsResult {
+            request_id: request_id.clone(),
+            result: Box::new(result),
+        })
+    };
+    views.apply(reply(Result::Catalog {
+        mode,
+        scope,
+        current: ModelSelection::new(ModelProfileRef::new("p", "source"), Level::Medium),
+        profiles: vec![ModelCandidate {
+            context: context.clone(),
+            reasoning_levels: vec![Level::High],
+            service_tiers: Vec::new(),
+        }],
+        revision: "r".into(),
+        session_generation: "runtime".into(),
+    }));
+    assert!(views.workspace.controls.models.apply());
+    let Some(SessionCommand::Manage(ManagementCommand::Models {
+        request: Request::SelectAfterTurn(selection),
+        ..
+    })) = views.workspace.controls.models.commands.pop_front()
+    else {
+        panic!("submitted choice")
+    };
+    views.apply(reply(Result::Registered(selection)));
+    assert!(views.workspace.controls.models.reopen());
+    views.workspace.controls.models.cancel();
+    views.workspace.controls.models.close();
+    assert!(!views.workspace.controls.models.is_open());
+    assert!(views.workspace.controls.models.deferred_status().is_some());
+    assert!(!views.workspace.controls.models.commands.is_empty());
+
+    let (events, mut updates) = session_event_channel(8);
+    drop(events);
+    let mut engine_done = false;
+    assert!(
+        drain_update_burst(
+            &mut views,
+            &crate::runtime::UiContext::test_no_routing(),
+            &mut updates,
+            &mut engine_done
+        )
+        .unwrap()
+        .is_none()
+    );
+    assert!(engine_done);
+    assert!(!views.workspace.root.is_busy());
+    assert!(views.workspace.controls.models.is_settled());
+    assert!(views.workspace.controls.models.deferred_status().is_none());
+    assert!(views.workspace.controls.models.commands.is_empty());
+    assert_eq!(views.workspace.root.draft_for_test(), draft);
+    let profiles = views.model_profiles.clone();
+    views.apply(reply(Result::Changed {
+        role: ModelRole::Build,
+        scope,
+        context,
+        reasoning_level: Level::High,
+        service_tier: None,
+        snapshot: None,
+        revision: "r".into(),
+        unchanged: false,
+    }));
+    assert_eq!(views.model_profiles, profiles);
+    views.open_model_picker(scope);
+    assert!(views.workspace.controls.models.is_settled());
+    assert!(views.workspace.controls.models.commands.is_empty());
 }

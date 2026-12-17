@@ -19,7 +19,7 @@ user input. Modifier and press/repeat/release policy is normalized before routin
 | Historical/child transcript | Read-only | No root cancellation or quit | Transcript | Yes |
 | Plan review | Pane-local | Hide, without a workflow decision | Reviewed transcript; arrows select choices | Yes |
 | Question | Global | Correlated Dismissed response | Form/editor and option preview | No |
-| Model picker | Global | Cancel correlated management request; retain correlation until settled | List/details/editor | No |
+| Model picker | Global | Close an idle picker or hide a pending next-turn change; retain correlation until settled | List/details/editor | No |
 | Session/skill picker | Global | Dismiss only this surface | List/details/editor | No |
 | Jobs | Global | Dismiss only this surface; jobs and the root turn keep running | Job list / stdout and stderr tails | No |
 | Subtasks | Global | Dismiss only this surface; subtasks and the root turn keep running | Subtask list | No |
@@ -175,9 +175,11 @@ completion, transcript and selection surfaces. It is resolved at workspace level
 only after capturing-owner routing; help, forms and existing overlays keep their
 keys. Press-only activation never types/submits a slash command, cycles a model,
 or touches the draft/cursor, attachments, undo, folds, scroll or queued prompts.
-Repeated activation cannot start another lifecycle. Admission uses the same idle,
-writable interactive-root capability as `/model-session`, including recall,
-pending operation and hidden Ready Plan guards; child panes cannot retarget roots.
+Repeated activation revisits the same pending change, rather than starting a new
+one. Admission is the same as `/model-session`: an idle writable root or an
+accepted ordinary Build/Plan turn. Recall/edit, pending submission, unanswered
+questions, maintenance and hidden Ready Plan guards still apply. Child panes
+cannot retarget roots.
 The captured current mode alone changes. `/model` uses the same picker but saves
 the global default too. The picker starts on the active model and shows models,
 thinking effort, and service tier together. Move between models with `j`/`k` or
@@ -190,8 +192,14 @@ marks the active model and settings. A model with configured tiers includes
 Type `/` to filter. Enter or Escape leaves the filter input without applying or
 clearing the query. Then Enter applies the staged model, effort, and tier; a
 filter with no matches cannot be applied. Only a required context conversion
-opens a separate confirmation. `?` shows the bindings from the picker. The
-status bar emphasizes the active tier only when explicitly set. When space is
+opens a separate confirmation. Applying during a turn hides the picker and shows
+**Current** and **Next turn (pending)** in status. A finishes the whole turn
+before the queued follow-ups use B. `Alt+M` reopens the picker; Escape hides it,
+and `Ctrl+C` explicitly withdraws the registration (before application) or
+declines conversion. A declined conversion or failed change leaves the queue
+paused. Retry or choose another model, or press `u` in the picker to explicitly
+continue with the current model. That does not unpause any unrelated queue
+hold. `?` shows the available bindings. The status bar emphasizes the active tier only when explicitly set. When space is
 limited, it drops the provider prefix, then shortens the model name to keep
 thinking effort and the tier together. If even the short name and settings
 can't fit, the model label is omitted.

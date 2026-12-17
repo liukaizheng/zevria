@@ -292,13 +292,17 @@ impl<P: ModelProvider> SessionEngine<P> {
         jobs.acknowledge_completions(&ack);
         self.capabilities.job_follow.consecutive += 1;
         self.emit_selected_mode(events).await;
-        let _ = events
+        if events
             .send(SessionEvent::Job(JobEvent::ContinuationStarted {
                 turn_id: turn.id,
                 mode,
                 notice: Box::new(notice),
             }))
-            .await;
+            .await
+            .is_ok()
+        {
+            self.mark_model_turn_started();
+        }
         let mut accepted = AcceptedTurn::new(AcceptedKind::Continuation { mode });
         accepted.request = request;
         Ok(accepted)

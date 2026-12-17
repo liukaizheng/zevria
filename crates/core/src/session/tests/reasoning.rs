@@ -509,6 +509,7 @@ async fn cancelled_effort_selection_never_saves_or_installs_with_nonempty_histor
                     select(mode, scope, Level::High, ""),
                     &events,
                     &cancellation,
+                    false,
                 )
                 .await
                 .unwrap();

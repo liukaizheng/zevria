@@ -469,8 +469,10 @@ effective pinned bodies from preceding history and starts a fresh tool window. E
 local-summary retries. Unsupported old instruction histories are rejected, not
 migrated.
 
-Both TUI commands use the same idle writable-root picker, captured Build/Plan model
-role, compatibility checks, and explicitly confirmed conversion. Build targets
+Both TUI commands use the same writable-root picker, captured Build/Plan model
+role, compatibility checks, and explicitly confirmed conversion. A choice made
+during an accepted ordinary turn applies only after that entire turn; its
+in-flight requests, retries and tool follow-ups keep the original route. Build targets
 Build; Plan targets Plan. In Build, `/model` updates the Build assignment and
 `/model-session` updates only its saved session selection. Orchestration is one
 request behavior and does not change those targets. Switching mode alone is not a model change. `/model-session` saves

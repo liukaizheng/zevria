@@ -70,6 +70,7 @@ fn catalog_with_tiers(
         E::Manage(ManagementEvent::ModelsResult {
             request_id: id.into(),
             result: Box::new(Result::Catalog {
+                session_generation: "test-runtime".into(),
                 mode: SessionMode::Build,
                 scope,
                 current: ModelSelection::new(context().profile, Level::Medium),
@@ -581,6 +582,7 @@ fn switching_models_in_the_sheet_hides_unsupported_tiers_and_allows_unsetting(
         E::Manage(ManagementEvent::ModelsResult {
             request_id: id.clone(),
             result: Box::new(Result::Catalog {
+                session_generation: "test-runtime".into(),
                 mode: SessionMode::Build,
                 scope,
                 current,
@@ -749,6 +751,7 @@ fn compact_sheet_keeps_model_metadata_and_settings_visible_above_the_actions(
             E::Manage(ManagementEvent::ModelsResult {
                 request_id: id,
                 result: Box::new(Result::Catalog {
+                    session_generation: "test-runtime".into(),
                     mode: SessionMode::Build,
                     scope,
                     current: current.clone(),
@@ -982,6 +985,7 @@ fn compact_catalog_scroll_keeps_heading_and_actions_pinned(cx: &mut TestAppConte
         E::Manage(ManagementEvent::ModelsResult {
             request_id: id,
             result: Box::new(Result::Catalog {
+                session_generation: "test-runtime".into(),
                 mode: SessionMode::Build,
                 scope,
                 current: ModelSelection::new(context().profile, Level::Medium),
@@ -1040,6 +1044,7 @@ fn search_arrows_edit_text_and_enter_stages_a_filtered_model_without_applying(
         E::Manage(ManagementEvent::ModelsResult {
             request_id: id,
             result: Box::new(Result::Catalog {
+                session_generation: "test-runtime".into(),
                 mode: SessionMode::Build,
                 scope,
                 current: current.clone(),
@@ -1358,6 +1363,7 @@ fn conversion_and_partial_save_errors_keep_native_controls_visible_at_minimum_si
             E::Manage(ManagementEvent::ModelsResult {
                 request_id: id.clone(),
                 result: Box::new(Result::Catalog {
+                    session_generation: "test-runtime".into(),
                     mode: SessionMode::Build,
                     scope,
                     current: source.clone(),
@@ -1500,7 +1506,7 @@ fn conversion_and_partial_save_errors_keep_native_controls_visible_at_minimum_si
                 matches!(receiver.try_recv().unwrap(), SessionCommand::Manage(zevria_session_api::ManagementCommand::Models { request: Request::Confirm { preview: actual }, .. }) if actual == preview)
             );
         }
-        event(&controller, E::Manage(ManagementEvent::ModelsResult { request_id: id.clone(), result: Box::new(Result::Rejected { code: "session_save_failed".into(), message: "The global default was saved, but the session header could not be written. Fix transcript persistence and retry.".into(), checkpoint_installed: true, current_revision: Some("new-revision".into()) }) }), cx);
+        event(&controller, E::Manage(ManagementEvent::ModelsResult { request_id: id.clone(), result: Box::new(Result::Rejected { code: "session_save_failed".into(), message: "The global default was saved, but the session header could not be written. Fix transcript persistence and retry.".into(), checkpoint_installed: true, current_revision: Some("new-revision".into()), queue_paused: false, }) }), cx);
         assert_eq!(
             controller.read_with(cx, |c, _| c
                 .active()
@@ -1596,4 +1602,258 @@ fn slash_scopes_consume_only_accepted_commands_and_channel_failure_does_not_stra
         |c, _| c.active().unwrap().model.controls.models.is_open()
             || c.active().unwrap().model.root.is_busy()
     ));
+}
+
+#[gpui_kit::test]
+fn closing_unsubmitted_turn_picker_resumes_pending_job_continuation(cx: &mut TestAppContext) {
+    use zevria_session_api::{JobEvent, ManagementCommand, TurnCommand, TurnEvent};
+
+    let drain_work = |receiver: &mut Receiver| {
+        std::iter::from_fn(|| receiver.try_recv().ok())
+            // Focus changes can refresh the skill completion catalog.
+            .filter(|command| !matches!(command,
+                SessionCommand::Manage(ManagementCommand::Skills { request, .. }) if !request.is_mutation()))
+            .collect::<Vec<_>>()
+    };
+    for cancel in [false, true] {
+        let (_, _, controller, mut receiver) = setup(cx);
+        let turn_id = zevria_foundation::TurnId::new(19);
+        let mode = SessionMode::Build;
+        event(
+            &controller,
+            E::Turn(TurnEvent::Started {
+                turn_id,
+                mode,
+                message: Message::user("start the job"),
+                file_selections: Default::default(),
+                references: Vec::new(),
+            }),
+            cx,
+        );
+        controller.update(cx, |c, cx| {
+            assert!(c.open_model_picker(Scope::SessionOnly, cx))
+        });
+        let (id, scope) = list(&mut receiver);
+        catalog(&controller, &id, scope, cx);
+        event(
+            &controller,
+            E::Turn(TurnEvent::Completed {
+                turn_id,
+                message: Message::assistant("job running"),
+                attempt_id: None,
+            }),
+            cx,
+        );
+        event(
+            &controller,
+            E::Job(JobEvent::ContinuationChanged { mode: Some(mode) }),
+            cx,
+        );
+        event(&controller, E::EngineIdle, cx);
+        assert_eq!(
+            drain_work(&mut receiver),
+            [],
+            "job continuation must wait while browsing models"
+        );
+
+        controller.update(cx, |c, cx| {
+            if cancel {
+                c.cancel_model_selection(cx);
+            } else {
+                c.close_model_picker(cx);
+            }
+        });
+        assert_eq!(
+            drain_work(&mut receiver),
+            [SessionCommand::Turn(TurnCommand::ContinueAfterJobs {
+                mode
+            })],
+            "one continuation is dispatched without an engine acknowledgement"
+        );
+        assert!(controller.read_with(cx, |c, _| c.model().controls.models.is_settled()));
+    }
+}
+
+#[gpui_kit::test]
+fn native_picker_hides_during_a_turn_and_recovers_a_paused_change(cx: &mut TestAppContext) {
+    use zevria_session_api::{ManagementCommand, TurnEvent};
+    let (window, view, controller, mut receiver) = setup(cx);
+    seed(&controller, cx);
+    let turn_id = zevria_foundation::TurnId::new(20);
+    event(
+        &controller,
+        E::Turn(TurnEvent::Started {
+            turn_id,
+            mode: SessionMode::Build,
+            message: Message::user("first"),
+            file_selections: Default::default(),
+            references: Vec::new(),
+        }),
+        cx,
+    );
+    event(
+        &controller,
+        E::Turn(TurnEvent::ModelCallStarted { turn_id, call: 1 }),
+        cx,
+    );
+    let mut prior_focus = None;
+    interact(window, cx, |window, cx| {
+        view.read(cx).composer.focus_handle(cx).focus(window, cx);
+        prior_focus = window.focused(cx);
+        window.press(Shortcut::OPEN_MODELS.key(), cx);
+    });
+    let (id, scope) = list(&mut receiver);
+    catalog(&controller, &id, scope, cx);
+    controller.update(cx, |c, cx| c.select_model_effort(1, cx));
+    interact(window, cx, |window, cx| window.click("model-apply", cx));
+    let SessionCommand::Manage(ManagementCommand::Models {
+        request_id,
+        request: Request::SelectAfterTurn(selection),
+    }) = receiver.try_recv().unwrap()
+    else {
+        panic!("turn-bound model choice")
+    };
+    assert_eq!(request_id, id);
+    assert_eq!(selection.turn_id, turn_id);
+    let reply = |result| {
+        E::Manage(ManagementEvent::ModelsResult {
+            request_id: id.clone(),
+            result: Box::new(result),
+        })
+    };
+    event(&controller, reply(Result::Registered(selection)), cx);
+    interact(window, cx, |window, cx| {
+        assert!(window.try_find("model-picker").is_none());
+        assert!(window.find("status-next-model").visible());
+        assert_ne!(window.find("stop").disabled(), Some(true));
+        assert_eq!(window.focused(cx), prior_focus);
+    });
+    assert_composer(&view, "é draft\nkept across selection", cx);
+    assert!(controller.read_with(cx, |c, _| c.active().unwrap().root_actively_working()));
+    event(
+        &controller,
+        E::Turn(TurnEvent::Completed {
+            turn_id,
+            message: Message::assistant("done on A"),
+            attempt_id: None,
+        }),
+        cx,
+    );
+    event(
+        &controller,
+        reply(Result::paused("save_failed", "Could not save the change.")),
+        cx,
+    );
+    interact(window, cx, |window, cx| window.click("model-close", cx));
+    interact(window, cx, |window, _| {
+        assert!(window.try_find("stop").is_none());
+        assert_eq!(window.find("send").disabled(), Some(true));
+    });
+    while let Ok(command) = receiver.try_recv() {
+        // Restoring composer focus refreshes its skill completion catalog.
+        assert!(
+            matches!(command, SessionCommand::Manage(ManagementCommand::Skills { ref request, .. }) if !request.is_mutation()),
+            "unexpected command while closing: {command:?}"
+        );
+    }
+    interact(window, cx, |window, cx| {
+        window.click("status-next-model", cx)
+    });
+    interact(window, cx, |window, cx| {
+        window.click("model-continue-current", cx)
+    });
+    assert!(matches!(
+        receiver.try_recv().unwrap(),
+        SessionCommand::Manage(ManagementCommand::Models {
+            request: Request::ContinueWithCurrent,
+            ..
+        })
+    ));
+    event(&controller, reply(Result::ContinuedWithCurrent), cx);
+    interact(window, cx, |window, _| {
+        assert!(window.try_find("status-next-model").is_none());
+        assert_ne!(window.find("send").disabled(), Some(true));
+    });
+    assert_composer(&view, "é draft\nkept across selection", cx);
+}
+
+#[gpui_kit::test]
+fn question_confirmation_shortcut_preempts_model_picker(cx: &mut TestAppContext) {
+    use zevria_foundation::question::{
+        QuestionOption, QuestionPrompt, QuestionPromptKind, QuestionRequest, QuestionRequestId,
+        QuestionResponse,
+    };
+    use zevria_session_api::{ControlCommand, QuestionEvent, TurnEvent};
+
+    let (window, _, controller, mut receiver) = setup(cx);
+    seed(&controller, cx);
+    let turn_id = zevria_foundation::TurnId::new(21);
+    event(
+        &controller,
+        E::Turn(TurnEvent::Started {
+            turn_id,
+            mode: SessionMode::Build,
+            message: Message::user("first"),
+            file_selections: Default::default(),
+            references: Vec::new(),
+        }),
+        cx,
+    );
+    interact(window, cx, |window, cx| {
+        window.press(Shortcut::OPEN_MODELS.key(), cx)
+    });
+    let (id, scope) = list(&mut receiver);
+    catalog(&controller, &id, scope, cx);
+    let request_id = QuestionRequestId::new("question-over-models");
+    event(
+        &controller,
+        E::Question(QuestionEvent::Asked {
+            turn_id,
+            request: QuestionRequest {
+                id: request_id.clone(),
+                source_label: None,
+                dismissible: true,
+                questions: vec![QuestionPrompt {
+                    id: "scope".into(),
+                    header: "Scope".into(),
+                    question: "Which scope?".into(),
+                    kind: QuestionPromptKind::SingleSelect {
+                        allow_other: false,
+                        allow_note: false,
+                    },
+                    options: vec![QuestionOption {
+                        label: "Focused".into(),
+                        description: "Keep it narrow".into(),
+                        detail: None,
+                    }],
+                    required: true,
+                    default: None,
+                }],
+            },
+        }),
+        cx,
+    );
+    assert!(controller.read_with(cx, |c, _| c.model().controls.models.is_open()));
+    interact(window, cx, |window, cx| {
+        assert!(window.try_find("model-picker").is_none());
+        window.click(("question-option", 0usize), cx);
+    });
+    interact(window, cx, |window, cx| {
+        window.press(Shortcut::CONFIRM.key(), cx)
+    });
+    assert!(
+        matches!(receiver.try_recv().unwrap(), SessionCommand::Control(ControlCommand::AnswerQuestion { request_id: answered, response: QuestionResponse::Answered { .. } }) if answered == request_id)
+    );
+    event(
+        &controller,
+        E::Question(QuestionEvent::Closed {
+            turn_id,
+            request_id,
+        }),
+        cx,
+    );
+    interact(window, cx, |window, _| {
+        assert!(window.find("model-picker").visible())
+    });
+    assert!(controller.read_with(cx, |c, _| c.model().controls.models.request_id == id));
 }

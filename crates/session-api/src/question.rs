@@ -211,6 +211,14 @@ pub struct QuestionResponder {
 }
 
 impl QuestionResponder {
+    pub fn has_pending(&self) -> bool {
+        self.broker
+            .pending
+            .lock()
+            .expect("question broker lock poisoned")
+            .is_some()
+    }
+
     pub fn respond(&self, id: &QuestionRequestId, response: QuestionResponse) -> bool {
         let sender = {
             let mut pending = self

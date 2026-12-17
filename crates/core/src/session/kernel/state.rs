@@ -131,6 +131,7 @@ pub(in crate::session) enum EnginePhase {
     Idle,
     Turn {
         skill_queries: Arc<Mutex<zevria_instructions::skill::SkillContext>>,
+        model_turn_started: Option<Arc<std::sync::atomic::AtomicBool>>,
     },
 }
 

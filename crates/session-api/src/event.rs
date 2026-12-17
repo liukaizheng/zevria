@@ -292,6 +292,8 @@ pub enum ManagementEvent {
         request_id: String,
         result: ModeSelectionResult,
     },
+    /// Correlated model management reply; Registered and ConfirmationRequired
+    /// do not install a route or allow the next turn to dispatch.
     ModelsResult {
         request_id: String,
         result: Box<crate::models::ModelManagementResult>,
@@ -528,6 +530,14 @@ pub fn session_event_channel(capacity: usize) -> (SessionEventSender, SessionEve
 }
 
 impl SessionEventSender {
+    pub fn is_closed(&self) -> bool {
+        self.lifecycle.is_closed()
+    }
+
+    pub async fn closed(&self) {
+        self.lifecycle.closed().await;
+    }
+
     pub async fn send(
         &self,
         event: SessionEvent,

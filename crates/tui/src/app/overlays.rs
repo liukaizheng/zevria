@@ -68,9 +68,17 @@ impl OverlayController {
         &mut self,
         mode: zevria_foundation::SessionMode,
         scope: zevria_model::models::ModelSelectionScope,
+        turn: Option<zevria_foundation::TurnId>,
     ) {
-        self.models.show(mode, scope);
+        self.models.show_at(mode, scope, turn);
         self.replace(Overlay::Models);
+    }
+    pub(crate) fn reopen_models(&mut self) -> bool {
+        if !self.models.reopen() {
+            return false;
+        }
+        self.replace(Overlay::Models);
+        true
     }
     pub(crate) fn show_jobs(&mut self, inspector: &mut zevria_presentation::jobs::JobsInspector) {
         self.subtasks.close();

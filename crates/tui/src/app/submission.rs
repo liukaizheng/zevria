@@ -91,6 +91,12 @@ impl App {
         {
             return self.submit_nonqueued(ClassifiedInput::Builtin(command));
         }
+        if let Ok(ClassifiedInput::Builtin(
+            command @ (SlashCommand::Model | SlashCommand::ModelSession),
+        )) = classified
+        {
+            return self.submit_classified_fresh(ClassifiedInput::Builtin(command));
+        }
         let queueable = matches!(
             self.capabilities().queue_work,
             Ok(()) | Err(crate::input::DisabledReason::QueueFull)
@@ -244,6 +250,19 @@ impl App {
             }
             ClassifiedInput::Builtin(SlashCommand::Implement) => {
                 self.implement_submitted_plan(PlanDecision::Implement)
+            }
+            ClassifiedInput::Builtin(
+                command @ (SlashCommand::Model | SlashCommand::ModelSession),
+            ) => {
+                if self.edit.is_recalling() {
+                    self.push_error(RECALL_COMMAND_NOTICE.into());
+                    return None;
+                }
+                if !self.model_picker_available() || !self.composer.file_selections().is_empty() {
+                    return None;
+                }
+                self.composer.clear();
+                Some(UiAction::RunCommand(command))
             }
             ClassifiedInput::Builtin(command) => {
                 if self.queue.len() > 0

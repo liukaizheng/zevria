@@ -454,10 +454,16 @@ impl<P: ModelProvider> SessionEngine<P> {
             SessionCommand::Manage(ManagementCommand::Models {
                 request_id,
                 request,
-            }) => {
-                self.manage_models(request_id, request, events, &CancellationToken::new())
-                    .await
-            }
+            }) => self
+                .manage_models(
+                    request_id,
+                    request,
+                    events,
+                    &CancellationToken::new(),
+                    false,
+                )
+                .await
+                .map(|_| ()),
             SessionCommand::Manage(ManagementCommand::Skills {
                 request_id,
                 request,
@@ -505,8 +511,22 @@ impl<P: ModelProvider> SessionEngine<P> {
         let skill_queries = Arc::new(Mutex::new(self.management_skill_context()?));
         self.phase = EnginePhase::Turn {
             skill_queries: skill_queries.clone(),
+            model_turn_started: None,
         };
         Ok(skill_queries)
+    }
+
+    fn mark_model_turn_started(&self) {
+        // Admission follows the acceptance commit: an exact-version revision
+        // of a Ready Plan is an ordinary Plan conversation once it is Planning.
+        if let EnginePhase::Turn {
+            model_turn_started: Some(started),
+            ..
+        } = &self.phase
+            && self.model_management_allowed().is_ok()
+        {
+            started.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     fn exit_turn(&mut self) {

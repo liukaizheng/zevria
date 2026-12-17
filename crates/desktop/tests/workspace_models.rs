@@ -87,6 +87,7 @@ fn load(model: &mut WorkspaceModel, mode: SessionMode, scope: Scope) -> String {
     model.apply(U::Lifecycle(E::Manage(ManagementEvent::ModelsResult {
         request_id: id.clone(),
         result: Box::new(Result::Catalog {
+            session_generation: "test-runtime".into(),
             mode,
             scope,
             current: current.clone(),
@@ -230,7 +231,7 @@ fn cancellation_cannot_hide_a_partially_saved_global_default() {
     let mut model = fixture(SessionMode::Build);
     let id = load(&mut model, SessionMode::Build, Scope::SessionAndDefault);
     model.controls.models.cancel();
-    model.apply(U::Lifecycle(E::Manage(ManagementEvent::ModelsResult { request_id: id.clone(), result: Box::new(Result::Rejected { code: "session_save_failed".into(), message: "The global default was saved, but this session's active and durable selections are unchanged.".into(), checkpoint_installed: false, current_revision: Some("saved-global-revision".into()) }) })));
+    model.apply(U::Lifecycle(E::Manage(ManagementEvent::ModelsResult { request_id: id.clone(), result: Box::new(Result::Rejected { code: "session_save_failed".into(), message: "The global default was saved, but this session's active and durable selections are unchanged.".into(), checkpoint_installed: false, current_revision: Some("saved-global-revision".into()), queue_paused: false, }) })));
     assert!(!model.controls.models.is_open() && !model.root.is_busy());
     assert_eq!(
         model.root.session.reasoning(ModelRole::Build),
@@ -295,6 +296,7 @@ fn hidden_ready_plan_children_busy_roots_and_errors_block_opening_and_disconnect
             message: "Fix the config and retry".into(),
             checkpoint_installed: false,
             current_revision: None,
+            queue_paused: false,
         }),
     })));
     assert!(model.controls.models.error().is_some() && model.root.is_busy());
@@ -310,4 +312,80 @@ fn hidden_ready_plan_children_busy_roots_and_errors_block_opening_and_disconnect
         model.root.session.reasoning(ModelRole::Build),
         Some(Level::Medium)
     );
+}
+
+#[test]
+fn live_selection_stays_with_the_originating_workspace_until_acknowledged() {
+    use zevria_model::models::ModelManagementRequest;
+    use zevria_session_api::{ManagementCommand, SessionCommand};
+
+    let mode = SessionMode::Build;
+    let scope = Scope::SessionAndDefault;
+    let mut origin = fixture(mode);
+    let mut background_neighbor = fixture(mode);
+    assert!(matches!(
+        origin.route_input("in progress", false),
+        InputRoute::Prompt(_)
+    ));
+    assert!(
+        !origin.open_model_picker(scope),
+        "not until engine acceptance"
+    );
+    let turn_id = TurnId::new(2);
+    origin.apply(U::Lifecycle(E::Turn(TurnEvent::Started {
+        turn_id,
+        mode,
+        message: Message::user("in progress"),
+        file_selections: Default::default(),
+        references: Vec::new(),
+    })));
+    assert!(
+        matches!(origin.route_input("/model", false), InputRoute::Models(actual) if actual == scope)
+    );
+    let id = load(&mut origin, mode, scope);
+    assert!(!origin.controls.models.is_open());
+    origin.controls.models.commands.pop_front(); // catalog request
+    let Some(SessionCommand::Manage(ManagementCommand::Models {
+        request: ModelManagementRequest::SelectAfterTurn(selection),
+        ..
+    })) = origin.controls.models.commands.pop_front()
+    else {
+        panic!("deferred selection")
+    };
+    assert_eq!(selection.turn_id, turn_id);
+    let event = |result| {
+        U::Lifecycle(E::Manage(ManagementEvent::ModelsResult {
+            request_id: id.clone(),
+            result: Box::new(result),
+        }))
+    };
+    origin.apply(event(Result::Registered(selection)));
+    origin.apply(U::Lifecycle(E::Turn(TurnEvent::Completed {
+        turn_id,
+        message: Message::assistant("done"),
+        attempt_id: None,
+    })));
+    origin.apply(U::Lifecycle(E::EngineIdle));
+    assert!(matches!(
+        origin.route_input("retain this draft", false),
+        InputRoute::Retained
+    ));
+    assert_eq!(
+        origin.root.session.reasoning(ModelRole::Build),
+        Some(Level::Medium)
+    );
+    background_neighbor.apply(event(changed(mode, scope)));
+    assert_eq!(
+        background_neighbor.root.session.reasoning(ModelRole::Build),
+        Some(Level::Medium)
+    );
+    origin.apply(event(changed(mode, scope)));
+    assert_eq!(
+        origin.root.session.reasoning(ModelRole::Build),
+        Some(Level::High)
+    );
+    assert!(matches!(
+        origin.route_input("retain this draft", false),
+        InputRoute::Prompt(_)
+    ));
 }

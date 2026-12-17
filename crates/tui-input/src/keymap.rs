@@ -235,6 +235,13 @@ const LIST: &[Binding] = &[
 ];
 const CONFIRM: &[Binding] = &[b!(Confirm, "confirm", 1, "Actions", key(Enter))];
 const FILTER: &[Binding] = &[b!(Filter, "filter", 4, "Actions", key(Char('/')))];
+const MODEL_RECOVERY: &[Binding] = &[b!(
+    ContinueCurrentModel,
+    "keep current model",
+    1,
+    "Models",
+    key(Char('u'))
+)];
 const MODEL_CONTROLS: &[Binding] = &[
     b!(
         EffortPrevious,
@@ -794,8 +801,17 @@ pub fn bindings(context: KeyContext) -> impl Iterator<Item = &'static Binding> {
         SkillsInspect => &[INSPECT, SKILLS, FILTER, LIST, PAGES, GLOBAL, HELP],
         JobsList => &[CONFIRM, JOBS, LIST, PAGES, GLOBAL, HELP],
         JobsInspect => &[INSPECT, JOBS, LIST, PAGES, GLOBAL, HELP],
-        ModelList => &[CONFIRM, MODEL_CONTROLS, FILTER, LIST, PAGES, GLOBAL, HELP],
-        ModelConfirm => &[CONFIRM, LIST, PAGES, GLOBAL, HELP],
+        ModelList => &[
+            CONFIRM,
+            MODEL_RECOVERY,
+            MODEL_CONTROLS,
+            FILTER,
+            LIST,
+            PAGES,
+            GLOBAL,
+            HELP,
+        ],
+        ModelConfirm => &[CONFIRM, MODEL_RECOVERY, LIST, PAGES, GLOBAL, HELP],
         PlanDecision => &[CONFIRM, PLAN, LIST, PHYSICAL_PAGES, GLOBAL, HELP],
         Question => &[QUESTION, PAGES, GLOBAL, HELP],
         TextEntry => &[TEXT, GLOBAL],

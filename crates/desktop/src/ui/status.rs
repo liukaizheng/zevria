@@ -886,7 +886,9 @@ impl DesktopWindow {
             root && controller.active().is_some_and(|slot| slot.cancelling),
             root && controller.awaiting_user_question(),
         );
-        if controller.model().controls.models.is_open() && !status.persistence_failed {
+        let picker = &controller.model().controls.models;
+        let next_model = root.then(|| picker.deferred_status()).flatten();
+        if picker.is_open() && !picker.turn_bound() && !status.persistence_failed {
             use zevria_presentation::models::ModelPhase;
             let (icon, activity) = match controller.model().controls.models.phase {
                 ModelPhase::Loading => (StatusIcon::Running, "Loading configured models…"),
@@ -914,6 +916,7 @@ impl DesktopWindow {
         let metrics = StatusMetrics::measure(window);
         let layout = StatusBarLayout::compute(main_width, &metrics);
         let label = status.model_label();
+        let pending_label = next_model.map(|next| format!("Current: {label} · {next}"));
         let model_segments = model_segments(&status, cx);
         let model_slot = div()
             .id("status-model-slot")
@@ -1187,7 +1190,31 @@ impl DesktopWindow {
                     ),
             );
         }
-        row.into_any_element()
+        if let Some(state) = pending_label {
+            div()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .child(row)
+                .child(
+                    Button::new("status-next-model")
+                        .ghost()
+                        .small()
+                        .w_full()
+                        .h(px(24.))
+                        .justify_start()
+                        .px(px(style::COLUMN_INSET))
+                        .overflow_hidden()
+                        .accessibility_label(state.clone())
+                        .tooltip(state.clone())
+                        .disabled(controller.model_selection_available().is_err())
+                        .child(style::meta().truncate().child(style::observed_text(state)))
+                        .on_click(cx.listener(|this, _, _, cx| this.open_models(cx))),
+                )
+                .into_any_element()
+        } else {
+            row.into_any_element()
+        }
     }
 }
 #[cfg(test)]

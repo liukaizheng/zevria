@@ -1189,6 +1189,7 @@ references: Vec::new(), }), cx);
             c.fixture_event(E::Manage(ManagementEvent::ModelsResult {
                 request_id: request_id.clone(),
                 result: Box::new(ModelManagementResult::Catalog {
+                    session_generation: "test-runtime".into(),
                     mode, scope, profiles, current: current.clone(), revision: "gallery-revision".into(),
                 }),
             }), cx);

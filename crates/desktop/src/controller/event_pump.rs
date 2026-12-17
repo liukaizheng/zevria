@@ -403,6 +403,7 @@ impl SessionSlot {
             && self.draft_is_empty()
             && !self.draft_slot.has_pending()
             && self.model.controls.question.is_none()
+            && self.model.controls.models.is_settled()
             && let Some(command) = self.model.root.continue_after_jobs()
         {
             return self.send_command(SessionCommand::Turn(command));

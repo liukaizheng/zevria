@@ -1768,7 +1768,9 @@ cleanup; resolve the error before retrying offline.
 ## Runtime model selection
 
 Bare `/model` and `/model-session` open the same configured-profile picker in the
-idle, writable interactive root in both frontends. Terminal `Alt+M`, desktop
+writable interactive root in both frontends, either idle or in an accepted
+ordinary Build/Plan turn. Exact-version Plan revision feedback qualifies after
+its acceptance commit moves the Plan out of Ready. Terminal `Alt+M`, desktop
 `Ctrl+Cmd+M`, the desktop Session-menu item and the compact-visible status control
 open it with session-only scope, without submitting a slash command or touching
 the draft. Capturing-owner routing precedes the terminal shortcut. Desktop has a
@@ -1776,17 +1778,40 @@ dedicated management slash route: accepted opens consume just the command text,
 rejected opens retain it, and neither acquires submitted-turn bookkeeping.
 The picker captures the current Build or Plan mode and persistence scope;
 request-local orchestration uses the existing Build role. It supports filtering
-and bounded scrolling, and accepts
-two stages: Enter chooses a profile locally, then a supported reasoning level must
-be explicitly confirmed. The current level is highlighted when supported, otherwise
-the first listed level is highlighted. TUI Left/Backspace or desktop Alt-Left
-returns to the profile stage when not pending or confirming conversion; Esc cancels. No selection is saved or applied by the first stage. Both commands are argument-free; a leading
-space sends literal text instead. Recall and inspect-only panes cannot change
-models. Turns, ensembles, maintenance, and pending Plan approval reject model
-mutations rather than queueing them. Turn commands received during counting or
-conversion queue FIFO and execute after maintenance, rather than producing a
-synthetic turn-0 failure. Skill queries remain available from the projection
-captured at maintenance start; skill mutations remain idle-only.
+and bounded scrolling; Apply submits the entire profile, effort and optional tier.
+Both commands are argument-free; a leading space sends literal text instead.
+Pending submission, transcript recall/edit, inspect-only panes, an unanswered
+question, ensembles, independent maintenance, manual compaction and Ready Plan
+(including hidden approval) retain their admission guards.
+
+While an eligible turn owns the provider, the command router serves `List` from
+its immutable model catalog/selection/revision projection. `SelectAfterTurn`
+binds one in-memory intent to the exact accepted turn and session generation;
+`Registered` is not `Changed`. A matching `Cancel` can withdraw it before
+application without affecting the active turn. There is no model call, capacity
+check, history copy, config write or route change at registration. The active
+provider remains in place for the entire turn, including retries, tools and
+compaction. If an unanswered question races Apply, a refusal for the exact
+runtime and turn still holds the FIFO, but does not register an automatic change.
+Answering the question or closing the error does not release the hold. A stale
+or foreign binding cannot hold the engine's FIFO; its originating frontend still
+requires explicit recovery for the submitted choice. A failed catalog query alone
+never holds the queue after the picker closes.
+
+After `exit_turn`, before dequeuing another turn, the dispatcher takes the intent
+into the same supervised maintenance path as idle selection. Late requests can
+bind to the just-finished turn only until newer work starts. Maintenance checks
+current permissions, Plan, persistence, config revision, capability, replay and
+capacity against the settled history. Confirmation or failure leaves a dispatch
+barrier while control traffic remains live. A successful `Changed` or explicit
+`ContinuedWithCurrent` releases only this barrier; declining conversion does not.
+Idle notifications still describe turn/FIFO boundaries, not management. Each
+frontend keeps its own submission/continuation admission closed until settlement,
+including when its sheet is hidden. Drafts already queued by either layer stay
+in their original FIFO; the switch does not enqueue copies. The pending selection
+is not persisted or inherited by `/new`, resume or handoff. Skill queries remain
+available from the projection captured at maintenance start; skill mutations remain
+idle-only.
 
 | Command | Active session and saved Build/Plan header | Global config |
 | --- | --- | --- |

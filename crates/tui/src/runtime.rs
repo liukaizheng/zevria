@@ -134,7 +134,7 @@ pub(crate) fn dispatch_turn_action(
     action: UiAction,
 ) -> anyhow::Result<()> {
     if *engine_done && views.workspace.root.has_pending_prompt() {
-        views.workspace.root.engine_disconnected();
+        views.engine_disconnected();
         return Ok(());
     }
     let UiAction::Session(SessionCommand::Turn(command)) = action else {
@@ -143,7 +143,7 @@ pub(crate) fn dispatch_turn_action(
     match send_turn_action(commands, command) {
         Err(_) if views.workspace.root.has_pending_prompt() => {
             *engine_done = true;
-            views.workspace.root.engine_disconnected();
+            views.engine_disconnected();
             Ok(())
         }
         result => result,
@@ -241,9 +241,10 @@ pub async fn run_ui(
                 .map_err(|_| anyhow::anyhow!("session engine stopped before job control"))?;
         }
         while let Some(command) = views.workspace.controls.models.commands.pop_front() {
-            commands
-                .send(command)
-                .map_err(|_| anyhow::anyhow!("session engine stopped before model management"))?;
+            if commands.send(command).is_err() {
+                views.engine_disconnected();
+                anyhow::bail!("session engine stopped before model management");
+            }
         }
         while let Some(command) = views
             .workspace
@@ -275,7 +276,7 @@ pub async fn run_ui(
             );
             if commands.send(command).is_err() {
                 engine_done = true;
-                views.workspace.root.engine_disconnected();
+                views.engine_disconnected();
                 if !is_discard {
                     anyhow::bail!("the session engine stopped before creating the Side Chat");
                 }
@@ -331,7 +332,7 @@ pub async fn run_ui(
                 None => {
                     engine_done = true;
                     dirty = true;
-                    views.workspace.root.engine_disconnected();
+                    views.engine_disconnected();
                 }
             },
             maybe_event = events.next() => match maybe_event {
@@ -372,7 +373,7 @@ pub async fn run_ui(
                                             anyhow::bail!("the session engine stopped before accepting cancellation");
                                         }
                                         engine_done = true;
-                                        views.workspace.root.engine_disconnected();
+                                        views.engine_disconnected();
                                     }
                                 }
                                 command => commands.send(command).map_err(|_| anyhow::anyhow!("the session engine stopped before accepting the command"))?,
@@ -531,7 +532,7 @@ pub(crate) fn drain_update_burst(
             Err(TryRecvError::Empty) => break,
             Err(TryRecvError::Disconnected) => {
                 *engine_done = true;
-                views.workspace.root.engine_disconnected();
+                views.engine_disconnected();
                 break;
             }
         }

@@ -1,4 +1,4 @@
-//! Idle-only model management. Checkpoint-first persistence is deliberate:
+//! Model changes apply between turns. Checkpoint-first persistence is deliberate:
 //! failure saving defaults may leave a useful portable checkpoint, never a
 //! new route with history it cannot read.
 use crate::session::SessionEngine;
@@ -32,9 +32,63 @@ use zevria_workflow::plan::PlanWorkflowState;
 
 use anyhow::Context as _;
 use zevria_model::models::{
-    ModelManagementRequest as Request, ModelManagementResult as Result, ModelSelection,
-    ModelSelectionPreview, ModelSelectionScope, ModelSettingsService, ReplayPreflight, mode_role,
+    DeferredModelSelection, ModelCandidate, ModelManagementRequest as Request,
+    ModelManagementResult as Result, ModelSelection, ModelSelectionPreview, ModelSelectionScope,
+    ModelSettingsService, ReplayPreflight, SessionModels, mode_role,
 };
+
+/// Read-only turn projection. No provider borrow, config I/O or history work
+/// is needed to answer List or check registration while inference owns the engine.
+pub(in crate::session) struct ModelCatalogProjection {
+    current: SessionModels,
+    profiles: Vec<ModelCandidate>,
+    revision: String,
+    session_generation: String,
+}
+
+impl ModelCatalogProjection {
+    pub(in crate::session) fn catalog(
+        &self,
+        mode: SessionMode,
+        scope: ModelSelectionScope,
+    ) -> Result {
+        Result::Catalog {
+            mode,
+            scope,
+            current: self.current.for_mode(mode).clone(),
+            profiles: self.profiles.clone(),
+            revision: self.revision.clone(),
+            session_generation: self.session_generation.clone(),
+        }
+    }
+
+    pub(in crate::session) fn matches_runtime(&self, selection: &DeferredModelSelection) -> bool {
+        self.session_generation == selection.session_generation
+    }
+
+    pub(in crate::session) fn check_target(
+        &self,
+        selection: &DeferredModelSelection,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.revision == selection.revision,
+            "model settings changed; reopen {} before selecting",
+            selection.scope.command()
+        );
+        let target = &selection.target;
+        anyhow::ensure!(
+            self.profiles.iter().any(|candidate| {
+                candidate.context.profile == target.profile
+                    && candidate.reasoning_levels.contains(&target.reasoning_level)
+                    && target
+                        .service_tier
+                        .is_none_or(|tier| candidate.service_tiers.contains(&tier))
+            }),
+            "the selected profile, reasoning level or service tier is unavailable"
+        );
+        Ok(())
+    }
+}
 
 /// One validated selection intent, carried through preview/conversion/commit.
 struct ModelSelectionProposal {
@@ -53,6 +107,13 @@ struct ModelSelectionProposal {
 enum SelectionPreparation {
     ConfirmationRequired(Box<ModelSelectionPreview>),
     Ready(Option<CompactionCheckpoint>),
+}
+
+fn cancelled_deferred_change() -> Result {
+    Result::paused(
+        "change_cancelled",
+        "Model change cancelled. Retry, choose another model, or continue with the current model to release queued messages.",
+    )
 }
 
 impl<P: ModelProvider> SessionEngine<P> {
@@ -135,7 +196,7 @@ impl<P: ModelProvider> SessionEngine<P> {
         }
     }
 
-    fn cancel_model_preview(&mut self, request_id: &str) {
+    pub(in crate::session) fn cancel_model_preview(&mut self, request_id: &str) {
         if self
             .model_preview()
             .is_some_and(|preview| preview.request_id == request_id)
@@ -189,25 +250,57 @@ impl<P: ModelProvider> SessionEngine<P> {
         Ok(())
     }
 
+    pub(in crate::session) fn model_catalog_projection(
+        &self,
+    ) -> anyhow::Result<ModelCatalogProjection> {
+        let models = self
+            .model_management()
+            .context("model management is unavailable")?;
+        Ok(ModelCatalogProjection {
+            current: self
+                .conversation
+                .session_models()
+                .context("session model metadata is missing")?
+                .clone(),
+            profiles: self.provider.model_catalog(),
+            revision: models.revision.clone(),
+            session_generation: models.session_generation.clone(),
+        })
+    }
+
+    /// Return whether a deferred change still owns the dispatch barrier after
+    /// its result has been published. Idle maintenance keeps its old behavior.
     pub(in crate::session) async fn manage_models(
         &mut self,
         request_id: String,
         request: Request,
         events: &SessionEventSender,
         cancellation: &CancellationToken,
-    ) -> std::result::Result<(), SessionReplayError> {
+        deferred: bool,
+    ) -> std::result::Result<bool, SessionReplayError> {
         self.replay_changed()?;
         let result = self
             .prepare_model_selection(&request_id, request, events, cancellation)
             .await;
         self.ensure_replay_valid()?;
-        let result = result.unwrap_or_else(|error| {
+        let mut result = result.unwrap_or_else(|error| {
             if cancellation.is_cancelled() {
                 Result::Cancelled
             } else {
                 Result::rejected("selection_failed", format!("{error:#}"))
             }
         });
+        if deferred {
+            match &mut result {
+                Result::Cancelled => result = cancelled_deferred_change(),
+                Result::Rejected { queue_paused, .. } => *queue_paused = true,
+                _ => {}
+            }
+            if matches!(result, Result::Rejected { .. }) {
+                self.cancel_model_preview(&request_id);
+            }
+        }
+        let hold = deferred && !matches!(result, Result::Changed { .. });
         if matches!(
             result,
             Result::Catalog { .. } | Result::ConfirmationRequired(_)
@@ -222,7 +315,8 @@ impl<P: ModelProvider> SessionEngine<P> {
                 () = cancellation.cancelled() => {
                     self.cancel_model_preview(&request_id);
                     let _ = events.send(SessionEvent::Manage(ManagementEvent::ModelsResult {
-                        request_id: request_id.clone(), result: Box::new(Result::Cancelled),
+                        request_id: request_id.clone(),
+                        result: Box::new(if deferred { cancelled_deferred_change() } else { Result::Cancelled }),
                     })).await;
                 }
                 _ = events.send(SessionEvent::Manage(ManagementEvent::ModelsResult { request_id: request_id.clone(), result: Box::new(result) })) => {}
@@ -237,7 +331,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                 }))
                 .await;
         }
-        Ok(())
+        Ok(hold)
     }
 
     pub(in crate::session) async fn selection_fits(
@@ -381,18 +475,16 @@ impl<P: ModelProvider> SessionEngine<P> {
                 self.model_preview().is_none(),
                 "a model conversion is awaiting confirmation; cancel it first"
             );
-            return Ok(Result::Catalog {
-                mode,
-                scope,
-                current: self
-                    .conversation
-                    .session_models()
-                    .context("session model metadata is missing")?
-                    .for_mode(mode)
-                    .clone(),
-                profiles: self.provider.model_catalog(),
-                revision: models.revision.clone(),
-            });
+            return Ok(self.model_catalog_projection()?.catalog(mode, scope));
+        }
+        if matches!(
+            request,
+            Request::SelectAfterTurn(_) | Request::ContinueWithCurrent
+        ) {
+            return Ok(Result::rejected(
+                "stale_selection",
+                "No matching deferred model change.",
+            ));
         }
         let proposal = self.validate_model_selection(request_id, request, models)?;
         // Effort and service tier are request properties. Even an
@@ -461,7 +553,10 @@ impl<P: ModelProvider> SessionEngine<P> {
                     Some(preview),
                 )
             }
-            Request::List { .. } | Request::Cancel => unreachable!(),
+            Request::List { .. }
+            | Request::Cancel
+            | Request::SelectAfterTurn(_)
+            | Request::ContinueWithCurrent => unreachable!(),
         };
         let role = mode_role(mode);
         let selections = self.conversation.session_models()
@@ -701,6 +796,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                             },
                             checkpoint_installed,
                             current_revision: None,
+                            queue_paused: false,
                         });
                     }
                 };
@@ -742,6 +838,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                 checkpoint_installed,
                 current_revision: (scope == ModelSelectionScope::SessionAndDefault)
                     .then_some(revision),
+                queue_paused: false,
             });
         }
         if same_profile && !checkpoint_installed && context == *self.context_policy(role) {

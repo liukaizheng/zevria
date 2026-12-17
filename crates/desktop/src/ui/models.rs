@@ -41,6 +41,7 @@ pub(super) struct ModelPickerView {
     scroll: ScrollHandle,
     focus: FocusHandle,
     settings_focus: FocusHandle,
+    continue_focus: FocusHandle,
     cancel_focus: FocusHandle,
     apply_focus: FocusHandle,
     return_focus: Option<WeakFocusHandle>,
@@ -72,17 +73,18 @@ impl DesktopWindow {
             this.open_model_picker(ModelSelectionScope::SessionOnly, cx);
         });
     }
-    fn cancel_models(&mut self, cx: &mut Context<Self>) {
+    fn close_models(&mut self, cx: &mut Context<Self>) {
         self.controller
-            .update(cx, |this, cx| this.cancel_model_selection(cx));
+            .update(cx, |this, cx| this.close_model_picker(cx));
     }
 
     pub(super) fn sync_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let controller = self.controller.read(cx);
-        let can_focus = !self.shortcuts_open() && !controller.capturing_dialog();
+        let question_open = controller.model().controls.question.is_some();
+        let can_focus = !self.shortcuts_open() && !controller.capturing_dialog() && !question_open;
         let picker = &controller.model().controls.models;
         let slot = controller.active_slot_id();
-        let Some(slot) = slot.filter(|_| picker.is_open()) else {
+        let Some(slot) = slot.filter(|_| picker.is_open() && !question_open) else {
             if let Some(view) = self.model_ui.take()
                 && can_focus
                 && *controller.phase() == Phase::Live
@@ -160,6 +162,7 @@ impl DesktopWindow {
             scroll: ScrollHandle::new(),
             focus,
             settings_focus: cx.focus_handle(),
+            continue_focus: cx.focus_handle(),
             cancel_focus: cx.focus_handle(),
             apply_focus: cx.focus_handle(),
             return_focus,
@@ -179,6 +182,8 @@ impl DesktopWindow {
             !picker.pending() && (picker.preview().is_some() || picker.staged().is_some());
         let first = if can_search {
             view.search.focus_handle(cx)
+        } else if picker.can_continue_with_current() {
+            view.continue_focus.clone()
         } else if can_cancel {
             view.cancel_focus.clone()
         } else {
@@ -343,8 +348,9 @@ impl DesktopWindow {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let view = self.model_ui.as_ref()?;
-        let picker = &self.controller.read(cx).model().controls.models;
-        if !picker.is_open() {
+        let controls = &self.controller.read(cx).model().controls;
+        let picker = &controls.models;
+        if !picker.is_open() || controls.question.is_some() {
             return None;
         }
         let t = palette(cx);
@@ -448,7 +454,7 @@ impl DesktopWindow {
                         style::icon_button("model-close", IconName::X, "Close model picker")
                             .disabled(cancelling)
                             .tab_stop(false)
-                            .on_click(cx.listener(|this, _, _, cx| this.cancel_models(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.close_models(cx))),
                     ),
             );
         let mut body = div()
@@ -502,12 +508,15 @@ impl DesktopWindow {
                         ),
                 );
         } else if pending {
-            let message = if cancelling {
-                "Cancelling model selection…"
-            } else if matches!(picker.phase, ModelPhase::Loading) {
-                "Loading configured models…"
-            } else {
-                "Applying model selection…"
+            let message = match picker.phase {
+                ModelPhase::Loading => "Loading configured models…".into(),
+                ModelPhase::Cancelling { .. } => "Cancelling model selection…".into(),
+                ModelPhase::ContinuingWithCurrent => "Continuing with the current model…".into(),
+                ModelPhase::Registered { .. } => format!(
+                    "{}. The current turn finishes on its original model.",
+                    picker.deferred_status().unwrap_or_default()
+                ),
+                _ => "Applying model selection…".into(),
             };
             body = body.child(
                 style::CHROME
@@ -659,14 +668,38 @@ impl DesktopWindow {
                             ),
                     )
                 })
+                .when(picker.can_continue_with_current(), |footer| {
+                    footer.child(
+                        model_action("model-continue-current")
+                            .ghost()
+                            .track_focus(&view.continue_focus)
+                            .label("Continue with current model")
+                            .tab_stop(true)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.controller
+                                    .update(cx, |c, cx| c.continue_with_current_model(cx))
+                            })),
+                    )
+                })
                 .child(
                     model_action("model-cancel")
                         .ghost()
                         .track_focus(&view.cancel_focus)
-                        .label("Cancel")
+                        .label(if !picker.turn_bound() {
+                            "Cancel"
+                        } else if preview.is_some() {
+                            "Decline conversion"
+                        } else if picker.can_withdraw() {
+                            "Withdraw"
+                        } else {
+                            "Close"
+                        })
                         .disabled(cancelling)
                         .tab_stop(!cancelling)
-                        .on_click(cx.listener(|this, _, _, cx| this.cancel_models(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.controller
+                                .update(cx, |c, cx| c.cancel_model_selection(cx))
+                        })),
                 )
                 .child(
                     model_action("model-apply")
@@ -674,6 +707,10 @@ impl DesktopWindow {
                         .track_focus(&view.apply_focus)
                         .label(if preview.is_some() {
                             "Convert"
+                        } else if picker.can_continue_with_current() {
+                            "Retry / Apply"
+                        } else if picker.turn_bound() {
+                            "Apply next turn"
                         } else {
                             "Apply"
                         })

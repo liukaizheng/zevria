@@ -752,6 +752,7 @@ async fn immediate_model_change_resume_and_global_session_divergence_are_durable
         message,
         current_revision: Some(next_revision),
         checkpoint_installed: false,
+        queue_paused: false,
     } = result
     else {
         panic!("expected explicit partial save: {result:?}");

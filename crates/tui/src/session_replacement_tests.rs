@@ -191,6 +191,7 @@ fn pending_selection(views: &mut SessionViews) -> (String, Result) {
     views.apply(SessionEvent::Manage(ManagementEvent::ModelsResult {
         request_id: request_id.clone(),
         result: Box::new(Result::Catalog {
+            session_generation: "test-runtime".into(),
             mode: SessionMode::Plan,
             scope,
             current: original_models().for_mode(SessionMode::Plan).clone(),
@@ -345,6 +346,7 @@ fn pending_cancelled_rejected_and_incorrectly_correlated_results_cannot_replace_
             code: "save_failed".into(),
             message: "not committed".into(),
             current_revision: None,
+            queue_paused: false,
             checkpoint_installed: false,
         },
     ] {

@@ -16,6 +16,8 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 
 #[path = "command_jobs.rs"]
 mod command_jobs;
+#[path = "deferred_models.rs"]
+mod deferred_models;
 #[path = "idle_notifications.rs"]
 mod idle_notifications;
 #[path = "job_continuations.rs"]

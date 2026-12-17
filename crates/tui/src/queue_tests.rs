@@ -309,6 +309,31 @@ fn list_commands_are_frontend_only_during_active_and_pending_work_without_queuei
 }
 
 #[test]
+fn model_commands_bypass_busy_queue_only_after_turn_acceptance() {
+    for (text, command) in [
+        ("/model", SlashCommand::Model),
+        ("/model-session", SlashCommand::ModelSession),
+    ] {
+        let mut active = busy();
+        enter_insert(&mut active);
+        active.handle_event(Event::Paste(text.into()));
+        assert_eq!(
+            active.handle_event(ctrl_enter()),
+            Some(UiAction::RunCommand(command))
+        );
+        assert_eq!(active.queue_for_test().len, 0);
+
+        let mut pending = App::new();
+        assert!(pending.begin_operation_for_test(OperationKind::Submit, SessionMode::Build));
+        enter_insert(&mut pending);
+        pending.handle_event(Event::Paste(text.into()));
+        assert_eq!(pending.handle_event(ctrl_enter()), None);
+        assert_eq!(pending.input(), text);
+        assert_eq!(pending.queue_for_test().len, 0);
+    }
+}
+
+#[test]
 fn busy_nonqueueable_inputs_are_inert_but_classification_errors_keep_draft_and_notice() {
     for text in [
         "/build",
@@ -316,7 +341,6 @@ fn busy_nonqueueable_inputs_are_inert_but_classification_errors_keep_draft_and_n
         "/compact",
         "/new",
         "/resume",
-        "/model",
         "/implement",
         "/implement",
         "/ensemble-plan x",

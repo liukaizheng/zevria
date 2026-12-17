@@ -274,17 +274,29 @@ is visible; it will not scroll the conversation to find an item for you.
 
 `Alt+M` opens the model picker from Normal, Insert (including completion),
 or Select mode without submitting or changing your draft. Choose a configured
-model, then confirm a supported effort. If the provider lists service tiers,
-confirm a tier or `unset (omit)` in the third step. This changes only the captured
+model, a supported effort, and (if offered) a tier or `unset (omit)`, then apply.
+This changes only the captured
 Build or Plan assignment **for this session**; it does not cycle models or change
 the Build/Plan shortcut. On Desktop, open the sheet with `Ctrl+Cmd+M` on macOS,
 `Ctrl+Shift+P` on Windows and Linux, the Session menu, or the status model
 button. The optional tier choices appear below the efforts.
 
-Selection requires a live, idle, writable root with no pending operation, Plan
-approval (even when hidden), question, recall, or capturing dialog. Child panes
-cannot change models. `/model-session` uses the same session-only picker;
-`/model` also saves the selected mode's global default.
+A writable root can open the picker while idle or during an accepted Build or
+Plan turn, including during tool calls. It remains unavailable before the engine
+accepts a submission, during other operations such as manual compaction or an
+ensemble, and with Plan approval (even when hidden), an unanswered question,
+recall, or a capturing dialog. Child panes cannot change models. `/model-session`
+uses the same session-only picker; `/model` also saves the captured mode's global
+default when applied.
+
+Apply during a turn to hide the picker and see **Current A · Next turn B
+(pending)** while A finishes, including any retries and tool follow-ups. Queued
+messages start on B only after the engine acknowledges the change. Reopen the
+picker to withdraw it before application. If conversion is required or the change
+fails, messages stay queued until the change succeeds or you explicitly choose
+**Continue with current model**. Closing the picker or declining conversion
+does not release the queue. `/new`, resume, and handoff inherit only committed
+selections.
 
 Changing only effort and/or tier on the same profile and context policy preserves all
 thinking, native reasoning/signatures/encrypted payloads, tools, and checkpoints.

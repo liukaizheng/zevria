@@ -492,9 +492,7 @@ impl WorkspaceModel {
                         if let Some(notice) = self.controls.models.take_settlement_notice() {
                             self.root.conversation.push_error(notice);
                         }
-                        if !self.controls.models.is_open() {
-                            self.root.session.finish_model_management();
-                        }
+                        self.finish_model_picker_if_settled();
                     }
                     return WorkspaceReduction::default();
                 }
@@ -693,17 +691,29 @@ impl WorkspaceModel {
             self.controls.models.is_open(),
             self.controls.question.is_some(),
         )?;
-        self.root.model_selection_available()
+        if self.controls.models.is_settled() {
+            self.root.model_selection_available()?;
+        }
+        Ok(())
+    }
+    pub fn finish_model_picker_if_settled(&mut self) {
+        if self.controls.models.is_settled() {
+            self.root.session.finish_model_management();
+        }
     }
     pub fn open_model_picker(&mut self, scope: zevria_model::models::ModelSelectionScope) -> bool {
         if self.model_selection_available().is_err() {
             return false;
         }
+        self.close_side_chat();
+        if self.controls.models.reopen() {
+            return true;
+        }
+        let turn = self.root.session.model_change_turn().map(|(turn, _)| turn);
         let Some(mode) = self.root.begin_model_management() else {
             return false;
         };
-        self.close_side_chat();
-        self.controls.models.show(mode, scope)
+        self.controls.models.show_at(mode, scope, turn)
     }
     pub fn can_edit_transcript(&self) -> bool {
         self.controls.selected_child.is_none()
@@ -813,6 +823,16 @@ impl WorkspaceModel {
             Ok(ClassifiedInput::Builtin(SlashCommand::Shortcuts)) => return InputRoute::Shortcuts,
             Ok(ClassifiedInput::Builtin(SlashCommand::New)) => return InputRoute::New,
             Ok(ClassifiedInput::Builtin(SlashCommand::Resume)) => return InputRoute::Resume,
+            Ok(ClassifiedInput::Builtin(
+                command @ (SlashCommand::Model | SlashCommand::ModelSession),
+            )) => {
+                use zevria_model::models::ModelSelectionScope;
+                return InputRoute::Models(if command == SlashCommand::Model {
+                    ModelSelectionScope::SessionAndDefault
+                } else {
+                    ModelSelectionScope::SessionOnly
+                });
+            }
             _ => {}
         }
         if self.root.is_busy() {
@@ -875,14 +895,6 @@ impl WorkspaceModel {
                 self.root
                     .resolve_plan(version, zevria_workflow::PlanDecision::Implement)
                     .map(SessionCommand::Turn)
-            }
-            ClassifiedInput::Builtin(SlashCommand::Model) => {
-                return InputRoute::Models(
-                    zevria_model::models::ModelSelectionScope::SessionAndDefault,
-                );
-            }
-            ClassifiedInput::Builtin(SlashCommand::ModelSession) => {
-                return InputRoute::Models(zevria_model::models::ModelSelectionScope::SessionOnly);
             }
             ClassifiedInput::SideChat(_) => unreachable!("handled before admission"),
             ClassifiedInput::Builtin(_) | ClassifiedInput::Ensemble { .. } => {

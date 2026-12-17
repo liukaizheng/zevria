@@ -1156,12 +1156,13 @@ session selection, while `/model` also saves the global Build assignment
 (`modes.build.provider/model/reasoning_level`) in `config.toml`. Request-local
 orchestration uses that same selection; it adds no model setting. Neither command creates providers,
 discovers models, changes credentials, or modifies the other mutable role's
-selection, Review, Explore, Builder, workers, or permissions. Only an idle writable
-interactive root can select; active work, recall, inspect-only panes, and pending
-Plan approval block management rather than queue it. The first Enter only opens
-the reasoning stage; a second Enter confirms the complete selection. The current
-level is highlighted if supported, otherwise the first listed level. Left/Backspace
-returns to profiles and Esc cancels before submission without changing files or routes.
+selection, Review, Explore, Builder, workers, or permissions. In a writable
+interactive root, Apply submits the complete profile, reasoning and tier. If an
+ordinary Build/Plan turn is already accepted, selection registers for its end;
+the current profile finishes every call in that turn, and compatibility and
+capacity checks use the resulting history. Recall, inspect-only panes, pending
+questions or Plan approval, and non-conversation operations still block new
+selection. No files or routes change until the engine applies the selection.
 Both commands are argument-free; a leading space sends either as literal text.
 There is no ACP model-selection API, new model-role config key, CLI flag, or
 automatic catalog reload.

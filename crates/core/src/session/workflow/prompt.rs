@@ -983,7 +983,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                 .await?;
         }
         self.emit_selected_mode(events).await;
-        let _ = events
+        if events
             .send(SessionEvent::Turn(TurnEvent::Started {
                 turn_id: turn.id,
                 message: prepared.display,
@@ -991,7 +991,11 @@ impl<P: ModelProvider> SessionEngine<P> {
                 references: prepared.references,
                 file_selections: prepared.file_selections,
             }))
-            .await;
+            .await
+            .is_ok()
+        {
+            self.mark_model_turn_started();
+        }
         self.emit_plan_state_if_changed(previous, events).await?;
         if replacing {
             self.emit_implementation_approval_if_changed(had_approval, events)

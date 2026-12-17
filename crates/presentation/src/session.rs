@@ -337,6 +337,8 @@ pub struct SessionState {
     observed_at: Instant,
     next_mode: SessionMode,
     activity: SessionActivity,
+    // Orthogonal to the active turn and its stream, timers and cancellation.
+    deferred_model_picker: bool,
     mcp_loading: bool,
     stream_revision: u64,
     quiescent: bool,
@@ -352,6 +354,7 @@ impl Default for SessionState {
             observed_at: Instant::now(),
             next_mode: SessionMode::Build,
             activity: SessionActivity::Idle,
+            deferred_model_picker: false,
             mcp_loading: false,
             stream_revision: 0,
             quiescent: true,
@@ -414,6 +417,7 @@ impl SessionState {
     }
 
     pub fn finish_model_management(&mut self) {
+        self.deferred_model_picker = false;
         if matches!(
             &self.activity,
             SessionActivity::Managing(ManagementInFlight {
@@ -497,7 +501,7 @@ impl SessionState {
         mode: SessionMode,
         role: ModelRole,
     ) -> bool {
-        if !matches!(self.activity, SessionActivity::Idle) {
+        if self.is_busy() {
             return false;
         }
         match kind {
@@ -518,7 +522,39 @@ impl SessionState {
     }
 
     pub const fn is_busy(&self) -> bool {
-        !matches!(self.activity, SessionActivity::Idle)
+        !matches!(self.activity, SessionActivity::Idle) || self.deferred_model_picker
+    }
+
+    pub const fn has_deferred_model_picker(&self) -> bool {
+        self.deferred_model_picker
+    }
+
+    pub(crate) fn begin_deferred_model_picker(&mut self) {
+        debug_assert!(self.model_change_turn().is_some() && !self.deferred_model_picker);
+        self.deferred_model_picker = true;
+    }
+
+    /// A turn id alone does not prove acceptance: pre-turn compaction may
+    /// already have promoted a pending operation to ActiveTurn.
+    pub fn model_change_turn(&self) -> Option<(TurnId, SessionMode)> {
+        let SessionActivity::ActiveTurn(active) = &self.activity else {
+            return None;
+        };
+        (matches!(
+            active.kind,
+            OperationKind::Submit
+                | OperationKind::Skill
+                | OperationKind::JobContinuation
+                | OperationKind::AuthoritativeTurn
+                | OperationKind::AuthoritativeJobContinuation
+        ) && matches!(
+            active.phase,
+            ActivePhase::Running(_)
+                | ActivePhase::Compacting {
+                    trigger: CompactionTrigger::AutomaticMidTurn
+                }
+        ))
+        .then_some((active.id, active.mode))
     }
 
     /// Root turn work excludes management, which does not publish idle barriers.
@@ -696,6 +732,7 @@ impl SessionState {
         self.next_mode = SessionMode::Build;
         self.persistence_error = None;
         self.activity = SessionActivity::Idle;
+        self.deferred_model_picker = false;
         self.mcp_loading = false;
         self.quiescent = true;
         self.telemetry = std::array::from_fn(|_| RoleTelemetry::default());

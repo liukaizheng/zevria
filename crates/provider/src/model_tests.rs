@@ -665,7 +665,7 @@ async fn session_only_header_failure_without_conversion_preserves_selections_and
     };
     assert!(
         matches!(manage(&mut engine, request.clone()).await, Result::Rejected {
-        code, message, checkpoint_installed: false, current_revision: None,
+        code, message, checkpoint_installed: false, current_revision: None, queue_paused: false,
     } if code == "session_save_failed" && message.contains("config was not modified") && message.contains("Retry /model-session"))
     );
     assert_eq!(std::fs::read(&saved).unwrap(), bytes);

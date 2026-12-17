@@ -292,6 +292,7 @@ fn pending_mode_selection_blocks_model_picker_cancellation_and_repeated_switches
     views.apply(SessionEvent::Manage(ManagementEvent::ModelsResult {
         request_id: request_id.clone(),
         result: Box::new(zevria_model::models::ModelManagementResult::Catalog {
+            session_generation: "test-runtime".into(),
             mode: captured,
             scope,
             current: zevria_model::models::ModelSelection::new(

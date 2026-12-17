@@ -49,6 +49,16 @@ impl App {
         workspace_header_required: bool,
         cursor_owned: bool,
     ) -> FrameLayout {
+        self.render_surface_with_model_change(frame, workspace_header_required, cursor_owned, None)
+    }
+
+    pub(crate) fn render_surface_with_model_change(
+        &mut self,
+        frame: &mut Frame,
+        workspace_header_required: bool,
+        cursor_owned: bool,
+        pending_model: Option<String>,
+    ) -> FrameLayout {
         let surface = self.surface();
         let context = self.key_context(surface);
         let eligibility = self.hint_eligibility();
@@ -112,17 +122,32 @@ impl App {
                     .bg(theme().surfaces.canvas),
             );
         }
-        if let Some(label) = quote_strip
-            && !inspect
-            && !plan_approval
-            && layout.conversation_content.height > 1
+        let model_status = pending_model.map(|next| match &parts.status.profile {
+            Some(profile) => format!("Current: {profile} · {next} [Alt+M]"),
+            None => format!("{next} [Alt+M]"),
+        });
+        for label in [
+            quote_strip.filter(|_| !inspect && !plan_approval),
+            model_status,
+        ]
+        .into_iter()
+        .flatten()
         {
             let content = layout.conversation_content;
+            if content.height <= 1 {
+                break;
+            }
+            let lines = Paragraph::new(label)
+                .style(Style::new().fg(theme().text.secondary))
+                .wrap(Wrap { trim: true });
+            let height = rows_to_u16(lines.line_count(content.width.max(1)))
+                .min(content.height - 1)
+                .min(2);
             frame.render_widget(
-                Paragraph::new(label).style(Style::new().fg(theme().text.secondary)),
+                lines,
                 Rect {
-                    height: 1,
-                    y: content.bottom() - 1,
+                    height,
+                    y: content.bottom() - height,
                     ..content
                 },
             );
@@ -132,7 +157,7 @@ impl App {
                 &mut layout.conversation_scrollbar,
                 &mut layout.selection_band,
             ] {
-                area.height = area.height.saturating_sub(1);
+                area.height = area.height.saturating_sub(height);
             }
         }
         let banner_width = layout.conversation_content.width;

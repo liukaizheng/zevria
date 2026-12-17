@@ -1120,6 +1120,7 @@ impl SessionModel {
                 ..Default::default()
             };
         }
+        self.session.finish_model_management();
         // Finish even an unpromoted pending turn; management has no cancel target.
         if self.session.cancel_target().is_some() {
             return self.reduce(SessionEvent::Turn(TurnEvent::Failed {
@@ -1127,7 +1128,6 @@ impl SessionModel {
                 error: "The session engine stopped.".into(),
             }));
         }
-        self.session.finish_model_management();
         Reduction::default()
     }
     pub fn cancel(&self) -> Option<ControlCommand> {
@@ -1222,7 +1222,10 @@ impl SessionModel {
         if !self.scope.is_root() {
             return Err("Return to the root conversation to change models.");
         }
-        if self.is_busy() {
+        if self.pending_edit.is_some()
+            || self.session.has_deferred_model_picker()
+            || (self.is_busy() && self.session.model_change_turn().is_none())
+        {
             return Err("Wait for the current operation to finish before changing models.");
         }
         if self.session.persistence_error().is_some() {
@@ -1238,6 +1241,10 @@ impl SessionModel {
 
     pub fn begin_model_management(&mut self) -> Option<SessionMode> {
         self.model_selection_available().ok()?;
+        if let Some((_, mode)) = self.session.model_change_turn() {
+            self.session.begin_deferred_model_picker();
+            return Some(mode);
+        }
         let mode = self.next_mode();
         self.session
             .begin_operation(OperationKind::ModelManagement, mode, role_for_mode(mode))

@@ -579,17 +579,17 @@ impl DesktopWindow {
             self.close_shortcuts(window, cx);
             return;
         }
-        if self.controller.read(cx).model().controls.models.is_open() {
-            self.controller
-                .update(cx, |this, cx| this.cancel_model_selection(cx));
-            return;
-        }
         if let Some(question) = &self.controller.read(cx).model().controls.question {
             if !question.request.dismissible {
                 return;
             }
             self.controller
                 .update(cx, |this, cx| this.answer_question(true, cx));
+            return;
+        }
+        if self.controller.read(cx).model().controls.models.is_open() {
+            self.controller
+                .update(cx, |this, cx| this.close_model_picker(cx));
             return;
         }
         if self.cancel_git_diff(window, cx) {
@@ -677,16 +677,14 @@ impl DesktopWindow {
     }
     fn confirm_decision(&mut self, cx: &mut Context<Self>) {
         let controller = self.controller.read(cx);
-        if controller.pending_quit()
-            || controller.capturing_dialog()
-            || controller.model().controls.models.is_open()
-        {
+        if controller.pending_quit() || controller.capturing_dialog() {
             return;
         }
-        if controller.model().controls.question.is_some() {
+        let model = controller.model();
+        if model.controls.question.is_some() {
             self.controller
                 .update(cx, |controller, cx| controller.answer_question(false, cx));
-        } else if controller.model().root.workflow.dialog().is_some() {
+        } else if !model.controls.models.is_open() && model.root.workflow.dialog().is_some() {
             self.controller.update(cx, |controller, cx| {
                 controller.plan_decision(zevria_workflow::PlanDecision::Implement, cx)
             });

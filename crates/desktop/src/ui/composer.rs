@@ -303,6 +303,7 @@ impl DesktopWindow {
             return div().into_any_element();
         };
         let busy = slot.model.root.is_busy();
+        let turn_in_progress = slot.model.root.session.has_turn_work();
         let mode = controller.model().root.next_mode();
         let recalling = slot.edit.is_recalling();
         let applying_edit = slot.edit.is_awaiting_acceptance();
@@ -579,7 +580,7 @@ impl DesktopWindow {
                     })),
             );
         }
-        if busy {
+        if turn_in_progress {
             footer = footer.child(
                 stop_turn_button("stop", false, cancelling, cx)
                     .tooltip(format!("Stop turn {}", Shortcut::STOP.label()))
@@ -604,7 +605,7 @@ impl DesktopWindow {
                         Shortcut::ENTER.label(),
                         Shortcut::SHIFT_ENTER.label()
                     ))
-                    .disabled(!editable || empty_send)
+                    .disabled(!editable || busy || empty_send)
                     .when(!editable, |b| b.opacity(0.5))
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
             );

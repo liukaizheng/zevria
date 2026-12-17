@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use zevria_foundation::policy::TurnId;
+use zevria_model::models::{ModelManagementRequest, ModelManagementResult};
 use zevria_session_api::command::{ControlCommand, ManagementCommand, SessionCommand, TurnCommand};
 use zevria_session_api::event::{ModeSelectionResult, SessionEvent, SessionEventSender};
 use zevria_session_api::provider::ModelProvider;
@@ -21,6 +22,9 @@ use zevria_transcript::SessionReplayError;
 use zevria_workflow::ensemble::latest_ensemble_recovery;
 use zevria_workflow::ensemble_review::WorkerControlResult;
 
+mod model_change;
+use model_change::{ActiveModelTurn, ModelQueue, model_busy};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RunControl {
     Continue,
@@ -32,7 +36,23 @@ enum ActiveWork {
     Maintenance {
         request_id: String,
         cancellation: CancellationToken,
+        models: bool,
     },
+    PausedModelChange,
+}
+
+struct RunQueue {
+    pending: VecDeque<TurnWork>,
+    models: ModelQueue,
+}
+
+impl RunQueue {
+    fn take_next(&mut self) -> Option<TurnWork> {
+        if self.models.is_held() {
+            return None;
+        }
+        self.pending.pop_front()
+    }
 }
 
 struct ActiveWorkControl {
@@ -43,6 +63,7 @@ struct ActiveWorkControl {
     command_jobs: Option<zevria_session_api::CommandJobs>,
     skill_queries: Arc<Mutex<zevria_instructions::skill::SkillContext>>,
     mcp_queries: Option<Arc<dyn zevria_session_api::mcp::McpSessionService>>,
+    model_turn: Option<ActiveModelTurn>,
 }
 
 impl<P: ModelProvider> SessionEngine<P> {
@@ -61,7 +82,10 @@ impl<P: ModelProvider> SessionEngine<P> {
         events: SessionEventSender,
     ) -> Result<(), SessionReplayError> {
         self.ensure_replay_valid()?;
-        let mut pending = self.restored_work();
+        let mut queue = RunQueue {
+            pending: self.restored_work(),
+            models: ModelQueue::default(),
+        };
         let mut mcp_changes = self.capabilities.mcp.as_ref().map(|mcp| mcp.changes());
         self.sync_mcp(&events).await;
         let mut completions = self
@@ -70,25 +94,26 @@ impl<P: ModelProvider> SessionEngine<P> {
             .as_ref()
             .filter(|jobs| !jobs.is_closed())
             .map(|jobs| jobs.completions_changed());
-        if pending.is_empty() && commands.is_empty() {
+        if queue.pending.is_empty() && commands.is_empty() {
             self.refresh_continuation_offer(&events).await;
         }
         let mut prewarmed = false;
-        loop {
-            let control = if let Some(work) = pending.pop_front() {
+        while !events.is_closed() {
+            let control = if let Some(work) = queue.take_next() {
                 prewarmed = false;
-                self.dispatch_work(work, &mut commands, &mut pending, &events)
+                self.dispatch_work(work, &mut commands, &mut queue, &events)
                     .await?
             } else {
                 let role = self.policies.policy(self.selected_mode()).model_role;
                 tokio::select! {
                     biased;
+                    () = events.closed() => break,
                     command = commands.recv() => {
                         let Some(command) = command else { break };
                         // The idle future is dropped before command dispatch.
                         // Completing the command begins a fresh idle period.
                         prewarmed = false;
-                        self.dispatch_idle(command, &mut commands, &mut pending, &events).await?
+                        self.dispatch_idle(command, &mut commands, &mut queue, &events).await?
                     }
                     changed = async {
                         match &mut completions {
@@ -110,7 +135,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                         self.sync_mcp(&events).await;
                         RunControl::Continue
                     }
-                    () = self.provider.prewarm(role), if !prewarmed => {
+                    () = self.provider.prewarm(role), if !prewarmed && !queue.models.is_held() => {
                         prewarmed = true;
                         RunControl::Continue
                     }
@@ -119,7 +144,7 @@ impl<P: ModelProvider> SessionEngine<P> {
             if control == RunControl::Shutdown {
                 break;
             }
-            if pending.is_empty() && commands.is_empty() {
+            if queue.pending.is_empty() && commands.is_empty() {
                 self.refresh_continuation_offer(&events).await;
             }
         }
@@ -155,7 +180,7 @@ impl<P: ModelProvider> SessionEngine<P> {
         &mut self,
         command: SessionCommand,
         commands: &mut mpsc::UnboundedReceiver<SessionCommand>,
-        pending: &mut VecDeque<TurnWork>,
+        queue: &mut RunQueue,
         events: &SessionEventSender,
     ) -> Result<RunControl, SessionReplayError> {
         self.ensure_replay_valid()?;
@@ -172,14 +197,36 @@ impl<P: ModelProvider> SessionEngine<P> {
             CommandAction::Dispatch(command) => command,
             CommandAction::Queue(_) => unreachable!("idle work is dispatched, not queued"),
         };
+        if queue.models.is_held()
+            && matches!(command, SessionCommand::Turn(_) | SessionCommand::Manage(_))
+            && !matches!(
+                command,
+                SessionCommand::Manage(ManagementCommand::Models { .. })
+            )
+        {
+            if let SessionCommand::Turn(command) = command {
+                queue.pending.push_back(TurnWork::Command(command));
+                return Ok(RunControl::Continue);
+            }
+            let control = self.work_control(
+                ActiveWork::PausedModelChange,
+                Arc::new(Mutex::new(self.management_skill_context()?)),
+                None,
+            );
+            let (action, reply) = control.handle_command::<P>(Some(command), &mut queue.pending);
+            if let Some(reply) = reply {
+                let _ = events.send(reply).await;
+            }
+            return Ok(action);
+        }
         match command {
             SessionCommand::Turn(command) => {
-                self.dispatch_work(TurnWork::Command(command), commands, pending, events)
+                self.dispatch_work(TurnWork::Command(command), commands, queue, events)
                     .await
             }
             SessionCommand::Manage(ManagementCommand::SetMode { request_id, mode }) => {
                 self.manage_mode(request_id, mode, events).await?;
-                if pending.is_empty() && commands.is_empty() {
+                if queue.pending.is_empty() && commands.is_empty() {
                     self.refresh_continuation_offer(events).await;
                 }
                 Ok(RunControl::Continue)
@@ -195,23 +242,8 @@ impl<P: ModelProvider> SessionEngine<P> {
                 request_id,
                 request,
             }) => {
-                let cancellation = CancellationToken::new();
-                let control = ActiveWorkControl {
-                    side_chat_tx: self.capabilities.side_chat_tx.clone(),
-                    work: ActiveWork::Maintenance {
-                        request_id: request_id.clone(),
-                        cancellation: cancellation.clone(),
-                    },
-                    question_responder: self.capabilities.question_responder.clone(),
-                    worker_controls: self.capabilities.worker_controls.clone(),
-                    command_jobs: self.capabilities.command_jobs.clone(),
-                    skill_queries: Arc::new(Mutex::new(self.management_skill_context()?)),
-                    mcp_queries: self.capabilities.mcp.clone(),
-                };
-                let active = self
-                    .manage_models(request_id, request, events, &cancellation)
-                    .boxed();
-                Self::supervise(active, &control, commands, pending, events).await
+                self.dispatch_models(request_id, request, commands, queue, events)
+                    .await
             }
             SessionCommand::Manage(ManagementCommand::Mcp {
                 request_id,
@@ -223,18 +255,15 @@ impl<P: ModelProvider> SessionEngine<P> {
                         .await;
                     return Ok(RunControl::Continue);
                 }
-                let control = ActiveWorkControl {
-                    side_chat_tx: self.capabilities.side_chat_tx.clone(),
-                    work: ActiveWork::Maintenance {
+                let control = self.work_control(
+                    ActiveWork::Maintenance {
                         request_id: request_id.clone(),
                         cancellation: cancellation.clone(),
+                        models: false,
                     },
-                    question_responder: self.capabilities.question_responder.clone(),
-                    worker_controls: self.capabilities.worker_controls.clone(),
-                    command_jobs: self.capabilities.command_jobs.clone(),
-                    skill_queries: Arc::new(Mutex::new(self.management_skill_context()?)),
-                    mcp_queries: self.capabilities.mcp.clone(),
-                };
+                    Arc::new(Mutex::new(self.management_skill_context()?)),
+                    None,
+                );
                 Self::supervise(
                     async {
                         self.manage_mcp(request_id, request, events, &cancellation)
@@ -244,12 +273,31 @@ impl<P: ModelProvider> SessionEngine<P> {
                     .boxed(),
                     &control,
                     commands,
-                    pending,
+                    &mut queue.pending,
                     events,
                 )
                 .await
+                .map(|(outcome, ())| outcome)
             }
             SessionCommand::Control(_) => unreachable!("control plane consumed the command"),
+        }
+    }
+
+    fn work_control(
+        &self,
+        work: ActiveWork,
+        skill_queries: Arc<Mutex<zevria_instructions::skill::SkillContext>>,
+        model_turn: Option<ActiveModelTurn>,
+    ) -> ActiveWorkControl {
+        ActiveWorkControl {
+            work,
+            side_chat_tx: self.capabilities.side_chat_tx.clone(),
+            question_responder: self.capabilities.question_responder.clone(),
+            worker_controls: self.capabilities.worker_controls.clone(),
+            command_jobs: self.capabilities.command_jobs.clone(),
+            skill_queries,
+            mcp_queries: self.capabilities.mcp.clone(),
+            model_turn,
         }
     }
 
@@ -257,14 +305,15 @@ impl<P: ModelProvider> SessionEngine<P> {
         &mut self,
         work: TurnWork,
         commands: &mut mpsc::UnboundedReceiver<SessionCommand>,
-        pending: &mut VecDeque<TurnWork>,
+        queue: &mut RunQueue,
         events: &SessionEventSender,
     ) -> Result<RunControl, SessionReplayError> {
+        queue.models.last_turn = None;
         let turn = self.next_turn(work.mode());
         if matches!(
             &work,
             TurnWork::Command(TurnCommand::ContinueAfterJobs { .. })
-        ) && (!pending.is_empty() || !commands.is_empty())
+        ) && (!queue.pending.is_empty() || !commands.is_empty())
         {
             self.capabilities
                 .job_follow
@@ -278,25 +327,54 @@ impl<P: ModelProvider> SessionEngine<P> {
             )
             .await?;
             self.refresh_continuation_offer(events).await;
-            if self.capabilities.idle_notifications && pending.is_empty() {
+            if self.capabilities.idle_notifications && queue.pending.is_empty() {
                 let _ = events.send(SessionEvent::EngineIdle).await;
             }
             return Ok(RunControl::Continue);
         }
-        let control = ActiveWorkControl {
-            side_chat_tx: self.capabilities.side_chat_tx.clone(),
-            work: ActiveWork::Turn(turn.clone()),
-            question_responder: self.capabilities.question_responder.clone(),
-            worker_controls: self.capabilities.worker_controls.clone(),
-            command_jobs: self.capabilities.command_jobs.clone(),
-            skill_queries: self.enter_turn()?,
-            mcp_queries: self.capabilities.mcp.clone(),
-        };
+        let skill_queries = self.enter_turn()?;
+        let model_turn = self.active_model_turn(&work);
+        let control = self.work_control(ActiveWork::Turn(turn.clone()), skill_queries, model_turn);
         // Preserve the Send-only provider contract by erasing the nested future.
         let active = self.execute_turn(work, events, &turn).boxed();
-        let outcome = Self::supervise(active, &control, commands, pending, events).await;
+        let outcome = Self::supervise(active, &control, commands, &mut queue.pending, events).await;
         self.exit_turn();
-        if outcome == Ok(RunControl::Continue) && pending.is_empty() {
+        if outcome.is_err() {
+            events.stream_cleared(turn.id);
+        }
+        if outcome?.0 == RunControl::Shutdown || commands.is_closed() || events.is_closed() {
+            return Ok(RunControl::Shutdown);
+        }
+        if let Some(model_turn) = control.model_turn.as_ref().filter(|turn| turn.started()) {
+            queue.models.last_turn = Some((turn.id, turn.mode));
+            // Intake commands already buffered at the boundary. In particular,
+            // finishing in the same poll as another command must not let the
+            // FIFO overtake a selection (or its withdrawal) behind that command.
+            for _ in 0..commands.len() {
+                let Ok(command) = commands.try_recv() else {
+                    break;
+                };
+                let (action, reply) =
+                    control.handle_command::<P>(Some(command), &mut queue.pending);
+                if let Some(reply) = reply {
+                    let _ = events.send(reply).await;
+                }
+                if action == RunControl::Shutdown {
+                    return Ok(RunControl::Shutdown);
+                }
+            }
+            if commands.is_closed() || events.is_closed() {
+                return Ok(RunControl::Shutdown);
+            }
+            if self
+                .finish_model_turn(model_turn, commands, queue, events)
+                .await?
+                == RunControl::Shutdown
+            {
+                return Ok(RunControl::Shutdown);
+            }
+        }
+        if queue.pending.is_empty() {
             if commands.is_empty() {
                 self.refresh_continuation_offer(events).await;
             }
@@ -304,22 +382,23 @@ impl<P: ModelProvider> SessionEngine<P> {
                 let _ = events.send(SessionEvent::EngineIdle).await;
             }
         }
-        if outcome.is_err() {
-            events.stream_cleared(turn.id);
-        }
-        outcome
+        Ok(RunControl::Continue)
     }
 
-    async fn supervise(
-        mut active: futures_util::future::BoxFuture<'_, Result<(), SessionReplayError>>,
+    async fn supervise<T>(
+        mut active: futures_util::future::BoxFuture<'_, Result<T, SessionReplayError>>,
         control: &ActiveWorkControl,
         commands: &mut mpsc::UnboundedReceiver<SessionCommand>,
         pending: &mut VecDeque<TurnWork>,
         events: &SessionEventSender,
-    ) -> Result<RunControl, SessionReplayError> {
+    ) -> Result<(RunControl, T), SessionReplayError> {
         let outcome = loop {
             tokio::select! {
                 biased;
+                () = events.closed() => {
+                    control.cancel(None);
+                    break active.await.map(|value| (RunControl::Shutdown, value));
+                }
                 incoming = commands.recv() => {
                     // Apply control effects before polling work that may be
                     // immediately ready; only reply publication may suspend.
@@ -340,23 +419,30 @@ impl<P: ModelProvider> SessionEngine<P> {
                             // completion still owes the correlated control reply.
                             break match result {
                                 Err(error) => Err(error),
-                                Ok(()) => Ok(replying.await),
+                                Ok(value) => Ok((replying.await, value)),
                             };
                         },
                         action = &mut replying => action,
                     };
                     if action == RunControl::Shutdown {
-                        break active.await.map(|()| RunControl::Shutdown);
+                        break active.await.map(|value| (RunControl::Shutdown, value));
                     }
                 },
-                result = &mut active => break result.map(|()| RunControl::Continue),
+                result = &mut active => break result.map(|value| (RunControl::Continue, value)),
             }
         };
-        if outcome.is_err() || outcome == Ok(RunControl::Shutdown) {
+        if !matches!(outcome, Ok((RunControl::Continue, _))) {
             pending.clear();
         }
         outcome
     }
+}
+
+fn models_reply(request_id: String, result: ModelManagementResult) -> SessionEvent {
+    SessionEvent::Manage(ManagementEvent::ModelsResult {
+        request_id,
+        result: Box::new(result),
+    })
 }
 
 pub(in crate::session) fn command_control_reply(
@@ -546,25 +632,31 @@ impl CommandRouter<'_> {
                 request_id,
                 request,
             })) => {
-                if let Some(ActiveWork::Maintenance {
-                    request_id: active_id,
-                    cancellation,
-                }) = self.active.map(|active| &active.work)
-                    && active_id == &request_id
-                    && matches!(
-                        request,
-                        zevria_model::models::ModelManagementRequest::Cancel
-                    )
-                {
-                    cancellation.cancel();
-                } else {
-                    reply = Some(SessionEvent::Manage(ManagementEvent::ModelsResult {
-                        request_id,
-                        result: Box::new(zevria_model::models::ModelManagementResult::rejected(
-                            "busy",
-                            "model changes require an idle root session; request was not queued",
-                        )),
-                    }));
+                let active = self.active.expect("active model routing");
+                match &active.work {
+                    ActiveWork::Maintenance {
+                        request_id: active_id,
+                        cancellation,
+                        models: true,
+                    } if active_id == &request_id
+                        && matches!(request, ModelManagementRequest::Cancel) =>
+                    {
+                        cancellation.cancel();
+                    }
+                    ActiveWork::Turn(turn) if active.model_turn.is_some() => {
+                        let question_pending = active
+                            .question_responder
+                            .as_ref()
+                            .is_some_and(QuestionResponder::has_pending);
+                        let result = active.model_turn.as_ref().expect("turn projection").handle(
+                            turn,
+                            question_pending,
+                            &request_id,
+                            request,
+                        );
+                        reply = Some(models_reply(request_id, result));
+                    }
+                    _ => reply = Some(models_reply(request_id, model_busy())),
                 }
             }
             Some(SessionCommand::Manage(ManagementCommand::Mcp {

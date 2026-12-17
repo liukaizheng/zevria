@@ -199,7 +199,8 @@ pub enum CommandControlAction {
     MoveToBackground { id: CommandJobId },
 }
 
-/// Idle-only correlated maintenance. Queries may be serviced while busy.
+/// Correlated maintenance. Queries and turn-bound model registration may be
+/// serviced while busy; model changes themselves run between turns.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ManagementCommand {
     /// Authoritative idle-only root selection; never allocates a turn. Pending
@@ -208,6 +209,7 @@ pub enum ManagementCommand {
         request_id: String,
         mode: SessionMode,
     },
+    /// One request id for catalog, selection, confirmation, and recovery.
     Models {
         request_id: String,
         request: crate::models::ModelManagementRequest,
