@@ -1,4 +1,5 @@
-//! Native file-only Markdown preview. Conversation and Plan keep their own extensions.
+//! Native file Markdown preview. Conversation shares the rasterizer, not the extensions.
+pub(super) mod diagram_rasters;
 mod extensions;
 mod images;
 mod mermaid;

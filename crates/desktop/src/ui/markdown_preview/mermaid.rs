@@ -1,5 +1,5 @@
-//! In-process Mermaid layout and native, scale-aware SVG raster cache.
-use super::svg;
+//! In-process Mermaid layout with theme-aware native rasterization.
+use super::{diagram_rasters, svg};
 use crate::ui::{style, theme::palette};
 use gpui_kit::{
     component::Sizable,
@@ -8,21 +8,14 @@ use gpui_kit::{
     *,
 };
 use mermaid_rs_renderer::{LayoutConfig, Theme, compute_layout, parse_mermaid, render_svg};
-use std::{
-    collections::{HashSet, VecDeque},
-    sync::Arc,
-};
+use std::sync::Arc;
 
 const MAX_SOURCE: usize = 32 * 1024;
-const MAX_SVG: usize = 2 * 1024 * 1024;
-const MAX_CACHE_BYTES: usize = 32 * 1024 * 1024;
-const MAX_CACHE_ENTRIES: usize = 128;
-const MAX_PENDING: usize = 4;
 const UNAVAILABLE: &str = "This diagram could not be rendered. Showing Mermaid source.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct Key {
-    source: Arc<str>,
+pub(super) struct Key {
+    pub(super) source: Arc<str>,
     colors: [u32; 7],
     scale: u32,
 }
@@ -89,95 +82,24 @@ impl Key {
         }
     }
 
-    fn raster(&self, renderer: SvgRenderer) -> Option<Arc<RenderImage>> {
+    pub(super) fn raster(&self, renderer: SvgRenderer) -> Option<Arc<RenderImage>> {
         if self.source.len() > MAX_SOURCE || self.source.lines().count() > 512 {
             return None;
         }
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let parsed = parse_mermaid(&self.source).ok()?;
-            let graph = parsed.graph;
-            // Dense graphs can cost much more to lay out than their source size suggests.
-            if graph.nodes.len() > 192 || graph.edges.len() > 384 || graph.subgraphs.len() > 48 {
-                return None;
-            }
-            let theme = self.theme();
-            let config = LayoutConfig::default();
-            let layout = compute_layout(&graph, &theme, &config);
-            let svg = render_svg(&layout, &theme, &config);
-            if svg.len() > MAX_SVG {
-                return None;
-            }
-            svg::render(svg.as_bytes(), renderer, f32::from_bits(self.scale), false)
-        }))
-        .ok()
-        .flatten()
-    }
-}
-
-type Raster = Option<Arc<RenderImage>>; // Failures are cached too.
-
-#[derive(Default)]
-pub(super) struct MermaidRasters {
-    entries: VecDeque<(Key, Raster, usize)>,
-    pending: HashSet<Key>,
-    bytes: usize,
-}
-impl Global for MermaidRasters {}
-
-impl MermaidRasters {
-    fn lookup(&mut self, key: &Key) -> Option<Raster> {
-        let index = self
-            .entries
-            .iter()
-            .position(|(candidate, _, _)| candidate == key)?;
-        let entry = self.entries.remove(index)?;
-        let value = entry.1.clone();
-        self.entries.push_back(entry);
-        Some(value)
-    }
-
-    fn insert(&mut self, key: Key, value: Raster) -> Vec<Arc<RenderImage>> {
-        self.pending.remove(&key);
-        let cost = key.source.len()
-            + value
-                .as_ref()
-                .and_then(|image| image.as_bytes(0))
-                .map_or(0, <[u8]>::len);
-        self.entries.push_back((key, value, cost));
-        self.bytes += cost;
-        let mut evicted = Vec::new();
-        while self.entries.len() > MAX_CACHE_ENTRIES || self.bytes > MAX_CACHE_BYTES {
-            let (_, image, cost) = self.entries.pop_front().unwrap();
-            self.bytes -= cost;
-            evicted.extend(image);
+        let parsed = parse_mermaid(&self.source).ok()?;
+        let graph = parsed.graph;
+        // Dense graphs can cost much more to lay out than their source size suggests.
+        if graph.nodes.len() > 192 || graph.edges.len() > 384 || graph.subgraphs.len() > 48 {
+            return None;
         }
-        evicted
-    }
-
-    fn request(key: Key, cx: &mut App) -> Option<Raster> {
-        let cache = cx.default_global::<Self>();
-        if let Some(result) = cache.lookup(&key) {
-            return Some(result);
+        let theme = self.theme();
+        let config = LayoutConfig::default();
+        let layout = compute_layout(&graph, &theme, &config);
+        let svg = render_svg(&layout, &theme, &config);
+        if svg.len() > svg::MAX_SVG_BYTES {
+            return None;
         }
-        if cache.pending.len() < MAX_PENDING && cache.pending.insert(key.clone()) {
-            let renderer = cx.svg_renderer();
-            let work = cx.background_spawn({
-                let key = key.clone();
-                async move { key.raster(renderer) }
-            });
-            cx.spawn(async move |cx| {
-                let image = work.await;
-                cx.update(|cx| {
-                    let evicted = cx.global_mut::<Self>().insert(key, image);
-                    for image in evicted {
-                        cx.drop_image(image, None);
-                    }
-                    cx.refresh_windows();
-                });
-            })
-            .detach();
-        }
-        None
+        svg::render(svg.as_bytes(), renderer, f32::from_bits(self.scale), false)
     }
 }
 
@@ -202,7 +124,7 @@ pub(super) fn render(
             } else if source.len() > MAX_SOURCE {
                 Some(None)
             } else {
-                MermaidRasters::request(Key::new(source.clone(), window, cx), cx)
+                diagram_rasters::request_mermaid(Key::new(source.clone(), window, cx), cx)
             };
             let error = matches!(raster, Some(None));
             let header = div()
@@ -294,8 +216,8 @@ pub(super) fn render(
 
 #[cfg(test)]
 mod tests {
-    use super::{Key, MAX_CACHE_ENTRIES, MermaidRasters};
-    use gpui_kit::{RenderImage, TestAppContext};
+    use super::{Key, diagram_rasters};
+    use gpui_kit::TestAppContext;
     use std::sync::Arc;
 
     fn diagram(source: &str) -> Key {
@@ -317,47 +239,29 @@ mod tests {
         light.colors[0] = 0xe1e1e1;
         light.colors[1] = 0xf0f0f0;
         light.colors[3] = 0x222222;
-        let mut cache = MermaidRasters::default();
-        cache.insert(key.clone(), Some(dark.clone()));
-        assert!(cache.lookup(&light).is_none());
-        assert_eq!(cache.lookup(&key).flatten().unwrap().id, dark.id);
+        cx.update(|cx| assert!(diagram_rasters::request_mermaid(key.clone(), cx).is_none()));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let cached = diagram_rasters::request_mermaid(key.clone(), cx)
+                .flatten()
+                .expect("cached Mermaid bitmap");
+            assert_eq!(cached.as_bytes(0), dark.as_bytes(0));
+            assert!(diagram_rasters::request_mermaid(light.clone(), cx).is_none());
+            assert!(matches!(
+                diagram_rasters::SvgKey::new(key.source.clone(), 1.).request(cx),
+                diagram_rasters::RasterRequest::Pending(_)
+            ));
+        });
         assert_ne!(
             dark.as_bytes(0),
             light.raster(renderer.clone()).unwrap().as_bytes(0)
         );
         key.scale = 2f32.to_bits();
-        assert!(cache.lookup(&key).is_none());
+        cx.update(|cx| assert!(diagram_rasters::request_mermaid(key.clone(), cx).is_none()));
         let hidpi = key.raster(renderer.clone()).unwrap();
         assert!((i32::from(hidpi.size(0).width) - 2 * i32::from(dark.size(0).width)).abs() <= 1);
         let sequence = diagram("sequenceDiagram\nAlice->>Bob: Hello\nBob-->>Alice: Hi");
         assert!(sequence.raster(renderer.clone()).is_some());
         assert!(diagram("invalid [ mermaid").raster(renderer).is_none());
-    }
-
-    #[test]
-    fn lru_evicts_the_least_recent_image_and_returns_it_for_release() {
-        let mut cache = MermaidRasters::default();
-        let image = Arc::new(RenderImage::new([image::Frame::new(
-            image::RgbaImage::new(1, 1),
-        )]));
-        let weak = Arc::downgrade(&image);
-        let first = diagram("first");
-        cache.insert(first.clone(), Some(image));
-        let second = diagram("second");
-        cache.insert(second.clone(), None);
-        for n in 2..MAX_CACHE_ENTRIES {
-            cache.insert(diagram(&n.to_string()), None);
-        }
-        assert!(cache.lookup(&first).is_some());
-        assert!(cache.insert(diagram("extra"), None).is_empty());
-        assert!(cache.lookup(&second).is_none());
-        for n in 0..MAX_CACHE_ENTRIES - 2 {
-            assert!(cache.insert(diagram(&format!("new{n}")), None).is_empty());
-        }
-        let evicted = cache.insert(diagram("last"), None);
-        assert_eq!(evicted.len(), 1);
-        drop(evicted);
-        assert!(weak.upgrade().is_none());
-        assert_eq!(cache.entries.len(), MAX_CACHE_ENTRIES);
     }
 }

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 620">
+  <title>漏斗算法示意图</title>
+  <desc>左边从 S 看门 4，右边从 A 看向 T。</desc>
+  <style>
+    .panel { fill: #eef3f8; stroke: #73869a; stroke-width: 3; }
+    .label { fill: #172636; font: 36px sans-serif; }
+    .wall { fill: none; stroke: #516b83; stroke-width: 5; }
+    .funnel { fill: #cce6ff; stroke: #1768ac; stroke-width: 5; }
+  </style>
+  <defs><path id="corridor" class="wall" d="M 40 190 L 135 140 262 185 420 128 M 40 480 L 145 440 280 492 420 395"/></defs>
+  <g transform="translate(24 30)">
+    <rect class="panel" width="456" height="560" rx="16"/>
+    <text class="label" x="32" y="70">从 S 看门 4</text>
+    <path class="funnel" d="M 64 352 L 416 166 416 387 Z"/>
+    <use href="#corridor"/>
+    <circle cx="64" cy="352" r="10" fill="#1768ac"/>
+  </g>
+  <g transform="translate(520 30)">
+    <rect class="panel" width="456" height="560" rx="16"/>
+    <text class="label" x="32" y="70">从 A 看向 T</text>
+    <path class="funnel" d="M 143 278 L 416 166 416 387 Z"/>
+    <use href="#corridor"/>
+    <circle cx="143" cy="278" r="10" fill="#1768ac"/>
+  </g>
+</svg>

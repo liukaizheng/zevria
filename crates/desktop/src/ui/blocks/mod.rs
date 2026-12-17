@@ -1,5 +1,6 @@
 //! Retained renderers for the desktop timeline. Wire data is only used for copy.
 mod job_notice;
+mod svg_fence;
 pub(super) mod web;
 
 use super::{
@@ -29,13 +30,14 @@ use gpui_kit::{
     assets::IconName as Lucide,
     base::{
         AccordionTrigger, FocusableExt, GlobalState, TextSelection,
-        text::{CodeBlock, TextView},
+        text::{CodeBlock, MarkdownExtensions, TextView},
     },
     prelude::*,
     *,
 };
 use std::{
     borrow::Cow,
+    cell::OnceCell,
     collections::{HashMap, HashSet},
     sync::Arc,
 };
@@ -131,6 +133,8 @@ pub struct BlockView {
     side_chat: Option<zevria_foundation::SideChatId>,
     source_slot: Option<crate::controller::SlotId>,
     text: Entity<TextViewState>,
+    prose_extensions: OnceCell<MarkdownExtensions>,
+    svg_fences: HashMap<usize, Entity<svg_fence::FenceState>>,
     text_source: String,
     plain: bool,
     show_all_output: bool,
@@ -253,6 +257,8 @@ impl BlockView {
             attachments: Self::attachments(&row.data),
             row,
             text,
+            prose_extensions: OnceCell::new(),
+            svg_fences: HashMap::new(),
             text_source,
             plain,
             show_all_output: false,
@@ -402,10 +408,12 @@ impl BlockView {
             && let Some((text, plain)) = Self::text_source(&self.row)
         {
             if plain != self.plain {
+                self.svg_fences.clear();
                 self.text = cx.new(|cx| Self::parse_text(&text, plain, cx));
                 self._text = Self::watch_text(&self.text, cx);
                 self.plain = plain;
             } else if self.text_source != text {
+                self.svg_fences.retain(|&start, _| start < text.len());
                 let source = if plain {
                     Cow::Owned(plain_html(&text))
                 } else {
@@ -978,9 +986,18 @@ impl BlockView {
             })
     }
 
-    fn rich_text(&self, document: bool, cx: &App) -> TextView {
+    fn rich_text(&self, document: bool, cx: &Context<Self>) -> TextView {
+        let extensions = if matches!(self.data.kind, BlockKind::Prose { plain: false }) {
+            // The renderer is bound to this retained row. It reads the current
+            // phase even if the Markdown source (and parsed tree) hasn't changed.
+            self.prose_extensions
+                .get_or_init(|| svg_fence::extensions(cx.weak_entity()))
+                .clone()
+        } else {
+            math::extensions()
+        };
         TextView::new(&self.text)
-            .markdown_extensions(math::extensions())
+            .markdown_extensions(extensions)
             .style(style::markdown(cx, document))
             .code_block_actions(code_block_header)
             .scrollable(false)

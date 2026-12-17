@@ -2881,6 +2881,674 @@ fn code_copy_feedback_is_reclickable_and_scoped_to_each_block(cx: &mut TestAppCo
     assert_labels(["Copy code", "Copy code"], cx);
 }
 
+const CHAT_FUNNEL: &str = include_str!("../../tests/fixtures/chat-funnel.svg");
+
+fn svg_reply(source: &str) -> String {
+    format!("```svg\n{}\n```", source.trim_end())
+}
+
+fn render_svg_reply(window: Window, cx: &mut TestAppContext) {
+    // Markdown parsing, then rasterization, then the remeasured timeline row.
+    for _ in 0..3 {
+        interact(window, cx, |_, _| {});
+    }
+}
+
+#[gpui_kit::test]
+fn restored_chat_svgs_fit_the_column_and_copy_independently(cx: &mut TestAppContext) {
+    use zevria_transcript::transcript::TranscriptItem;
+
+    let source = CHAT_FUNNEL.trim_end();
+    let first = svg_reply(source);
+    let markdown = format!("{first}\n\n~~~~SvG\n{source}\n~~~~~\n\nFunnel summary.");
+    let first_scope: ElementId = ("svg-fence", 0usize).into();
+    let second_scope: ElementId = ("svg-fence", first.len() + 2).into();
+    for (width, scale, palette) in [
+        (1240., 1., zevria_theme::ZEVRIA_GRAPHITE),
+        (720., 4., zevria_theme::ZEVRIA_GRAPHITE_LIGHT),
+    ] {
+        let (window, _, controller, _) = setup_at_size(cx, width, 1550.);
+        cx.update(|cx| theme::apply(palette, cx));
+        cx.simulate_window_scale_factor_change(window.into(), scale);
+        controller.update(cx, |c, cx| {
+            c.active_mut()
+                .unwrap()
+                .model
+                .root
+                .conversation
+                .restore(vec![
+                    TranscriptItem::Message(Message::assistant(markdown.clone())),
+                    TranscriptItem::Message(Message::user("Next turn")),
+                ]);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        render_svg_reply(window, cx);
+        let measure = |window: &mut NativeWindow, first_body: &str| {
+            let answer = window.find("answer");
+            let next_turn = window.find("prompt-card");
+            let footer = window.within("answer").find("answer-footer");
+            let first = window
+                .within(first_scope.clone())
+                .find(first_body.to_owned());
+            let second = window.within(second_scope.clone()).find("svg-preview");
+            let summary = test_support::texts(window)
+                .into_iter()
+                .find(|text| text.text() == "Funnel summary.")
+                .expect("prose following the SVGs");
+            assert!(first.visible() && second.visible() && summary.visible());
+            assert!(first.bounds().bottom() <= second.bounds().top());
+            assert!(second.bounds().bottom() <= summary.bounds().top());
+            assert!(summary.bounds().bottom() <= footer.bounds().top());
+            assert!(footer.bounds().bottom() <= next_turn.bounds().top());
+            assert!(answer.bounds().bottom() <= next_turn.bounds().top());
+        };
+        interact(window, cx, |window, cx| {
+            assert_eq!(window.scale_factor(), scale);
+            assert!(window.try_find("svg-source").is_none());
+            measure(window, "svg-preview");
+            for scope in [&first_scope, &second_scope] {
+                let block = window.find(scope.clone()).bounds();
+                let fence = window.within(scope.clone());
+                let bitmap = fence.find("svg-preview");
+                let bbox = bitmap.bounds();
+                assert_eq!(bitmap.label(), Some("漏斗算法示意图"));
+                assert_eq!(
+                    bitmap.description(),
+                    Some("左边从 S 看门 4，右边从 A 看向 T。")
+                );
+                assert!(bbox.size.width > px(200.));
+                assert!(bbox.left() >= block.left() && bbox.right() <= block.right());
+                assert!((f32::from(bbox.center().x - block.center().x)).abs() < 1.);
+                assert!((f32::from(bbox.size.height - bbox.size.width * 0.62)).abs() < 1.);
+                let toolbar = fence.find("svg-toolbar").bounds();
+                assert!(
+                    toolbar.bottom() <= bbox.top(),
+                    "{width}px at {scale}x: {toolbar:?} overlaps {bbox:?}"
+                );
+                assert_eq!(fence.find("svg-mode").label(), Some("Source"));
+            }
+            let mut fence = window.within(first_scope.clone());
+            fence.click("copy-svg", cx);
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some(source)
+            );
+            // Like other Kit buttons, mode and copy leave mouse focus alone.
+            // Tab to the toggle and activate it from the keyboard instead.
+            for _ in 0..32 {
+                if window
+                    .within(first_scope.clone())
+                    .find("svg-mode")
+                    .focused()
+                    == Some(true)
+                {
+                    break;
+                }
+                window.focus_next(cx);
+                window.render_frame(cx);
+            }
+            assert_eq!(
+                window
+                    .within(first_scope.clone())
+                    .find("svg-mode")
+                    .focused(),
+                Some(true)
+            );
+            window.press("enter", cx);
+        });
+        interact(window, cx, |window, cx| {
+            measure(window, "svg-source");
+            assert_copy_label(
+                &window.within(second_scope.clone()).find("copy-svg"),
+                "Copy SVG source",
+            );
+            let fence = window.within(first_scope.clone());
+            assert!(fence.try_find("svg-preview").is_none());
+            assert_eq!(fence.find("svg-mode").label(), Some("Preview"));
+            assert_eq!(fence.find("svg-mode").focused(), Some(true));
+            assert_copy_label(&fence.find("copy-svg"), "Copied SVG source");
+            window.focus_next(cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window
+                    .within(first_scope.clone())
+                    .find("copy-svg")
+                    .focused(),
+                Some(true)
+            );
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(String::new()));
+            window.press("enter", cx);
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some(source)
+            );
+            window.hover("answer", cx);
+            window.within("answer-footer").click("copy", cx);
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some(markdown.as_str())
+            );
+            window.within(first_scope.clone()).click("svg-mode", cx);
+        });
+        interact(window, cx, |window, _| measure(window, "svg-preview"));
+    }
+}
+
+#[gpui_kit::test]
+fn visible_chat_svgs_survive_raster_cache_eviction(cx: &mut TestAppContext) {
+    use super::markdown_preview::diagram_rasters::{defer_svg_raster, svg_cache_counts};
+    use zevria_transcript::transcript::TranscriptItem;
+
+    let (window, _, controller, _) = setup_at_size(cx, 1240., 1850.);
+    let scale = 3.;
+    cx.simulate_window_scale_factor_change(window.into(), scale);
+    let diagrams =
+        ["#1768ac", "#2d6854", "#a3405c"].map(|ink| CHAT_FUNNEL.trim_end().replace("#1768ac", ink));
+    let start_jobs = cx.update(|cx| {
+        diagrams
+            .each_ref()
+            .map(|source| defer_svg_raster(source, scale, cx))
+    });
+    let mut markdown = String::new();
+    let scopes = diagrams.each_ref().map(|source| {
+        let scope = ("svg-fence", markdown.len());
+        markdown.push_str(&svg_reply(source));
+        markdown.push_str("\n\n");
+        scope
+    });
+    controller.update(cx, |controller, cx| {
+        controller
+            .active_mut()
+            .unwrap()
+            .model
+            .root
+            .conversation
+            .restore(vec![TranscriptItem::Message(Message::assistant(markdown))]);
+        cx.notify();
+    });
+    render_svg_reply(window, cx);
+    interact(window, cx, |window, _| {
+        assert_eq!(window.find_all("svg-rendering").len(), 3);
+    });
+    cx.update(|cx| {
+        for start in start_jobs {
+            start(cx);
+        }
+    });
+    render_svg_reply(window, cx);
+    let mut bounds = None;
+    for _ in 0..3 {
+        interact(window, cx, |window, cx| {
+            assert!(window.try_find("svg-rendering").is_none());
+            let current = scopes.map(|scope| {
+                let preview = window.within(scope).find("svg-preview");
+                assert!(preview.visible());
+                preview.bounds()
+            });
+            assert_eq!(current, *bounds.get_or_insert(current));
+            // Three 2400 × 1488 RGBA bitmaps exceed 32 MiB. A third
+            // mounted preview must not enqueue work just because it was evicted.
+            assert_eq!(svg_cache_counts(cx), (2, 3, 0));
+        });
+    }
+    for scope in scopes {
+        interact(window, cx, |window, cx| {
+            window.within(scope).click("svg-mode", cx)
+        });
+    }
+    render_svg_reply(window, cx);
+    interact(window, cx, |window, cx| {
+        assert_eq!(window.find_all("svg-source").len(), 3);
+        assert_eq!(svg_cache_counts(cx), (2, 2, 0));
+    });
+}
+
+#[gpui_kit::test]
+fn long_reply_only_keeps_viewport_svg_bitmaps_and_preserves_offscreen_sizes(
+    cx: &mut TestAppContext,
+) {
+    use super::markdown_preview::diagram_rasters::{defer_svg_raster, svg_cache_counts};
+    use gpui_kit::ListOffset;
+    use zevria_transcript::transcript::TranscriptItem;
+
+    let (window, view, controller, _) = setup_at_size(cx, 1240., 660.);
+    let transcript = view.read_with(cx, |view, _| view.transcript.clone());
+    let scroller = transcript.read_with(cx, |transcript, _| transcript.scroller());
+    let scale = 3.;
+    cx.simulate_window_scale_factor_change(window.into(), scale);
+    let sources: Vec<_> = (0..10)
+        .map(|n| {
+            CHAT_FUNNEL
+                .trim_end()
+                .replace("漏斗算法示意图", &format!("Funnel {n}"))
+        })
+        .collect();
+    let mut markdown = String::new();
+    let scopes: Vec<_> = sources
+        .iter()
+        .map(|source| {
+            let scope = ("svg-fence", markdown.len());
+            markdown.push_str(&svg_reply(source));
+            // Enough separation that only one diagram overlaps the viewport, even
+            // before its initial loading label has expanded to the image size.
+            markdown.push_str("\n\n");
+            markdown.push_str(&"Between diagrams.\n\n".repeat(24));
+            scope
+        })
+        .collect();
+    controller.update(cx, |controller, cx| {
+        controller
+            .active_mut()
+            .unwrap()
+            .model
+            .root
+            .conversation
+            .restore(vec![TranscriptItem::Message(Message::assistant(markdown))]);
+        cx.notify();
+    });
+    // Finish the restored row projection before selecting an in-row position.
+    render_svg_reply(window, cx);
+    transcript.update(cx, |transcript, cx| transcript.jump_to_beginning(cx));
+    render_svg_reply(window, cx);
+    let mut first_bounds = None;
+    interact(window, cx, |window, cx| {
+        let first = window
+            .within(scopes[0])
+            .try_find("svg-preview")
+            .unwrap_or_else(|| panic!("first diagram not rendered: {:?}", svg_cache_counts(cx)));
+        assert!(first.visible());
+        first_bounds = Some(first.bounds());
+        assert_eq!(svg_cache_counts(cx), (1, 1, 0));
+    });
+    let first_bounds = first_bounds.unwrap();
+
+    for (n, &scope) in scopes[1..4].iter().enumerate() {
+        interact(window, cx, |window, cx| {
+            let offset_in_item =
+                window.find(scope).bounds().top() - window.find(scopes[0]).bounds().top();
+            scroller.update(cx, |list, cx| {
+                assert!(list.scroll_to_offset(
+                    ListOffset {
+                        item_ix: 0,
+                        offset_in_item
+                    },
+                    cx
+                ));
+            });
+        });
+        render_svg_reply(window, cx);
+        interact(window, cx, |window, cx| {
+            let preview = window
+                .within(scope)
+                .try_find("svg-preview")
+                .expect("scroll to next diagram");
+            assert!(preview.visible());
+            let first = window
+                .within(scopes[0])
+                .try_find("svg-preview")
+                .expect("offscreen diagram keeps its slot");
+            assert!(!first.visible());
+            assert_eq!(first.bounds().size, first_bounds.size);
+            assert_eq!(svg_cache_counts(cx), (2, 2, 0), "viewport {}", n + 1);
+        });
+    }
+
+    // The first bitmap is no longer in the LRU or held by the laid-out row.
+    // Hold its replacement job and check the reserved slot before it finishes.
+    let start = cx.update(|cx| defer_svg_raster(&sources[0], scale, cx));
+    transcript.update(cx, |transcript, cx| transcript.jump_to_beginning(cx));
+    render_svg_reply(window, cx);
+    interact(window, cx, |window, cx| {
+        let first = window.within(scopes[0]).find("svg-preview");
+        assert!(first.visible());
+        assert_eq!(first.bounds(), first_bounds);
+        assert_eq!(svg_cache_counts(cx), (2, 2, 1));
+    });
+    cx.update(start);
+    render_svg_reply(window, cx);
+    interact(window, cx, |window, cx| {
+        assert_eq!(
+            window.within(scopes[0]).find("svg-preview").bounds(),
+            first_bounds
+        );
+        assert_eq!(svg_cache_counts(cx), (2, 2, 0));
+    });
+}
+
+#[gpui_kit::test]
+fn svg_capacity_waiters_finish_when_any_slot_opens(cx: &mut TestAppContext) {
+    use super::markdown_preview::diagram_rasters::{defer_svg_raster, svg_cache_counts};
+    use zevria_transcript::transcript::TranscriptItem;
+
+    let (window, _, controller, _) = setup_at_size(cx, 1240., 1060.);
+    let sources: Vec<_> = (0..6).map(|n| format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="140" height="40"><title>Diagram {n}</title><rect width="140" height="40"/></svg>"#,
+    )).collect();
+    let mut jobs: Vec<_> = cx.update(|cx| {
+        sources[..4]
+            .iter()
+            .map(|source| Some(defer_svg_raster(source, 2., cx)))
+            .collect()
+    });
+    let mut markdown = String::new();
+    let scopes: Vec<_> = sources
+        .iter()
+        .map(|source| {
+            let scope = ("svg-fence", markdown.len());
+            markdown.push_str(&svg_reply(source));
+            markdown.push_str("\n\n");
+            scope
+        })
+        .collect();
+    controller.update(cx, |controller, cx| {
+        controller
+            .active_mut()
+            .unwrap()
+            .model
+            .root
+            .conversation
+            .restore(vec![TranscriptItem::Message(Message::assistant(markdown))]);
+        cx.notify();
+    });
+    render_svg_reply(window, cx);
+    interact(window, cx, |window, cx| {
+        assert_eq!(window.find_all("svg-rendering").len(), 6);
+        assert_eq!(svg_cache_counts(cx), (0, 0, 4));
+    });
+
+    // Job 2 (not the first reservation) frees a slot. Both overflow previews
+    // must get their own results while the three unrelated jobs are still held.
+    cx.update(jobs[2].take().unwrap());
+    cx.run_until_parked();
+    interact(window, cx, |window, cx| {
+        for n in [0, 1, 3] {
+            assert!(window.within(scopes[n]).find("svg-rendering").visible());
+        }
+        for n in [2, 4, 5] {
+            let preview = window.within(scopes[n]).find("svg-preview");
+            assert!(preview.visible());
+            assert_eq!(preview.label(), Some(format!("Diagram {n}").as_str()));
+        }
+        assert_eq!(svg_cache_counts(cx), (3, 3, 3));
+    });
+    for n in [3, 0, 1] {
+        cx.update(jobs[n].take().unwrap());
+        cx.run_until_parked();
+    }
+    interact(window, cx, |window, cx| {
+        assert!(window.try_find("svg-rendering").is_none());
+        assert_eq!(window.find_all("svg-preview").len(), 6);
+        assert_eq!(svg_cache_counts(cx), (6, 6, 0));
+    });
+}
+
+#[gpui_kit::test]
+fn live_chat_svg_waits_for_a_real_fence_and_settles_without_text_changes(cx: &mut TestAppContext) {
+    use zevria_content::AssistantStreamSnapshot;
+    use zevria_session_api::SessionStreamState;
+
+    let (window, view, controller, _) = setup_at_size(cx, 1240., 1100.);
+    let turn_id = TurnId::new(22);
+    event(
+        &controller,
+        E::Turn(TurnEvent::Started {
+            turn_id,
+            mode: SessionMode::Build,
+            message: Message::user("Draw the funnel"),
+            file_selections: Default::default(),
+            references: vec![],
+        }),
+        cx,
+    );
+    event(
+        &controller,
+        E::Turn(TurnEvent::ModelCallStarted { turn_id, call: 1 }),
+        cx,
+    );
+    let stream = |text: &str, cx: &mut TestAppContext| {
+        event(
+            &controller,
+            SessionStreamState::new(
+                turn_id,
+                AssistantStreamSnapshot {
+                    message: Some(Message::assistant(text)),
+                    attempt: None,
+                },
+            ),
+            cx,
+        );
+    };
+    for text in [
+        "```svg\n<svg".to_owned(),
+        format!("```svg\n{}\n``", CHAT_FUNNEL.trim_end()),
+    ] {
+        stream(&text, cx);
+        render_svg_reply(window, cx);
+        interact(window, cx, |window, _| {
+            assert!(window.find("svg-receiving").visible());
+            assert!(window.try_find("svg-rendering").is_none());
+            assert!(window.try_find("svg-source").is_none());
+            assert!(window.try_find("svg-preview").is_none());
+        });
+    }
+    let closed = svg_reply(CHAT_FUNNEL);
+    let start_raster = cx.update(|cx| {
+        super::markdown_preview::diagram_rasters::defer_svg_raster(CHAT_FUNNEL.trim_end(), 2., cx)
+    });
+    stream(&closed, cx);
+    render_svg_reply(window, cx);
+    interact(window, cx, |window, cx| {
+        assert!(window.find("svg-rendering").visible());
+        window.click("svg-mode", cx);
+    });
+    cx.update(start_raster);
+    render_svg_reply(window, cx);
+    interact(window, cx, |window, cx| {
+        assert!(window.find("svg-source").visible());
+        assert!(window.try_find("svg-preview").is_none());
+        window.click("svg-mode", cx);
+    });
+    interact(window, cx, |window, _| {
+        assert!(window.find("svg-preview").visible())
+    });
+    assert!(view.read_with(cx, |view, cx| {
+        view.transcript.read(cx).test_data(cx).iter().any(|row| {
+            matches!(row.data.kind, crate::timeline::BlockKind::Prose { .. })
+                && row.phase == crate::disclosure::Phase::Live
+        })
+    }));
+    let incomplete = "<svg\n  <path";
+    let updated = format!("{closed}\n\nNext sketch:\n\n```svg\n{incomplete}");
+    stream(&updated, cx);
+    render_svg_reply(window, cx);
+    interact(window, cx, |window, _| {
+        assert!(window.find("svg-preview").visible());
+        assert!(window.find("svg-receiving").visible());
+    });
+    event(&controller, E::Turn(TurnEvent::Cancelled { turn_id }), cx);
+    render_svg_reply(window, cx);
+    interact(window, cx, |window, cx| {
+        assert!(window.try_find("svg-receiving").is_none());
+        assert!(window.find("svg-source").visible());
+        assert!(window.find("svg-unavailable").visible());
+        window
+            .within(("svg-fence", updated.find("```svg\n<svg\n").unwrap()))
+            .click("copy-svg", cx);
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some(incomplete)
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn chat_svg_is_scoped_to_svg_fences_and_available_in_side_chat(cx: &mut TestAppContext) {
+    use zevria_foundation::SideChatId;
+    use zevria_session_api::SideChatEvent;
+    use zevria_transcript::transcript::TranscriptItem;
+
+    let (window, _, controller, _) = setup_at_size(cx, 1240., 1250.);
+    let untagged = r#"<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>"#;
+    let markdown =
+        format!("```xml\n{untagged}\n```\n\n```html\n{untagged}\n```\n\n```\n{untagged}\n```");
+    controller.update(cx, |c, cx| {
+        c.active_mut()
+            .unwrap()
+            .model
+            .root
+            .conversation
+            .restore(vec![TranscriptItem::Message(Message::assistant(markdown))]);
+        cx.notify();
+    });
+    let id = SideChatId::random();
+    let turn_id = TurnId::new(1);
+    event(
+        &controller,
+        side_chats::created(id, "svg side chat".into(), true),
+        cx,
+    );
+    let side_turn = |turn| {
+        E::SideChat(SideChatEvent::Session {
+            id,
+            event: Box::new(E::Turn(turn)),
+        })
+    };
+    event(
+        &controller,
+        side_turn(TurnEvent::Started {
+            turn_id,
+            mode: SessionMode::Build,
+            message: Message::user("Show the SVG"),
+            file_selections: Default::default(),
+            references: vec![],
+        }),
+        cx,
+    );
+    event(
+        &controller,
+        side_turn(TurnEvent::Completed {
+            turn_id,
+            message: Message::assistant(svg_reply(CHAT_FUNNEL)),
+            attempt_id: None,
+        }),
+        cx,
+    );
+    render_svg_reply(window, cx);
+    interact(window, cx, |window, cx| {
+        assert_eq!(window.find_all("svg-preview").len(), 1);
+        assert_eq!(window.find_all("code-block-header").len(), 3);
+        let mut side = window.within("side-chat-panel");
+        assert!(side.find("svg-preview").visible());
+        side.click("svg-mode", cx);
+    });
+    interact(window, cx, |window, cx| {
+        let mut side = window.within("side-chat-panel");
+        assert!(side.find("svg-source").visible());
+        assert!(side.try_find("svg-preview").is_none());
+        side.click("copy-svg", cx);
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some(CHAT_FUNNEL.trim_end())
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn chat_svg_completion_keeps_the_reader_above_the_tail(cx: &mut TestAppContext) {
+    use zevria_transcript::transcript::TranscriptItem;
+
+    let (window, view, controller, _) = setup(cx);
+    let transcript = view.read_with(cx, |view, _| view.transcript.clone());
+    let start_raster = cx.update(|cx| {
+        super::markdown_preview::diagram_rasters::defer_svg_raster(CHAT_FUNNEL.trim_end(), 2., cx)
+    });
+    controller.update(cx, |c, cx| {
+        let mut history: Vec<_> = (0..40)
+            .map(|i| TranscriptItem::Message(Message::user(format!("Earlier prompt {i}"))))
+            .collect();
+        history.push(TranscriptItem::Message(Message::assistant(svg_reply(
+            CHAT_FUNNEL,
+        ))));
+        c.active_mut()
+            .unwrap()
+            .model
+            .root
+            .conversation
+            .restore(history);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    transcript.update(cx, |transcript, cx| transcript.jump_to_latest(cx));
+    render_svg_reply(window, cx);
+    interact(window, cx, |window, _| {
+        assert!(window.find("svg-rendering").visible());
+    });
+    transcript.update(cx, |transcript, cx| transcript.jump_to_beginning(cx));
+    let early = |window: &NativeWindow| {
+        test_support::texts(window)
+            .into_iter()
+            .find(|text| text.text() == "Earlier prompt 0" && text.visible())
+            .expect("earlier row visible")
+            .bounds()
+    };
+    let mut before = None;
+    interact(window, cx, |window, _| before = Some(early(window)));
+    cx.update(start_raster);
+    render_svg_reply(window, cx);
+    interact(window, cx, |window, _| {
+        assert_eq!(Some(early(window)), before);
+        assert!(
+            window
+                .try_find("svg-preview")
+                .is_none_or(|preview| !preview.visible())
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn chat_svg_fallback_is_readable_and_copyable(cx: &mut TestAppContext) {
+    use zevria_transcript::transcript::TranscriptItem;
+
+    let (window, _, controller, _) = setup(cx);
+    let source = r#"<svg xmlns="http://www.w3.org/2000/svg"><image href="external.png"/></svg>"#;
+    controller.update(cx, |c, cx| {
+        c.active_mut()
+            .unwrap()
+            .model
+            .root
+            .conversation
+            .restore(vec![TranscriptItem::Message(Message::assistant(
+                svg_reply(source),
+            ))]);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    render_svg_reply(window, cx);
+    interact(window, cx, |window, cx| {
+        assert!(window.try_find("svg-preview").is_none());
+        assert!(window.find("svg-source").visible());
+        assert!(window.find("svg-unavailable").visible());
+        window.click("copy-svg", cx);
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some(source)
+        );
+    });
+}
+
 fn ask_multi_select_with_previews(controller: &Entity<SessionController>, cx: &mut TestAppContext) {
     let turn_id = TurnId::new(21);
     event(
