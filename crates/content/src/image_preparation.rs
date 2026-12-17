@@ -28,6 +28,8 @@ pub const MAX_PREPARED_IMAGE_BYTES: usize =
     3 * ((MAX_IMAGE_TRANSPORT_BYTES - DATA_URL_RESERVE) / 4);
 pub const MAX_IMAGE_SOURCE_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_IMAGE_SOURCE_BASE64_BYTES: usize = MAX_IMAGE_SOURCE_BYTES.div_ceil(3) * 4;
+/// Enough for every supported signature, including `RIFF....WEBP`.
+pub const IMAGE_FILE_HEADER_BYTES: usize = 12;
 const MAX_PROFILE_BYTES: usize = 1024 * 1024;
 const MAX_ATTEMPTS: usize = 12;
 const MAX_PIXEL_WORK: u64 = MAX_IMAGE_PIXELS * 16;
@@ -86,19 +88,27 @@ pub fn prepare_base64(mime: &str, data: &str) -> Result<PreparedImage, PromptErr
     prepare_encoded(mime, bytes)
 }
 
+/// Identify a candidate raster from its prefix, without trusting its filename.
+/// A match is not validation; the full file must still be prepared.
+pub fn file_header_mime(header: &[u8]) -> Result<&'static str, PromptError> {
+    if header.is_empty() {
+        return Err(PromptError("empty image data"));
+    }
+    let prefix = &header[..header.len().min(IMAGE_FILE_HEADER_BYTES)];
+    match image::guess_format(prefix) {
+        Ok(image::ImageFormat::Png) => Ok("image/png"),
+        Ok(image::ImageFormat::Jpeg) => Ok("image/jpeg"),
+        Ok(image::ImageFormat::WebP) => Ok("image/webp"),
+        Ok(image::ImageFormat::Gif) => Ok("image/gif"),
+        _ => Err(PromptError(
+            "unsupported image format; use PNG, JPEG, WebP, or GIF",
+        )),
+    }
+}
+
 pub fn prepare_file_bytes(bytes: Vec<u8>) -> Result<PreparedImage, PromptError> {
     check_source_len(bytes.len())?;
-    let mime = match image::guess_format(&bytes) {
-        Ok(image::ImageFormat::Png) => "image/png",
-        Ok(image::ImageFormat::Jpeg) => "image/jpeg",
-        Ok(image::ImageFormat::WebP) => "image/webp",
-        Ok(image::ImageFormat::Gif) => "image/gif",
-        _ => {
-            return Err(PromptError(
-                "unsupported image format; use PNG, JPEG, WebP, or GIF",
-            ));
-        }
-    };
+    let mime = file_header_mime(&bytes)?;
     prepare_encoded(mime, bytes)
 }
 

@@ -1,5 +1,6 @@
 //! Submission, transcript edit, and Plan operation admission.
 use super::*;
+use crate::clipboard::ClipboardResult;
 use zevria_session_api::TurnCommand;
 
 const RECALL_COMMAND_NOTICE: &str =
@@ -449,19 +450,19 @@ impl App {
         &mut self,
         generation: u64,
         cursor: usize,
-        result: crate::clipboard::ClipboardResult,
+        result: ClipboardResult,
     ) {
         if self.composer.cursor() != cursor || !self.composer.finish_paste(generation) {
             return;
         }
         self.view.invalidate_rendered_geometry();
         match result {
-            crate::clipboard::ClipboardResult::Image(image) => {
+            ClipboardResult::Image(image) => {
                 if let Err(error) = self.composer.attach_image(image) {
                     self.push_error(error.to_string());
                 }
             }
-            crate::clipboard::ClipboardResult::ResizedImage(image, preparation) => {
+            ClipboardResult::ResizedImage(image, preparation) => {
                 if let Err(error) = self.composer.attach_image(image) {
                     self.push_error(error.to_string());
                 } else {
@@ -470,11 +471,36 @@ impl App {
                     self.push_error(format!("Clipboard image resized: {ow}×{oh} → {w}×{h} ({} bytes). Original clipboard content unchanged.", preparation.output_bytes));
                 }
             }
-            crate::clipboard::ClipboardResult::Text(text) => self.composer.insert_text(&text),
-            crate::clipboard::ClipboardResult::Empty => {
+            #[cfg(any(windows, test))]
+            ClipboardResult::FileImages(batch) => {
+                let (images, preparations): (Vec<_>, Vec<_>) = batch
+                    .into_iter()
+                    .map(|item| (item.image, item.preparation))
+                    .unzip();
+                match self.composer.attach_images(images) {
+                    Err(error) => {
+                        self.push_error(format!("Clipboard file {}: {}", error.index, error.reason))
+                    }
+                    Ok(()) => {
+                        for (index, preparation) in preparations.into_iter().enumerate() {
+                            if let Some(preparation) = preparation {
+                                let (ow, oh) = preparation.original_dimensions;
+                                let (w, h) = preparation.output_dimensions;
+                                self.push_error(format!(
+                                    "Clipboard file {} prepared: {ow}×{oh} → {w}×{h} ({} bytes). Source file unchanged.",
+                                    index + 1,
+                                    preparation.output_bytes
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            ClipboardResult::Text(text) => self.composer.insert_text(&text),
+            ClipboardResult::Empty => {
                 self.push_error("Clipboard has no usable image or text.".into())
             }
-            crate::clipboard::ClipboardResult::Error(error) => self.push_error(error),
+            ClipboardResult::Error(error) => self.push_error(error),
         }
     }
 

@@ -497,7 +497,7 @@ Historical and frozen panes are read-only.
 | Key | Action |
 | --- | --- |
 | `Shift+Tab` | Switch between Build and Plan. |
-| `Ctrl+V` | Paste a native clipboard image, or text when no image is available, in input mode. |
+| `Ctrl+V` | In Insert mode, paste image files from the Windows clipboard file list first, otherwise a native bitmap or text. |
 | `Home` / `End` | Navigate to the start / end of the focused editor, list, transcript, or dialog. |
 | `Tab` / `Ctrl+I` | Open the latest child when pane navigation is available; while completion is active, accept highlighted text only. |
 | `r` | In Normal mode with an empty composer, recover a retained rejected draft. |
@@ -513,9 +513,14 @@ explicit decision before new work can be submitted. See the
 [TUI interaction contract](docs/tui-interaction.md) for cancellation and ownership
 details.
 
-Clipboard image input depends on desktop clipboard access and terminal key
-forwarding. See [image input](docs/image-input.md) for limits and headless/SSH
-considerations.
+On Windows, use **Copy**, not **Copy as path**, to paste local image files from
+File Explorer or apps that supply a system file list. Text paths are not opened.
+The TUI reads only ordinary files on local NTFS or ReFS drives; a bad entry
+rejects the whole paste with a local error. A compliant GIF retains its
+animation, and one `Ctrl+Z` undoes a multi-file paste. Pasting does not send
+anything; submitted images are embedded in saved history. Clipboard image input
+depends on desktop clipboard access and terminal key forwarding. See
+[image input](docs/image-input.md) for limits and headless/SSH considerations.
 
 ### Reference workspace files
 

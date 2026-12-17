@@ -37,11 +37,20 @@ pub fn prepared_image() -> PreparedImage {
     result
 }
 
-pub fn oversized_animated_gif() -> PromptImage {
+pub fn two_frame_gif() -> Vec<u8> {
     let mut bytes = Vec::new();
     image::codecs::gif::GifEncoder::new(&mut bytes)
-        .encode_frames((0..2).map(|_| image::Frame::new(image::RgbaImage::new(2, 2))))
+        .encode_frames(
+            [[255, 0, 0, 255], [0, 255, 0, 255]].map(|rgba| {
+                image::Frame::new(image::RgbaImage::from_pixel(2, 2, image::Rgba(rgba)))
+            }),
+        )
         .unwrap();
+    bytes
+}
+
+pub fn oversized_animated_gif() -> PromptImage {
+    let mut bytes = two_frame_gif();
     assert_eq!(bytes.pop(), Some(0x3b));
     bytes.extend_from_slice(&[0x21, 0xfe]);
     while bytes.len() <= image_preparation::MAX_PREPARED_IMAGE_BYTES {

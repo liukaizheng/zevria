@@ -2404,6 +2404,71 @@ mod side_chat_tests {
     }
 
     #[test]
+    fn side_chat_composer_file_batch_stays_in_its_originating_draft() {
+        use crate::clipboard::ClipboardResult;
+        use zevria_content::{PromptImage, image_preparation::PreparedImage};
+
+        let mut views = SessionViews::new(App::new(), PathBuf::from("."));
+        views.handle_event(key(KeyCode::Char('i')));
+        views.handle_event(Event::Paste("/side".into()));
+        let action = views.handle_event(ctrl(KeyCode::Enter));
+        let id = apply_empty_side_chat_creation(&mut views, action);
+        views.handle_event(Event::Paste("branch ".into()));
+        let Some(UiAction::ReadClipboard { generation, cursor }) =
+            views.handle_event(ctrl(KeyCode::Char('v')))
+        else {
+            panic!("an editable Side Chat composer must request a composer paste");
+        };
+        let origin = views.clipboard_origin().unwrap();
+        assert!(matches!(origin, ClipboardOrigin::SideChat(side) if side == id));
+        views.handle_event(ctrl(KeyCode::Char('o')));
+        assert!(views.visible.is_none());
+        views.clipboard_completed(
+            origin,
+            generation,
+            cursor,
+            ClipboardResult::FileImages(vec![
+                PreparedImage {
+                    image: PromptImage::from_rgba(1, 1, &[1, 2, 3, 255]).unwrap(),
+                    preparation: None,
+                };
+                2
+            ]),
+        );
+        assert!(views.root().input().is_empty());
+        views.open_side(id);
+        assert_eq!(views.visible_app().input(), "branch [image 1][image 2]");
+        views.handle_event(ctrl(KeyCode::Char('z')));
+        assert_eq!(views.visible_app().input(), "branch ");
+    }
+
+    #[test]
+    fn side_chat_clipboard_excerpt_requests_a_separate_read() {
+        let mut views = SessionViews::new(App::new(), PathBuf::from("."));
+        views.handle_event(key(KeyCode::Char('i')));
+        views.handle_event(Event::Paste("/side --clip".into()));
+        assert_eq!(
+            views.handle_event(ctrl(KeyCode::Enter)),
+            Some(UiAction::ReadSideChatExcerpt)
+        );
+        views.clipboard_completed(
+            ClipboardOrigin::SideChatExcerpt,
+            0,
+            0,
+            crate::clipboard::ClipboardResult::Text("quoted excerpt".into()),
+        );
+        assert!(matches!(
+            views.take_side_command(),
+            Some(SessionCommand::Control(ControlCommand::SideChat(SideChatCommand::Create {
+                initial_prompt: None,
+                quoted_excerpt: Some(excerpt),
+                ..
+            }))) if excerpt == "quoted excerpt"
+        ));
+        assert!(views.root().input().is_empty());
+    }
+
+    #[test]
     fn tab_and_ctrl_i_complete_side_chat_aliases_without_opening_side_chat() {
         for (prefix, completed) in [("/si", "/side "), ("/bt", "/btw ")] {
             for accept in [key(KeyCode::Tab), ctrl(KeyCode::Char('i'))] {

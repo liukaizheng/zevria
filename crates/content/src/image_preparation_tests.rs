@@ -57,6 +57,13 @@ fn compliant_formats_keep_exact_bytes_mime_and_digest() {
         source.write_to(&mut encoded, format).unwrap();
         let bytes = encoded.into_inner();
         let original = PromptImage::from_encoded(mime, bytes.clone()).unwrap();
+        assert_eq!(
+            file_header_mime(&bytes[..IMAGE_FILE_HEADER_BYTES]).unwrap(),
+            mime
+        );
+        let from_file = prepare_file_bytes(bytes.clone()).unwrap();
+        assert!(from_file.preparation.is_none());
+        assert_eq!(from_file.image, original);
         let prepared = prepare_base64(mime, &STANDARD.encode(&bytes)).unwrap();
         assert!(prepared.preparation.is_none());
         assert_eq!(prepared.image, original);

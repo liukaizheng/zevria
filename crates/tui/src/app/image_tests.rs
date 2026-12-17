@@ -5,10 +5,17 @@ use ratatui::{Terminal, backend::TestBackend};
 use zevria_content::PromptBlock;
 use zevria_content::PromptImage;
 use zevria_content::UserPrompt;
+use zevria_content::image_preparation::{self, PreparedImage};
 use zevria_session_api::{ManagementEvent, TurnEvent};
 
 fn image() -> PromptImage {
     PromptImage::from_rgba(1, 1, &[1, 2, 3, 255]).unwrap()
+}
+fn unchanged_file(image: PromptImage) -> PreparedImage {
+    PreparedImage {
+        image,
+        preparation: None,
+    }
 }
 fn key(code: char) -> Event {
     Event::Key(KeyEvent::new(KeyCode::Char(code), KeyModifiers::CONTROL))
@@ -36,8 +43,15 @@ fn clipboard_press_is_insert_only_and_pending_input_is_locked_and_cancellable() 
     assert_eq!(app.composer.text(), "draft");
     app.handle_event(key('c'));
     assert!(app.composer.is_empty());
-    app.clipboard_completed(generation, cursor, ClipboardResult::Image(image()));
-    assert!(app.composer.is_empty(), "cancelled result must be stale");
+    app.clipboard_completed(
+        generation,
+        cursor,
+        ClipboardResult::FileImages(vec![unchanged_file(image()), unchanged_file(image())]),
+    );
+    assert!(
+        app.composer.is_empty(),
+        "cancelled file batch must be stale"
+    );
     app.interaction.enter_insert();
     let mut repeat = KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL);
     repeat.kind = KeyEventKind::Repeat;
@@ -69,6 +83,101 @@ fn resized_clipboard_notice_is_local_and_stale_results_stay_silent() {
     let prompt = app.composer.prompt();
     assert_eq!(prompt.text_projection(), "");
     assert_eq!(prompt.images().next(), Some(&prepared.image));
+}
+
+#[test]
+fn late_file_batch_after_a_timeout_does_not_edit_the_draft() {
+    let mut app = App::new();
+    app.interaction.enter_insert();
+    app.handle_event(Event::Paste("retained draft".into()));
+    let before = app.composer.snapshot();
+    let (generation, cursor) = paste(&mut app);
+    app.clipboard_completed(
+        generation,
+        cursor,
+        ClipboardResult::Error("Clipboard read timed out.".into()),
+    );
+    app.clipboard_completed(
+        generation,
+        cursor,
+        ClipboardResult::FileImages(vec![unchanged_file(image())]),
+    );
+    assert!(app.composer.matches_draft(&before));
+    assert!(rendered_text(&mut app).contains("Clipboard read timed out"));
+}
+
+#[test]
+fn file_drop_completion_preserves_gif_bytes_and_is_one_paste_edit() {
+    let mut app = App::new();
+    app.interaction.enter_insert();
+    let prefix = "前 [image 1] ";
+    app.handle_event(Event::Paste(format!("{prefix}尾")));
+    move_left_to(&mut app.composer, prefix.len());
+    let (generation, cursor) = paste(&mut app);
+    let gif = zevria_content::test_support::two_frame_gif();
+    let from_file = image_preparation::prepare_file_bytes(gif.clone()).unwrap();
+    let prepared = zevria_content::test_support::prepared_image();
+    app.clipboard_completed(
+        generation,
+        cursor,
+        ClipboardResult::FileImages(vec![from_file, prepared.clone()]),
+    );
+    assert_eq!(app.composer.text(), format!("{prefix}[image 2][image 3]尾"));
+    let prompt = app.composer.prompt();
+    let mut images = prompt.images();
+    let attached_gif = images.next().unwrap();
+    assert_eq!(attached_gif.mime_type(), "image/gif");
+    assert_eq!(attached_gif.encoded_bytes(), gif);
+    assert_eq!(images.next(), Some(&prepared.image));
+    assert_eq!(images.next(), None);
+    assert_eq!(prompt.text_projection(), format!("{prefix}尾"));
+    assert!(rendered_text(&mut app).contains("Clipboard file 2 prepared"));
+    assert!(!rendered_text(&mut app).contains("Clipboard file 1 prepared"));
+    assert!(
+        matches!(app.history(), [HistoryEntry::Error(notice)] if notice.starts_with("Clipboard file 2 prepared"))
+    );
+    let ranges = app.composer.image_ranges();
+    app.handle_event(key('z'));
+    assert_eq!(app.composer.text(), format!("{prefix}尾"));
+    assert_eq!(app.composer.cursor(), cursor);
+    assert!(app.composer.image_ranges().is_empty());
+    app.handle_event(key('y'));
+    assert_eq!(app.composer.prompt(), prompt);
+    assert_eq!(app.composer.image_ranges(), ranges);
+}
+
+#[test]
+fn file_drop_over_existing_byte_budget_keeps_the_draft_and_redo_without_a_resize_notice() {
+    let mut app = App::new();
+    app.interaction.enter_insert();
+    let padded_png = zevria_content::test_support::padded_png;
+    let large = PromptImage::from_file_bytes(padded_png(3 * 1024 * 1024)).unwrap();
+    app.composer.attach_images(vec![large.clone(); 6]).unwrap();
+    app.handle_event(Event::Paste(" suffix".into()));
+    app.handle_event(key('z'));
+    let before = app.composer.snapshot();
+    let (generation, cursor) = paste(&mut app);
+    let reencoded = image_preparation::prepare_file_bytes(padded_png(
+        image_preparation::MAX_PREPARED_IMAGE_BYTES + 1,
+    ))
+    .unwrap();
+    assert!(reencoded.preparation.is_some());
+    // The first image alone fits; the second would raise the total past 20 MiB.
+    app.clipboard_completed(
+        generation,
+        cursor,
+        ClipboardResult::FileImages(vec![reencoded, unchanged_file(large)]),
+    );
+    assert!(app.composer.matches_draft(&before));
+    let shown = rendered_text(&mut app);
+    assert!(
+        shown.contains("Clipboard file 2: prompt images exceed the 20 MiB"),
+        "{shown}"
+    );
+    assert!(!shown.contains("Clipboard file 1 prepared"));
+    app.handle_event(key('y'));
+    assert!(app.composer.text().ends_with(" suffix"));
+    assert_eq!(app.composer.prompt().images().count(), 6);
 }
 
 #[test]

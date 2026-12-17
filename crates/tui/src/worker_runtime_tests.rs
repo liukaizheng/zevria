@@ -463,15 +463,20 @@ fn pending_clipboard_completion_targets_the_originating_worker_not_the_visible_p
     views.handle_event(key(KeyCode::Char('i'), KeyModifiers::NONE));
     views.handle_event(Event::Paste("second".into()));
     let image = zevria_content::PromptImage::from_rgba(1, 1, &[1, 2, 3, 255]).unwrap();
-    views.clipboard_completed(
-        origin.clone(),
-        generation,
-        cursor,
-        crate::clipboard::ClipboardResult::Image(image.clone()),
-    );
+    let file_batch = || {
+        crate::clipboard::ClipboardResult::FileImages(vec![
+            zevria_content::image_preparation::PreparedImage {
+                image: image.clone(),
+                preparation: None,
+            };
+            2
+        ])
+    };
+    views.clipboard_completed(origin.clone(), generation, cursor, file_batch());
     assert_eq!(views.visible_app().input(), "second");
+    assert!(views.root().input().is_empty());
     views.open_agent(&start.agents[0].id);
-    assert_eq!(views.visible_app().input(), "first [image 1]");
+    assert_eq!(views.visible_app().input(), "first [image 1][image 2]");
     // A retired pane invalidates a pending result even if its identity still exists.
     let Some(UiAction::ReadClipboard { generation, cursor }) =
         views.handle_event(key(KeyCode::Char('v'), KeyModifiers::CONTROL))
@@ -479,13 +484,8 @@ fn pending_clipboard_completion_targets_the_originating_worker_not_the_visible_p
         panic!("second paste action");
     };
     views.visible_app_mut().freeze_worker();
-    views.clipboard_completed(
-        origin,
-        generation,
-        cursor,
-        crate::clipboard::ClipboardResult::Image(image),
-    );
-    assert_eq!(views.visible_app().input(), "first [image 1]");
+    views.clipboard_completed(origin, generation, cursor, file_batch());
+    assert_eq!(views.visible_app().input(), "first [image 1][image 2]");
 }
 
 #[test]

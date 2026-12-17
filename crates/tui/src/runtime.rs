@@ -2,6 +2,7 @@
 
 use crate::{
     app::UiAction,
+    clipboard::{ClipboardRequest, ClipboardResult, ClipboardService},
     command::SlashCommand,
     input::InputReader,
     workspace::{ClipboardOrigin, SessionViews},
@@ -27,6 +28,8 @@ mod session_replacement_tests;
 
 const MAX_EVENT_BURST: usize = 64;
 const MAX_STARTUP_EVENT_BUFFER: usize = 64;
+const CLIPBOARD_TIMEOUT_NOTICE: &str =
+    "Clipboard read timed out. The draft is unchanged; retry after the native operation finishes.";
 
 /// Long-lived terminal event reader shared across session startup, UI runs,
 /// and session replacements so `Ctrl-C` can interrupt startup without dropping
@@ -212,7 +215,7 @@ pub async fn run_ui(
 ) -> anyhow::Result<UiOutcome> {
     let mut engine_done = false;
     let mut dirty = true;
-    let mut clipboard = crate::clipboard::ClipboardService::new();
+    let mut clipboard = ClipboardService::new();
     let mut files = crate::workspace_files::FileSearchService::new(
         views.startup_workspace.clone(),
         views.file_service_id,
@@ -305,14 +308,20 @@ pub async fn run_ui(
                     && let Some((_, origin, generation, cursor, _)) = pending_paste.take()
                 {
                     dirty = true;
-                    views.clipboard_completed(origin, generation, cursor, crate::clipboard::ClipboardResult::Error("Clipboard read timed out. The draft is unchanged; retry after the native operation finishes.".into()));
+                    views.clipboard_completed(origin, generation, cursor, ClipboardResult::Error(CLIPBOARD_TIMEOUT_NOTICE.into()));
                 }
             }
             completion = clipboard.receiver.recv() => {
                 if let Some((id, result)) = completion
                     && pending_paste.as_ref().is_some_and(|(pending, ..)| *pending == id)
-                    && let Some((_, origin, generation, cursor, _)) = pending_paste.take()
+                    && let Some((_, origin, generation, cursor, started)) = pending_paste.take()
                 {
+                    // A completion can race the timeout tick.
+                    let result = if started.elapsed() >= crate::clipboard::TIMEOUT {
+                        ClipboardResult::Error(CLIPBOARD_TIMEOUT_NOTICE.into())
+                    } else {
+                        result
+                    };
                     views.clipboard_completed(origin, generation, cursor, result);
                     dirty = true;
                 }
@@ -341,8 +350,8 @@ pub async fn run_ui(
                     match views.handle_event(event) {
                         Some(UiAction::ReadSideChatExcerpt) => {
                             clipboard_id = clipboard_id.wrapping_add(1);
-                            if pending_paste.is_none() && clipboard.start(clipboard_id) {
-                                pending_paste = Some((clipboard_id, crate::workspace::ClipboardOrigin::SideChatExcerpt, 0, 0, Instant::now()));
+                            if pending_paste.is_none() && clipboard.start(clipboard_id, ClipboardRequest::SideChatExcerpt) {
+                                pending_paste = Some((clipboard_id, ClipboardOrigin::SideChatExcerpt, 0, 0, Instant::now()));
                             } else {
                                 views.show_root_error("A native clipboard read is still running; retry when it finishes.".into());
                             }
@@ -351,10 +360,10 @@ pub async fn run_ui(
                         Some(UiAction::ReadClipboard { generation, cursor }) => {
                             if let Some(origin) = views.clipboard_origin() {
                                 clipboard_id = clipboard_id.wrapping_add(1);
-                                if pending_paste.is_none() && clipboard.start(clipboard_id) {
+                                if pending_paste.is_none() && clipboard.start(clipboard_id, ClipboardRequest::Composer) {
                                     pending_paste = Some((clipboard_id, origin, generation, cursor, Instant::now()));
                                 } else {
-                                    views.clipboard_completed(origin, generation, cursor, crate::clipboard::ClipboardResult::Error("A native clipboard read is still running; retry when it finishes.".into()));
+                                    views.clipboard_completed(origin, generation, cursor, ClipboardResult::Error("A native clipboard read is still running; retry when it finishes.".into()));
                                 }
                             }
                         }

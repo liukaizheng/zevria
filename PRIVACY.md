@@ -31,10 +31,18 @@ Source files, screenshots, and command output may contain credentials, personal
 information, or confidential material. Do not assume such content is automatically
 identified or redacted before transmission or local storage.
 
-The terminal UI reads the native clipboard when you invoke its paste action in
-an editable composer; it does not continuously monitor the clipboard. Submitted
-images become part of the conversation and its saved history. See
-[image input and clipboard behavior](docs/image-input.md).
+The terminal UI does not monitor the clipboard. On Windows, only an explicit
+`Ctrl+V` in an editable TUI composer reads the system file list (`CF_HDROP`).
+This can read ordinary files on local NTFS or ReFS drives outside the workspace,
+such as an app's cache. Reads are bounded and read-only; network paths, devices,
+alternate data streams, and reparse points are rejected. A bad entry leaves the
+whole draft unchanged. Textual paths and URLs are not opened as images, and
+Side Chat excerpt reads do not request the file list. FileDrop source paths are
+not stored as part of the prompt or included in paste diagnostics.
+
+Paste drafts are memory-only and not sent automatically. If submitted, images
+from the clipboard become part of the conversation and its saved history, as
+embedded base64. See [image input and clipboard behavior](docs/image-input.md).
 
 ## Configured model providers and supporting services
 

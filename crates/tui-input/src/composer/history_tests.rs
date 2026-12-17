@@ -263,6 +263,75 @@ fn image_transactions_restore_exact_blocks_ranges_cursor_and_ordinals() {
 }
 
 #[test]
+fn image_batch_inserts_in_order_at_a_unicode_caret_and_replays_as_one_edit() {
+    let mut state = ComposerState::default();
+    let prefix = "界👩🏽‍💻 [image 2]\n";
+    let suffix = "\u{301}尾";
+    state.insert_text(&format!("{prefix}{suffix}"));
+    let existing = image();
+    state.attach_image(existing.clone()).unwrap();
+    state.move_home();
+    assert_eq!(state.cursor(), prefix.len());
+    let before = state.content_snapshot();
+
+    let first = PromptImage::from_rgba(1, 1, &[255, 0, 0, 255]).unwrap();
+    let second = PromptImage::from_rgba(1, 1, &[0, 255, 0, 255]).unwrap();
+    state
+        .attach_images(vec![first.clone(), second.clone()])
+        .unwrap();
+    let after = state.content_snapshot();
+    assert_eq!(
+        state.text(),
+        format!("{prefix}[image 3][image 4]{suffix}[image 1]")
+    );
+    assert_eq!(
+        state.cursor(),
+        prefix.len() + "[image 3][image 4]\u{301}".len()
+    );
+    assert_eq!(state.next_ordinal, 4);
+    assert_eq!(
+        state.prompt().blocks(),
+        &[
+            PromptBlock::Text(prefix.into()),
+            PromptBlock::Image(first),
+            PromptBlock::Image(second),
+            PromptBlock::Text(suffix.into()),
+            PromptBlock::Image(existing),
+        ]
+    );
+    assert!(state.undo());
+    assert_eq!(state.content_snapshot(), before);
+    assert!(state.redo());
+    assert_eq!(state.content_snapshot(), after);
+    assert!(!state.redo());
+}
+
+#[test]
+fn rejected_batch_does_not_consume_ordinals_or_discard_redo() {
+    use zevria_content::prompt::MAX_PROMPT_IMAGES;
+
+    let mut state = ComposerState::default();
+    let image = image();
+    state
+        .attach_images(vec![image.clone(); MAX_PROMPT_IMAGES - 1])
+        .unwrap();
+    state.insert_text("suffix");
+    assert!(state.undo());
+    let before = state.snapshot();
+
+    let error = state
+        .attach_images(vec![image.clone(), image.clone()])
+        .unwrap_err();
+    assert_eq!(error.index, 2);
+    assert!(error.reason.to_string().contains("at most eight"));
+    assert_eq!(state.snapshot(), before);
+    assert!(state.redo());
+    assert!(state.text().ends_with("suffix"));
+    state.attach_image(image).unwrap();
+    assert_eq!(state.next_ordinal, MAX_PROMPT_IMAGES as u64);
+}
+
+#[test]
 fn image_deletion_and_grapheme_joining_replay_exact_occurrences() {
     for (delete, inside) in [
         (ComposerState::backspace as fn(&mut ComposerState), false),

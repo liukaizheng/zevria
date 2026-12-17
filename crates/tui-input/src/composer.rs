@@ -4,9 +4,7 @@ use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation as _;
 use unicode_width::UnicodeWidthStr as _;
-use zevria_content::PromptBlock;
-use zevria_content::PromptImage;
-use zevria_content::UserPrompt;
+use zevria_content::{PromptBlock, PromptError, PromptImage, UserPrompt};
 use zevria_instructions::SkillMeta;
 
 use crate::command::{ClassificationError, ClassifiedInput, CommandRegistry, MatchEntry};
@@ -356,6 +354,13 @@ struct ImageOccurrence {
     image: PromptImage,
 }
 
+#[derive(Debug)]
+pub struct ImageAttachmentError {
+    /// One-based index of the first rejected image in the incoming batch.
+    pub index: usize,
+    pub reason: PromptError,
+}
+
 /// Content only: replay must never restore a generation or pending clipboard work.
 /// PromptImage clones share the encoded image backing across snapshots.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -571,9 +576,7 @@ impl ComposerState {
         for block in prompt.blocks() {
             match block {
                 PromptBlock::Text(text) => self.insert_text_inner(text),
-                PromptBlock::Image(image) => self
-                    .attach_image_inner(image.clone())
-                    .expect("validated recalled prompt"),
+                PromptBlock::Image(image) => self.insert_images_inner([image.clone()]),
             }
         }
         self.file_selections = prompt.file_selections().clone();
@@ -605,36 +608,54 @@ impl ComposerState {
             .expect("composer enforces aggregate limits")
             .with_file_selections(self.file_selections.clone())
     }
-    pub fn attach_image(&mut self, image: PromptImage) -> Result<(), zevria_content::PromptError> {
-        self.transact(EditKind::Atomic, |state| state.attach_image_inner(image))
+    pub fn attach_image(&mut self, image: PromptImage) -> Result<(), PromptError> {
+        self.attach_images(vec![image])
+            .map_err(|error| error.reason)
     }
 
-    fn attach_image_inner(
-        &mut self,
-        image: PromptImage,
-    ) -> Result<(), zevria_content::PromptError> {
-        let mut blocks = self.prompt().into_blocks();
-        blocks.push(PromptBlock::Image(image.clone()));
-        UserPrompt::new(blocks)?;
-        loop {
-            self.next_ordinal += 1;
-            if !self
-                .text
-                .contains(&format!("[image {}]", self.next_ordinal))
-            {
-                break;
-            }
+    /// Attach the ordered batch as one edit, or leave the entire draft unchanged.
+    pub fn attach_images(&mut self, images: Vec<PromptImage>) -> Result<(), ImageAttachmentError> {
+        if images.is_empty() {
+            return Ok(());
         }
-        let token = format!("[image {}]", self.next_ordinal);
-        let start = self.cursor;
-        self.insert_text_inner(&token);
-        self.images.push(ImageOccurrence {
-            ordinal: self.next_ordinal,
-            range: start..start + token.len(),
-            image,
-        });
-        self.images.sort_by_key(|image| image.range.start);
+        // The existing draft already fits. Count new occurrences consumed by
+        // validation so a limit error identifies the first rejected one.
+        let mut index = 0;
+        UserPrompt::validate_images(
+            self.images
+                .iter()
+                .map(|occurrence| &occurrence.image)
+                .chain(images.iter().inspect(|_| index += 1)),
+        )
+        .map_err(|reason| ImageAttachmentError { index, reason })?;
+        self.transact(EditKind::Atomic, |state| state.insert_images_inner(images));
         Ok(())
+    }
+
+    fn insert_images_inner(&mut self, images: impl IntoIterator<Item = PromptImage>) {
+        let mut tokens = String::new();
+        let mut occurrences = Vec::new();
+        for image in images {
+            let token = loop {
+                self.next_ordinal += 1;
+                let token = format!("[image {}]", self.next_ordinal);
+                if !self.text.contains(&token) {
+                    break token;
+                }
+            };
+            let start = self.cursor + tokens.len();
+            tokens.push_str(&token);
+            occurrences.push(ImageOccurrence {
+                ordinal: self.next_ordinal,
+                range: start..start + token.len(),
+                image,
+            });
+        }
+        // Insert all markers before normalizing the caret against adjacent
+        // graphemes, so surrounding text cannot end up between attachments.
+        self.insert_text_inner(&tokens);
+        self.images.extend(occurrences);
+        self.images.sort_by_key(|image| image.range.start);
     }
     /// Replace a token selected by an external completion provider, preserving
     /// image tokens and the editor's normal undo transaction semantics.
