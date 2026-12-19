@@ -37,6 +37,7 @@ struct State {
     session: Option<(String, SessionArtifacts)>,
     generation: u64,
     phase: Phase,
+    recovering: bool,
     tools: HashMap<ToolCallId, ObservedTool>,
     known_plan_paths: HashSet<PathBuf>,
     next_mutation: u64,
@@ -77,9 +78,13 @@ enum Lifecycle {
     Active,
     Completed,
     Failed,
-    // A failed mutation for candidate selection, even if a resumed adapter
-    // sends a terminal for the dead attempt's tool ID.
-    Interrupted,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Observation {
+    Call,
+    Delta,
+    Permission,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -131,12 +136,12 @@ impl AntigravityPlanHandoff {
     pub(super) fn start_attempt(&self) {
         let mut state = self.state.lock().expect("Antigravity handoff poisoned");
         state.accepting_live_updates = false;
-        for tool in state.tools.values_mut().filter(|tool| !tool.retired) {
-            if let Some(mutation) = &mut tool.mutation
-                && mutation.lifecycle == Lifecycle::Active
-            {
-                mutation.lifecycle = Lifecycle::Interrupted;
-            }
+        // Process exit can overtake any suffix of stdout, including the
+        // announcement of a later edit. Even a completed write from that
+        // attempt is no longer evidence of the latest plan.
+        if state.phase == Phase::Active {
+            state.recovering = true;
+            state.retire_tools();
         }
     }
 
@@ -157,37 +162,34 @@ impl AntigravityPlanHandoff {
 
     pub(super) fn begin_generation_at(&self, generation: u64) {
         let mut state = self.state.lock().expect("Antigravity handoff poisoned");
-        for tool in state.tools.values_mut().filter(|tool| !tool.retired) {
-            tool.retired = true;
-            if let Some(mutation) = &mut tool.mutation {
-                // The previous generation's Markdown and snapshots can no
-                // longer influence publication; keep just the safety ledger.
-                mutation.evidence = ArtifactEvidence::default();
-            }
-        }
+        state.retire_tools();
+        state.recovering = false;
         state.generation = generation;
         state.phase = Phase::Active;
     }
 
     pub(super) fn inspect_update(&self, update: &SessionUpdate) -> Result<(), String> {
-        let report = match update {
-            SessionUpdate::ToolCall(call) => Report {
-                id: &call.tool_call_id,
-                name: call.name.as_deref(),
-                kind: Some(call.kind),
-                status: Some(call.status),
-                input: call.raw_input.as_ref(),
-                locations: &call.locations,
-                content: &call.content,
-            },
-            SessionUpdate::ToolCallUpdate(update) => Report::from(update),
+        let (report, observation) = match update {
+            SessionUpdate::ToolCall(call) => (
+                Report {
+                    id: &call.tool_call_id,
+                    name: call.name.as_deref(),
+                    kind: Some(call.kind),
+                    status: Some(call.status),
+                    input: call.raw_input.as_ref(),
+                    locations: &call.locations,
+                    content: &call.content,
+                },
+                Observation::Call,
+            ),
+            SessionUpdate::ToolCallUpdate(update) => (Report::from(update), Observation::Delta),
             _ => return Ok(()),
         };
         let mut state = self.state.lock().expect("Antigravity handoff poisoned");
         if !state.accepting_live_updates {
             return Ok(());
         }
-        let result = state.observe(report, false);
+        let result = state.observe(report, observation);
         if result.is_err() {
             // Fence permission immediately; the notification handler cancels
             // the worker and persists the safety diagnostic.
@@ -220,7 +222,7 @@ impl AntigravityPlanHandoff {
                 .is_some_and(|(id, _)| id.as_str() == request.session_id.0.as_ref())
             && report.kind == Some(ToolKind::Edit)
             && artifact_mutation_permission_option(&request.options).is_some()
-            && state.observe(report, true).is_ok()
+            && state.observe(report, Observation::Permission).is_ok()
         {
             ArtifactPermission::AllowOnce
         } else {
@@ -295,15 +297,28 @@ impl AntigravityPlanHandoff {
 }
 
 impl State {
-    fn observe(&mut self, report: Report<'_>, grant: bool) -> Result<(), String> {
+    fn retire_tools(&mut self) {
+        for tool in self.tools.values_mut().filter(|tool| !tool.retired) {
+            tool.retired = true;
+            if let Some(mutation) = &mut tool.mutation {
+                // Keep identity and target checks for delayed reports, not the snapshot.
+                mutation.evidence = ArtifactEvidence::default();
+            }
+        }
+    }
+
+    fn observe(&mut self, report: Report<'_>, observation: Observation) -> Result<(), String> {
+        let grant = observation == Observation::Permission;
         let artifacts = &self.session.as_ref().expect("live artifact session").1;
         let tool = self.tools.get(report.id);
         let previous_name = tool.and_then(|tool| tool.name.as_deref());
         let name = report.name.or(previous_name);
         let previous = tool.and_then(|tool| tool.mutation.as_ref());
-        let live = self.phase == Phase::Active
-            && !tool.is_some_and(|tool| tool.retired)
-            && !previous.is_some_and(|mutation| mutation.lifecycle == Lifecycle::Interrupted);
+        // A delta for an unseen ID may finish a call lost with the old process.
+        // After recovery only a new call or grant can establish a mutation.
+        let orphan = self.recovering && observation == Observation::Delta && previous.is_none();
+        let retired = tool.is_some_and(|tool| tool.retired);
+        let live = self.phase == Phase::Active && !retired && !orphan;
         if let (Some(previous), Some(reported)) = (previous_name, report.name)
             && previous != reported
         {
@@ -443,7 +458,9 @@ impl State {
             .filter(|(_, _, mutation)| mutation.is_plan)
             .map(|(path, id, mutation)| (path, (id, mutation)))
             .collect();
-        if latest.is_empty() {
+        // Ordinary discussion may end without a proposal. A continuation
+        // of an interrupted generation must establish fresh evidence first.
+        if latest.is_empty() && !self.recovering {
             return Ok(None);
         }
         for (path, id, mutation) in mutations {
@@ -644,5 +661,80 @@ impl Snapshot {
                 self.path.display()
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn recovery_requires_fresh_plan_evidence_for_every_delivered_prefix() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().join("workspace");
+        let app = temp.path().join("app");
+        let directory = app.join("brain").join("session");
+        std::fs::create_dir(&workspace).unwrap();
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("plan.md");
+        std::fs::write(&path, "# Proposal\n").unwrap();
+        let args = ["--app-data-dir".to_owned(), app.display().to_string()];
+        let root = Arc::new(BrainRoot::resolve(&args, None, &workspace).unwrap());
+        let call = |id: &str| {
+            json!({
+                "sessionUpdate": "tool_call", "toolCallId": id, "title": "Write plan",
+                "kind": "edit", "name": "write_file", "status": "in_progress",
+                "rawInput": {"Path": path, "ArtifactMetadata": {"RequestFeedback": true}}
+            })
+        };
+        let done = |id: &str| {
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed"})
+        };
+        let before_exit = [call("first"), done("first"), call("interrupted")];
+        for delivered in 0..=before_exit.len() {
+            let handoff = AntigravityPlanHandoff {
+                root: root.clone(),
+                state: Arc::default(),
+            };
+            let notify = |data| {
+                let update = serde_json::from_value(data).unwrap();
+                handoff.inspect_update(&update).unwrap();
+            };
+            handoff.start_attempt();
+            handoff.session_established("session").unwrap();
+            handoff.begin_generation_at(1);
+            for update in &before_exit[..delivered] {
+                notify(update.clone());
+            }
+            handoff.start_attempt();
+            handoff.session_established("session").unwrap();
+            notify(done("interrupted"));
+            // Even a self-contained terminal delta cannot prove a new call.
+            let mut late = call("unseen");
+            late["sessionUpdate"] = json!("tool_call_update");
+            late["status"] = json!("completed");
+            notify(late);
+            let result = handoff.state.lock().unwrap().settle();
+            assert!(
+                matches!(result, Err(error) if error.contains("no completed latest")),
+                "delivered {delivered} notifications before exit"
+            );
+
+            // A later, ordinary discussion is not a continuation of the crash.
+            handoff.begin_generation_at(2);
+            let discussion = handoff.state.lock().unwrap().settle().unwrap();
+            assert!(discussion.is_none());
+
+            // New evidence can still be split across a call and its terminal delta.
+            handoff.begin_generation_at(3);
+            handoff.start_attempt();
+            handoff.session_established("session").unwrap();
+            notify(call("replacement"));
+            notify(done("replacement"));
+            let proposal = handoff.state.lock().unwrap().settle().unwrap().unwrap();
+            assert_eq!(proposal.tool_id, "replacement");
+            assert_eq!(proposal.generation, 3);
+        }
     }
 }

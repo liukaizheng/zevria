@@ -243,6 +243,8 @@ Antigravity publishes Plan proposals as files, not inline ACP Plan updates. With
 
 On a successful ACP `end_turn`, Zevria snapshots the one eligible artifact whose latest mutation completed in this turn. A failed latest mutation cannot republish older bytes. Pending candidate writes and multiple completed candidates fail the round; prose without an artifact mutation does not republish a plan. The snapshot uses the same no-follow, single-link, identity-checked **128 KiB** read as Claude artifacts. Non-append `write_file` snapshots must agree with available `rawInput.Content`; edits capture the full file, not just replacement text. The durable event stores the exact Markdown and the file tool, path, and SHA-256 digest. It is an unconfirmed proposal, never implementation authorization.
 
+If the Antigravity process exits mid-turn, Zevria cannot know whether the last edit reached the host. After an automatic relaunch, the worker must complete a new plan write or edit under a new tool ID. A late status update cannot revive an earlier write. If recovery ends without fresh evidence, that round fails; ask the worker to write the plan again. Ordinary discussion in a new turn still needs no artifact.
+
 Feedback can update the same artifact with `edit_file` even if it omits `ArtifactMetadata`. Zevria remembers known proposal paths and reseeds them from durable captures on restart. `session/resume` restores the conversation and re-enforces `plan` mode; historical tool notifications replayed by `session/load` cannot create a fresh proposal.
 
 ## Structured questions and synthesis evidence
