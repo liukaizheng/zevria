@@ -22,6 +22,7 @@ pub mod sidebar;
 pub mod status;
 pub mod style;
 mod subtasks;
+mod svg_preview;
 pub mod theme;
 pub mod time;
 pub mod transcript;

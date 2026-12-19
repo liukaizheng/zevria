@@ -1,12 +1,15 @@
 //! Frontend-neutral Git status and diff loading for read-only workspace review.
+use crate::file_view::is_svg_path;
 use crate::git_process::{
-    GIT_TIMEOUT, RepoInfo, RepoResolution, resolve_repo, run_git, run_unified_diff_with_fallback,
+    GIT_TIMEOUT, RepoInfo, RepoResolution, load_git_blob_text, load_worktree_text, resolve_repo,
+    run_git, run_unified_diff_with_fallback,
 };
 pub use crate::git_process::{MAX_DIFF_BYTES, MAX_STATUS_BYTES};
 use anyhow::{Context as _, Result, anyhow};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 use zevria_foundation::contained_read::{OpenedRoot, ReadError, RelativePath, read_regular};
 
@@ -191,6 +194,47 @@ pub enum LoadedFileDiff {
     Empty(String),
     Binary(String),
     TooLarge { limit_bytes: usize },
+}
+
+/// Content of one side (Before or After) of an SVG diff.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SvgBlobContent {
+    Missing,
+    Text(Arc<str>),
+    TooLarge { limit_bytes: usize },
+    Invalid(String),
+}
+
+impl SvgBlobContent {
+    pub fn is_present(&self) -> bool {
+        !matches!(self, Self::Missing)
+    }
+
+    pub fn text(&self) -> Option<&Arc<str>> {
+        match self {
+            Self::Text(text) => Some(text),
+            _ => None,
+        }
+    }
+}
+
+/// Bounded before/after SVG text snapshots for visual diff preview.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SvgDiffSources {
+    pub before_path: Option<String>,
+    pub after_path: Option<String>,
+    pub before: SvgBlobContent,
+    pub after: SvgBlobContent,
+}
+
+impl SvgDiffSources {
+    pub fn has_any_side(&self) -> bool {
+        self.before.is_present() || self.after.is_present()
+    }
+
+    pub fn has_any_text(&self) -> bool {
+        self.before.text().is_some() || self.after.text().is_some()
+    }
 }
 
 /// Parse a local `/diff [all|staged|unstaged]` command.
@@ -627,6 +671,117 @@ fn load_untracked_file_diff(repo_root: &Path, file: &GitChangedFile) -> Result<L
     })
 }
 
+/// Load bounded before/after SVG text for visual preview in the working-tree diff view.
+pub fn load_svg_diff_sources(
+    snapshot: &GitRepoSnapshot,
+    file: &GitChangedFile,
+    scope: GitDiffScope,
+) -> SvgDiffSources {
+    let old_repo_path = file.old_repo_path.as_deref().unwrap_or(&file.repo_path);
+    let old_display_path = file
+        .old_display_path
+        .as_deref()
+        .unwrap_or(&file.display_path);
+
+    let (before_repo, before_display, before) = match scope {
+        GitDiffScope::All => {
+            let content = if snapshot.has_head && !file.is_untracked() && is_svg_path(old_repo_path)
+            {
+                load_git_blob_text(
+                    &snapshot.repo_root,
+                    &format!("HEAD:{old_repo_path}"),
+                    MAX_DIFF_BYTES,
+                )
+            } else {
+                SvgBlobContent::Missing
+            };
+            (old_repo_path, old_display_path, content)
+        }
+        GitDiffScope::Staged => {
+            let content = if snapshot.has_head && !file.is_untracked() && is_svg_path(old_repo_path)
+            {
+                load_git_blob_text(
+                    &snapshot.repo_root,
+                    &format!("HEAD:{old_repo_path}"),
+                    MAX_DIFF_BYTES,
+                )
+            } else {
+                SvgBlobContent::Missing
+            };
+            (old_repo_path, old_display_path, content)
+        }
+        GitDiffScope::Unstaged => {
+            if file.is_untracked() {
+                (old_repo_path, old_display_path, SvgBlobContent::Missing)
+            } else if file.is_conflicted() {
+                let content = if is_svg_path(&file.repo_path) {
+                    load_git_blob_text(
+                        &snapshot.repo_root,
+                        &format!(":2:{}", file.repo_path),
+                        MAX_DIFF_BYTES,
+                    )
+                } else {
+                    SvgBlobContent::Missing
+                };
+                (file.repo_path.as_str(), file.display_path.as_str(), content)
+            } else {
+                // For staged-renamed files with subsequent unstaged edits, the index already
+                // holds `file.repo_path`. Fall back to `old_repo_path` if missing in index.
+                let primary = if is_svg_path(&file.repo_path) {
+                    load_git_blob_text(
+                        &snapshot.repo_root,
+                        &format!(":{}", file.repo_path),
+                        MAX_DIFF_BYTES,
+                    )
+                } else {
+                    SvgBlobContent::Missing
+                };
+                if primary.is_present() || old_repo_path == file.repo_path {
+                    (file.repo_path.as_str(), file.display_path.as_str(), primary)
+                } else if is_svg_path(old_repo_path) {
+                    let fallback = load_git_blob_text(
+                        &snapshot.repo_root,
+                        &format!(":{old_repo_path}"),
+                        MAX_DIFF_BYTES,
+                    );
+                    (old_repo_path, old_display_path, fallback)
+                } else {
+                    (old_repo_path, old_display_path, SvgBlobContent::Missing)
+                }
+            }
+        }
+    };
+    let _ = before_repo;
+
+    let after = match scope {
+        GitDiffScope::All | GitDiffScope::Unstaged => {
+            if is_svg_path(&file.repo_path) {
+                load_worktree_text(&snapshot.repo_root, &file.repo_path, MAX_DIFF_BYTES)
+            } else {
+                SvgBlobContent::Missing
+            }
+        }
+        GitDiffScope::Staged => {
+            if !file.is_untracked() && is_svg_path(&file.repo_path) {
+                load_git_blob_text(
+                    &snapshot.repo_root,
+                    &format!(":{}", file.repo_path),
+                    MAX_DIFF_BYTES,
+                )
+            } else {
+                SvgBlobContent::Missing
+            }
+        }
+    };
+
+    SvgDiffSources {
+        before_path: before.is_present().then(|| before_display.to_owned()),
+        after_path: after.is_present().then(|| file.display_path.clone()),
+        before,
+        after,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -940,5 +1095,87 @@ mod tests {
                 binary: false
             }
         );
+    }
+
+    #[test]
+    fn load_svg_diff_sources_covers_scopes_renames_deletes_and_untracked() {
+        let dir = init_repo();
+        let v1 = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\">\n  <g>\n    <rect width=\"10\" height=\"10\"/>\n  </g>\n</svg>\n";
+        let v2 = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\">\n  <g>\n    <rect width=\"20\" height=\"10\"/>\n  </g>\n</svg>\n";
+        let v3 = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\">\n  <g>\n    <rect width=\"30\" height=\"10\"/>\n  </g>\n</svg>\n";
+
+        fs::write(dir.path().join("both.svg"), v1).unwrap();
+        fs::write(dir.path().join("rename_old.svg"), v1).unwrap();
+        fs::write(dir.path().join("delete_me.svg"), v1).unwrap();
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-m", "init svgs"]);
+
+        // Staged + unstaged edits on both.svg
+        fs::write(dir.path().join("both.svg"), v2).unwrap();
+        git(dir.path(), &["add", "both.svg"]);
+        fs::write(dir.path().join("both.svg"), v3).unwrap();
+
+        // Staged rename + subsequent unstaged edit
+        git(dir.path(), &["mv", "rename_old.svg", "rename_new.svg"]);
+        fs::write(dir.path().join("rename_new.svg"), v2).unwrap();
+        git(dir.path(), &["add", "rename_new.svg"]);
+        fs::write(dir.path().join("rename_new.svg"), v3).unwrap();
+
+        // Unstaged delete
+        fs::remove_file(dir.path().join("delete_me.svg")).unwrap();
+
+        // Untracked new svg
+        fs::write(dir.path().join("added.svg"), v2).unwrap();
+
+        let GitStatusResult::Ready(snapshot) = load_status(dir.path()).unwrap() else {
+            panic!("expected ready snapshot");
+        };
+
+        let find = |name: &str| {
+            snapshot
+                .files
+                .iter()
+                .find(|f| f.display_path == name)
+                .unwrap()
+        };
+
+        // both.svg across All / Staged / Unstaged
+        let both = find("both.svg");
+        let all = load_svg_diff_sources(&snapshot, both, GitDiffScope::All);
+        assert_eq!(all.before.text().map(AsRef::as_ref), Some(v1));
+        assert_eq!(all.after.text().map(AsRef::as_ref), Some(v3));
+
+        let staged = load_svg_diff_sources(&snapshot, both, GitDiffScope::Staged);
+        assert_eq!(staged.before.text().map(AsRef::as_ref), Some(v1));
+        assert_eq!(staged.after.text().map(AsRef::as_ref), Some(v2));
+
+        let unstaged = load_svg_diff_sources(&snapshot, both, GitDiffScope::Unstaged);
+        assert_eq!(unstaged.before.text().map(AsRef::as_ref), Some(v2));
+        assert_eq!(unstaged.after.text().map(AsRef::as_ref), Some(v3));
+
+        // Renamed SVG: HEAD has rename_old.svg, index has rename_new.svg (v2), worktree has v3
+        let renamed = find("rename_new.svg");
+        let ren_all = load_svg_diff_sources(&snapshot, renamed, GitDiffScope::All);
+        assert_eq!(ren_all.before_path.as_deref(), Some("rename_old.svg"));
+        assert_eq!(ren_all.after_path.as_deref(), Some("rename_new.svg"));
+        assert_eq!(ren_all.before.text().map(AsRef::as_ref), Some(v1));
+        assert_eq!(ren_all.after.text().map(AsRef::as_ref), Some(v3));
+
+        let ren_unstaged = load_svg_diff_sources(&snapshot, renamed, GitDiffScope::Unstaged);
+        assert_eq!(ren_unstaged.before_path.as_deref(), Some("rename_new.svg"));
+        assert_eq!(ren_unstaged.before.text().map(AsRef::as_ref), Some(v2));
+        assert_eq!(ren_unstaged.after.text().map(AsRef::as_ref), Some(v3));
+
+        // Deleted SVG
+        let deleted = find("delete_me.svg");
+        let del = load_svg_diff_sources(&snapshot, deleted, GitDiffScope::All);
+        assert_eq!(del.before.text().map(AsRef::as_ref), Some(v1));
+        assert_eq!(del.after, SvgBlobContent::Missing);
+
+        // Untracked SVG
+        let added = find("added.svg");
+        let add = load_svg_diff_sources(&snapshot, added, GitDiffScope::All);
+        assert_eq!(add.before, SvgBlobContent::Missing);
+        assert_eq!(add.after.text().map(AsRef::as_ref), Some(v2));
     }
 }

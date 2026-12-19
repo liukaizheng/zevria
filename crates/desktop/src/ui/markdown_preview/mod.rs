@@ -4,6 +4,7 @@ mod extensions;
 mod images;
 mod mermaid;
 mod svg;
+mod svg_block;
 mod sync;
 
 use super::{blocks::code_block_header, style, window::DesktopWindow};

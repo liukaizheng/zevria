@@ -1822,3 +1822,89 @@ fn branch_navigation_filters_without_checkout_and_does_not_leak_out_of_graph_fil
         assert!(view.read(cx).git_graph.list_focus.is_focused(w));
     });
 }
+
+#[gpui_kit::test]
+fn git_graph_commit_file_diff_previews_svg_by_default_and_toggles_code(cx: &mut TestAppContext) {
+    use crate::ui::git_diff_surface::SvgDiffViewMode;
+
+    let (window, view, controller, _) = setup_at_size(cx, 1280., 800.);
+    let dir = tempfile::tempdir().unwrap();
+    run_git(dir.path(), &["init"]);
+    run_git(dir.path(), &["config", "user.name", "Test User"]);
+    run_git(dir.path(), &["config", "user.email", "test@example.com"]);
+
+    let v1 = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 48 48\"><title>Badge v1</title><circle cx=\"24\" cy=\"24\" r=\"20\" fill=\"#444\"/></svg>\n";
+    let v2 = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 96 48\"><title>Badge v2</title><rect width=\"96\" height=\"48\" fill=\"#0a7\"/></svg>\n";
+
+    std::fs::write(dir.path().join("badge.svg"), v1).unwrap();
+    run_git(dir.path(), &["add", "."]);
+    run_git(dir.path(), &["commit", "-m", "add badge svg"]);
+
+    std::fs::write(dir.path().join("badge.svg"), v2).unwrap();
+    run_git(dir.path(), &["add", "."]);
+    run_git(dir.path(), &["commit", "-m", "update badge svg"]);
+
+    controller.update(cx, |c, cx| {
+        c.active_mut().unwrap().workspace = dir.path().into();
+        cx.notify();
+    });
+
+    interact(window, cx, |w, cx| {
+        w.press(Shortcut::TOGGLE_GIT_GRAPH.key(), cx)
+    });
+    settle(window, cx);
+
+    // Top commit is "update badge svg" -> open badge.svg diff -> defaults to SVG Preview.
+    interact(window, cx, |w, cx| {
+        w.click(("git-graph-detail-file", 0usize), cx);
+    });
+    settle(window, cx);
+
+    interact(window, cx, |w, cx| {
+        assert_eq!(
+            view.read(cx).git_graph.svg_diff_mode(),
+            Some(SvgDiffViewMode::Preview)
+        );
+        assert!(w.find("git-graph-diff-svg-surface").visible());
+        assert!(w.find("svg-diff-before-image").visible());
+        assert!(w.find("svg-diff-after-image").visible());
+        assert!(w.try_find("git-graph-diff-surface").is_none());
+        w.click("git-graph-diff-svg-code", cx);
+    });
+    settle(window, cx);
+
+    interact(window, cx, |w, cx| {
+        assert_eq!(
+            view.read(cx).git_graph.svg_diff_mode(),
+            Some(SvgDiffViewMode::Code)
+        );
+        assert!(w.find("git-graph-diff-surface").visible());
+        assert!(w.try_find("git-graph-diff-svg-surface").is_none());
+        w.click("git-graph-diff-svg-preview", cx);
+    });
+    settle(window, cx);
+
+    interact(window, cx, |w, cx| {
+        assert!(w.find("git-graph-diff-svg-surface").visible());
+        // Return to graph, select root commit (row 1), open badge.svg -> Added preview only.
+        w.click("git-graph-back-to-graph", cx);
+    });
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        w.click(("git-graph-row", 1usize), cx);
+    });
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        w.click(("git-graph-detail-file", 0usize), cx);
+    });
+    settle(window, cx);
+
+    interact(window, cx, |w, cx| {
+        assert_eq!(
+            view.read(cx).git_graph.svg_diff_mode(),
+            Some(SvgDiffViewMode::Preview)
+        );
+        assert!(w.find("svg-diff-after-image").visible());
+        assert!(w.try_find("svg-diff-before").is_none());
+    });
+}

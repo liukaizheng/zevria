@@ -1157,6 +1157,7 @@ impl Render for DesktopWindow {
         }
         let main_width = width - if visible { style::SIDEBAR } else { 0. };
         self.constrain_file_split_width(main_width, window, cx);
+        self.sync_svg_preview_scale(window, cx);
         let split = self.files.viewer.as_ref().is_some_and(|v| v.split());
         let model = self.controller.read(cx).model();
         let side_open = model.controls.side_chat_open || self.files.viewer.is_some();

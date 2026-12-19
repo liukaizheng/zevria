@@ -3,7 +3,13 @@ mod panel;
 mod search;
 
 use super::super::{
-    markdown_preview::MarkdownPreviewState, selection::SelectionPane, window::DesktopWindow,
+    markdown_preview::{
+        MarkdownPreviewState,
+        diagram_rasters::{MAX_SVG_BYTES, Raster, RasterRequest, SvgKey},
+    },
+    selection::SelectionPane,
+    svg_preview::SvgRasterStatus,
+    window::DesktopWindow,
 };
 use crate::controller::FileQuoteTarget;
 use gpui_kit::{base::TextSelection, component::input::EditorState, prelude::*, *};
@@ -11,7 +17,7 @@ use search::FindState;
 use std::{ops::Range, sync::Arc, time::Duration};
 use zevria_foundation::FileSelectionReference;
 use zevria_presentation::{
-    file_view::FileView,
+    file_view::{FileView, is_svg_path},
     markdown_doc::{
         BlockLineSpan, MarkdownHeading, MarkdownLinkTarget, extract_headings,
         find_heading_by_anchor, is_markdown_path, resolve_markdown_link,
@@ -26,7 +32,11 @@ const MAX_HISTORY: usize = 32;
 #[derive(Clone)]
 pub(super) enum FileLocation {
     Query(String),
-    Exact { path: String, line: usize },
+    Exact {
+        path: String,
+        line: usize,
+        explicit_line: bool,
+    },
 }
 
 impl FileLocation {
@@ -66,6 +76,7 @@ struct HistoryEntry {
 struct ViewOptions {
     mode: FileViewMode,
     before_split: FileViewMode,
+    explicit_mode: bool,
     anchor: Option<String>,
     outline_open: bool,
     sync_scroll: bool,
@@ -76,10 +87,32 @@ impl Default for ViewOptions {
         Self {
             mode: FileViewMode::Source,
             before_split: FileViewMode::Source,
+            explicit_mode: false,
             anchor: None,
             outline_open: false,
             sync_scroll: true,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FileKind {
+    Text,
+    Markdown,
+    Svg,
+}
+
+pub(super) struct SvgFilePreview {
+    scale_bits: u32,
+    pub(super) status: SvgRasterStatus,
+    previous_ready: Option<Entity<Raster>>,
+    auto_fell_back: bool,
+    _task: Option<Task<()>>,
+}
+
+impl SvgFilePreview {
+    pub(super) fn displayed_raster(&self) -> Option<&Entity<Raster>> {
+        self.status.ready().or(self.previous_ready.as_ref())
     }
 }
 
@@ -99,14 +132,29 @@ pub(in crate::ui) struct Viewer {
 struct Loaded {
     file: Arc<FileView>,
     editor: Entity<EditorState>,
-    is_markdown: bool,
+    kind: FileKind,
     headings: Option<Vec<MarkdownHeading>>,
     preview: Option<MarkdownPreviewState>,
+    svg_preview: Option<SvgFilePreview>,
     initial_jump: Range<usize>,
     _watch: Subscription,
 }
 
 impl Loaded {
+    fn is_markdown(&self) -> bool {
+        self.kind == FileKind::Markdown
+    }
+
+    fn is_svg(&self) -> bool {
+        self.kind == FileKind::Svg
+    }
+
+    fn svg_preview_failed(&self) -> bool {
+        self.svg_preview
+            .as_ref()
+            .is_some_and(|svg| svg.status.is_failed())
+    }
+
     fn headings(&mut self) -> &[MarkdownHeading] {
         self.headings
             .get_or_insert_with(|| extract_headings(self.file.text()))
@@ -134,6 +182,21 @@ impl Viewer {
     #[cfg(test)]
     pub(in crate::ui) fn preview_state(&self) -> Option<&MarkdownPreviewState> {
         self.preview()
+    }
+
+    #[cfg(test)]
+    pub(in crate::ui) fn svg_raster(&self) -> Option<Entity<Raster>> {
+        self.loaded
+            .as_ref()?
+            .svg_preview
+            .as_ref()?
+            .displayed_raster()
+            .cloned()
+    }
+
+    #[cfg(test)]
+    pub(in crate::ui) fn svg_failed(&self) -> bool {
+        self.loaded.as_ref().is_some_and(Loaded::svg_preview_failed)
     }
 
     #[cfg(test)]
@@ -204,9 +267,11 @@ impl Viewer {
             location = FileLocation::Exact {
                 path: l.file.path.clone(),
                 line: line.clamp(1, l.file.line_count()),
+                explicit_line: false,
             };
             // Back returns to the viewed position, not an older fragment.
             options.anchor = None;
+            options.explicit_mode = true;
         }
         HistoryEntry {
             location,
@@ -268,17 +333,21 @@ impl DesktopWindow {
             find: None,
             prefer_preview: false,
         });
+        let explicit_line = match &location {
+            FileLocation::Query(_) => None,
+            FileLocation::Exact { explicit_line, .. } => Some(*explicit_line),
+        };
         let load = cx.background_spawn(async move {
             match location {
                 FileLocation::Query(input) => FileView::load(&root, &input, None),
-                FileLocation::Exact { path, line } => FileView::load(&root, &path, Some(line)),
+                FileLocation::Exact { path, line, .. } => FileView::load(&root, &path, Some(line)),
             }
             .map_err(|e| e.to_string())
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = load.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.finish_file_load(focus, result, window, cx)
+                this.finish_file_load(focus, explicit_line, result, window, cx)
             });
         })
         .detach();
@@ -288,6 +357,7 @@ impl DesktopWindow {
     fn finish_file_load(
         &mut self,
         focus: FocusHandle,
+        explicit_line: Option<bool>,
         result: Result<FileView, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -309,9 +379,11 @@ impl DesktopWindow {
                 return;
             }
         };
+        let explicit_line = explicit_line.unwrap_or(file.explicit_line);
         v.location = FileLocation::Exact {
             path: file.path.clone(),
             line: file.initial_line,
+            explicit_line,
         };
         let matched = v.snapshot.as_ref().and_then(|x| file.matching_range(x));
         v.note = if v.snapshot.is_some() && matched.is_none() {
@@ -346,23 +418,45 @@ impl DesktopWindow {
             return;
         }
         let watch = cx.observe(&editor, |_, _, cx| cx.notify());
-        let is_markdown = is_markdown_path(&file.path);
-        if !is_markdown {
-            v.options.mode = FileViewMode::Source;
-        }
-        if v.split() && !split_allowed {
-            v.options.mode = FileViewMode::Preview;
+        let kind = if is_markdown_path(&file.path) {
+            FileKind::Markdown
+        } else if is_svg_path(&file.path) {
+            FileKind::Svg
+        } else {
+            FileKind::Text
+        };
+        match kind {
+            FileKind::Text => {
+                v.options.mode = FileViewMode::Source;
+            }
+            FileKind::Markdown => {
+                if v.split() && !split_allowed {
+                    v.options.mode = FileViewMode::Preview;
+                }
+            }
+            FileKind::Svg => {
+                if !v.options.explicit_mode {
+                    v.options.mode = if explicit_line || v.snapshot.is_some() {
+                        FileViewMode::Source
+                    } else {
+                        FileViewMode::Preview
+                    };
+                } else if v.options.mode == FileViewMode::Split {
+                    v.options.mode = FileViewMode::Preview;
+                }
+            }
         }
         let mut loaded = Loaded {
             file,
             editor,
-            is_markdown,
+            kind,
             headings: None,
             preview: None,
+            svg_preview: None,
             initial_jump,
             _watch: watch,
         };
-        if v.options.outline_open && is_markdown {
+        if v.options.outline_open && loaded.is_markdown() {
             loaded.headings();
         }
         v.loaded = Some(loaded);
@@ -376,7 +470,11 @@ impl DesktopWindow {
                 .image_attachment_target(v.owner.side)
                 .is_some();
         if mode.shows_preview() {
-            self.ensure_file_preview(window, cx);
+            match kind {
+                FileKind::Markdown => self.ensure_file_preview(window, cx),
+                FileKind::Svg => self.ensure_svg_preview(window, cx),
+                FileKind::Text => {}
+            }
         }
         if let Some(anchor) = anchor {
             self.jump_file_anchor(&anchor, window, cx);
@@ -394,7 +492,7 @@ impl DesktopWindow {
         let Some(l) = v
             .loaded
             .as_mut()
-            .filter(|l| l.is_markdown && l.preview.is_none())
+            .filter(|l| l.is_markdown() && l.preview.is_none())
         else {
             return;
         };
@@ -406,6 +504,154 @@ impl DesktopWindow {
         l.preview = Some(preview);
     }
 
+    pub(in crate::ui) fn sync_svg_preview_scale(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let scale_bits = window.scale_factor().to_bits();
+        let needs_refresh = self.files.viewer.as_ref().is_some_and(|v| {
+            v.options.mode == FileViewMode::Preview
+                && v.loaded.as_ref().is_some_and(|l| {
+                    l.is_svg()
+                        && l.svg_preview
+                            .as_ref()
+                            .is_none_or(|svg| svg.scale_bits != scale_bits)
+                })
+        });
+        if needs_refresh {
+            self.ensure_svg_preview(window, cx);
+        }
+    }
+
+    fn ensure_svg_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let scale = window.scale_factor();
+        let scale_bits = scale.to_bits();
+        let (focus, source) = {
+            let Some(v) = self.files.viewer.as_ref() else {
+                return;
+            };
+            let Some(l) = v.loaded.as_ref().filter(|l| l.is_svg()) else {
+                return;
+            };
+            if let Some(svg) = &l.svg_preview
+                && svg.scale_bits == scale_bits
+                && (!matches!(svg.status, SvgRasterStatus::Loading) || svg._task.is_some())
+            {
+                return;
+            }
+            (v.focus.clone(), Arc::<str>::from(l.file.text()))
+        };
+
+        if source.len() > MAX_SVG_BYTES {
+            self.finish_svg_preview(focus, scale_bits, None, window, cx);
+            return;
+        }
+
+        let key = SvgKey::standalone(source, scale);
+        match key.request(cx) {
+            RasterRequest::Ready(result) => {
+                self.finish_svg_preview(focus, scale_bits, result, window, cx);
+            }
+            RasterRequest::Pending(wait) => {
+                let Some(v) = self.files.viewer.as_mut().filter(|v| v.focus == focus) else {
+                    return;
+                };
+                let Some(l) = v.loaded.as_mut().filter(|l| l.is_svg()) else {
+                    return;
+                };
+                let previous_ready = l
+                    .svg_preview
+                    .as_ref()
+                    .and_then(|s| s.displayed_raster().cloned());
+                let auto_fell_back = l.svg_preview.as_ref().is_some_and(|s| s.auto_fell_back);
+                let task = cx.spawn_in(window, async move |this, cx| {
+                    let done = wait.finish().await;
+                    let _ = this.update_in(cx, |this, window, cx| match done {
+                        Some(result) => {
+                            this.finish_svg_preview(focus, scale_bits, result, window, cx);
+                        }
+                        None => {
+                            if let Some(svg) = this
+                                .files
+                                .viewer
+                                .as_mut()
+                                .filter(|v| v.focus == focus)
+                                .and_then(|v| v.loaded.as_mut())
+                                .and_then(|l| l.svg_preview.as_mut())
+                            {
+                                svg._task = None;
+                            }
+                            this.ensure_svg_preview(window, cx);
+                        }
+                    });
+                });
+                l.svg_preview = Some(SvgFilePreview {
+                    scale_bits,
+                    status: SvgRasterStatus::Loading,
+                    previous_ready,
+                    auto_fell_back,
+                    _task: Some(task),
+                });
+                cx.notify();
+            }
+        }
+    }
+
+    fn finish_svg_preview(
+        &mut self,
+        focus: FocusHandle,
+        scale_bits: u32,
+        result: Option<Entity<Raster>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let viewer_focused = self
+            .files
+            .viewer
+            .as_ref()
+            .filter(|v| v.focus == focus)
+            .is_some_and(|v| v.focus.is_focused(window) || v.focus.contains_focused(window, cx));
+        let Some(v) = self.files.viewer.as_mut().filter(|v| v.focus == focus) else {
+            return;
+        };
+        let Some(l) = v.loaded.as_mut().filter(|l| l.is_svg()) else {
+            return;
+        };
+        match result {
+            Some(raster) => {
+                l.svg_preview = Some(SvgFilePreview {
+                    scale_bits,
+                    status: SvgRasterStatus::Ready(raster),
+                    previous_ready: None,
+                    auto_fell_back: false,
+                    _task: None,
+                });
+            }
+            None => {
+                let should_fallback = v.options.mode == FileViewMode::Preview;
+                let prev_auto = l.svg_preview.as_ref().is_some_and(|s| s.auto_fell_back);
+                l.svg_preview = Some(SvgFilePreview {
+                    scale_bits,
+                    status: SvgRasterStatus::Failed,
+                    previous_ready: None,
+                    auto_fell_back: prev_auto || should_fallback,
+                    _task: None,
+                });
+                if should_fallback {
+                    v.options.mode = FileViewMode::Source;
+                    if v.note.is_empty() {
+                        v.note = "SVG preview unavailable. Showing source.".into();
+                    }
+                    if viewer_focused {
+                        self.focus_file_content(window, cx);
+                    }
+                }
+            }
+        }
+        cx.notify();
+    }
+
     fn focus_file_content(&self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(v) = self.files.viewer.as_ref() else {
             return;
@@ -415,6 +661,10 @@ impl DesktopWindow {
         {
             let focus = preview.text_view.read(cx).focus_handle().clone();
             window.focus(&focus, cx);
+        } else if v.options.mode == FileViewMode::Preview
+            && v.loaded.as_ref().is_some_and(Loaded::is_svg)
+        {
+            window.focus(&v.focus, cx);
         } else if let Some(l) = &v.loaded {
             l.editor.update(cx, |editor, cx| editor.focus(window, cx));
         }
@@ -460,7 +710,7 @@ impl DesktopWindow {
         self.set_file_view_mode(mode, window, cx);
     }
 
-    fn set_file_view_mode(
+    pub(super) fn set_file_view_mode(
         &mut self,
         mode: FileViewMode,
         window: &mut Window,
@@ -469,21 +719,30 @@ impl DesktopWindow {
         if !self.file_actions_allowed(cx) {
             return;
         }
-        let Some(v) =
-            self.files.viewer.as_ref().filter(|v| {
-                v.loaded.as_ref().is_some_and(|l| l.is_markdown) && v.options.mode != mode
-            })
-        else {
+        let Some((kind, old, find_focused)) = self.files.viewer.as_ref().and_then(|v| {
+            let l = v.loaded.as_ref()?;
+            if v.options.mode == mode {
+                return None;
+            }
+            match l.kind {
+                FileKind::Text => return None,
+                FileKind::Svg if mode == FileViewMode::Split => return None,
+                FileKind::Svg if mode == FileViewMode::Preview && l.svg_preview_failed() => {
+                    return None;
+                }
+                _ => {}
+            }
+            let find_focused = v
+                .find
+                .as_ref()
+                .is_some_and(|f| f.input.focus_handle(cx).contains_focused(window, cx));
+            Some((l.kind, v.options.mode, find_focused))
+        }) else {
             return;
         };
         if mode == FileViewMode::Split && self.file_viewport_width(window) < MIN_SPLIT_WIDTH {
             return;
         }
-        let old = v.options.mode;
-        let find_focused = v
-            .find
-            .as_ref()
-            .is_some_and(|f| f.input.focus_handle(cx).contains_focused(window, cx));
         if !mode.shows_preview() {
             self.clear_file_preview_selection(window, cx);
         }
@@ -495,14 +754,25 @@ impl DesktopWindow {
             }
         }
         v.options.mode = mode;
+        v.options.explicit_mode = true;
         v.prefer_preview = mode.shows_preview();
+        if kind == FileKind::Svg && mode == FileViewMode::Preview {
+            if let Some(l) = &v.loaded {
+                l.editor.update(cx, |editor, cx| editor.close_search(cx));
+            }
+            v.find = None;
+        }
         if let Some(p) = v.loaded.as_mut().and_then(|l| l.preview.as_mut()) {
             p.sync.reset();
         }
         if mode.shows_preview() {
-            self.ensure_file_preview(window, cx);
+            match kind {
+                FileKind::Markdown => self.ensure_file_preview(window, cx),
+                FileKind::Svg => self.ensure_svg_preview(window, cx),
+                FileKind::Text => {}
+            }
         }
-        if !find_focused {
+        if !find_focused || (kind == FileKind::Svg && mode == FileViewMode::Preview) {
             self.focus_file_content(window, cx);
         }
         self.refresh_file_find(true, cx);
@@ -645,9 +915,20 @@ impl DesktopWindow {
                 history.push(v.history_entry(cx));
                 let mut options = v.options.clone();
                 options.anchor = anchor;
-                if !is_markdown_path(&path) {
+                if is_svg_path(&path) {
+                    options.mode = if line.is_some() {
+                        FileViewMode::Source
+                    } else {
+                        FileViewMode::Preview
+                    };
+                    options.outline_open = false;
+                    options.explicit_mode = true;
+                } else if !is_markdown_path(&path) {
                     options.mode = FileViewMode::Source;
                     options.outline_open = false;
+                    options.explicit_mode = true;
+                } else {
+                    options.explicit_mode = true;
                 }
                 self.navigate_file(
                     v.owner.clone(),
@@ -655,6 +936,7 @@ impl DesktopWindow {
                         location: FileLocation::Exact {
                             path,
                             line: line.unwrap_or(1),
+                            explicit_line: line.is_some(),
                         },
                         snapshot: None,
                         options,
@@ -687,7 +969,7 @@ impl DesktopWindow {
         let Some(v) = self.files.viewer.as_mut() else {
             return;
         };
-        let Some(l) = v.loaded.as_mut().filter(|l| l.is_markdown) else {
+        let Some(l) = v.loaded.as_mut().filter(|l| l.is_markdown()) else {
             return;
         };
         let Some(heading) = find_heading_by_anchor(l.headings(), anchor).cloned() else {
@@ -774,10 +1056,17 @@ impl DesktopWindow {
 
     fn reload_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(v) = self.files.viewer.as_ref() {
+            let mut options = v.options.clone();
+            let retry_svg_preview = v
+                .loaded
+                .as_ref()
+                .and_then(|l| l.svg_preview.as_ref())
+                .is_some_and(|svg| svg.auto_fell_back);
+            options.explicit_mode = !retry_svg_preview;
             let entry = HistoryEntry {
                 location: v.location.clone(),
                 snapshot: v.snapshot.clone(),
-                options: v.options.clone(),
+                options,
             };
             self.navigate_file(v.owner.clone(), entry, v.history.clone(), window, cx);
         }
@@ -790,7 +1079,7 @@ impl DesktopWindow {
         let Some(v) = self.files.viewer.as_mut() else {
             return;
         };
-        let Some(l) = v.loaded.as_mut().filter(|l| l.is_markdown) else {
+        let Some(l) = v.loaded.as_mut().filter(|l| l.is_markdown()) else {
             return;
         };
         v.options.outline_open = !v.options.outline_open;
@@ -905,6 +1194,7 @@ pub(super) fn highlighter_language_for_path(path: &str) -> Option<String> {
     }
     Some(match ext {
         "ipp" | "tpp" | "inl" | "ixx" | "cppm" => "cpp".to_owned(),
+        "svg" => "xml".to_owned(),
         other => other.to_owned(),
     })
 }

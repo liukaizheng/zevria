@@ -24,6 +24,13 @@ impl DesktopWindow {
         if !self.file_actions_allowed(cx) {
             return;
         }
+        let switch_svg_to_source = self.files.viewer.as_ref().is_some_and(|v| {
+            v.options.mode == FileViewMode::Preview
+                && v.loaded.as_ref().is_some_and(super::Loaded::is_svg)
+        });
+        if switch_svg_to_source {
+            self.set_file_view_mode(FileViewMode::Source, window, cx);
+        }
         let Some(v) = self.files.viewer.as_mut().filter(|v| v.loaded.is_some()) else {
             return;
         };

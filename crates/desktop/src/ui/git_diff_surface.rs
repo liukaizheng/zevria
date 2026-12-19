@@ -1,7 +1,9 @@
 //! Shared Diff parsing, rendering primitives, status formatting, and timestamp helpers
 //! used by both the Changes (`git_diff`) and Commit History (`git_graph`) Git views.
 use super::{
+    markdown_preview::diagram_rasters::{MAX_SVG_BYTES, Raster, RasterRequest, SvgKey},
     style,
+    svg_preview::{format_byte_size, format_svg_dimensions, render_svg_stage},
     theme::{palette, tones},
     time,
     window::DesktopWindow,
@@ -18,8 +20,14 @@ use gpui_kit::component::{
     resizable::resize_handle,
 };
 use gpui_kit::{prelude::*, *};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use zevria_presentation::git_diff::{FileLineStats, GitFileStatus, LoadedFileDiff};
+use std::{
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use zevria_presentation::git_diff::{
+    FileLineStats, GitFileStatus, LoadedFileDiff, SvgBlobContent, SvgDiffSources,
+};
 
 pub(super) enum ParsedFileDiff {
     Files {
@@ -115,10 +123,137 @@ pub(super) const DIFF_SPLIT_MIN_RATIO: f32 = 0.1;
 pub(super) const DIFF_SPLIT_MAX_RATIO: f32 = 0.9;
 pub(super) const DIFF_SPLIT_MIN_PANE_WIDTH: f32 = 120.;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DiffSplitTarget {
     Changes,
     Graph,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum SvgDiffViewMode {
+    #[default]
+    Preview,
+    Code,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SvgDiffSlot {
+    Before,
+    After,
+}
+
+pub(super) enum SvgDiffSideState {
+    Loading {
+        source: Arc<str>,
+        previous_ready: Option<Entity<Raster>>,
+        _task: Option<Task<()>>,
+    },
+    Ready {
+        source: Arc<str>,
+        raster: Entity<Raster>,
+    },
+    Failed {
+        source: Option<Arc<str>>,
+        message: String,
+    },
+}
+
+impl SvgDiffSideState {
+    fn from_blob(blob: &SvgBlobContent) -> Option<Self> {
+        match blob {
+            SvgBlobContent::Missing => None,
+            SvgBlobContent::Text(source) => Some(Self::Loading {
+                source: source.clone(),
+                previous_ready: None,
+                _task: None,
+            }),
+            SvgBlobContent::TooLarge { limit_bytes } => Some(Self::Failed {
+                source: None,
+                message: format!(
+                    "SVG exceeds the {} MiB preview limit.",
+                    limit_bytes / (1024 * 1024)
+                ),
+            }),
+            SvgBlobContent::Invalid(message) => Some(Self::Failed {
+                source: None,
+                message: message.clone(),
+            }),
+        }
+    }
+
+    fn source(&self) -> Option<&Arc<str>> {
+        match self {
+            Self::Loading { source, .. } | Self::Ready { source, .. } => Some(source),
+            Self::Failed { source, .. } => source.as_ref(),
+        }
+    }
+
+    fn displayed_raster(&self) -> Option<&Entity<Raster>> {
+        match self {
+            Self::Ready { raster, .. } => Some(raster),
+            Self::Loading { previous_ready, .. } => previous_ready.as_ref(),
+            Self::Failed { .. } => None,
+        }
+    }
+
+    fn is_failed(&self) -> bool {
+        matches!(self, Self::Failed { .. })
+    }
+}
+
+pub(super) struct SvgDiffState {
+    pub(super) sources: SvgDiffSources,
+    pub(super) mode: SvgDiffViewMode,
+    pub(super) scale_bits: u32,
+    pub(super) auto_fell_back: bool,
+    pub(super) before: Option<SvgDiffSideState>,
+    pub(super) after: Option<SvgDiffSideState>,
+}
+
+impl SvgDiffState {
+    pub(super) fn new(sources: SvgDiffSources) -> Option<Self> {
+        if !sources.has_any_side() {
+            return None;
+        }
+        let before = SvgDiffSideState::from_blob(&sources.before);
+        let after = SvgDiffSideState::from_blob(&sources.after);
+        let mut state = Self {
+            sources,
+            mode: SvgDiffViewMode::Preview,
+            scale_bits: 0,
+            auto_fell_back: false,
+            before,
+            after,
+        };
+        state.reconcile_fallback();
+        Some(state)
+    }
+
+    pub(super) fn can_preview(&self) -> bool {
+        self.before.as_ref().is_some_and(|s| !s.is_failed())
+            || self.after.as_ref().is_some_and(|s| !s.is_failed())
+    }
+
+    pub(super) fn slot(&self, slot: SvgDiffSlot) -> Option<&SvgDiffSideState> {
+        match slot {
+            SvgDiffSlot::Before => self.before.as_ref(),
+            SvgDiffSlot::After => self.after.as_ref(),
+        }
+    }
+
+    pub(super) fn slot_mut(&mut self, slot: SvgDiffSlot) -> &mut Option<SvgDiffSideState> {
+        match slot {
+            SvgDiffSlot::Before => &mut self.before,
+            SvgDiffSlot::After => &mut self.after,
+        }
+    }
+
+    pub(super) fn reconcile_fallback(&mut self) {
+        if !self.can_preview() {
+            self.auto_fell_back = true;
+            self.mode = SvgDiffViewMode::Code;
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -225,7 +360,155 @@ impl DesktopWindow {
         }
     }
 
-    fn diff_surface_horizontal_bounds(
+    fn svg_diff_state_mut(
+        &mut self,
+        target: DiffSplitTarget,
+        expected_generation: Option<u64>,
+    ) -> Option<(u64, &mut SvgDiffState)> {
+        match target {
+            DiffSplitTarget::Changes => {
+                let generation = self.git_diff.diff_generation();
+                if expected_generation.is_some_and(|expected| expected != generation) {
+                    return None;
+                }
+                self.git_diff.svg_diff_mut().map(|svg| (generation, svg))
+            }
+            DiffSplitTarget::Graph => {
+                let generation = self.git_graph.file_diff_generation();
+                if expected_generation.is_some_and(|expected| expected != generation) {
+                    return None;
+                }
+                self.git_graph.svg_diff_mut().map(|svg| (generation, svg))
+            }
+        }
+    }
+
+    pub(super) fn sync_svg_diff_scale(
+        &mut self,
+        target: DiffSplitTarget,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let scale = window.scale_factor();
+        let scale_bits = scale.to_bits();
+        let pending_slots = self
+            .svg_diff_state_mut(target, None)
+            .map(|(generation, svg)| {
+                let scale_changed = svg.scale_bits != scale_bits;
+                let mut slots = Vec::new();
+                for slot in [SvgDiffSlot::Before, SvgDiffSlot::After] {
+                    let Some(side) = svg.slot(slot) else {
+                        continue;
+                    };
+                    let needs_request = match side {
+                        SvgDiffSideState::Loading { _task, .. } => scale_changed || _task.is_none(),
+                        SvgDiffSideState::Ready { .. } => scale_changed,
+                        SvgDiffSideState::Failed { source, .. } => {
+                            scale_changed && source.is_some()
+                        }
+                    };
+                    if needs_request && let Some(source) = side.source().cloned() {
+                        slots.push((slot, source));
+                    }
+                }
+                svg.scale_bits = scale_bits;
+                (generation, slots)
+            });
+
+        let Some((generation, slots)) = pending_slots else {
+            return;
+        };
+        if slots.is_empty() {
+            return;
+        }
+
+        for (slot, source) in slots {
+            if source.len() > MAX_SVG_BYTES {
+                self.finish_svg_diff_slot(target, generation, slot, scale_bits, source, None, cx);
+                continue;
+            }
+            match SvgKey::standalone(source.clone(), scale).request(cx) {
+                RasterRequest::Ready(result) => {
+                    self.finish_svg_diff_slot(
+                        target, generation, slot, scale_bits, source, result, cx,
+                    );
+                }
+                RasterRequest::Pending(wait) => {
+                    let source_for_task = source.clone();
+                    let task = cx.spawn(async move |owner, cx| {
+                        let done = wait.finish().await;
+                        let _ = owner.update(cx, |this, cx| match done {
+                            Some(result) => {
+                                this.finish_svg_diff_slot(
+                                    target,
+                                    generation,
+                                    slot,
+                                    scale_bits,
+                                    source_for_task,
+                                    result,
+                                    cx,
+                                );
+                            }
+                            None => {
+                                if let Some((_, svg)) =
+                                    this.svg_diff_state_mut(target, Some(generation))
+                                {
+                                    if let Some(SvgDiffSideState::Loading { _task, .. }) =
+                                        svg.slot_mut(slot).as_mut()
+                                    {
+                                        *_task = None;
+                                    }
+                                    // Trigger a redraw so the next frame retries with the current scale.
+                                    cx.notify();
+                                }
+                            }
+                        });
+                    });
+                    if let Some((_, svg)) = self.svg_diff_state_mut(target, Some(generation)) {
+                        let previous_ready = svg
+                            .slot(slot)
+                            .and_then(SvgDiffSideState::displayed_raster)
+                            .cloned();
+                        *svg.slot_mut(slot) = Some(SvgDiffSideState::Loading {
+                            source,
+                            previous_ready,
+                            _task: Some(task),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_svg_diff_slot(
+        &mut self,
+        target: DiffSplitTarget,
+        generation: u64,
+        slot: SvgDiffSlot,
+        scale_bits: u32,
+        source: Arc<str>,
+        result: Option<Entity<Raster>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((_, svg)) = self.svg_diff_state_mut(target, Some(generation)) else {
+            return;
+        };
+        if svg.scale_bits != scale_bits {
+            return;
+        }
+        *svg.slot_mut(slot) = Some(match result {
+            Some(raster) => SvgDiffSideState::Ready { source, raster },
+            None => SvgDiffSideState::Failed {
+                source: Some(source),
+                message: "SVG preview unavailable.".into(),
+            },
+        });
+        svg.reconcile_fallback();
+        cx.notify();
+    }
+
+    pub(super) fn diff_surface_horizontal_bounds(
         &self,
         target: DiffSplitTarget,
         viewport_width: f32,
@@ -464,6 +747,261 @@ pub(super) fn render_diff_controls(
                         .on_click(on_unified),
                 ),
         )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_svg_diff_mode_toggle(
+    preview_id: &'static str,
+    code_id: &'static str,
+    mode: SvgDiffViewMode,
+    can_preview: bool,
+    on_preview: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_code: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
+    let t = palette(cx);
+    let tone = tones(cx);
+    div()
+        .flex()
+        .p(px(2.))
+        .gap(px(2.))
+        .flex_shrink_0()
+        .rounded(px(style::RADIUS_M))
+        .bg(t.surfaces.panel)
+        .border_1()
+        .border_color(tone.hairline)
+        .child(
+            Button::new(preview_id)
+                .ghost()
+                .xsmall()
+                .label("Preview")
+                .tooltip(if can_preview {
+                    "Preview SVG image"
+                } else {
+                    "SVG preview unavailable"
+                })
+                .selected(mode == SvgDiffViewMode::Preview)
+                .disabled(!can_preview)
+                .when(mode == SvgDiffViewMode::Preview, |b| {
+                    b.bg(tone.list_selected)
+                })
+                .on_click(on_preview),
+        )
+        .child(
+            Button::new(code_id)
+                .ghost()
+                .xsmall()
+                .label("Code")
+                .tooltip("Show textual SVG diff")
+                .selected(mode == SvgDiffViewMode::Code)
+                .when(mode == SvgDiffViewMode::Code, |b| b.bg(tone.list_selected))
+                .on_click(on_code),
+        )
+}
+
+pub(super) fn svg_fallback_banner(id: &'static str, cx: &App) -> AnyElement {
+    let t = palette(cx);
+    let tone = tones(cx);
+    div()
+        .id(id)
+        .test_support()
+        .flex_shrink_0()
+        .px(px(16.))
+        .py(px(6.))
+        .bg(t.surfaces.overlay)
+        .border_b_1()
+        .border_color(tone.hairline)
+        .child(
+            style::meta()
+                .text_color(t.feedback.warning)
+                .child("SVG preview unavailable. Showing code diff."),
+        )
+        .into_any_element()
+}
+
+pub(super) fn render_svg_diff_surface(
+    id: &'static str,
+    svg: &SvgDiffState,
+    surface_width: f32,
+    on_view_code: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let t = palette(cx);
+    let both = svg.before.is_some() && svg.after.is_some();
+    let show_path = both && svg.sources.before_path != svg.sources.after_path;
+    let on_view_code = Rc::new(on_view_code);
+
+    let mut cards: Vec<AnyElement> = Vec::with_capacity(2);
+    if let Some(before) = &svg.before {
+        let label = if both { "Before" } else { "Deleted" };
+        let path = svg.sources.before_path.as_deref().unwrap_or("Before");
+        let cb = Rc::clone(&on_view_code);
+        cards.push(render_svg_diff_card(
+            "svg-diff-before",
+            "svg-diff-before-image",
+            "copy-svg-before",
+            "svg-diff-view-code-before",
+            label,
+            t.feedback.error,
+            show_path.then_some(path),
+            path,
+            before,
+            move |e, w, cx| cb(e, w, cx),
+            cx,
+        ));
+    }
+    if let Some(after) = &svg.after {
+        let label = if both { "After" } else { "Added" };
+        let path = svg.sources.after_path.as_deref().unwrap_or("After");
+        let cb = Rc::clone(&on_view_code);
+        cards.push(render_svg_diff_card(
+            "svg-diff-after",
+            "svg-diff-after-image",
+            "copy-svg-after",
+            "svg-diff-view-code-after",
+            label,
+            t.feedback.success,
+            show_path.then_some(path),
+            path,
+            after,
+            move |e, w, cx| cb(e, w, cx),
+            cx,
+        ));
+    }
+
+    let side_by_side = both && surface_width >= 520.;
+    div()
+        .id(id)
+        .test_support()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .size_full()
+        .p(px(16.))
+        .gap(px(12.))
+        .flex()
+        .when_else(side_by_side, |d| d.flex_row(), |d| d.flex_col())
+        .bg(t.surfaces.panel)
+        .children(cards)
+        .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_svg_diff_card(
+    card_id: &'static str,
+    image_id: &'static str,
+    copy_id: &'static str,
+    view_code_id: &'static str,
+    badge: &'static str,
+    badge_ink: Hsla,
+    display_path: Option<&str>,
+    fallback_label: &str,
+    side: &SvgDiffSideState,
+    on_view_code: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let t = palette(cx);
+    let tone = tones(cx);
+
+    let mut meta_parts = Vec::new();
+    if let Some(raster) = side.displayed_raster() {
+        meta_parts.push(format_svg_dimensions(raster.read(cx).intrinsic_size));
+    }
+    if let Some(source) = side.source() {
+        meta_parts.push(format_byte_size(source.len()));
+    }
+    let meta = meta_parts.join(" · ");
+
+    let header = div()
+        .flex_shrink_0()
+        .px(px(12.))
+        .py(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .bg(t.surfaces.canvas)
+        .border_b_1()
+        .border_color(tone.hairline)
+        .child(style::tag(badge, badge_ink, cx))
+        .children(display_path.map(|path| {
+            style::mono()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(t.text.secondary)
+                .child(path.to_owned())
+        }))
+        .when(display_path.is_none(), |row| row.child(div().flex_1()))
+        .when(!meta.is_empty(), |row| {
+            row.child(
+                style::meta()
+                    .flex_shrink_0()
+                    .text_color(t.text.muted)
+                    .child(meta),
+            )
+        })
+        .children(side.source().map(|source| {
+            style::KeyedCopyButton::new(
+                copy_id,
+                SharedString::from(source.clone()),
+                "Copy SVG source",
+                "Copied SVG source",
+            )
+        }));
+
+    let body: AnyElement = match side {
+        SvgDiffSideState::Ready { raster, .. }
+        | SvgDiffSideState::Loading {
+            previous_ready: Some(raster),
+            ..
+        } => render_svg_stage(image_id, raster.read(cx), fallback_label, cx).into_any_element(),
+        SvgDiffSideState::Loading {
+            previous_ready: None,
+            ..
+        } => div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                style::meta()
+                    .text_color(t.text.secondary)
+                    .child("Rendering SVG…"),
+            )
+            .into_any_element(),
+        SvgDiffSideState::Failed { message, .. } => centered_state(
+            image_id,
+            "SVG preview unavailable",
+            Some(message.as_str()),
+            Some(
+                Button::new(view_code_id)
+                    .outline()
+                    .small()
+                    .label("View code diff")
+                    .on_click(on_view_code),
+            ),
+            cx,
+        ),
+    };
+
+    div()
+        .id(card_id)
+        .test_support()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .rounded(px(style::RADIUS_L))
+        .border_1()
+        .border_color(tone.hairline)
+        .bg(t.surfaces.canvas)
+        .child(header)
+        .child(body)
+        .into_any_element()
 }
 
 pub(super) fn centered_state(

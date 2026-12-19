@@ -5,6 +5,8 @@ use gpui_kit::Focusable as _;
 
 #[path = "quick_open_markdown_tests.rs"]
 mod markdown;
+#[path = "quick_open_svg_tests.rs"]
+mod svg;
 
 fn workspace(controller: &Entity<SessionController>, cx: &mut TestAppContext) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();

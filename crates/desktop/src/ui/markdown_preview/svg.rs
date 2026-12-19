@@ -80,6 +80,21 @@ pub(super) fn render(
     rasterize(svg, dimensions(xml.root_element()), renderer, scale, shrink)
 }
 
+fn extract_label(root: roxmltree::Node<'_, '_>, name: &str) -> Option<SharedString> {
+    let node = root
+        .children()
+        .find(|node| node.has_tag_name((NAMESPACE, name)))?;
+    let text: String = node
+        .descendants()
+        .filter(|child| child.is_text())
+        .filter_map(|child| child.text())
+        .flat_map(str::chars)
+        .take(256)
+        .collect();
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!text.is_empty()).then(|| text.into())
+}
+
 pub(super) fn render_chat(svg: &str, renderer: SvgRenderer, scale: f32) -> Option<Raster> {
     if svg.len() > MAX_SVG_BYTES {
         return None;
@@ -99,24 +114,37 @@ pub(super) fn render_chat(svg: &str, renderer: SvgRenderer, scale: f32) -> Optio
     // resizing a window or moving between main and side chat reuses the bitmap.
     let fit = (style::COLUMN / size.0).min(1.);
     let image = rasterize(svg.as_bytes(), size, renderer, scale * fit, true)?;
-    let label = |name| -> Option<SharedString> {
-        let node = root
-            .children()
-            .find(|node| node.has_tag_name((NAMESPACE, name)))?;
-        let text: String = node
-            .descendants()
-            .filter(|child| child.is_text())
-            .filter_map(|child| child.text())
-            .flat_map(str::chars)
-            .take(256)
-            .collect();
-        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        (!text.is_empty()).then(|| text.into())
-    };
     Some(Raster {
         image,
-        title: label("title"),
-        description: label("desc"),
+        intrinsic_size: size,
+        title: extract_label(root, "title"),
+        description: extract_label(root, "desc"),
+    })
+}
+
+pub(super) fn render_document(svg: &str, renderer: SvgRenderer, scale: f32) -> Option<Raster> {
+    if svg.len() > MAX_SVG_BYTES {
+        return None;
+    }
+    let xml = checked_xml(svg.as_bytes())?;
+    let root = xml.root_element();
+    // Allow local fragment refs (`#id`) and inert `<a href>` hyperlinks (never
+    // fetched by usvg), while blocking all other external resource hrefs.
+    if root.descendants().any(|node| {
+        node.tag_name().name() != "a"
+            && node
+                .attributes()
+                .any(|attr| attr.name() == "href" && !attr.value().trim().starts_with('#'))
+    }) {
+        return None;
+    }
+    let size = dimensions(root);
+    let image = rasterize(svg.as_bytes(), size, renderer, scale, true)?;
+    Some(Raster {
+        image,
+        intrinsic_size: size,
+        title: extract_label(root, "title"),
+        description: extract_label(root, "desc"),
     })
 }
 
@@ -256,5 +284,36 @@ mod tests {
             no_labels.image.as_bytes(0),
             "the native font fallback paints Chinese text"
         );
+    }
+
+    #[gpui_kit::test]
+    fn document_svg_preserves_intrinsic_size_and_allows_anchor_links_only(cx: &mut TestAppContext) {
+        let renderer = cx.update(|cx| cx.svg_renderer());
+        let source = include_str!("../../../tests/fixtures/chat-funnel.svg");
+        let doc = render_document(source, renderer.clone(), 1.).unwrap();
+        assert_eq!(doc.intrinsic_size, (1000., 620.));
+        assert_eq!(
+            (
+                i32::from(doc.image.size(0).width),
+                i32::from(doc.image.size(0).height)
+            ),
+            (1000, 620)
+        );
+        assert_eq!(doc.title.as_deref(), Some("漏斗算法示意图"));
+
+        let linked = format!(
+            r#"<svg xmlns="{NAMESPACE}" viewBox="0 0 24 12"><a href="https://example.test"><rect width="24" height="12"/></a></svg>"#
+        );
+        assert!(render_document(&linked, renderer.clone(), 1.).is_some());
+
+        let external_use = format!(
+            r#"<svg xmlns="{NAMESPACE}" viewBox="0 0 10 10"><use href="other.svg#a"/></svg>"#
+        );
+        assert!(render_document(&external_use, renderer.clone(), 1.).is_none());
+
+        let external_image = format!(
+            r#"<svg xmlns="{NAMESPACE}" viewBox="0 0 10 10"><image href="secret.png"/></svg>"#
+        );
+        assert!(render_document(&external_image, renderer, 1.).is_none());
     }
 }

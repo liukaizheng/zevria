@@ -417,18 +417,26 @@ Quotes accompany ordinary Build and Plan messages, revisions, `/orchestrate`
 and existing Side Chat messages. Remove them before invoking a skill, ensemble,
 MCP prompt, worker feedback or a command that creates a new destination.
 
-#### Markdown preview
+#### Markdown and SVG preview
 
 Markdown files (`.md`, `.markdown`, `.mkd`, `.mdown`) open in **Source** by
-default, with the same line numbers and quote workflow as other files. Use the
-**Source / Preview / Split** control, or these viewer shortcuts:
+default, with the same line numbers and quote workflow as other files. SVG files
+(`.svg`) open directly in **Preview** (image preview on a light matte with
+intrinsic dimensions and **Copy SVG source**), unless opened with an explicit
+`:line` jump or from a saved text quote snapshot. Use **Preview / Source** (or
+**Source / Preview / Split** for Markdown) or these viewer shortcuts:
 
 | Action | macOS | Windows |
 | --- | --- | --- |
-| Toggle Markdown preview | `Shift+Cmd+V` | `Ctrl+Shift+V` |
+| Toggle file preview | `Shift+Cmd+V` | `Ctrl+Shift+V` |
 | Toggle Markdown split | `Option+Cmd+V` | `Alt+Shift+V` |
 | Toggle file outline | `Shift+Cmd+O` | `Ctrl+Shift+O` |
 | Find in file | `Cmd+F` | `Ctrl+F` |
+
+If an SVG file is malformed, exceeds 2 MiB, or contains blocked external
+references, the viewer automatically falls back to **Source** with a warning;
+fixing the file and clicking **Reload** retries **Preview**. Pressing `Cmd+F`
+(`Ctrl+F`) while previewing an SVG switches to **Source** and opens Find.
 
 Split needs at least 640 logical pixels of workspace width and expands the
 viewer if needed. **Sync scroll** locks the panes together; turn it off to
@@ -440,11 +448,13 @@ Preview renders CommonMark and GFM (including tables, strikethrough and read-onl
 task checkboxes), syntax-highlighted code with copy controls, GitHub alerts, and
 an opening YAML metadata block. Native math supports the same delimiters as
 conversation math, plus fenced `math` blocks **only in the file viewer**.
-Fenced `mermaid` diagrams follow the desktop theme. Use **Source / Diagram** to
-inspect them and **Copy** to copy the diagram source. Unsupported or invalid
-blocks remain readable as source. Diagrams are limited to 32 KiB of source,
-4,096 pixels on either side and four million pixels at device scale. The raster
-cache holds up to 128 entries or 32 MiB, whichever is reached first.
+Fenced `mermaid` diagrams follow the desktop theme. Fenced `svg` blocks render
+natively on a light matte. Use **Source / Diagram** (or **Source / Preview**)
+to inspect them and **Copy** to copy the diagram source. Unsupported or invalid
+blocks remain readable as source. Diagrams are limited to 32 KiB of source for
+Mermaid (2 MiB for SVG), 4,096 pixels on either side and four million pixels at
+device scale. The raster cache holds up to 128 entries or 32 MiB, whichever is
+reached first.
 
 Images may be workspace-relative PNG, JPEG, GIF, WebP, BMP, TIFF or
 self-contained SVG, or base64 `data:image/…` URLs in those formats. Preview
@@ -479,7 +489,10 @@ without interrupting running turns or altering Git state.
     50/50), syntax highlighting, inline word emphasis, **Split / Unified**
     switching, previous/next change navigation, full-context expansion (falling
     back to 3-line context for files over 2 MiB), soft wrap, and native line/text
-    selection copy.
+    selection copy. Changed `.svg` files open directly in visual **Preview**
+    (Before/After, Added, or Deleted cards on a light matte with dimensions and
+    **Copy SVG source**) with a **Preview / Code** switch and automatic fallback
+    to **Code** diff if the SVG cannot be rendered.
 - **Graph (Git graph)**: open from the title bar **Git graph** button, **View →
   Toggle Git graph**, `Option+Cmd+G` (`Alt+Shift+G` on Windows), `/graph` (or
   `/gitgraph`, optionally `/graph <ref>` for a branch or tag), or the

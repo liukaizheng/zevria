@@ -40,6 +40,14 @@ pub fn split_line(input: &str) -> Result<(&str, Option<usize>)> {
     Ok((path, Some(line)))
 }
 
+pub fn is_svg_path(path: &str) -> bool {
+    let Some(name) = path.rsplit(['/', '\\']).next() else {
+        return false;
+    };
+    name.rsplit_once('.')
+        .is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case("svg"))
+}
+
 #[derive(Debug)]
 pub struct FileView {
     pub path: String,
@@ -49,6 +57,8 @@ pub struct FileView {
     /// Preserve the requested line across reloads, even when preceding text changes length.
     pub initial_line: usize,
     pub initial_offset: usize,
+    /// True when the caller or query explicitly requested a `:line` jump.
+    pub explicit_line: bool,
 }
 
 impl FileView {
@@ -101,10 +111,10 @@ impl FileView {
         ensure!(!bytes.contains(&0), "Cannot quote a binary file");
         let text =
             String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("The file is not UTF-8 text"))?;
-        Self::indexed(path, text, line.unwrap_or(1))
+        Self::indexed(path, text, line.unwrap_or(1), line.is_some())
     }
 
-    fn indexed(path: String, text: String, line: usize) -> Result<Self> {
+    fn indexed(path: String, text: String, line: usize, explicit_line: bool) -> Result<Self> {
         let mut line_starts = vec![0];
         line_starts.extend(
             text.match_indices('\n')
@@ -119,6 +129,7 @@ impl FileView {
             text,
             initial_line: line,
             initial_offset: *initial_offset as usize,
+            explicit_line,
             line_starts,
         })
     }
@@ -219,7 +230,8 @@ mod tests {
     use std::fs;
     #[test]
     fn exact_ranges_in_both_directions() {
-        let view = FileView::indexed("test".into(), "\t中😀e\u{301}\r\nlast".into(), 1).unwrap();
+        let view =
+            FileView::indexed("test".into(), "\t中😀e\u{301}\r\nlast".into(), 1, false).unwrap();
         for (range, excerpt, coords) in [
             (1..4, "中", (1, 2, 1, 2)),
             (4..8, "😀", (1, 3, 1, 3)),
@@ -249,12 +261,12 @@ mod tests {
             assert!(view.selection(r).is_err());
         }
         let saved = view.selection(1..4).unwrap();
-        let view = FileView::indexed("test".into(), "中\n中".into(), 1).unwrap();
+        let view = FileView::indexed("test".into(), "中\n中".into(), 1, false).unwrap();
         assert!(view.matching_range(&saved).is_none());
     }
     #[test]
     fn line_index_preserves_crlf_and_final_empty_line() {
-        let view = FileView::indexed("test.md".into(), "中\r\n\nend\n".into(), 1).unwrap();
+        let view = FileView::indexed("test.md".into(), "中\r\n\nend\n".into(), 1, false).unwrap();
         assert_eq!(view.line_count(), 4);
         assert_eq!(view.line_start(0), None);
         assert_eq!(view.line_range(1), Some(0..5));
@@ -358,5 +370,36 @@ mod tests {
         }
         fs::write(root.join("limit"), vec![65; MAX_VIEW_BYTES]).unwrap();
         assert!(load("limit").is_ok());
+    }
+
+    #[test]
+    fn svg_path_detection_and_explicit_line_tracking() {
+        for yes in [
+            "icon.svg",
+            "assets/Logo.SVG",
+            "a\\b\\chart.Svg",
+            "my.v1.svg",
+        ] {
+            assert!(is_svg_path(yes), "{yes}");
+        }
+        for no in [
+            "",
+            ".svg",
+            "dir/.svg",
+            "dir.svg/readme.txt",
+            "icon.svgz",
+            "icon.png",
+            "svg",
+        ] {
+            assert!(!is_svg_path(no), "{no}");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("icon.svg"), "<svg/>\n<g/>\n").unwrap();
+        let plain = FileView::load(dir.path(), "icon.svg", None).unwrap();
+        assert!(!plain.explicit_line);
+        let jumped = FileView::load(dir.path(), "icon.svg:2", None).unwrap();
+        assert!(jumped.explicit_line);
+        assert_eq!(jumped.initial_line, 2);
     }
 }

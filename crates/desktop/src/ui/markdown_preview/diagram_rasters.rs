@@ -15,10 +15,17 @@ const MAX_CACHE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_CACHE_ENTRIES: usize = 128;
 const MAX_PENDING: usize = 4;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in crate::ui) enum SvgProfile {
+    Inline,
+    Standalone,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(in crate::ui) struct SvgKey {
     source: Arc<str>,
     scale: u32,
+    profile: SvgProfile,
 }
 
 impl SvgKey {
@@ -26,6 +33,15 @@ impl SvgKey {
         Self {
             source,
             scale: scale.to_bits(),
+            profile: SvgProfile::Inline,
+        }
+    }
+
+    pub fn standalone(source: Arc<str>, scale: f32) -> Self {
+        Self {
+            source,
+            scale: scale.to_bits(),
+            profile: SvgProfile::Standalone,
         }
     }
 
@@ -50,11 +66,25 @@ impl Key {
 
     fn raster(&self, renderer: SvgRenderer) -> Option<Raster> {
         match self {
-            Self::Svg(key) => svg::render_chat(&key.source, renderer, f32::from_bits(key.scale)),
-            Self::Mermaid(key) => key.raster(renderer).map(|image| Raster {
-                image,
-                title: None,
-                description: None,
+            Self::Svg(key) => {
+                let scale = f32::from_bits(key.scale);
+                match key.profile {
+                    SvgProfile::Inline => svg::render_chat(&key.source, renderer, scale),
+                    SvgProfile::Standalone => svg::render_document(&key.source, renderer, scale),
+                }
+            }
+            Self::Mermaid(key) => key.raster(renderer).map(|image| {
+                let size = image.size(0);
+                let scale = key.scale().max(f32::EPSILON);
+                Raster {
+                    intrinsic_size: (
+                        i32::from(size.width) as f32 / scale,
+                        i32::from(size.height) as f32 / scale,
+                    ),
+                    image,
+                    title: None,
+                    description: None,
+                }
             }),
         }
     }
@@ -62,6 +92,7 @@ impl Key {
 
 pub(in crate::ui) struct Raster {
     pub image: Arc<RenderImage>,
+    pub intrinsic_size: (f32, f32),
     pub title: Option<SharedString>,
     pub description: Option<SharedString>,
 }
@@ -290,6 +321,13 @@ pub(super) fn request_mermaid(key: mermaid::Key, cx: &mut App) -> Option<Option<
     }
 }
 
+pub(super) fn request_svg_refresh(key: SvgKey, cx: &mut App) -> Option<RasterResult> {
+    match DiagramRasters::request(Key::Svg(key), true, cx) {
+        RasterRequest::Ready(raster) => Some(raster),
+        RasterRequest::Pending(_) => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -347,6 +385,7 @@ mod tests {
                 &first,
                 Raster {
                     image,
+                    intrinsic_size: (1., 1.),
                     title: None,
                     description: None,
                 },

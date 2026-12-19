@@ -1,5 +1,5 @@
 //! Shared bounded, read-only Git subprocess execution for presentation models.
-use crate::git_diff::LoadedFileDiff;
+use crate::git_diff::{LoadedFileDiff, SvgBlobContent};
 use anyhow::{Result, anyhow};
 use std::{
     ffi::OsStr,
@@ -13,6 +13,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use zevria_foundation::contained_read::{OpenedRoot, ReadError, RelativePath, read_regular};
 
 pub const MAX_STATUS_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_DIFF_BYTES: usize = 2 * 1024 * 1024;
@@ -390,5 +391,61 @@ pub(crate) fn run_unified_diff_with_fallback(
             limit_bytes: MAX_DIFF_BYTES,
         }),
         Err(UnifiedDiffError::Other(err)) => Err(err),
+    }
+}
+
+fn classify_blob_bytes(bytes: Vec<u8>) -> SvgBlobContent {
+    if bytes.contains(&0) {
+        return SvgBlobContent::Invalid("Binary file cannot be previewed as SVG.".into());
+    }
+    match String::from_utf8(bytes) {
+        Ok(text) => SvgBlobContent::Text(Arc::from(text)),
+        Err(_) => SvgBlobContent::Invalid("Non-UTF-8 file cannot be previewed as SVG.".into()),
+    }
+}
+
+/// Read a single Git object blob (`<rev>:<path>` or `:<path>`) with strict size & timeout bounds.
+pub(crate) fn load_git_blob_text(repo_root: &Path, spec: &str, max_bytes: usize) -> SvgBlobContent {
+    match run_git(
+        repo_root,
+        ["cat-file", "blob", spec],
+        max_bytes,
+        GIT_TIMEOUT,
+    ) {
+        Ok(output) if output.status.success() => classify_blob_bytes(output.stdout),
+        Ok(_) => SvgBlobContent::Missing,
+        Err(GitRunError::OutputLimit(limit_bytes)) => SvgBlobContent::TooLarge { limit_bytes },
+        Err(err) => SvgBlobContent::Invalid(err.to_string()),
+    }
+}
+
+/// Read a regular working-tree file inside `repo_root` with symlink containment and a byte limit.
+pub(crate) fn load_worktree_text(
+    repo_root: &Path,
+    repo_path: &str,
+    max_bytes: usize,
+) -> SvgBlobContent {
+    let Ok(canonical_root) = repo_root.canonicalize() else {
+        return SvgBlobContent::Invalid("Cannot access repository root.".into());
+    };
+    let Ok(opened) = OpenedRoot::open_absolute(&canonical_root) else {
+        return SvgBlobContent::Invalid("Cannot open repository root.".into());
+    };
+    let Ok(relative) = RelativePath::new(Path::new(repo_path)) else {
+        return SvgBlobContent::Invalid("Invalid workspace path.".into());
+    };
+    let handle = match opened.open_file(&relative) {
+        Ok(handle) => handle,
+        Err(ReadError::Io(err)) if err.kind() == io::ErrorKind::NotFound => {
+            return SvgBlobContent::Missing;
+        }
+        Err(err) => return SvgBlobContent::Invalid(err.to_string()),
+    };
+    match read_regular(handle, max_bytes) {
+        Ok(bytes) => classify_blob_bytes(bytes),
+        Err(ReadError::Oversized { .. }) => SvgBlobContent::TooLarge {
+            limit_bytes: max_bytes,
+        },
+        Err(err) => SvgBlobContent::Invalid(err.to_string()),
     }
 }

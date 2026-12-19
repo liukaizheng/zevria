@@ -82,6 +82,10 @@ impl Key {
         }
     }
 
+    pub(super) fn scale(&self) -> f32 {
+        f32::from_bits(self.scale)
+    }
+
     pub(super) fn raster(&self, renderer: SvgRenderer) -> Option<Arc<RenderImage>> {
         if self.source.len() > MAX_SOURCE || self.source.lines().count() > 512 {
             return None;

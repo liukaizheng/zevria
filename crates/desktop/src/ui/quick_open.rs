@@ -476,6 +476,7 @@ impl DesktopWindow {
         let location = FileLocation::Exact {
             path,
             line: p.line.unwrap_or(1),
+            explicit_line: p.line.is_some(),
         };
         self.files.picker = None;
         self.load_file(owner, location, None, window, cx);
@@ -610,6 +611,7 @@ impl DesktopWindow {
             FileLocation::Exact {
                 path: request.reference.path.clone(),
                 line: 1,
+                explicit_line: false,
             },
             Some(request.reference.clone()),
             window,

@@ -475,3 +475,121 @@ fn split_diff_center_divider_drags_clamps_resets_and_hides_in_unified_mode(
         assert_eq!(v.git_diff.diff_split_ratio(), None);
     });
 }
+
+#[gpui_kit::test]
+fn git_diff_previews_svg_changes_by_default_toggles_code_and_falls_back(cx: &mut TestAppContext) {
+    use crate::ui::git_diff_surface::SvgDiffViewMode;
+
+    let (window, view, controller, _) = setup_at_size(cx, 1280., 800.);
+    let dir = tempfile::tempdir().unwrap();
+    run_git(dir.path(), &["init"]);
+    run_git(dir.path(), &["config", "user.name", "Test User"]);
+    run_git(dir.path(), &["config", "user.email", "test@example.com"]);
+
+    let v1 = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\"><title>V1</title><rect width=\"64\" height=\"64\" fill=\"#222\"/></svg>\n";
+    let v2 = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 128 64\"><title>V2</title><rect width=\"128\" height=\"64\" fill=\"#0a7\"/></svg>\n";
+    let bad = "<svg xmlns=\"http://www.w3.org/2000/svg\"><image href=\"external.png\"/></svg>\n";
+
+    std::fs::write(dir.path().join("a_modified.svg"), v1).unwrap();
+    std::fs::write(dir.path().join("b_deleted.svg"), v1).unwrap();
+    std::fs::write(dir.path().join("c_partial.svg"), v1).unwrap();
+    run_git(dir.path(), &["add", "."]);
+    run_git(dir.path(), &["commit", "-m", "initial svgs"]);
+
+    std::fs::write(dir.path().join("a_modified.svg"), v2).unwrap();
+    std::fs::remove_file(dir.path().join("b_deleted.svg")).unwrap();
+    std::fs::write(dir.path().join("c_partial.svg"), bad).unwrap();
+    std::fs::write(dir.path().join("d_added.svg"), v2).unwrap();
+    std::fs::write(dir.path().join("e_broken.svg"), bad).unwrap();
+
+    controller.update(cx, |c, cx| {
+        c.active_mut().unwrap().workspace = dir.path().into();
+        cx.notify();
+    });
+
+    interact(window, cx, |w, cx| w.click("toggle-git-diff", cx));
+    settle(window, cx);
+
+    // 0: a_modified.svg opens in Preview with both Before and After images.
+    interact(window, cx, |w, cx| {
+        assert_eq!(
+            view.read(cx).git_diff.selected_repo_path(),
+            Some("a_modified.svg")
+        );
+        assert_eq!(
+            view.read(cx).git_diff.svg_diff_mode(),
+            Some(SvgDiffViewMode::Preview)
+        );
+        assert!(w.find("git-diff-svg-surface").visible());
+        assert!(w.find("svg-diff-before-image").visible());
+        assert!(w.find("svg-diff-after-image").visible());
+        assert!(w.try_find("git-diff-surface").is_none());
+        w.click("copy-svg-after", cx);
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some(v2)
+        );
+        w.click("git-diff-svg-code", cx);
+    });
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        assert_eq!(
+            view.read(cx).git_diff.svg_diff_mode(),
+            Some(SvgDiffViewMode::Code)
+        );
+        assert!(w.find("git-diff-surface").visible());
+        assert!(w.try_find("git-diff-svg-surface").is_none());
+        w.click("git-diff-svg-preview", cx);
+    });
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        assert!(w.find("git-diff-svg-surface").visible());
+        // 1: b_deleted.svg -> only Before card.
+        w.click(("git-diff-file", 1usize), cx);
+    });
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        assert!(w.find("svg-diff-before-image").visible());
+        assert!(w.try_find("svg-diff-after").is_none());
+        // 2: c_partial.svg -> Before image valid, After shows fallback button to Code diff.
+        w.click(("git-diff-file", 2usize), cx);
+    });
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        assert_eq!(
+            view.read(cx).git_diff.svg_diff_mode(),
+            Some(SvgDiffViewMode::Preview)
+        );
+        assert!(w.find("svg-diff-before-image").visible());
+        assert!(w.find("svg-diff-view-code-after").visible());
+        w.click("svg-diff-view-code-after", cx);
+    });
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        assert_eq!(
+            view.read(cx).git_diff.svg_diff_mode(),
+            Some(SvgDiffViewMode::Code)
+        );
+        assert!(w.find("git-diff-surface").visible());
+        // 3: d_added.svg -> only After card.
+        w.click(("git-diff-file", 3usize), cx);
+    });
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        assert!(w.find("svg-diff-after-image").visible());
+        assert!(w.try_find("svg-diff-before").is_none());
+        // 4: e_broken.svg -> total failure auto-falls back to Code with warning banner.
+        w.click(("git-diff-file", 4usize), cx);
+    });
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        assert_eq!(
+            view.read(cx).git_diff.svg_diff_mode(),
+            Some(SvgDiffViewMode::Code)
+        );
+        assert!(w.find("git-diff-svg-fallback").visible());
+        assert!(w.find("git-diff-surface").visible());
+    });
+}

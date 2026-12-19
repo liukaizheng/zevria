@@ -4,6 +4,7 @@ use crate::{
     ui::{
         selection::SelectionPane,
         style,
+        svg_preview::{format_byte_size, format_svg_dimensions, render_svg_stage},
         theme::{palette, tones},
     },
 };
@@ -39,7 +40,10 @@ impl DesktopWindow {
         let v = self.files.viewer.as_ref()?;
         let layout = self.side_ui.layout;
         let t = palette(cx);
-        let is_markdown = v.loaded.as_ref().is_some_and(|l| l.is_markdown);
+        let is_markdown = v.loaded.as_ref().is_some_and(Loaded::is_markdown);
+        let is_svg = v.loaded.as_ref().is_some_and(Loaded::is_svg);
+        let svg_preview_active = is_svg && v.options.mode == FileViewMode::Preview;
+        let svg_failed = v.loaded.as_ref().is_some_and(Loaded::svg_preview_failed);
         let can_split = self.file_viewport_width(window) >= MIN_SPLIT_WIDTH;
         let modes = [
             (
@@ -69,6 +73,27 @@ impl DesktopWindow {
                 } else {
                     "Widen the window to show source and preview side by side".to_owned()
                 },
+            ),
+        ];
+        let svg_modes = [
+            (
+                FileViewMode::Preview,
+                "file-preview",
+                "Preview",
+                if svg_failed {
+                    "SVG preview unavailable".to_owned()
+                } else {
+                    format!(
+                        "Toggle SVG preview ({})",
+                        Shortcut::MARKDOWN_PREVIEW.label()
+                    )
+                },
+            ),
+            (
+                FileViewMode::Source,
+                "file-source",
+                "Source",
+                "Show SVG source".to_owned(),
             ),
         ];
         let title = div()
@@ -124,24 +149,67 @@ impl DesktopWindow {
                                 }))
                         })),
                 )
+            })
+            .when(is_svg, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .p(px(2.))
+                        .gap(px(2.))
+                        .flex_shrink_0()
+                        .rounded(px(style::RADIUS_M))
+                        .bg(t.surfaces.canvas)
+                        .border_1()
+                        .border_color(tones(cx).hairline)
+                        .children(svg_modes.into_iter().map(|(mode, id, name, hint)| {
+                            Button::new(id)
+                                .ghost()
+                                .xsmall()
+                                .label(name)
+                                .tooltip(hint)
+                                .selected(v.options.mode == mode)
+                                .disabled(mode == FileViewMode::Preview && svg_failed)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.set_file_view_mode(mode, window, cx)
+                                }))
+                        })),
+                )
             });
         let selected = v.selection(window, cx);
         let enabled = selected.is_some() && self.file_owner(v.owner.side, cx).is_some();
+        let copy_svg_source = svg_preview_active
+            .then(|| v.loaded.as_ref().map(|l| l.file.text().to_owned()))
+            .flatten();
         let toolbar = div()
             .flex()
             .items_center()
             .gap(px(4.))
             .px(px(8.))
             .py(px(5.))
-            .child(
-                Button::new("quote-file")
-                    .small()
-                    .outline()
-                    .disabled(!enabled)
-                    .label("Quote selection")
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.quote_file_selection(window, cx)),
-                    ),
+            .when_else(
+                svg_preview_active,
+                |d| {
+                    d.children(copy_svg_source.map(|source| {
+                        style::KeyedCopyButton::new(
+                            "file-copy-svg",
+                            source,
+                            "Copy SVG source",
+                            "Copied SVG source",
+                        )
+                    }))
+                },
+                |d| {
+                    d.child(
+                        Button::new("quote-file")
+                            .small()
+                            .outline()
+                            .disabled(!enabled)
+                            .label("Quote selection")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.quote_file_selection(window, cx)
+                            })),
+                    )
+                },
             )
             .child(div().flex_1())
             .when(is_markdown, |d| {
@@ -155,7 +223,7 @@ impl DesktopWindow {
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_file_outline(cx))),
                 )
             })
-            .when(v.loaded.is_some(), |d| {
+            .when(v.loaded.is_some() && !svg_preview_active, |d| {
                 d.child(
                     icon_button(
                         "file-find",
@@ -262,7 +330,7 @@ impl DesktopWindow {
             );
         }
         if let Some(l) = &v.loaded {
-            if v.options.outline_open && l.is_markdown {
+            if v.options.outline_open && l.is_markdown() {
                 pane = pane.child(file_outline(v, l, cx));
             }
             if let Some(find) = &v.find {
@@ -344,6 +412,66 @@ impl DesktopWindow {
                 .border_color(tones(cx).hairline);
             if v.options.mode.shows_source() {
                 columns = columns.child(source_column(l, v.split(), cx));
+            }
+            if svg_preview_active {
+                let source_copy = l.file.text().to_owned();
+                let view = cx.weak_entity();
+                let focus = v.focus.clone();
+                let body: AnyElement = if let Some(raster) = l
+                    .svg_preview
+                    .as_ref()
+                    .and_then(|svg| svg.displayed_raster())
+                {
+                    render_svg_stage("svg-file-preview", raster.read(cx), &l.file.path, cx)
+                        .into_any_element()
+                } else {
+                    div()
+                        .id("svg-file-rendering")
+                        .test_support()
+                        .flex_1()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            style::meta()
+                                .text_color(t.text.secondary)
+                                .child("Rendering SVG…"),
+                        )
+                        .into_any_element()
+                };
+                columns = columns.child(
+                    div()
+                        .id("workspace-svg-preview")
+                        .test_support()
+                        .h_full()
+                        .min_w_0()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .bg(t.surfaces.canvas)
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            window.focus(&focus, cx);
+                        })
+                        .child(body)
+                        .context_menu(move |menu, _, _| {
+                            let source = source_copy.clone();
+                            let owner = view.clone();
+                            menu.item(PopupMenuItem::new("Copy SVG source").on_click(
+                                move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(source.clone()))
+                                },
+                            ))
+                            .item(
+                                PopupMenuItem::new("View Source").on_click(move |_, window, cx| {
+                                    let _ = owner.update(cx, |this, cx| {
+                                        this.set_file_view_mode(FileViewMode::Source, window, cx)
+                                    });
+                                }),
+                            )
+                        }),
+                );
             }
             if v.options.mode.shows_preview()
                 && let Some(p) = &l.preview
@@ -472,14 +600,32 @@ impl DesktopWindow {
                     );
                 }
             }
-            let label = selected.map_or_else(
-                || "Select text to quote".into(),
-                |(range, _)| {
-                    l.file
-                        .selection_label(range)
-                        .unwrap_or_else(|e| e.to_string())
-                },
-            );
+            let (footer_left, footer_right) = if svg_preview_active {
+                let mut parts = Vec::new();
+                if let Some(raster) = l
+                    .svg_preview
+                    .as_ref()
+                    .and_then(|svg| svg.displayed_raster())
+                {
+                    let raster = raster.read(cx);
+                    parts.push(format_svg_dimensions(raster.intrinsic_size));
+                    if let Some(title) = &raster.title {
+                        parts.push(title.to_string());
+                    }
+                }
+                parts.push(format_byte_size(l.file.text().len()));
+                (parts.join(" · "), Shortcut::MARKDOWN_PREVIEW.label())
+            } else {
+                let label = selected.map_or_else(
+                    || "Select text to quote".into(),
+                    |(range, _)| {
+                        l.file
+                            .selection_label(range)
+                            .unwrap_or_else(|e| e.to_string())
+                    },
+                );
+                (label, Shortcut::QUOTE_FILE.label())
+            };
             pane = pane.child(columns).child(
                 div()
                     .flex()
@@ -491,17 +637,15 @@ impl DesktopWindow {
                     .gap(px(8.))
                     .child(
                         style::mono()
+                            .id("file-footer-meta")
+                            .test_support()
                             .flex_1()
                             .min_w_0()
                             .truncate()
                             .text_color(t.text.secondary)
-                            .child(label),
+                            .child(style::observed_text(footer_left)),
                     )
-                    .child(
-                        style::meta()
-                            .text_color(t.text.muted)
-                            .child(Shortcut::QUOTE_FILE.label()),
-                    ),
+                    .child(style::meta().text_color(t.text.muted).child(footer_right)),
             );
         }
         if !v.note.is_empty() {

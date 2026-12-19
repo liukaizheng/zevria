@@ -1,13 +1,15 @@
 //! Frontend-neutral Git commit graph loading, DAG lane layout, commit detail,
 //! and two-commit comparison for read-only repository history inspection.
 use crate::{
+    file_view::is_svg_path,
     git_diff::{
-        FileLineStats, GitFileStatus, LoadedFileDiff, parse_numstat_z, parse_porcelain_z,
-        status_from_char, strip_workspace_prefix,
+        FileLineStats, GitFileStatus, LoadedFileDiff, SvgBlobContent, SvgDiffSources,
+        parse_numstat_z, parse_porcelain_z, status_from_char, strip_workspace_prefix,
     },
     git_process::{
-        GIT_TIMEOUT, MAX_GRAPH_BYTES, MAX_STATUS_BYTES, RepoInfo, RepoResolution,
-        compute_empty_tree_oid, resolve_repo, run_git, run_unified_diff_with_fallback,
+        GIT_TIMEOUT, MAX_DIFF_BYTES, MAX_GRAPH_BYTES, MAX_STATUS_BYTES, RepoInfo, RepoResolution,
+        compute_empty_tree_oid, load_git_blob_text, resolve_repo, run_git,
+        run_unified_diff_with_fallback,
     },
 };
 use anyhow::{Result, anyhow};
@@ -1615,6 +1617,76 @@ pub fn load_range_file_diff(
     })
 }
 
+/// Load bounded before/after SVG text for one file in a single commit (against its first parent,
+/// or against nothing for root commits).
+pub fn load_commit_svg_diff_sources(
+    repo_root: &Path,
+    commit: &GitCommitDetail,
+    file: &GitCommitFile,
+) -> Result<SvgDiffSources> {
+    validate_oid(&commit.oid)?;
+    if let Some(first_parent) = commit.parents.first() {
+        return load_range_svg_diff_sources(repo_root, first_parent, &commit.oid, file);
+    }
+    let after = if file.status != GitFileStatus::Deleted && is_svg_path(&file.repo_path) {
+        load_git_blob_text(
+            repo_root,
+            &format!("{}:{}", commit.oid, file.repo_path),
+            MAX_DIFF_BYTES,
+        )
+    } else {
+        SvgBlobContent::Missing
+    };
+    Ok(SvgDiffSources {
+        before_path: None,
+        after_path: after.is_present().then(|| file.display_path.clone()),
+        before: SvgBlobContent::Missing,
+        after,
+    })
+}
+
+/// Load bounded before/after SVG text for one file between `base_oid` and `target_oid`.
+pub fn load_range_svg_diff_sources(
+    repo_root: &Path,
+    base_oid: &str,
+    target_oid: &str,
+    file: &GitCommitFile,
+) -> Result<SvgDiffSources> {
+    validate_oid(base_oid)?;
+    validate_oid(target_oid)?;
+
+    let old_repo_path = file.old_repo_path.as_deref().unwrap_or(&file.repo_path);
+    let old_display_path = file
+        .old_display_path
+        .as_deref()
+        .unwrap_or(&file.display_path);
+
+    let before = if file.status != GitFileStatus::Added && is_svg_path(old_repo_path) {
+        load_git_blob_text(
+            repo_root,
+            &format!("{base_oid}:{old_repo_path}"),
+            MAX_DIFF_BYTES,
+        )
+    } else {
+        SvgBlobContent::Missing
+    };
+    let after = if file.status != GitFileStatus::Deleted && is_svg_path(&file.repo_path) {
+        load_git_blob_text(
+            repo_root,
+            &format!("{target_oid}:{}", file.repo_path),
+            MAX_DIFF_BYTES,
+        )
+    } else {
+        SvgBlobContent::Missing
+    };
+    Ok(SvgDiffSources {
+        before_path: before.is_present().then(|| old_display_path.to_owned()),
+        after_path: after.is_present().then(|| file.display_path.clone()),
+        before,
+        after,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2276,5 +2348,52 @@ mod tests {
                 kind: CommitFileTreeRowKind::File { name, file_index: 1 }
             } if name == "Cargo.toml"
         ));
+    }
+
+    #[test]
+    fn commit_and_range_svg_diff_sources_cover_root_modify_and_delete() {
+        let dir = init_repo();
+        let v1 =
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle r="6"/></svg>"#;
+        let v2 = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32"/></svg>"#;
+
+        fs::write(dir.path().join("logo.svg"), v1).unwrap();
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-m", "root svg"]);
+        let root_oid = git(dir.path(), &["rev-parse", "HEAD"]);
+
+        fs::write(dir.path().join("logo.svg"), v2).unwrap();
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-m", "update svg"]);
+        let mod_oid = git(dir.path(), &["rev-parse", "HEAD"]);
+
+        fs::remove_file(dir.path().join("logo.svg")).unwrap();
+        git(dir.path(), &["add", "-A"]);
+        git(dir.path(), &["commit", "-m", "delete svg"]);
+        let del_oid = git(dir.path(), &["rev-parse", "HEAD"]);
+
+        let root_detail = load_commit_detail(dir.path(), "", &root_oid).unwrap();
+        let root_svg =
+            load_commit_svg_diff_sources(dir.path(), &root_detail, &root_detail.files[0]).unwrap();
+        assert_eq!(root_svg.before, SvgBlobContent::Missing);
+        assert_eq!(root_svg.after.text().map(AsRef::as_ref), Some(v1));
+
+        let mod_detail = load_commit_detail(dir.path(), "", &mod_oid).unwrap();
+        let mod_svg =
+            load_commit_svg_diff_sources(dir.path(), &mod_detail, &mod_detail.files[0]).unwrap();
+        assert_eq!(mod_svg.before.text().map(AsRef::as_ref), Some(v1));
+        assert_eq!(mod_svg.after.text().map(AsRef::as_ref), Some(v2));
+
+        let del_detail = load_commit_detail(dir.path(), "", &del_oid).unwrap();
+        let del_svg =
+            load_commit_svg_diff_sources(dir.path(), &del_detail, &del_detail.files[0]).unwrap();
+        assert_eq!(del_svg.before.text().map(AsRef::as_ref), Some(v2));
+        assert_eq!(del_svg.after, SvgBlobContent::Missing);
+
+        let cmp = load_compare_detail(dir.path(), "", &root_oid, &mod_oid).unwrap();
+        let range_svg =
+            load_range_svg_diff_sources(dir.path(), &root_oid, &mod_oid, &cmp.files[0]).unwrap();
+        assert_eq!(range_svg.before.text().map(AsRef::as_ref), Some(v1));
+        assert_eq!(range_svg.after.text().map(AsRef::as_ref), Some(v2));
     }
 }

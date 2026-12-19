@@ -3,9 +3,10 @@
 //! (refs sidebar + multi-lane DAG history, details, compare, and commit diffs).
 use super::{
     git_diff_surface::{
-        DiffControlIds, DiffSplitState, DiffSplitTarget, ParsedFileDiff, centered_state,
-        line_stats_view, parse_loaded_file_diff, render_diff_controls, split_display_path,
-        status_color,
+        DiffControlIds, DiffSplitState, DiffSplitTarget, ParsedFileDiff, SvgDiffState,
+        SvgDiffViewMode, centered_state, line_stats_view, parse_loaded_file_diff,
+        render_diff_controls, render_svg_diff_mode_toggle, render_svg_diff_surface,
+        split_display_path, status_color, svg_fallback_banner,
     },
     sidebar::{middle_path, workspace_name},
     style,
@@ -24,8 +25,12 @@ use gpui_kit::component::{
 };
 use gpui_kit::{prelude::*, *};
 use std::{path::PathBuf, sync::Arc};
-use zevria_presentation::git_diff::{
-    GitChangedFile, GitDiffScope, GitFileStatus, GitRepoSnapshot, GitStatusResult,
+use zevria_presentation::{
+    file_view::is_svg_path,
+    git_diff::{
+        GitChangedFile, GitDiffScope, GitFileStatus, GitRepoSnapshot, GitStatusResult,
+        SvgDiffSources,
+    },
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -57,9 +62,13 @@ enum FileDiffViewState {
         full_context: bool,
         additions: usize,
         deletions: usize,
+        svg: Option<SvgDiffState>,
     },
     Empty(String),
-    Notice(String),
+    Notice {
+        message: String,
+        svg: Option<SvgDiffState>,
+    },
     Error(String),
 }
 
@@ -67,9 +76,15 @@ fn load_parsed_file_diff(
     snapshot: &GitRepoSnapshot,
     file: &GitChangedFile,
     scope: GitDiffScope,
-) -> anyhow::Result<ParsedFileDiff> {
+) -> anyhow::Result<(ParsedFileDiff, Option<SvgDiffSources>)> {
     let loaded = zevria_presentation::git_diff::load_file_diff(snapshot, file, scope)?;
-    parse_loaded_file_diff(loaded)
+    let parsed = parse_loaded_file_diff(loaded)?;
+    let is_svg =
+        is_svg_path(&file.repo_path) || file.old_repo_path.as_deref().is_some_and(is_svg_path);
+    let svg = (is_svg && !matches!(parsed, ParsedFileDiff::Empty(_)))
+        .then(|| zevria_presentation::git_diff::load_svg_diff_sources(snapshot, file, scope))
+        .filter(SvgDiffSources::has_any_side);
+    Ok((parsed, svg))
 }
 
 pub(super) struct GitDiffView {
@@ -183,6 +198,33 @@ impl GitDiffView {
         self.visible_files()
             .into_iter()
             .find(|file| file.repo_path == selected)
+    }
+
+    pub(super) fn diff_generation(&self) -> u64 {
+        self.diff_generation
+    }
+
+    pub(super) fn svg_diff(&self) -> Option<&SvgDiffState> {
+        match &self.diff {
+            FileDiffViewState::Loaded { svg, .. } | FileDiffViewState::Notice { svg, .. } => {
+                svg.as_ref()
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn svg_diff_mut(&mut self) -> Option<&mut SvgDiffState> {
+        match &mut self.diff {
+            FileDiffViewState::Loaded { svg, .. } | FileDiffViewState::Notice { svg, .. } => {
+                svg.as_mut()
+            }
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn svg_diff_mode(&self) -> Option<SvgDiffViewMode> {
+        self.svg_diff().map(|svg| svg.mode)
     }
 
     #[cfg(test)]
@@ -574,10 +616,13 @@ impl DesktopWindow {
                     return;
                 }
                 match result {
-                    Ok(ParsedFileDiff::Files {
-                        files,
-                        full_context,
-                    }) => {
+                    Ok((
+                        ParsedFileDiff::Files {
+                            files,
+                            full_context,
+                        },
+                        svg_sources,
+                    )) => {
                         let additions: usize = files.iter().map(DiffFile::additions).sum();
                         let deletions: usize = files.iter().map(DiffFile::deletions).sum();
                         let mode = this.git_diff.mode;
@@ -594,13 +639,17 @@ impl DesktopWindow {
                             full_context,
                             additions,
                             deletions,
+                            svg: svg_sources.and_then(SvgDiffState::new),
                         };
                     }
-                    Ok(ParsedFileDiff::Empty(message)) => {
+                    Ok((ParsedFileDiff::Empty(message), _)) => {
                         this.git_diff.diff = FileDiffViewState::Empty(message);
                     }
-                    Ok(ParsedFileDiff::Notice(message)) => {
-                        this.git_diff.diff = FileDiffViewState::Notice(message);
+                    Ok((ParsedFileDiff::Notice(message), svg_sources)) => {
+                        this.git_diff.diff = FileDiffViewState::Notice {
+                            message,
+                            svg: svg_sources.and_then(SvgDiffState::new),
+                        };
                     }
                     Err(error) => {
                         this.git_diff.diff = FileDiffViewState::Error(format!("{error:#}"));
@@ -609,6 +658,18 @@ impl DesktopWindow {
                 cx.notify();
             });
         }));
+    }
+
+    fn set_git_diff_svg_mode(&mut self, mode: SvgDiffViewMode, cx: &mut Context<Self>) {
+        if let Some(svg) = self.git_diff.svg_diff_mut() {
+            if mode == SvgDiffViewMode::Preview && !svg.can_preview() {
+                return;
+            }
+            if svg.mode != mode {
+                svg.mode = mode;
+                cx.notify();
+            }
+        }
     }
 
     fn set_git_diff_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
@@ -1178,10 +1239,16 @@ impl DesktopWindow {
         if self.git_diff.tab == GitWorkspaceTab::Graph {
             return self.git_graph_workspace(window, cx);
         }
+        self.sync_svg_diff_scale(DiffSplitTarget::Changes, window, cx);
         let t = palette(cx);
         let tone = tones(cx);
         let scope = self.git_diff.scope;
         let selected_file = self.git_diff.selected_file();
+        let svg_info = self
+            .git_diff
+            .svg_diff()
+            .map(|svg| (svg.mode, svg.can_preview(), svg.auto_fell_back));
+        let svg_preview_active = matches!(svg_info, Some((SvgDiffViewMode::Preview, _, _)));
 
         let (has_loaded_diff, can_toggle_context, fallback_context, loaded_counts) =
             match &self.git_diff.diff {
@@ -1217,31 +1284,49 @@ impl DesktopWindow {
                 })
                 .unwrap_or((0, 0));
 
-            let controls = render_diff_controls(
-                DiffControlIds {
-                    prev: "git-diff-prev-change",
-                    next: "git-diff-next-change",
-                    context: "git-diff-toggle-context",
-                    wrap: "git-diff-toggle-wrap",
-                    split: "git-diff-mode-split",
-                    unified: "git-diff-mode-unified",
-                },
-                has_loaded_diff,
-                can_toggle_context,
-                self.git_diff.context_expanded,
-                self.git_diff.soft_wrap,
-                self.git_diff.mode,
-                cx.listener(|this, _, _, cx| this.step_git_diff_change(false, cx)),
-                cx.listener(|this, _, _, cx| this.step_git_diff_change(true, cx)),
-                cx.listener(|this, _, _, cx| this.toggle_git_diff_context(cx)),
-                cx.listener(|this, _, _, cx| {
-                    this.git_diff.soft_wrap = !this.git_diff.soft_wrap;
-                    cx.notify();
-                }),
-                cx.listener(|this, _, _, cx| this.set_git_diff_mode(DiffMode::Split, cx)),
-                cx.listener(|this, _, _, cx| this.set_git_diff_mode(DiffMode::Unified, cx)),
-                cx,
-            );
+            let svg_toggle = svg_info.map(|(svg_mode, can_preview, _)| {
+                render_svg_diff_mode_toggle(
+                    "git-diff-svg-preview",
+                    "git-diff-svg-code",
+                    svg_mode,
+                    can_preview,
+                    cx.listener(|this, _, _, cx| {
+                        this.set_git_diff_svg_mode(SvgDiffViewMode::Preview, cx);
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.set_git_diff_svg_mode(SvgDiffViewMode::Code, cx);
+                    }),
+                    cx,
+                )
+            });
+
+            let controls = (!svg_preview_active).then(|| {
+                render_diff_controls(
+                    DiffControlIds {
+                        prev: "git-diff-prev-change",
+                        next: "git-diff-next-change",
+                        context: "git-diff-toggle-context",
+                        wrap: "git-diff-toggle-wrap",
+                        split: "git-diff-mode-split",
+                        unified: "git-diff-mode-unified",
+                    },
+                    has_loaded_diff,
+                    can_toggle_context,
+                    self.git_diff.context_expanded,
+                    self.git_diff.soft_wrap,
+                    self.git_diff.mode,
+                    cx.listener(|this, _, _, cx| this.step_git_diff_change(false, cx)),
+                    cx.listener(|this, _, _, cx| this.step_git_diff_change(true, cx)),
+                    cx.listener(|this, _, _, cx| this.toggle_git_diff_context(cx)),
+                    cx.listener(|this, _, _, cx| {
+                        this.git_diff.soft_wrap = !this.git_diff.soft_wrap;
+                        cx.notify();
+                    }),
+                    cx.listener(|this, _, _, cx| this.set_git_diff_mode(DiffMode::Split, cx)),
+                    cx.listener(|this, _, _, cx| this.set_git_diff_mode(DiffMode::Unified, cx)),
+                    cx,
+                )
+            });
 
             div()
                 .id("git-diff-header")
@@ -1291,11 +1376,20 @@ impl DesktopWindow {
                             }),
                     )
                 })
-                .when(fallback_context, |row| {
+                .when(!svg_preview_active && fallback_context, |row| {
                     row.child(style::tag("3-line context", t.text.muted, cx))
                 })
-                .child(controls)
+                .children(svg_toggle)
+                .children(controls)
         });
+
+        let (_, surface_width) = self.diff_surface_horizontal_bounds(
+            DiffSplitTarget::Changes,
+            f32::from(window.viewport_size().width),
+        );
+        let fallback_banner = svg_info
+            .is_some_and(|(mode, _, fell_back)| mode == SvgDiffViewMode::Code && fell_back)
+            .then(|| svg_fallback_banner("git-diff-svg-fallback", cx));
 
         let body: AnyElement = match &self.git_diff.status {
             GitDiffStatusState::Idle | GitDiffStatusState::Loading => {
@@ -1332,6 +1426,19 @@ impl DesktopWindow {
                 cx,
             ),
             GitDiffStatusState::Ready(_) => match &self.git_diff.diff {
+                FileDiffViewState::Loaded { svg: Some(svg), .. }
+                    if svg.mode == SvgDiffViewMode::Preview =>
+                {
+                    render_svg_diff_surface(
+                        "git-diff-svg-surface",
+                        svg,
+                        surface_width,
+                        cx.listener(|this, _, _, cx| {
+                            this.set_git_diff_svg_mode(SvgDiffViewMode::Code, cx);
+                        }),
+                        cx,
+                    )
+                }
                 FileDiffViewState::Loaded {
                     state,
                     full_context,
@@ -1360,7 +1467,20 @@ impl DesktopWindow {
                     None,
                     cx,
                 ),
-                FileDiffViewState::Notice(message) => centered_state(
+                FileDiffViewState::Notice { svg: Some(svg), .. }
+                    if svg.mode == SvgDiffViewMode::Preview =>
+                {
+                    render_svg_diff_surface(
+                        "git-diff-svg-surface",
+                        svg,
+                        surface_width,
+                        cx.listener(|this, _, _, cx| {
+                            this.set_git_diff_svg_mode(SvgDiffViewMode::Code, cx);
+                        }),
+                        cx,
+                    )
+                }
+                FileDiffViewState::Notice { message, .. } => centered_state(
                     "git-diff-empty",
                     "Diff unavailable",
                     Some(message.as_str()),
@@ -1410,6 +1530,7 @@ impl DesktopWindow {
             .flex_col()
             .bg(t.surfaces.canvas)
             .children(header)
+            .children(fallback_banner)
             .child(body)
             .into_any_element()
     }

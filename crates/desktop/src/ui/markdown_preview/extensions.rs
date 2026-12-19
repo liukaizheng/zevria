@@ -1,4 +1,4 @@
-use super::mermaid;
+use super::{mermaid, svg_block};
 use crate::ui::{math, style, theme::palette};
 use gpui_kit::{
     assets::IconName as Lucide,
@@ -18,7 +18,8 @@ pub(super) fn preview_extensions() -> MarkdownExtensions {
             .frontmatter()
             .plugin(FencedMath)
             .plugin(YamlFrontmatter)
-            .plugin(Mermaid);
+            .plugin(Mermaid)
+            .plugin(SvgFence);
         for (slug, title, icon) in [
             ("note", "Note", Lucide::Info),
             ("tip", "Tip", Lucide::Lightbulb),
@@ -276,6 +277,41 @@ impl MarkdownPlugin for Mermaid {
     }
     fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
         mermaid::render(
+            node.data::<Arc<str>>().unwrap().clone(),
+            node.source_range().map_or(0, |r| r.start),
+            window,
+            cx,
+        )
+    }
+}
+
+struct SvgFence;
+impl MarkdownPlugin for SvgFence {
+    fn name(&self) -> &str {
+        "zevria-preview-svg"
+    }
+    fn is_block(&self) -> bool {
+        true
+    }
+    fn parse(
+        &self,
+        node: &markdown_ast::Node,
+        cx: &MarkdownParseContext<'_>,
+    ) -> Option<MarkdownNode> {
+        let code = code_lang(node, "svg")?;
+        let source = cx.node_source(node)?.to_owned();
+        Some(
+            MarkdownNode::new(
+                self.name().to_owned(),
+                Arc::<str>::from(code.value.as_str()),
+            )
+            .text(source.clone())
+            .markdown(source)
+            .accessibility_label("SVG diagram"),
+        )
+    }
+    fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        svg_block::render(
             node.data::<Arc<str>>().unwrap().clone(),
             node.source_range().map_or(0, |r| r.start),
             window,

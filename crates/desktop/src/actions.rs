@@ -374,10 +374,10 @@ pub(crate) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 "file snippet",
             ),
             ShortcutEntry::new(
-                "Toggle Markdown preview",
-                "Switch between Markdown source and preview",
+                "Toggle file preview",
+                "Switch between source and preview for Markdown and SVG",
                 &[Shortcut::MARKDOWN_PREVIEW],
-                "file render reading",
+                "markdown svg file render reading",
             ),
             ShortcutEntry::new(
                 "Toggle Markdown split",
@@ -692,7 +692,7 @@ pub fn menus() -> Vec<Menu> {
         Menu::new("File").items([
             MenuItem::action("Open workspace…", OpenWorkspace),
             MenuItem::action("Quick Open…", QuickOpen),
-            MenuItem::action("Toggle Markdown preview", ToggleMarkdownPreview),
+            MenuItem::action("Toggle file preview", ToggleMarkdownPreview),
             MenuItem::action("Quote selection", QuoteFileSelection),
             MenuItem::action("New session", NewSession),
         ]),

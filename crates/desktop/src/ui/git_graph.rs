@@ -4,9 +4,10 @@
 use super::{
     git_diff::GitWorkspaceTab,
     git_diff_surface::{
-        DiffControlIds, DiffSplitState, DiffSplitTarget, ParsedFileDiff, centered_state,
-        format_unix_utc, line_stats_view, parse_loaded_file_diff, relative_unix_time,
-        render_diff_controls, split_display_path, status_color,
+        DiffControlIds, DiffSplitState, DiffSplitTarget, ParsedFileDiff, SvgDiffState,
+        SvgDiffViewMode, centered_state, format_unix_utc, line_stats_view, parse_loaded_file_diff,
+        relative_unix_time, render_diff_controls, render_svg_diff_mode_toggle,
+        render_svg_diff_surface, split_display_path, status_color, svg_fallback_banner,
     },
     sidebar::{middle_path, workspace_name},
     style,
@@ -33,7 +34,8 @@ use std::{
     sync::Arc,
 };
 use zevria_presentation::{
-    git_diff::{FileLineStats, GitDiffScope},
+    file_view::is_svg_path,
+    git_diff::{FileLineStats, GitDiffScope, SvgDiffSources},
     git_graph::{
         CommitFileTree, CommitFileTreeRowKind, DEFAULT_GRAPH_LIMIT, GRAPH_PAGE_STEP,
         GitCommitDetail, GitCommitFile, GitCompareDetail, GitGraphQuery, GitGraphRefFilter,
@@ -284,9 +286,13 @@ enum CommitFileDiffLoad {
         full_context: bool,
         additions: usize,
         deletions: usize,
+        svg: Option<SvgDiffState>,
     },
     Empty(String),
-    Notice(String),
+    Notice {
+        message: String,
+        svg: Option<SvgDiffState>,
+    },
     Error(String),
 }
 
@@ -625,6 +631,33 @@ impl GitGraphView {
         self.detail_generation = self.detail_generation.wrapping_add(1);
         self.detail = state;
         self.detail_generation
+    }
+
+    pub(super) fn file_diff_generation(&self) -> u64 {
+        self.file_diff_generation
+    }
+
+    pub(super) fn svg_diff(&self) -> Option<&SvgDiffState> {
+        match self.file_diff.as_ref().map(|o| &o.diff) {
+            Some(
+                CommitFileDiffLoad::Loaded { svg, .. } | CommitFileDiffLoad::Notice { svg, .. },
+            ) => svg.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn svg_diff_mut(&mut self) -> Option<&mut SvgDiffState> {
+        match self.file_diff.as_mut().map(|o| &mut o.diff) {
+            Some(
+                CommitFileDiffLoad::Loaded { svg, .. } | CommitFileDiffLoad::Notice { svg, .. },
+            ) => svg.as_mut(),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn svg_diff_mode(&self) -> Option<SvgDiffViewMode> {
+        self.svg_diff().map(|svg| svg.mode)
     }
 
     #[cfg(test)]
@@ -1255,6 +1288,8 @@ impl DesktopWindow {
         let repo_root = snapshot.repo_root.clone();
         let empty_tree = snapshot.empty_tree_oid.clone();
 
+        let is_svg =
+            is_svg_path(&file.repo_path) || file.old_repo_path.as_deref().is_some_and(is_svg_path);
         let job = match &self.git_graph.detail {
             CommitDetailState::Commit(commit) => {
                 let commit = Arc::clone(commit);
@@ -1265,7 +1300,17 @@ impl DesktopWindow {
                         &commit,
                         &file,
                     )?;
-                    parse_loaded_file_diff(loaded)
+                    let parsed = parse_loaded_file_diff(loaded)?;
+                    let svg = if is_svg && !matches!(parsed, ParsedFileDiff::Empty(_)) {
+                        zevria_presentation::git_graph::load_commit_svg_diff_sources(
+                            &repo_root, &commit, &file,
+                        )
+                        .ok()
+                        .filter(SvgDiffSources::has_any_side)
+                    } else {
+                        None
+                    };
+                    Ok::<_, anyhow::Error>((parsed, svg))
                 })
             }
             CommitDetailState::Compare(cmp) => {
@@ -1278,7 +1323,20 @@ impl DesktopWindow {
                         &target_oid,
                         &file,
                     )?;
-                    parse_loaded_file_diff(loaded)
+                    let parsed = parse_loaded_file_diff(loaded)?;
+                    let svg = if is_svg && !matches!(parsed, ParsedFileDiff::Empty(_)) {
+                        zevria_presentation::git_graph::load_range_svg_diff_sources(
+                            &repo_root,
+                            &base_oid,
+                            &target_oid,
+                            &file,
+                        )
+                        .ok()
+                        .filter(SvgDiffSources::has_any_side)
+                    } else {
+                        None
+                    };
+                    Ok::<_, anyhow::Error>((parsed, svg))
                 })
             }
             _ => return None,
@@ -1294,10 +1352,13 @@ impl DesktopWindow {
                     return;
                 };
                 overlay.diff = match result {
-                    Ok(ParsedFileDiff::Files {
-                        files,
-                        full_context,
-                    }) => {
+                    Ok((
+                        ParsedFileDiff::Files {
+                            files,
+                            full_context,
+                        },
+                        svg_sources,
+                    )) => {
                         let additions: usize = files.iter().map(DiffFile::additions).sum();
                         let deletions: usize = files.iter().map(DiffFile::deletions).sum();
                         let mode = overlay.mode;
@@ -1311,10 +1372,16 @@ impl DesktopWindow {
                             full_context,
                             additions,
                             deletions,
+                            svg: svg_sources.and_then(SvgDiffState::new),
                         }
                     }
-                    Ok(ParsedFileDiff::Empty(msg)) => CommitFileDiffLoad::Empty(msg),
-                    Ok(ParsedFileDiff::Notice(msg)) => CommitFileDiffLoad::Notice(msg),
+                    Ok((ParsedFileDiff::Empty(msg), _)) => CommitFileDiffLoad::Empty(msg),
+                    Ok((ParsedFileDiff::Notice(message), svg_sources)) => {
+                        CommitFileDiffLoad::Notice {
+                            message,
+                            svg: svg_sources.and_then(SvgDiffState::new),
+                        }
+                    }
                     Err(err) => CommitFileDiffLoad::Error(format!("{err:#}")),
                 };
                 cx.notify();
@@ -1384,6 +1451,18 @@ impl DesktopWindow {
         if self.git_graph.file_diff.take().is_some() {
             window.focus(&self.git_graph.list_focus, cx);
             cx.notify();
+        }
+    }
+
+    fn set_git_graph_file_diff_svg_mode(&mut self, mode: SvgDiffViewMode, cx: &mut Context<Self>) {
+        if let Some(svg) = self.git_graph.svg_diff_mut() {
+            if mode == SvgDiffViewMode::Preview && !svg.can_preview() {
+                return;
+            }
+            if svg.mode != mode {
+                svg.mode = mode;
+                cx.notify();
+            }
         }
     }
 
@@ -4042,15 +4121,21 @@ impl DesktopWindow {
     }
 
     fn git_graph_file_diff_workspace(
-        &self,
+        &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.sync_svg_diff_scale(DiffSplitTarget::Graph, window, cx);
         let t = palette(cx);
         let tone = tones(cx);
         let Some(overlay) = self.git_graph.file_diff.as_ref() else {
             return div().into_any_element();
         };
+        let svg_info = self
+            .git_graph
+            .svg_diff()
+            .map(|svg| (svg.mode, svg.can_preview(), svg.auto_fell_back));
+        let svg_preview_active = matches!(svg_info, Some((SvgDiffViewMode::Preview, _, _)));
 
         let layout = self
             .git_graph
@@ -4102,33 +4187,55 @@ impl DesktopWindow {
         let path_tooltip = format!("{prefix}{name}");
         let wide_header = layout.workspace_width >= 900.;
 
-        let controls = render_diff_controls(
-            DiffControlIds {
-                prev: "git-graph-diff-prev-change",
-                next: "git-graph-diff-next-change",
-                context: "git-graph-diff-toggle-context",
-                wrap: "git-graph-diff-toggle-wrap",
-                split: "git-graph-diff-mode-split",
-                unified: "git-graph-diff-mode-unified",
-            },
-            has_loaded,
-            can_toggle_context,
-            overlay.context_expanded,
-            overlay.soft_wrap,
-            overlay.mode,
-            cx.listener(|this, _, _, cx| this.step_git_graph_file_diff_change(false, cx)),
-            cx.listener(|this, _, _, cx| this.step_git_graph_file_diff_change(true, cx)),
-            cx.listener(|this, _, _, cx| this.toggle_git_graph_file_diff_context(cx)),
-            cx.listener(|this, _, _, cx| {
-                if let Some(o) = this.git_graph.file_diff.as_mut() {
-                    o.soft_wrap = !o.soft_wrap;
-                    cx.notify();
-                }
-            }),
-            cx.listener(|this, _, _, cx| this.set_git_graph_file_diff_mode(DiffMode::Split, cx)),
-            cx.listener(|this, _, _, cx| this.set_git_graph_file_diff_mode(DiffMode::Unified, cx)),
-            cx,
-        );
+        let svg_toggle = svg_info.map(|(svg_mode, can_preview, _)| {
+            render_svg_diff_mode_toggle(
+                "git-graph-diff-svg-preview",
+                "git-graph-diff-svg-code",
+                svg_mode,
+                can_preview,
+                cx.listener(|this, _, _, cx| {
+                    this.set_git_graph_file_diff_svg_mode(SvgDiffViewMode::Preview, cx);
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.set_git_graph_file_diff_svg_mode(SvgDiffViewMode::Code, cx);
+                }),
+                cx,
+            )
+        });
+
+        let controls = (!svg_preview_active).then(|| {
+            render_diff_controls(
+                DiffControlIds {
+                    prev: "git-graph-diff-prev-change",
+                    next: "git-graph-diff-next-change",
+                    context: "git-graph-diff-toggle-context",
+                    wrap: "git-graph-diff-toggle-wrap",
+                    split: "git-graph-diff-mode-split",
+                    unified: "git-graph-diff-mode-unified",
+                },
+                has_loaded,
+                can_toggle_context,
+                overlay.context_expanded,
+                overlay.soft_wrap,
+                overlay.mode,
+                cx.listener(|this, _, _, cx| this.step_git_graph_file_diff_change(false, cx)),
+                cx.listener(|this, _, _, cx| this.step_git_graph_file_diff_change(true, cx)),
+                cx.listener(|this, _, _, cx| this.toggle_git_graph_file_diff_context(cx)),
+                cx.listener(|this, _, _, cx| {
+                    if let Some(o) = this.git_graph.file_diff.as_mut() {
+                        o.soft_wrap = !o.soft_wrap;
+                        cx.notify();
+                    }
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.set_git_graph_file_diff_mode(DiffMode::Split, cx)
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.set_git_graph_file_diff_mode(DiffMode::Unified, cx)
+                }),
+                cx,
+            )
+        });
 
         let navigation = self.git_graph.diff_navigation();
         let files_expanded =
@@ -4213,10 +4320,12 @@ impl DesktopWindow {
                         }),
                 )
             })
-            .when(wide_header && fallback_context, |row| {
-                row.child(style::tag("3-line context", t.text.muted, cx))
-            })
-            .child(controls)
+            .when(
+                wide_header && !svg_preview_active && fallback_context,
+                |row| row.child(style::tag("3-line context", t.text.muted, cx)),
+            )
+            .children(svg_toggle)
+            .children(controls)
             .children(navigation.map(|_| self.git_graph_diff_dismiss_area(cx)));
 
         let header = div()
@@ -4253,7 +4362,25 @@ impl DesktopWindow {
             .children(files_button)
             .child(header_tail);
 
+        let (_, surface_width) = layout.code_bounds();
+        let fallback_banner = svg_info
+            .is_some_and(|(mode, _, fell_back)| mode == SvgDiffViewMode::Code && fell_back)
+            .then(|| svg_fallback_banner("git-graph-diff-svg-fallback", cx));
+
         let diff_body: AnyElement = match &overlay.diff {
+            CommitFileDiffLoad::Loaded { svg: Some(svg), .. }
+                if svg.mode == SvgDiffViewMode::Preview =>
+            {
+                render_svg_diff_surface(
+                    "git-graph-diff-svg-surface",
+                    svg,
+                    surface_width,
+                    cx.listener(|this, _, _, cx| {
+                        this.set_git_graph_file_diff_svg_mode(SvgDiffViewMode::Code, cx);
+                    }),
+                    cx,
+                )
+            }
             CommitFileDiffLoad::Loaded {
                 state,
                 full_context,
@@ -4282,10 +4409,23 @@ impl DesktopWindow {
                 None,
                 cx,
             ),
-            CommitFileDiffLoad::Notice(msg) => centered_state(
+            CommitFileDiffLoad::Notice { svg: Some(svg), .. }
+                if svg.mode == SvgDiffViewMode::Preview =>
+            {
+                render_svg_diff_surface(
+                    "git-graph-diff-svg-surface",
+                    svg,
+                    surface_width,
+                    cx.listener(|this, _, _, cx| {
+                        this.set_git_graph_file_diff_svg_mode(SvgDiffViewMode::Code, cx);
+                    }),
+                    cx,
+                )
+            }
+            CommitFileDiffLoad::Notice { message, .. } => centered_state(
                 "git-graph-diff-empty",
                 "Diff unavailable",
-                Some(msg.as_str()),
+                Some(message.as_str()),
                 None,
                 cx,
             ),
@@ -4420,6 +4560,7 @@ impl DesktopWindow {
                             .h_full()
                             .flex()
                             .flex_col()
+                            .children(fallback_banner)
                             .child(diff_body)
                             .children(rail_handle),
                     )
