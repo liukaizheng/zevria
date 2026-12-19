@@ -1,4 +1,14 @@
+use std::time::Duration;
+
 pub(crate) use zevria_presentation::status_icon::StatusIcon;
+
+pub(crate) const RUNNING_FRAME_INTERVAL: Duration = Duration::from_millis(250);
+
+/// The glyph owns wrapping; all animated surfaces advance at the same pace.
+pub(crate) fn running_frame(elapsed: Duration) -> usize {
+    (elapsed.as_millis() / RUNNING_FRAME_INTERVAL.as_millis()) as usize
+}
+
 pub(crate) trait StatusIconColor {
     fn color(self) -> ratatui::style::Color;
 }
@@ -38,12 +48,12 @@ mod tests {
                 assert_eq!(display_width(glyph), 1, "{status:?}");
             }
         }
-        for (frame, expected) in ["◐", "◓", "◑", "◒"].into_iter().enumerate() {
+        for (frame, expected) in ["⠏", "⠹", "⠼", "⠧"].into_iter().enumerate() {
             let glyph = StatusIcon::Running.glyph(frame);
             assert_eq!(glyph, expected);
             assert_eq!(display_width(glyph), 1, "running frame {frame}");
             assert_eq!(StatusIcon::Running.glyph(frame + 4), expected);
         }
-        assert_eq!(StatusIcon::Running.glyph(usize::MAX), "◒");
+        assert_eq!(StatusIcon::Running.glyph(usize::MAX), "⠧");
     }
 }

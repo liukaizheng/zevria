@@ -105,11 +105,11 @@ pub(crate) struct RenderParts<'a> {
     #[cfg(test)]
     pub(crate) editor_active: bool,
     pub(crate) draft_recovery: crate::input::DraftRecoveryHint,
-    pub(crate) mode: SessionMode,
     pub(crate) retained_plan: bool,
     pub(crate) chrome: ComposerChrome,
     pub(crate) plan_dialog: Option<PlanDialogView<'a>>,
     pub(crate) tail: ConversationTail<'a>,
+    pub(crate) display_turn: Option<crate::presentation::DisplayTurn>,
     pub(crate) stream_folds: EntryFolds<'a>,
     pub(crate) queue: QueueView,
     pub(crate) network_status: Option<(String, bool)>,
@@ -132,6 +132,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn status_accent(&self) -> StatusAccent {
         StatusAccent::for_role(self.status_role())
     }
@@ -240,10 +241,8 @@ impl App {
         });
         let pending_manual = session.operation_kind() == Some(OperationKind::ManualCompaction)
             && matches!(session.activity(), SessionActivity::PendingTurn(_));
-        let assistant_header = (pane.appearance()
-            == crate::presentation::TranscriptAppearance::Native)
-            .then(|| session.call_header())
-            .flatten();
+        let native = pane.appearance() == crate::presentation::TranscriptAppearance::Native;
+        let assistant_header = native.then(|| session.call_header()).flatten();
         let pending_header =
             assistant_header.is_some_and(|header| !conversation.represents_header(header));
         let tail = ConversationTail::observe(session, session.observed_at());
@@ -410,11 +409,11 @@ impl App {
             #[cfg(test)]
             editor_active,
             draft_recovery,
-            mode,
             retained_plan,
             chrome,
             plan_dialog,
             tail,
+            display_turn: native.then(|| session.display_turn()).flatten(),
             stream_folds: folds.stream_folds(session.stream_snapshot()),
             queue,
             network_status: session.network_message(),

@@ -455,7 +455,9 @@ fn narrow_native_child_panes_keep_inline_order_through_hidden_updates_and_switch
     let open = live.find("Open page:").unwrap();
     let answer = live.find("cited answer").unwrap();
     assert!(before < search && search < after && after < open && open < answer);
-    assert_eq!(live.matches("reasoning").count(), 2);
+    assert!(live.contains("• first thought"));
+    assert!(live.contains("• second thought"));
+    assert!(!live.contains("reasoning"));
     assert!(!live.contains("Provider web activity"));
     assert!(views.root().is_busy());
     assert_eq!(views.handle_event(ctrl('o')), None);
@@ -481,7 +483,9 @@ fn narrow_native_child_panes_keep_inline_order_through_hidden_updates_and_switch
     rendered_views_text(&mut views, 28, 12);
     let completed = laid_out_transcript_text(views.child(&child_id).unwrap());
     assert_eq!(completed.matches("cited answer").count(), 1);
-    assert_eq!(completed.matches("reasoning").count(), 2);
+    assert!(completed.contains("• first thought"));
+    assert!(completed.contains("• second thought"));
+    assert!(!completed.contains("reasoning"));
     assert!(views.root().is_busy());
 }
 

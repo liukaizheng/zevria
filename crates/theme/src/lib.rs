@@ -12,13 +12,32 @@ pub use validation::{ValidationError, ValidationFailure, validate_theme};
 
 pub mod definition;
 pub mod generation;
+pub mod terminal;
 pub mod validation;
 
-static THEME: OnceLock<ZevriaTheme> = OnceLock::new();
+static THEME: OnceLock<Option<ZevriaTheme>> = OnceLock::new();
 
-/// First use freezes the built-in fallback as well, preventing stale caches.
+/// An unconfigured frontend may use its own fallback. A named theme is shared
+/// unchanged, even if its colors happen to match a frontend's fallback.
+#[derive(Clone, Copy, Debug)]
+pub enum ThemeSource {
+    Default,
+    Named(&'static ZevriaTheme),
+}
+
+/// First use freezes the choice, preventing stale renderer and syntax caches.
+pub fn theme_source() -> ThemeSource {
+    match THEME.get_or_init(|| None) {
+        Some(theme) => ThemeSource::Named(theme),
+        None => ThemeSource::Default,
+    }
+}
+
 pub fn theme() -> &'static ZevriaTheme {
-    THEME.get_or_init(|| ZEVRIA_DARK)
+    match theme_source() {
+        ThemeSource::Default => &ZEVRIA_DARK,
+        ThemeSource::Named(theme) => theme,
+    }
 }
 
 /// Color conversion boundary for adapters such as syntax highlighters. Components
@@ -34,7 +53,7 @@ pub const fn rgb_channels(color: Rgb) -> (u8, u8, u8) {
 /// Must run before the first frame or syntax highlight. No hot reload.
 pub fn install_theme(definition: &definition::ThemeDefinition) -> anyhow::Result<()> {
     validation::validate_theme(definition)?;
-    THEME.set(definition.palette.tokens()).map_err(|_| {
+    THEME.set(Some(definition.palette.tokens())).map_err(|_| {
         anyhow::anyhow!(
             "theme already initialized; installation must occur before rendering or highlighting"
         )
@@ -323,7 +342,7 @@ pub const ZEVRIA_DARK: ZevriaTheme = ReferencePalette {
 .tokens();
 
 /// Built-in desktop default. This does not initialize the process-wide theme:
-/// the TUI's default remains [`ZEVRIA_DARK`], and a selected theme wins in both.
+/// the TUI uses [`terminal::TUI_DEFAULT`], and a selected theme wins in both.
 pub const ZEVRIA_GRAPHITE: ZevriaTheme = ReferencePalette {
     canvas: GRAPHITE_CANVAS,
     panel: GRAPHITE_PANEL,

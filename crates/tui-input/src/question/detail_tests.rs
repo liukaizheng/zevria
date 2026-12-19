@@ -82,7 +82,7 @@ fn preview_layouts_keep_syntax_foreground_outside_selection_band() {
         println!("{width}×{height}\n{text}");
         let layout = dialog.state().last_layout.unwrap();
         assert_eq!(layout.mode, mode);
-        assert_eq!(layout.inner_width, width * 92 / 100 - 4);
+        assert_eq!(layout.inner_width, width.min(112) - 4);
         let (detail_width, _) = layout.detail_size.unwrap();
         assert!(text.contains("Build the core crate first."), "{text}");
         assert!(text.contains("Space toggle"), "{text}");
@@ -96,7 +96,7 @@ fn preview_layouts_keep_syntax_foreground_outside_selection_band() {
                     && pair[1].fg == theme().syntax.keyword
             })
             .expect("the preview preserves the Rust keyword style");
-        let bg = theme().surfaces.selection_background;
+        let bg = crate::theme::chrome_colors().list_focus_fill;
         assert!(
             buffer.content().iter().any(|cell| cell.bg == bg),
             "the list keeps its focus band"
@@ -283,7 +283,7 @@ fn native_multi_select_toggles_and_confirms_the_batch_without_duplicate_other() 
     render(&mut dialog, 80, 24);
     let layout = dialog.state().last_layout.unwrap();
     assert_eq!(layout.mode, QuestionLayoutMode::Pinned);
-    assert_eq!(layout.inner_width, 80 * 92 / 100 - 4);
+    assert_eq!(layout.inner_width, 76);
     dialog.paste("0.9");
     assert_eq!(
         press(&mut dialog, KeyCode::Enter),

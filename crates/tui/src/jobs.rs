@@ -2,7 +2,7 @@
 use crate::{
     hints::{Eligibility, hint_line},
     input::{Action, ChordState, KeyContext},
-    status_icon::StatusIcon,
+    status_icon::{StatusIcon, running_frame},
     text::{display_width, truncate_display_width},
     theme::theme,
 };
@@ -12,7 +12,7 @@ use ratatui::{
     layout::Rect,
     style::{Color, Style},
     text::{Line, Span},
-    widgets::{Paragraph, Wrap},
+    widgets::Paragraph,
 };
 use std::time::Instant;
 use zevria_foundation::{CommandJobId, CommandJobSnapshot};
@@ -170,8 +170,23 @@ impl JobsOverlay {
         }
     }
 
-    pub fn render(&mut self, inspector: &JobsInspector, frame: &mut Frame, area: Rect) {
-        let spin = ((self.opened_at.elapsed().as_millis() / 250) % 4) as usize;
+    pub fn render(&mut self, inspector: &JobsInspector, frame: &mut Frame, bounds: Rect) {
+        use zevria_tui_widgets::overlay::{centered_dialog, modal_inner};
+        let inspect = inspector.inspected().is_some();
+        let width = bounds.width.min(if inspect { 92 } else { 76 });
+        let inner_width = modal_inner(Rect::new(0, 0, width, bounds.height)).width;
+        let (list_rows, list_ranges) = if inspect {
+            (Vec::new(), Vec::new())
+        } else {
+            list_lines(inspector.jobs(), inner_width, self.nav.selected)
+        };
+        let desired = if inspect {
+            18
+        } else {
+            crate::viewport::rows_to_u16(list_rows.len().max(1) + 4).min(18)
+        };
+        let area = centered_dialog(bounds, width, desired);
+        let spin = running_frame(self.opened_at.elapsed());
         let title_width = usize::from(area.width.saturating_sub(2));
         let inspected = inspector.inspected();
         let row = inspected
@@ -198,8 +213,17 @@ impl JobsOverlay {
         if let Some(id) = inspected
             && inner.height > 1
         {
+            let mode = if self.follow { "following" } else { "manual" };
+            let mut summary = format!("{id} · {mode}");
+            if let Some(detail) = inspector.detail() {
+                summary.push_str(&format!(
+                    " · stdout {} · stderr {}",
+                    tail_byte_label(detail.stdout_bytes),
+                    tail_byte_label(detail.stderr_bytes),
+                ));
+            }
             frame.render_widget(
-                Line::styled(truncate_display_width(id.as_str(), width), muted),
+                Line::styled(truncate_display_width(&summary, width), muted),
                 Rect { height: 1, ..inner },
             );
             inner.y = inner.y.saturating_add(1);
@@ -236,17 +260,14 @@ impl JobsOverlay {
                 Vec::new(),
             )
         } else {
-            let lines = list_lines(inspector.jobs(), width, spin);
-            let entries = (0..lines.len())
-                .map(|n| crate::viewport::RowRange::from_start_len(n, 1))
-                .collect();
-            (lines, entries)
+            (list_rows, list_ranges)
         };
-        let physical = if entries.is_empty() {
-            crate::layout::prepare::wrapped_height(&lines, inner.width.max(1))
+        let lines = if entries.is_empty() {
+            crate::text::wrap_lines(&lines, inner.width)
         } else {
-            lines.len()
+            lines
         };
+        let physical = lines.len();
         let has_list = !entries.is_empty();
         // Inspection pans the output only; keep the job identity pinned above it.
         if inspected.is_some() {
@@ -260,15 +281,9 @@ impl JobsOverlay {
         if self.follow {
             self.nav.viewport.jump_end();
         }
-        let body = Paragraph::new(lines)
-            .style(crate::chrome::overlay_style())
-            .scroll((crate::viewport::rows_to_u16(self.nav.viewport.top()), 0));
+        let visible = self.nav.viewport.visible_range();
         frame.render_widget(
-            if has_list {
-                body
-            } else {
-                body.wrap(Wrap { trim: false })
-            },
+            Paragraph::new(lines[visible.start()..visible.end()].to_vec()),
             inner,
         );
         if has_list {
@@ -348,10 +363,14 @@ fn inspect_title(row: &JobRow, width: usize, spin: usize) -> Line<'static> {
     }
     meta.push(' ');
     let meta_width = display_width(&meta).min(width.saturating_sub(10) / 2);
-    let mut spans = vec![Span::raw(" "), glyph(row.icon, spin), Span::raw(" ")];
+    let mut spans = vec![
+        Span::raw(" Job output · "),
+        glyph(row.icon, spin),
+        Span::raw(" "),
+    ];
     spans.extend(shell_spans(
         &row.command.text,
-        width.saturating_sub(meta_width + 3),
+        width.saturating_sub(meta_width + 16),
     ));
     spans.push(Span::styled(
         truncate_display_width(&meta, meta_width),
@@ -360,45 +379,51 @@ fn inspect_title(row: &JobRow, width: usize, spin: usize) -> Line<'static> {
     Line::from(spans)
 }
 
-fn list_lines(jobs: &[CommandJobSnapshot], width: usize, spin: usize) -> Vec<Line<'static>> {
-    let rows: Vec<_> = jobs.iter().map(JobRow::from).collect();
-    let duration = rows
-        .iter()
-        .filter_map(|row| row.duration.as_deref().map(display_width))
-        .max()
-        .unwrap_or(0);
-    let status = rows
-        .iter()
-        .map(|row| display_width(&row.status))
-        .max()
-        .unwrap_or(0)
-        .min(width.saturating_sub(duration + 12) / 2)
-        .min(24);
-    let meta_width = if status > 0 { 8 + duration + status } else { 0 };
-    let command_width = width.saturating_sub(meta_width + 2);
-    let muted = Style::new().fg(theme().text.muted);
-    rows.into_iter()
-        .map(|row| {
-            let mut spans = vec![glyph(row.icon, spin), Span::raw(" ")];
-            let command = shell_spans(&row.command.text, command_width);
-            let used = command.iter().map(|span| span.width()).sum::<usize>();
-            spans.extend(command);
-            if status > 0 {
-                let pad = command_width.saturating_sub(used);
-                let phrase = truncate_display_width(&row.status, status);
-                spans.push(Span::styled(
-                    format!(
-                        "{}  {}  {:>duration$}  {phrase}",
-                        " ".repeat(pad),
-                        row.mode,
-                        row.duration.as_deref().unwrap_or_default()
-                    ),
-                    muted,
-                ));
-            }
-            Line::from(spans)
-        })
-        .collect()
+fn list_lines(
+    jobs: &[CommandJobSnapshot],
+    width: u16,
+    focused: usize,
+) -> (Vec<Line<'static>>, Vec<crate::viewport::RowRange>) {
+    use zevria_tui_widgets::overlay::focus_marker;
+    let mut lines = Vec::new();
+    let mut ranges = Vec::with_capacity(jobs.len());
+    for (index, job) in jobs.iter().enumerate() {
+        let row = JobRow::from(job);
+        let start = lines.len();
+        let content_width = width.saturating_sub(2).max(1);
+        let command = Line::from(shell_spans(&row.command.text, usize::MAX));
+        let mut rows = crate::text::wrap_lines(&[command], content_width).into_iter();
+        let mut label = Line::from(focus_marker(index == focused));
+        let first = rows.next().unwrap_or_default();
+        label.spans.extend(first.spans);
+        let mut tail = if width >= 35 {
+            format!(
+                "{}  {}  {}  ",
+                row.mode,
+                row.duration.as_deref().unwrap_or("—"),
+                row.status
+            )
+        } else {
+            String::new()
+        };
+        tail.push_str(row.icon.glyph(0));
+        // Keep the first row's entire command wherever possible. If metadata
+        // would force truncation, give it its own row instead.
+        let status = Span::styled(tail, Style::new().fg(job_ink(row.icon)));
+        if label.width() + status.width() < usize::from(width) {
+            lines.push(crate::text::with_right_tail(label, status, width));
+        } else {
+            crate::text::truncate_line(&mut label, usize::from(width));
+            lines.push(label);
+            lines.push(crate::text::with_right_tail(Line::default(), status, width));
+        }
+        for mut line in rows {
+            line.spans.insert(0, Span::raw("  "));
+            lines.push(line);
+        }
+        ranges.push(crate::viewport::RowRange::new(start, lines.len()));
+    }
+    (lines, ranges)
 }
 
 #[cfg(test)]

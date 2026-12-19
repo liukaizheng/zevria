@@ -218,9 +218,7 @@ fn item_spacing_preserves_authored_whitespace_and_grouped_internals() {
                 header: None,
                 separator_before: false,
                 item_gap_before: false,
-                selected: false,
                 folded: crate::fold::BlockFold::Expanded,
-                reasoning_heading: matches!(block.kind, PresentationBlockKind::Reasoning { .. }),
                 appearance: TranscriptAppearance::Native,
             },
         );
@@ -465,11 +463,11 @@ fn role_and_prompt_separators_replace_rather_than_duplicate_item_gaps() {
                 assert_eq!(cache.selection_at_bottom(RowRange::new(2, 4)), None);
                 let boundary = line_text(&entry.lines[2]);
                 if appearance == TranscriptAppearance::Native {
-                    assert!(boundary.contains('─'));
+                    assert!(boundary.trim().is_empty());
                 } else {
                     assert!(boundary.is_empty());
                 }
-                assert!(line_text(&entry.lines[3]).contains('●'));
+                assert!(line_text(&entry.lines[3]).contains(['●', '›']));
             }
         }
     }
@@ -571,7 +569,10 @@ fn streaming_item_growth_reuses_completed_blocks_and_matches_committed_spacing()
             &FoldState::default(),
         );
         let (lines, height) = cache.streaming().unwrap();
-        assert_eq!(lines, committed.entries()[0].lines);
+        assert_eq!(
+            lines,
+            crate::text::wrap_lines(&committed.entries()[0].lines, width)
+        );
         assert_eq!(height, committed.entries()[0].height);
         for pair in committed.entries()[0].items.windows(2) {
             assert_gap(&committed, width, pair[0].1, pair[1].1);
@@ -612,7 +613,7 @@ fn gap_rows_keep_user_and_acp_card_surfaces_without_item_selection() {
             for pair in entry.items.windows(2) {
                 let y = area.y + pair[0].1.end() as u16;
                 assert_eq!(pair[1].1.start(), pair[0].1.end() + 1);
-                assert_conversation_row_background(&buffer, area, y, ZEVRIA_DARK.surfaces.panel);
+                assert_conversation_row_background(&buffer, area, y, TUI_DEFAULT.surfaces.canvas);
                 assert!((area.x..area.right()).all(|x| buffer[(x, y)].symbol() == " "));
             }
             let selected = entry.selection.unwrap();
@@ -622,7 +623,7 @@ fn gap_rows_keep_user_and_acp_card_surfaces_without_item_selection() {
                 crate::frame_layout::LowerSurface::None,
                 true,
             )
-            .selection_band;
+            .conversation;
             for row in selected.start()..selected.end() {
                 let y = area.y + row as u16;
                 assert!((band.x..band.right()).all(|x| buffer[(x, y)].bg == SELECTION_BG));
@@ -649,7 +650,12 @@ fn gap_rows_keep_user_and_acp_card_surfaces_without_item_selection() {
             let area = conversation_content_area(&scrolled, true);
             assert_eq!(area.height, 1);
             assert_eq!(app.view_scroll(), gap);
-            assert_conversation_row_background(&scrolled, area, area.y, ZEVRIA_DARK.surfaces.panel);
+            assert_conversation_row_background(
+                &scrolled,
+                area,
+                area.y,
+                TUI_DEFAULT.surfaces.canvas,
+            );
             assert!((area.x..area.right()).all(|x| scrolled[(x, area.y)].symbol() == " "));
             assert_eq!(
                 app.view_cache()

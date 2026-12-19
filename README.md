@@ -39,7 +39,7 @@ Install these prerequisites before running Zevria; its installer does not bundle
 - **Windows only — [Git for Windows](https://gitforwindows.org/)** provides Git
   Bash, the only shell backend for Zevria command tools on Windows.
 
-**Terminal support:** Zevria's status markers (such as `○`, `◐`, `✓`, and `✗`)
+**Terminal support:** Zevria's status markers (such as `○`, `⠏`, `✓`, and `✗`)
 are colored Unicode characters, not special image icons. Any terminal with Unicode
 glyph and color support can render them. For full TUI input behavior, choose a
 terminal that supports enhanced keyboard reporting, which lets Zevria distinguish
@@ -252,6 +252,8 @@ keys control Zevria's terminal interface, and the same key can do something
 different depending on whether you are browsing, writing, or selecting.
 
 ### Three modes to remember
+
+The terminal workspace keeps messages in one column. The open `Message` editor grows to six body rows and then scrolls. Select highlights the full width of the message body or block, including blank lines, without moving the text. Read-only child panes omit the editor. See [TUI interaction](docs/tui-interaction.md) and [themes](docs/themes.md).
 
 - **Normal — browse.** This is the usual mode when Zevria opens and after a
   prompt is submitted. Use `j` / `k` to scroll, `gg` to jump to the top, and

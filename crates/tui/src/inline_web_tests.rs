@@ -166,7 +166,7 @@ fn hosted_header_stays_live_while_its_native_command_executes() {
             "● Assistant · #(1 - 1) · {}",
             crate::text::format_elapsed(Duration::from_secs(seconds))
         )));
-        assert!(text.contains("slow command ◐"));
+        assert!(text.contains("slow command ⠏"));
         assert!(!app.render_parts().pending_header);
         assert_eq!(app.view_cache().block_rebuilds, rebuilt);
     }
@@ -573,8 +573,8 @@ fn unknown_actions_split_and_refresh_only_changed_layouts() {
 #[test]
 fn web_action_icons_follow_terminal_evidence_instead_of_attempt_outcome() {
     for (status, confirmed, outcome, glyph) in [
-        (Status::InProgress, None, Outcome::InProgress, "◐"),
-        (Status::Searching, None, Outcome::InProgress, "◐"),
+        (Status::InProgress, None, Outcome::InProgress, "⠏"),
+        (Status::Searching, None, Outcome::InProgress, "⠏"),
         (
             Status::Completed,
             Some(Status::Completed),
@@ -619,8 +619,8 @@ fn web_action_icons_follow_terminal_evidence_instead_of_attempt_outcome() {
 fn metadata_free_acp_hosted_search_uses_the_shared_status_icons() {
     for (status, glyph) in [
         ("pending", "○"),
-        ("in_progress", "◐"),
-        ("running", "◐"),
+        ("in_progress", "⠏"),
+        ("running", "⠏"),
         ("completed", "✓"),
         ("finished", "✓"),
         ("failed", "✗"),
@@ -700,12 +700,14 @@ fn live_committed_and_restored_responses_have_identical_order_without_sidecars()
     restored.restore(vec![record]);
     assert_eq!(visible(restored.conversation_projection_mut()), before);
     let rendered = rendered_text(&mut restored, 80, 30);
-    assert_eq!(rendered.matches("reasoning").count(), 2);
+    assert!(rendered.contains("• first thought"));
+    assert!(rendered.contains("• second thought"));
+    assert!(!rendered.contains("reasoning"));
     assert_eq!(rendered.matches("cited answer").count(), 1);
 }
 
 #[test]
-fn headings_follow_visible_runs_across_committed_and_streamed_boundaries() {
+fn summary_items_keep_markers_across_committed_and_streamed_messages() {
     let message = |text: &str| {
         Message::Assistant(rig_core::message::AssistantMessage::new(vec![
             AssistantContent::Reasoning(zevria_content::reasoning::summaries(vec![text.into()])),
@@ -718,10 +720,11 @@ fn headings_follow_visible_runs_across_committed_and_streamed_boundaries() {
         &mut app,
         SessionStreamState::new(TEST_TURN_ID, (message("three")).into()),
     );
-    assert_eq!(
-        rendered_text(&mut app, 80, 20).matches("reasoning").count(),
-        1
-    );
+    let rendered = rendered_text(&mut app, 80, 20);
+    for item in ["• one", "• two", "• three"] {
+        assert_eq!(rendered.matches(item).count(), 1);
+    }
+    assert!(!rendered.contains("reasoning"));
     for content in [
         vec![ReasoningContent::Summary("   \n\t".into())],
         vec![ReasoningContent::Encrypted("opaque".into())],

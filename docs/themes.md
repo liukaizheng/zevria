@@ -60,8 +60,23 @@ changes. Already-running TUI processes do not change.** Colors are not stored in
 transcripts. Headless ACP processes do not open theme files or initialize the
 renderer.
 
-Without a selector, the TUI uses the exact built-in **Zevria Dark** palette,
-including its `#282C34` canvas. **Desktop follows macOS appearance live**:
+Without a selector, the TUI uses **Copper Signal**: the transcript and open
+Message editor share a `#262930` canvas. The editor's `#363B44` rule sits
+between the muted caption and action flags. Message and block selections use a
+continuous `#32363F` background, while focused list rows keep `#2F333C`.
+You and Build use azure `#38BDF8`; Assistant uses apricot `#FDBA74` and tool
+markers use violet `#C084FC`. Errors use `#FA7575` for 4.53:1 contrast on the
+selection. In diffs, the line numbers and signs use green for additions and
+red (`#FF8388`) for deletions. Code keeps its syntax colors, including muted
+italic comments (`#9EA5B1`). Block selection changes only the background;
+the green and red fills return when deselected.
+
+This is a TUI-only default, not a saved theme or Desktop Graphite preset. A
+named theme always wins; its own panel, muted text and feedback colors supply
+the matching terminal roles. Palette and syntax colors freeze together before
+the first draw.
+
+**Desktop follows macOS appearance live**:
 
 | Default appearance | Plane / well / sheet | Primary / secondary / muted ink | Build / Plan |
 | --- | --- | --- | --- |
@@ -77,8 +92,8 @@ change the TUI's immutable theme.
 
 A named generated theme applies to **both frontends**; restart to activate a
 new selection or theme-file edit. It pins **one palette in both light and dark
-macOS appearances**. Resetting the selector restores the TUI's Zevria Dark
-fallback and Desktop's system-following pair on next launch. Only the built-in
+macOS appearances**. Resetting the selector restores Copper Signal in the TUI
+and Desktop's system-following pair on next launch. Only the built-in
 desktop pair switches live; there is no theme-file hot reload, terminal
 background detection, or ANSI/256-color fallback.
 
@@ -201,8 +216,9 @@ One centralized reference-to-semantic graph resolves 38 rendering fields.
 Heading aliases Explore; strong/type alias Plan; code aliases syntax string;
 link/hunk alias info; addition aliases success; deletion/invalid alias error;
 comment aliases muted. Selection foreground aliases the canvas. These aliases
-are not independently editable fields in the file. Selection is a final override
-of nested Markdown, syntax, diff, and role colors, preserving glyphs and modifiers.
+are not independently editable fields in the file. Text selection overrides
+nested colors while preserving glyphs and modifiers. TUI message and block
+selection instead preserve foregrounds and apply a continuous background.
 
 CVD simulation is a useful quality check, **not a guarantee of identical
 perception for every user**. Labels, status descriptions, diff `+`/`−` glyphs,

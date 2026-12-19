@@ -295,7 +295,7 @@ fn build_and_orchestrate_picker_titles_explain_the_shared_build_role() {
                     .iter()
                     .map(|cell| cell.symbol())
                     .collect::<String>();
-                assert!(text.contains("Build role"), "{text}");
+                assert!(text.contains("— Build"), "{text}");
             }
         }
     }
@@ -370,9 +370,9 @@ fn models_and_both_settings_render_together_without_list_jitter() {
     for expected in [
         "▸ * provider/with:separator/model/0",
         "provider/with:separator/model/1",
-        "Effort [h/l]",
+        "Effort (h/l)",
         "[*medium]",
-        "Tier   [H/L]",
+        "Tier   (H/L)",
         "unset (omit)",
         "flex",
         "[*priority]",
@@ -382,18 +382,18 @@ fn models_and_both_settings_render_together_without_list_jitter() {
     }
     let effort = text
         .lines()
-        .find(|row| row.contains("Effort [h/l]"))
+        .find(|row| row.contains("Effort (h/l)"))
         .unwrap();
     let tier = text
         .lines()
-        .find(|row| row.contains("Tier   [H/L]"))
+        .find(|row| row.contains("Tier   (H/L)"))
         .unwrap();
-    assert_eq!(effort.find("[h/l]"), tier.find("[H/L]"));
+    assert_eq!(effort.find("(h/l)"), tier.find("(H/L)"));
     assert_eq!(effort.find("low"), tier.find("unset (omit)"));
     let height = picker.nav.viewport.visible_rows();
     picker.handle_key(KeyCode::Char('j'));
     let text = render_text(&mut picker, 104, 18);
-    assert!(text.contains("Tier   [H/L]  not supported"), "{text}");
+    assert!(text.contains("Tier   (H/L)  not supported"), "{text}");
     assert!(
         text.contains("▸   provider/with:separator/model/1"),
         "{text}"

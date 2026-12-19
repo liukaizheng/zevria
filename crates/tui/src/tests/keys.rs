@@ -599,9 +599,7 @@ fn half_pages_adapt_after_resize_redraw_and_preserve_the_composer() {
         let content = crate::frame_layout::FrameLayout::compute(
             buffer.area,
             false,
-            crate::frame_layout::LowerSurface::Composer {
-                requested_height: 4,
-            },
+            crate::frame_layout::LowerSurface::Composer { input_rows: 2 },
             false,
         )
         .conversation_content;

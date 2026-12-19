@@ -53,7 +53,7 @@ fn navigation_hints_keep_shortcuts_and_essential_narrow_fallbacks_readable() {
         assert!(medium.contains(hint), "missing {hint}: {medium}");
     }
     let narrow = rendered_text(&mut app, 36, 20);
-    assert!(narrow.contains("y copy message · ? help"));
+    assert!(narrow.contains("y copy message              ? help"));
 
     app.handle_event(key(KeyCode::Enter));
     let wide = context_help(&app);
@@ -64,7 +64,7 @@ fn navigation_hints_keep_shortcuts_and_essential_narrow_fallbacks_readable() {
         "za toggle fold",
         "zm fold turns",
         "zR unfold all",
-        "Enter inspect child",
+        "Enter select text",
         "Esc back",
         "Ctrl+E edit",
     ] {
@@ -73,14 +73,14 @@ fn navigation_hints_keep_shortcuts_and_essential_narrow_fallbacks_readable() {
     let medium = rendered_text(&mut app, 100, 20);
     for hint in [
         "y copy/params",
-        "Enter inspect child",
+        "Enter select text",
         "Ctrl+E edit",
         "? help",
     ] {
         assert!(medium.contains(hint), "missing {hint}: {medium}");
     }
     let narrow = rendered_text(&mut app, 36, 20);
-    assert!(narrow.contains("y copy/params · ? help"));
+    assert!(narrow.contains("y copy/params               ? help"));
 
     let mut inspect = App::acp_inspect("Worker");
     inspect.seed_history_entry(history_message(Message::user("prompt")));
@@ -100,17 +100,17 @@ fn navigation_hints_keep_shortcuts_and_essential_narrow_fallbacks_readable() {
     assert!(
         rows[18]
             .trim()
-            .starts_with("Ctrl+O root · v select · d diagnostics")
+            .starts_with("Ctrl+O root   v select   d diagnostics")
     );
     assert_eq!(rows[19].trim(), "● ACP · Normal");
     let rows = rendered_rows(&mut inspect, 22, 20);
-    assert_eq!(rows[18].trim(), "Ctrl+O root · ? help");
+    assert_eq!(rows[18].trim(), "Ctrl+O root   ? help");
     assert_eq!(rows[19].trim(), "● ACP · Normal");
     inspect.select_for_test(cursor(0, 0));
     let wide = context_help(&inspect);
     for hint in [
         "Ctrl+U previous user",
-        "Enter inspect child",
+        "Enter select text",
         "za toggle fold",
         "zm fold turns",
         "zR unfold all",

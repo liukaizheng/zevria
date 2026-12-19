@@ -38,13 +38,13 @@ pub use runtime::{TerminalEvents, UiContext, UiOutcome, run_ui};
 #[cfg(test)]
 use status::format_token_count;
 #[cfg(test)]
-use theme::ZEVRIA_DARK;
+use theme::TUI_DEFAULT;
 pub use workspace::SessionViews;
 #[cfg(test)]
 use zevria_tui_input::SlashCommand;
 use zevria_tui_input::{command, completion, composer, question};
 #[cfg(test)]
-const SELECTION_BG: ratatui::style::Color = ZEVRIA_DARK.surfaces.selection_background;
+const SELECTION_BG: ratatui::style::Color = theme::rgb(0x32, 0x36, 0x3f);
 #[cfg(test)]
 use viewport::RowRange;
 #[cfg(test)]

@@ -315,6 +315,7 @@ async fn main() -> anyhow::Result<()> {
         let definition = theme_store::ThemeStore::global()?.load(&selector.name)?;
         zevria_theme::install_theme(&definition)?;
     }
+    let _ = zevria_tui_widgets::theme::theme();
 
     // `--continue` resolves before the terminal takes over, so a missing
     // session still fails fast and legibly.

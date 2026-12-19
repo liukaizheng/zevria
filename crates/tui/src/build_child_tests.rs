@@ -181,7 +181,7 @@ fn build_restore_and_all_terminal_outcomes_keep_workspace_correlation() {
         assert_eq!(descriptor.status, status);
         let rendered = rendered_text(&mut root, 120, 18);
         assert!(rendered.contains(&format!(
-            "◆ build · Create landing page · pages/book-1 {}",
+            "◇ build · Create landing page · pages/book-1 {}",
             crate::presentation::subtask_icon(status).glyph(0)
         )));
         assert!(!rendered.contains("PRIVATE"));
@@ -205,7 +205,7 @@ fn build_restore_and_all_terminal_outcomes_keep_workspace_correlation() {
         assert!(
             rows[13]
                 .trim_start()
-                .starts_with("● Build · Normal  configured/builder")
+                .starts_with("● Build · Normal      configured/builder")
         );
     }
 }

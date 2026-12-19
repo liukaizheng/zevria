@@ -367,8 +367,7 @@ fn visible_selection_uses_workspace_header_geometry_in_root_worker_and_inspect_p
             ),
             before
         );
-        for (width, height, input, composer_rows) in
-            [(80, 10, "", 3), (36, 16, "one\ntwo\nthree", 5)]
+        for (width, height, input, input_rows) in [(80, 10, "", 1), (36, 16, "one\ntwo\nthree", 3)]
         {
             views.visible_app_mut().set_view_for_test(3, false);
             views.visible_app_mut().set_input_for_test(input, 0);
@@ -383,9 +382,7 @@ fn visible_selection_uses_workspace_header_geometry_in_root_worker_and_inspect_p
             let lower = if inspect {
                 crate::frame_layout::LowerSurface::None
             } else {
-                crate::frame_layout::LowerSurface::Composer {
-                    requested_height: composer_rows,
-                }
+                crate::frame_layout::LowerSurface::Composer { input_rows }
             };
             let layout = crate::frame_layout::FrameLayout::compute(
                 terminal.backend().buffer().area,
@@ -393,7 +390,7 @@ fn visible_selection_uses_workspace_header_geometry_in_root_worker_and_inspect_p
                 lower,
                 true,
             );
-            assert!(layout.header_enabled);
+            assert!(layout.header.height > 0);
             let window = crate::viewport::RowRange::from_start_len(
                 3,
                 usize::from(layout.conversation_content.height),
@@ -679,7 +676,6 @@ fn worker_abandonment_restores_from_root_without_creating_a_missing_sidecar_pane
             ensemble,
             &mut lines,
             100,
-            crate::layout::EntrySelection::Block(1),
             &crate::app::EntryFolds::none(),
             crate::fold::FoldMode::Expanded,
         );

@@ -637,7 +637,7 @@ With no `[theme]` selector, Desktop follows the native macOS appearance live:
 appearance. The light sibling is near-neutral paper, not cream: `#FBFAF8` plane,
 `#F2F0EC` wells, `#FFFFFF` sheets and `#221F1B` ink. Dark Graphite keeps its
 `#201E1B` plane and `#63DFB1` Build mint unchanged. A named theme pins one palette
-in **both** frontends; the TUI default remains Zevria Dark. See [themes](themes.md).
+in **both** frontends; the unconfigured TUI uses Copper Signal. See [themes](themes.md).
 
 Components consume semantic roles. Pencil, thread, focus and vivid desktop
 syntax tones are derived once per palette; pencil seeks APCA magnitude 75

@@ -3,11 +3,17 @@ use crate::{
     action::Action,
     keymap::{Binding, KeyContext, bindings},
 };
-use ratatui::text::{Line, Span};
+use ratatui::{
+    style::Style,
+    text::{Line, Span},
+};
 use zevria_tui_widgets::{
     chrome::{hint_description_style, hint_key_style},
     text::display_width,
+    theme::chrome_colors,
 };
+
+const PANE_GAP: &str = "   ";
 
 #[derive(Clone, Debug, Default)]
 pub struct Eligibility {
@@ -34,7 +40,13 @@ impl Eligibility {
     }
 }
 
-pub fn hint_line(context: KeyContext, eligibility: &Eligibility, width: usize) -> Line<'static> {
+// Both the modal separator and the pane gap occupy three cells. Fit the
+// same whole actions before choosing how to draw them.
+fn fitted_bindings(
+    context: KeyContext,
+    eligibility: &Eligibility,
+    width: usize,
+) -> (Vec<&'static Binding>, Option<&'static Binding>) {
     let mut candidates: Vec<_> = bindings(context)
         .filter(|b| {
             eligibility.rank(b) > 0 && b.action != Action::Help && eligibility.allows(b.action)
@@ -58,25 +70,50 @@ pub fn hint_line(context: KeyContext, eligibility: &Eligibility, width: usize) -
         if chosen.len() >= if help.is_some() { 4 } else { 5 } {
             break;
         }
-        let size = display_width(&binding.hint_key_label())
-            + 1
-            + display_width(eligibility.label(binding));
-        let extra = size + if used > 0 { 3 } else { 0 };
+        let extra = binding_width(binding) + if used > 0 { PANE_GAP.len() } else { 0 };
         if used + extra <= width {
             chosen.push(binding);
             used += extra;
         }
     }
-    let mut spans = Vec::new();
+    (chosen, help)
+}
+
+/// The pane has no border: separate shortcuts with space and pin help to the
+/// right inset only in contexts where it is actually bound.
+pub fn pane_hint_line(
+    context: KeyContext,
+    eligibility: &Eligibility,
+    width: usize,
+) -> Line<'static> {
+    let (chosen, help) = fitted_bindings(context, eligibility, width);
+    let mut text = String::new();
     for binding in chosen {
+        if !text.is_empty() {
+            text.push_str(PANE_GAP);
+        }
+        text.push_str(&binding.hint_key_label());
+        text.push(' ');
+        text.push_str(eligibility.label(binding));
+    }
+    if let Some(help) = help {
+        let label = format!("{} {}", help.hint_key_label(), eligibility.label(help));
+        let gap = width.saturating_sub(display_width(&text) + display_width(&label));
+        text.extend(std::iter::repeat_n(' ', gap));
+        text.push_str(&label);
+    }
+    Line::styled(text, Style::new().fg(chrome_colors().footer.hint))
+}
+
+pub fn hint_line(context: KeyContext, eligibility: &Eligibility, width: usize) -> Line<'static> {
+    let (chosen, help) = fitted_bindings(context, eligibility, width);
+    let mut spans = Vec::new();
+    for binding in chosen.into_iter().chain(help) {
         append_hint(
             &mut spans,
             binding.hint_key_label(),
             eligibility.label(binding),
         );
-    }
-    if let Some(help) = help {
-        append_hint(&mut spans, help.hint_key_label(), eligibility.label(help));
     }
     Line::from(spans)
 }
@@ -139,6 +176,28 @@ mod tests {
             "Enter confirm · ? help"
         );
     }
+    #[test]
+    fn pane_hints_fit_the_same_actions_as_modals_but_pin_help_to_the_right() {
+        let eligibility = Eligibility::default();
+        for context in [KeyContext::OverlayList, KeyContext::Composer] {
+            for width in 0..150 {
+                let pane = pane_hint_line(context, &eligibility, width);
+                let modal = hint_line(context, &eligibility, width).to_string();
+                assert!(pane.width() <= width);
+                if modal.ends_with("? help") {
+                    assert_eq!(pane.width(), width);
+                    assert!(pane.to_string().ends_with("? help"));
+                }
+                let pane = pane.to_string();
+                assert!(!pane.contains('·'));
+                assert!(
+                    pane.split_whitespace()
+                        .eq(modal.split_whitespace().filter(|s| *s != "·"))
+                );
+            }
+        }
+    }
+
     #[test]
     fn text_fields_do_not_advertise_help_and_disabled_actions_are_absent() {
         let eligibility = Eligibility {

@@ -733,7 +733,7 @@ fn orchestrate_uses_build_role_styling_and_hints_even_on_narrow_terminals() {
                 .iter()
                 .find(|cell| cell.symbol() == "B")
                 .expect("Build caption");
-            assert_eq!(caption.fg, ZEVRIA_DARK.workflow.build);
+            assert_eq!(caption.fg, TUI_DEFAULT.workflow.build);
         }
     }
     assert_eq!(app.input(), "/orchestrate draft");

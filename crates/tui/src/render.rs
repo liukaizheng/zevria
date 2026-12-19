@@ -7,59 +7,57 @@ use plan::render_plan_surface;
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Paragraph, Wrap},
+    widgets::Paragraph,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 use zevria_foundation::SessionMode;
 
 use crate::app::{App, ComposerChrome, ConversationTail, PlanChoice, RetryCountdown};
-use crate::chrome::{
-    CHROME_PAD_LEFT, PROMPT_PREFIX, PROMPT_PREFIX_WIDTH, PromptInfo, ScreenRows, paint_accent,
-    paint_rounded_prompt, paint_rule, paint_selection, paint_surface, selection_style,
-    style_selected_line,
-};
+use crate::chrome::{PROMPT_PREFIX, paint_rule, paint_surface};
 use crate::composer::ComposerLayout;
-use crate::frame_layout::{FrameLayout, LowerSurface};
-use crate::layout::prepare::{
-    message_separator_line, presentation_role, push_plain_text, wrapped_height,
-};
+use crate::frame_layout::{FrameLayout, LowerSurface, TranscriptInsets};
+use crate::input::Surface;
+use crate::layout::prepare::{push_plain_text, wrapped_height};
+use crate::layout::{RowAdornment, VisibleRows};
 use crate::pane_header::render_pane_header;
-use crate::presentation::{PresentationRole, TranscriptAppearance};
 use crate::status::render_status_bar;
-use crate::status_icon::{StatusIcon, StatusIconColor};
+use crate::status_icon::{StatusIcon, StatusIconColor, running_frame};
 use crate::text::{format_elapsed, truncate_display_width};
-use crate::theme::theme;
+use crate::theme::{chrome_colors, theme};
 use crate::viewport::{RowRange, render_scrollbar, rows_to_u16};
-use zevria_workflow::EnsembleWorkflow;
-
-const MAX_INPUT_ROWS: usize = 6;
 
 impl App {
     /// Draw the conversation pane and input from derived presentation state.
     pub fn render(&mut self, frame: &mut Frame) {
-        let cursor = self.surface().cursor;
-        let _ = self.render_surface(frame, false, cursor);
+        let owner = self.surface();
+        self.render_workspace(frame, false, owner, None, false);
     }
 
+    #[cfg(test)]
     pub(crate) fn render_surface(
         &mut self,
         frame: &mut Frame,
         workspace_header_required: bool,
         cursor_owned: bool,
     ) -> FrameLayout {
-        self.render_surface_with_model_change(frame, workspace_header_required, cursor_owned, None)
+        let mut owner = self.surface();
+        owner.cursor &= cursor_owned;
+        self.render_workspace(frame, workspace_header_required, owner, None, false)
     }
 
-    pub(crate) fn render_surface_with_model_change(
+    pub(crate) fn render_workspace(
         &mut self,
         frame: &mut Frame,
         workspace_header_required: bool,
-        cursor_owned: bool,
+        owner: Surface,
         pending_model: Option<String>,
+        awaiting_question: bool,
     ) -> FrameLayout {
         let surface = self.surface();
+        let owns_input = !owner.captures && surface.id == owner.id;
+        let paint_local_overlay = surface.captures && surface.id == owner.id;
         let context = self.key_context(surface);
         let eligibility = self.hint_eligibility();
         let quote_strip = self.quote_strip();
@@ -77,8 +75,7 @@ impl App {
         let composer_layout = if inspect || plan_approval {
             None
         } else {
-            let prompt_width = FrameLayout::padded_width(frame_area);
-            let composer_width = FrameLayout::composer_text_width(prompt_width).max(1);
+            let composer_width = FrameLayout::composer_width(frame_area).max(1);
             parts.view.set_composer_width(composer_width);
             Some(ComposerLayout::new(
                 parts.input,
@@ -86,7 +83,7 @@ impl App {
                 composer_width,
             ))
         };
-        let lower = if inspect {
+        let lower = if inspect || (frame_area.height == 1 && !owner.cursor && !plan_approval) {
             LowerSurface::None
         } else if plan_approval {
             LowerSurface::Plan {
@@ -100,32 +97,18 @@ impl App {
                 },
             }
         } else {
-            let requested_height = composer_layout
-                .as_ref()
-                .map_or(1, |layout| layout.rows().len().min(MAX_INPUT_ROWS))
-                .saturating_add(2);
             LowerSurface::Composer {
-                requested_height: rows_to_u16(requested_height),
+                input_rows: composer_layout
+                    .as_ref()
+                    .map_or(1, |layout| rows_to_u16(layout.rows().len())),
             }
         };
-        let header_required = workspace_header_required || parts.pane_header.is_some();
-        let mut layout = FrameLayout::compute(frame_area, inspect, lower, header_required);
-        if layout.header_enabled {
-            if let Some(header) = &parts.pane_header {
-                render_pane_header(frame.buffer_mut(), layout.header, header);
-            }
-            paint_rule(
-                frame.buffer_mut(),
-                layout.header_rule,
-                Style::new()
-                    .fg(theme().surfaces.border)
-                    .bg(theme().surfaces.canvas),
-            );
-        }
         let model_status = pending_model.map(|next| match &parts.status.profile {
             Some(profile) => format!("Current: {profile} · {next} [Alt+M]"),
             None => format!("{next} [Alt+M]"),
         });
+        let width = FrameLayout::conversation_width(frame_area).max(1);
+        let mut notices = Vec::new();
         for label in [
             quote_strip.filter(|_| !inspect && !plan_approval),
             model_status,
@@ -133,381 +116,63 @@ impl App {
         .into_iter()
         .flatten()
         {
-            let content = layout.conversation_content;
-            if content.height <= 1 {
-                break;
-            }
-            let lines = Paragraph::new(label)
-                .style(Style::new().fg(theme().text.secondary))
-                .wrap(Wrap { trim: true });
-            let height = rows_to_u16(lines.line_count(content.width.max(1)))
-                .min(content.height - 1)
-                .min(2);
-            frame.render_widget(
-                lines,
-                Rect {
-                    height,
-                    y: content.bottom() - height,
-                    ..content
-                },
-            );
-            for area in [
-                &mut layout.conversation,
-                &mut layout.conversation_content,
-                &mut layout.conversation_scrollbar,
-                &mut layout.selection_band,
-            ] {
-                area.height = area.height.saturating_sub(height);
-            }
-        }
-        let banner_width = layout.conversation_content.width;
-        let max_height = layout.conversation_content.height.saturating_sub(1);
-        if banner_width > 0 && max_height > 0 {
-            let mut lines = Vec::new();
-            // Errors are actionable; never let a wrapped excerpt push them out.
-            if let Some(error) = parts.side_error {
-                let style = Style::new().fg(theme().feedback.error);
-                for line in error.lines().filter(|line| !line.is_empty()).take(3) {
-                    lines.push(Line::styled(line.to_owned(), style));
-                }
-            }
-            if let Some(excerpt) = parts.side_excerpt {
-                let preview = excerpt.lines().take(2).collect::<Vec<_>>().join(" ");
-                lines.push(Line::styled(
-                    format!("↳ Selected excerpt: {preview}"),
-                    Style::new().fg(theme().text.muted),
-                ));
-            }
-            if !lines.is_empty() {
-                let height = rows_to_u16(wrapped_height(&lines, banner_width))
-                    .min(3)
-                    .min(max_height);
-                frame.render_widget(
-                    Paragraph::new(lines).wrap(Wrap { trim: false }),
-                    Rect {
-                        height,
-                        ..layout.conversation_content
-                    },
-                );
-                for area in [
-                    &mut layout.conversation,
-                    &mut layout.conversation_content,
-                    &mut layout.conversation_scrollbar,
-                    &mut layout.selection_band,
-                ] {
-                    let offset = height.min(area.height);
-                    area.y += offset;
-                    area.height -= offset;
-                }
-            }
-        }
-
-        if layout.status.height > 0 {
-            render_status_bar(frame, layout.status, &parts.status);
-        }
-
-        let wrap_width = layout.conversation_content.width.max(1);
-        {
-            let cache = parts.view.conversation_cache_mut();
-            cache.set_appearance(parts.appearance);
-            cache.observe_header_timings(parts.conversation, parts.observed_at);
-            cache.refresh_with_revisions(
-                parts.history,
-                Some(parts.conversation),
-                parts.selected.filter(|_| parts.text_selection.is_none()),
-                wrap_width,
-                parts.diagnostics_visible,
-                parts.folds,
-            );
-            cache.refresh_pending_prompt(parts.pending_prompt, wrap_width);
-            let streaming = match parts.tail {
-                ConversationTail::Streaming { message, .. } => Some(message),
-                ConversationTail::None
-                | ConversationTail::Compacting { .. }
-                | ConversationTail::Waiting { .. }
-                | ConversationTail::Retrying { .. } => None,
-            };
-            cache.refresh_streaming_at(
-                streaming,
-                parts.stream_snapshot,
-                parts
-                    .assistant_header
-                    .filter(|_| streaming.is_some() || parts.pending_header),
-                wrap_width,
-                parts.stream_folds,
+            notices.extend(
+                crate::text::wrap_lines(
+                    &[Line::styled(label, crate::chrome::secondary_style())],
+                    width,
+                )
+                .into_iter()
+                .take(2),
             );
         }
-
-        // Message content stays cached; timing and its boundary are layout-owned.
-        let preview_height = parts
-            .view
-            .conversation_cache()
-            .pending_prompt()
-            .map_or(0, |(_, height)| height);
-        let streaming_height = parts
-            .view
-            .conversation_cache()
-            .streaming()
-            .map_or(0, |(_, height)| height);
-        let mut status_lines = operation_status_lines(
-            &parts.tail,
-            parts.pending_prompt.is_some(),
-            parts.mcp_loading,
+        let banner = side_banner(parts.side_error, parts.side_excerpt, width);
+        let layout = FrameLayout::measure(
+            frame_area,
+            inspect,
+            lower,
+            workspace_header_required || parts.pane_header.is_some(),
+            TranscriptInsets {
+                banner: rows_to_u16(banner.len()),
+                notices: rows_to_u16(notices.len()),
+            },
         );
-        if let Some((message, warning)) = &parts.network_status {
-            status_lines.push(Line::from(Span::styled(
-                message.clone(),
-                Style::default().fg(if *warning {
-                    theme().feedback.warning
-                } else {
-                    theme().text.muted
-                }),
-            )));
+        if let Some(header) = &parts.pane_header {
+            render_pane_header(frame.buffer_mut(), layout.header, header);
         }
-        status_lines.extend(queue_status_lines(&parts.queue, usize::from(wrap_width)));
-        let status_height = wrapped_height(&status_lines, wrap_width);
-        // Committed entries already own a trailing gap. A render-only message
-        // needs a blank row before the roleless status block.
-        let chat_height = preview_height.saturating_add(streaming_height);
-        let status_gap = usize::from(chat_height > 0 && status_height > 0);
-        let tail_height = chat_height
-            .saturating_add(status_gap)
-            .saturating_add(status_height);
-        let tail_is_chat = chat_height > 0;
-        let viewport_height = usize::from(layout.conversation_content.height);
-
-        let cache = parts.view.conversation_cache();
-        let selection_range = parts.selected.and_then(|active| {
-            let entry = cache.entries().get(active.selection.history_index)?;
-            let representative = match entry.span {
-                Some(crate::fold::SpanRole::Hidden { start }) => &cache.entries()[start],
-                _ => entry,
-            };
-            if let Some(text) = parts.text_selection
-                && let Some((lines, start)) =
-                    representative.text_body(active.selection.content_index)
-            {
-                let line = text.cursor.line.min(lines.len() - 1);
-                let delta = wrapped_height(&lines[..line], wrap_width);
-                let display = lines[line].to_string();
-                let gutter = crate::app::text_select::gutter(&lines[line]);
-                let cursor = display[gutter..]
-                    .grapheme_indices(true)
-                    .nth(text.cursor.grapheme)
-                    .map_or(display.len(), |(offset, _)| gutter + offset);
-                let subrow = ComposerLayout::new(&display, cursor, wrap_width)
-                    .caret()
-                    .row;
-                return Some(RowRange::from_start_len(start + delta + subrow, 1));
-            }
-            representative
-                .selection
-                .map(|range| range.shifted(representative.offset()))
-        });
-        let entries_total = cache.total_height();
-        let preview_range = RowRange::from_start_len(entries_total, preview_height);
-        let streaming_range = RowRange::from_start_len(preview_range.end(), streaming_height);
-        let status_range = RowRange::from_start_len(
-            streaming_range.end().saturating_add(status_gap),
-            status_height,
+        paint_rule(
+            frame.buffer_mut(),
+            layout.header_rule,
+            Style::new().fg(chrome_colors().rule),
         );
-        let total = status_range.end();
-        parts.view.refresh_current_turn_positions(
-            parts.conversation,
-            parts.diagnostics_visible,
-            layout.conversation_content,
-        );
-        parts.view.reconcile_conversation_viewport(
-            total,
-            viewport_height,
-            selection_range.filter(|_| parts.selection_reveal || parts.text_selection.is_some()),
-            parts.selected.is_some(),
-        );
-
-        parts
-            .view
-            .record_rendered_selection_window(layout.conversation_content);
-        let viewport = parts.view.conversation_viewport().clone();
-        let window = viewport.visible_range();
-        let scroll = viewport.top();
-        let mut visible = Vec::new();
-        let mut accent_ranges = Vec::new();
-        let mut surface_ranges = Vec::new();
-        let mut window_start = None;
-        let mut painted_commit = None;
-        let cache = parts.view.conversation_cache();
-        for (index, entry) in cache
-            .entries()
-            .iter()
-            .enumerate()
-            .skip(cache.entry_at_row(window.start()))
-        {
-            let offset = entry.offset();
-            if offset >= window.end() {
-                break;
-            }
-            let entry_range = RowRange::from_start_len(offset, entry.height);
-            let separator = usize::from(entry.height > 0);
-            let end = offset.saturating_add(entry.extent());
-            if RowRange::new(offset, end).intersects(window) {
-                let text = parts
-                    .selected
-                    .filter(|active| active.selection.history_index == index)
-                    .and_then(|active| {
-                        parts
-                            .text_selection
-                            .map(|text| (active.selection.content_index, text))
-                    });
-                if text.is_some() {
-                    entry.append_visible_lines_with_text(
-                        offset,
-                        window,
-                        &mut window_start,
-                        &mut visible,
-                        text,
-                    );
-                } else {
-                    entry.append_visible_lines(offset, window, &mut window_start, &mut visible);
-                }
-                if let Some((prompt_index, probe)) = parts.accepted_prompt_paint
-                    && prompt_index == index
-                    && entry_range.intersects(window)
-                {
-                    painted_commit = Some(probe);
-                }
-                if separator > 0 && (window.start()..window.end()).contains(&entry_range.end()) {
-                    window_start.get_or_insert(entry_range.end());
-                    visible.push(
-                        if parts.appearance == TranscriptAppearance::Native
-                            && history_has_visible_chat_group(
-                                &parts.history[index],
-                                parts.diagnostics_visible,
-                            )
-                            && cache.entries()[index + 1..]
-                                .iter()
-                                .position(|entry| entry.height > 0)
-                                .map_or(tail_height > 0 && tail_is_chat, |next| {
-                                    history_has_visible_chat_group(
-                                        &parts.history[index + 1 + next],
-                                        parts.diagnostics_visible,
-                                    )
-                                })
-                        {
-                            message_separator_line(wrap_width)
-                        } else {
-                            Line::default()
-                        },
-                    );
-                }
-                for decoration in &entry.decorations {
-                    if decoration.role == Some(PresentationRole::User) || decoration.card {
-                        surface_ranges.push(decoration.rows.shifted(offset));
-                    }
-                }
-                if parts.appearance == TranscriptAppearance::Acp && !entry.decorations.is_empty() {
-                    for decoration in &entry.decorations {
-                        let range = decoration.rows.shifted(offset);
-                        if let Some(role) = decoration.role {
-                            accent_ranges.push((range, presentation_role(role).1));
-                        }
-                    }
-                } else if entry.height > 0 {
-                    let color = parts
-                        .history
-                        .get(index)
-                        .map_or(theme().text.muted, |history| {
-                            history_accent(history, parts.diagnostics_visible)
-                        });
-                    accent_ranges.push((entry_range, color));
-                }
-            }
-        }
-        if RowRange::from_start_len(entries_total, tail_height).intersects(window) {
-            window_start.get_or_insert(entries_total);
-            if let Some((lines, _)) = parts.view.conversation_cache().pending_prompt() {
-                visible.extend(lines.iter().cloned());
-                surface_ranges.push(preview_range);
-                accent_ranges.push((preview_range, theme().roles.you));
-            }
-            if let Some((lines, _)) = parts.view.conversation_cache().streaming() {
-                visible.extend(lines.iter().cloned());
-            }
-            if status_gap > 0 {
-                visible.push(Line::default());
-            }
-            visible.extend(status_lines);
-            accent_ranges.push((streaming_range, theme().roles.assistant));
-        }
-        let window_scroll = scroll.saturating_sub(window_start.unwrap_or(scroll));
-        for range in surface_ranges {
-            if let Some(rows) = project_rows(range, window, layout.conversation_content) {
-                paint_surface(
-                    frame.buffer_mut(),
-                    Rect::new(
-                        layout.conversation_content.x,
-                        rows.start,
-                        layout.conversation_content.width,
-                        rows.end.saturating_sub(rows.start),
-                    ),
-                    Style::default().bg(theme().surfaces.panel),
-                );
-            }
-        }
-        frame.render_widget(
-            Paragraph::new(visible)
-                .wrap(Wrap { trim: false })
-                .scroll((rows_to_u16(window_scroll), 0)),
-            layout.conversation_content,
-        );
-        if layout.conversation_content.width > 0 && viewport_height > 0 {
-            if let Some(probe) = painted_commit {
-                probe.mark_painted();
-            }
-            if preview_range.intersects(window)
-                && let Some(probe) = parts.pending_prompt.and_then(|p| p.paint_probe())
-            {
-                probe.mark_painted();
-            }
-        }
-        for (range, color) in accent_ranges {
-            if let Some(rows) = project_rows(range, window, layout.conversation) {
-                paint_accent(
-                    frame.buffer_mut(),
-                    layout.conversation.x,
-                    rows,
-                    Style::default().fg(color),
-                );
-            }
-        }
-        if parts.text_selection.is_none()
-            && let Some(selection) = selection_range
-            && let Some(rows) = project_rows(selection, window, layout.conversation)
-        {
-            paint_selection(
-                frame.buffer_mut(),
-                layout.selection_band,
-                rows,
-                selection_style(),
-            );
-        }
-        render_scrollbar(frame, layout.conversation_scrollbar, &viewport);
+        frame.render_widget(Paragraph::new(banner), layout.banner);
+        frame.render_widget(Paragraph::new(notices), layout.notices);
+        render_conversation(frame, &layout, &mut parts);
 
         if let Some(dialog) = parts.plan_dialog {
             render_plan_surface(frame, &layout, &mut parts, dialog);
-        } else if !inspect {
-            let composer_layout = composer_layout
-                .as_ref()
-                .expect("ordinary interactive panes have a composer layout");
-            render_composer_surface(frame, &layout, &mut parts, composer_layout, cursor_owned);
+        } else if let Some(composer_layout) = &composer_layout {
+            render_composer_surface(
+                frame,
+                &layout,
+                &mut parts,
+                composer_layout,
+                owns_input && owner.cursor,
+                awaiting_question,
+            );
         }
-
-        if layout.hints.height > 0 {
-            let hints =
-                crate::hints::hint_line(context, &eligibility, usize::from(layout.hints.width));
-            frame.render_widget(Paragraph::new(hints), layout.hints);
+        if !owner.captures && layout.hints.height > 0 {
+            let hints = crate::hints::pane_hint_line(
+                context,
+                &eligibility,
+                usize::from(layout.hints.width),
+            );
+            frame.render_widget(hints, layout.hints);
         }
-
-        if parts.command_menu_active
+        if layout.status.height > 0 {
+            render_status_bar(frame, layout.status, &parts.status);
+        }
+        if owns_input
+            && parts.command_menu_active
             && let Some(completion) = &parts.completion
         {
             crate::completion::render_menu(
@@ -522,10 +187,293 @@ impl App {
                 &eligibility,
             );
         }
-
-        self.render_help(frame, layout.modal_body);
+        if paint_local_overlay {
+            self.render_help(frame, layout.modal_body);
+        }
         layout
     }
+}
+
+fn side_banner(error: Option<&str>, excerpt: Option<&str>, width: u16) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    // Errors are actionable; a wrapped excerpt must not push one out.
+    if let Some(error) = error {
+        for line in error.lines().filter(|line| !line.is_empty()).take(3) {
+            lines.push(Line::styled(line.to_owned(), crate::chrome::error_style()));
+        }
+    }
+    if let Some(excerpt) = excerpt {
+        let preview = excerpt.lines().take(2).collect::<Vec<_>>().join(" ");
+        lines.push(Line::styled(
+            format!("↳ Selected excerpt: {preview}"),
+            crate::chrome::dim_style(),
+        ));
+    }
+    crate::text::wrap_lines(&lines, width)
+        .into_iter()
+        .take(3)
+        .collect()
+}
+
+fn render_conversation(
+    frame: &mut Frame,
+    layout: &FrameLayout,
+    parts: &mut crate::app::RenderParts<'_>,
+) {
+    let wrap_width = layout.conversation_content.width.max(1);
+    {
+        let cache = parts.view.conversation_cache_mut();
+        cache.set_appearance(parts.appearance);
+        cache.observe_header_timings(parts.conversation, parts.observed_at);
+        cache.refresh_with_revisions(
+            parts.history,
+            Some(parts.conversation),
+            parts.selected.filter(|_| parts.text_selection.is_none()),
+            wrap_width,
+            parts.diagnostics_visible,
+            parts.folds,
+        );
+        cache.refresh_pending_prompt(parts.pending_prompt, wrap_width);
+        let streaming = match parts.tail {
+            ConversationTail::Streaming { message, .. } => Some(message),
+            ConversationTail::None
+            | ConversationTail::Compacting { .. }
+            | ConversationTail::Waiting { .. }
+            | ConversationTail::Retrying { .. } => None,
+        };
+        cache.refresh_streaming_at(
+            streaming,
+            parts.stream_snapshot,
+            parts
+                .assistant_header
+                .filter(|_| streaming.is_some() || parts.pending_header),
+            wrap_width,
+            parts.stream_folds,
+        );
+    }
+
+    // Message content stays cached; timing and its boundary are layout-owned.
+    let preview_height = parts
+        .view
+        .conversation_cache()
+        .pending_prompt()
+        .map_or(0, |(_, height)| height);
+    let streaming_height = parts
+        .view
+        .conversation_cache()
+        .streaming()
+        .map_or(0, |(_, height)| height);
+    let mut status_lines = operation_status_lines(
+        &parts.tail,
+        parts.pending_prompt.is_some(),
+        parts.mcp_loading,
+        parts.display_turn,
+        parts.assistant_header.map(|header| header.turn()),
+    );
+    if let Some((message, warning)) = &parts.network_status {
+        status_lines.push(Line::from(Span::styled(
+            message.clone(),
+            Style::default().fg(if *warning {
+                theme().feedback.warning
+            } else {
+                theme().text.muted
+            }),
+        )));
+    }
+    status_lines.extend(queue_status_lines(&parts.queue, usize::from(wrap_width)));
+    let status_lines = crate::text::wrap_lines(&status_lines, wrap_width);
+    let status_height = status_lines.len();
+    // Committed entries already own a trailing gap. A render-only message
+    // needs a blank row before the roleless status block.
+    let chat_height = preview_height.saturating_add(streaming_height);
+    let status_gap = usize::from(chat_height > 0 && status_height > 0);
+    let viewport_height = usize::from(layout.conversation_content.height);
+
+    let cache = parts.view.conversation_cache();
+    let selection_range = parts.selected.and_then(|active| {
+        let entry = cache.entries().get(active.selection.history_index)?;
+        let representative = match entry.span {
+            Some(crate::fold::SpanRole::Hidden { start }) => &cache.entries()[start],
+            _ => entry,
+        };
+        if let Some(text) = parts.text_selection
+            && let Some(body) = representative.text_body(active.selection.content_index)
+        {
+            let line = text.cursor.line.min(body.lines.len() - 1);
+            let delta = wrapped_height(&body.lines[..line], body.width);
+            let line = &body.lines[line];
+            let display = line.to_string();
+            let gutter = crate::app::text_select::gutter(line);
+            let cursor = display[..gutter].graphemes(true).count() + text.cursor.grapheme;
+            let subrow = crate::text::visual_row_at_grapheme(line, body.width, cursor);
+            return Some(RowRange::from_start_len(body.row + delta + subrow, 1));
+        }
+        representative
+            .selection
+            .map(|range| range.shifted(representative.offset()))
+    });
+    let entries_total = cache.total_height();
+    let preview_range = RowRange::from_start_len(entries_total, preview_height);
+    let streaming_range = RowRange::from_start_len(preview_range.end(), streaming_height);
+    let status_range = RowRange::from_start_len(
+        streaming_range.end().saturating_add(status_gap),
+        status_height,
+    );
+    let total = status_range.end();
+    parts.view.refresh_current_turn_positions(
+        parts.conversation,
+        parts.diagnostics_visible,
+        layout.conversation_content,
+    );
+    parts.view.reconcile_conversation_viewport(
+        total,
+        viewport_height,
+        selection_range.filter(|_| parts.selection_reveal || parts.text_selection.is_some()),
+        parts.selected.is_some(),
+    );
+
+    let selection_area = if layout.conversation.width < 3 {
+        Rect::default()
+    } else {
+        layout.conversation_content
+    };
+    parts.view.record_rendered_selection_window(selection_area);
+    let viewport = parts.view.conversation_viewport().clone();
+    let window = viewport.visible_range();
+    let mut visible = VisibleRows::new(window);
+    let mut painted_commit = None;
+    let cache = parts.view.conversation_cache();
+    let mut entries = cache
+        .entries()
+        .iter()
+        .enumerate()
+        .skip(cache.entry_at_row(window.start()))
+        .filter(|(_, entry)| entry.height > 0)
+        .peekable();
+    while let Some((index, entry)) = entries.next() {
+        let offset = entry.offset();
+        if offset >= window.end() {
+            break;
+        }
+        let entry_range = RowRange::from_start_len(offset, entry.height);
+        let text = parts
+            .selected
+            .filter(|active| active.selection.history_index == index)
+            .and_then(|active| {
+                parts
+                    .text_selection
+                    .map(|text| (active.selection.content_index, text))
+            });
+        entry.append_visible_lines_with_text(offset, window, &mut visible, text);
+        if let Some((prompt_index, probe)) = parts.accepted_prompt_paint
+            && prompt_index == index
+            && entry_range.intersects(window)
+        {
+            painted_commit = Some(probe);
+        }
+        if (window.start()..window.end()).contains(&entry_range.end()) {
+            // Inspect the next visible entry even when its heading is below the viewport.
+            // The final gap stays blank before a timer, queue or end of history.
+            if entry.is_chat()
+                && entries
+                    .peek()
+                    .map_or(chat_height > 0, |(_, next)| next.is_chat())
+            {
+                visible
+                    .adornments
+                    .push((visible.lines.len(), RowAdornment::MessageRule));
+            }
+            visible.lines.push(Line::default());
+        }
+    }
+    if let Some((lines, _)) = cache.pending_prompt() {
+        visible.append(
+            lines,
+            preview_range.start(),
+            window,
+            [(0, RowAdornment::Role)],
+        );
+    }
+    cache.append_streaming_rows(&mut visible, streaming_range.start(), window);
+    if status_gap > 0 && (window.start()..window.end()).contains(&streaming_range.end()) {
+        visible.lines.push(Line::default());
+    }
+    visible.append(&status_lines, status_range.start(), window, None);
+
+    for &(index, kind) in &visible.adornments {
+        let title = std::mem::take(&mut visible.lines[index]);
+        let (area, title) = match kind {
+            RowAdornment::MessageRule => {
+                let area = layout.conversation;
+                paint_rule(
+                    frame.buffer_mut(),
+                    Rect::new(area.x, area.y + rows_to_u16(index), area.width, 1),
+                    Style::new().fg(chrome_colors().rule),
+                );
+                continue;
+            }
+            RowAdornment::Role => (layout.conversation, title),
+            RowAdornment::EditTitle { tail_width } => {
+                let body = layout.conversation_content;
+                // Keep the edit marker one column inside the role gutter.
+                let outdent = u16::from(body.x.saturating_sub(layout.conversation.x) >= 2);
+                let area = Rect::new(body.x - outdent, body.y, body.width + outdent, body.height);
+                (area, align_edit_tail(title, tail_width, area.width))
+            }
+        };
+        frame.render_widget(
+            title,
+            Rect::new(area.x, area.y + rows_to_u16(index), area.width, 1),
+        );
+    }
+    for (index, line) in visible.lines.iter().enumerate() {
+        if let Some(bg) = line.style.bg {
+            let area = layout.conversation;
+            paint_surface(
+                frame.buffer_mut(),
+                Rect::new(area.x, area.y + rows_to_u16(index), area.width, 1),
+                Style::new().bg(bg),
+            );
+        }
+    }
+    frame.render_widget(Paragraph::new(visible.lines), layout.conversation_content);
+    if parts.text_selection.is_none()
+        && let Some(range) = selection_range
+    {
+        paint_transcript_selection(
+            frame,
+            layout.conversation,
+            range.relative_to(window.start()).clamped(window.len()),
+            &visible.adornments,
+        );
+    }
+    if layout.conversation_content.width > 0 && viewport_height > 0 {
+        if let Some(probe) = painted_commit {
+            probe.mark_painted();
+        }
+        if preview_range.intersects(window)
+            && let Some(probe) = parts.pending_prompt.and_then(|p| p.paint_probe())
+        {
+            probe.mark_painted();
+        }
+    }
+    render_scrollbar(frame, layout.conversation_scrollbar, &viewport);
+}
+
+fn align_edit_tail(mut title: Line<'static>, tail_width: usize, width: u16) -> Line<'static> {
+    let pad = usize::from(width).saturating_sub(title.width());
+    if pad > 0 {
+        // Character selection may split styled spans. Measure back across the
+        // complete status suffix instead of assuming the last span owns it.
+        let mut start = title.spans.len();
+        let mut remaining = tail_width;
+        while remaining > 0 && start > 0 {
+            start -= 1;
+            remaining = remaining.saturating_sub(title.spans[start].width());
+        }
+        title.spans.insert(start, Span::raw(" ".repeat(pad)));
+    }
+    title
 }
 
 /// Queue rows are render-only, outside cached history and selection geometry.
@@ -581,23 +529,37 @@ fn operation_status_lines(
     tail: &ConversationTail<'_>,
     preparing: bool,
     mcp_loading: bool,
+    turn: Option<crate::presentation::DisplayTurn>,
+    assistant_turn: Option<crate::presentation::DisplayTurn>,
 ) -> Vec<Line<'static>> {
+    let spinner = |elapsed, ink| {
+        Span::styled(
+            StatusIcon::Running.glyph(running_frame(elapsed)),
+            Style::new().fg(ink),
+        )
+    };
     let (elapsed, headline, color) = match tail {
         ConversationTail::None => return Vec::new(),
-        ConversationTail::Waiting { elapsed } => (
+        ConversationTail::Waiting { elapsed } if mcp_loading || preparing => (
             elapsed,
             if mcp_loading {
                 "Loading MCP servers…"
-            } else if preparing {
-                "Preparing prompt…"
             } else {
-                "running…"
+                "Preparing prompt…"
             }
             .to_string(),
             theme().text.muted,
         ),
-        ConversationTail::Streaming { elapsed, .. } => {
-            (elapsed, "streaming".to_string(), theme().text.muted)
+        ConversationTail::Waiting { elapsed } | ConversationTail::Streaming { elapsed, .. } => {
+            let label =
+                turn.map_or_else(|| "Running".to_owned(), |turn| format!("Turn #{}", turn.0));
+            return vec![Line::from(vec![
+                spinner(*elapsed, chrome_colors().running_summary),
+                Span::styled(
+                    format!(" {label} · {} elapsed", format_elapsed(*elapsed)),
+                    Style::new().fg(theme().text.secondary),
+                ),
+            ])];
         }
         ConversationTail::Compacting { elapsed } => (
             elapsed,
@@ -632,9 +594,13 @@ fn operation_status_lines(
             )
         }
     };
-    let spinner = StatusIcon::Running.glyph(((elapsed.as_millis() / 250) % 4) as usize);
+    let headline = if let Some(turn) = assistant_turn {
+        format!("Turn #{} · {headline}", turn.0)
+    } else {
+        headline
+    };
     let mut lines = vec![Line::from(vec![
-        Span::styled(spinner, Style::default().fg(StatusIcon::Running.color())),
+        spinner(*elapsed, StatusIcon::Running.color()),
         Span::styled(
             format!(" {headline} · {}", format_elapsed(*elapsed)),
             Style::default().fg(color),
@@ -650,58 +616,39 @@ fn operation_status_lines(
     lines
 }
 
-fn project_rows(range: RowRange, window: RowRange, area: Rect) -> Option<ScreenRows> {
-    let start = range.start().max(window.start());
-    let end = range.end().min(window.end());
-    if start >= end || area.height == 0 {
-        return None;
+/// Apply just the background after the paragraph, so even explicit diff fills,
+/// indentation and empty cells share the band without changing the copied text.
+fn paint_transcript_selection(
+    frame: &mut Frame,
+    area: Rect,
+    rows: RowRange,
+    adornments: &[(usize, RowAdornment)],
+) {
+    if rows.is_empty() {
+        return;
     }
-    let local_start = rows_to_u16(start.saturating_sub(window.start())).min(area.height);
-    let local_end = rows_to_u16(end.saturating_sub(window.start())).min(area.height);
-    (local_start < local_end).then(|| {
-        ScreenRows::new(
-            area.y.saturating_add(local_start),
-            area.y.saturating_add(local_end),
-        )
-    })
-}
-
-fn history_accent(entry: &crate::app::HistoryEntry, diagnostics_visible: bool) -> Color {
-    match entry {
-        crate::app::HistoryEntry::Conversation(entry) => entry
-            .blocks
-            .iter()
-            .filter(|block| block.visible(diagnostics_visible))
-            .find_map(|block| block.role)
-            .map_or(theme().text.muted, |role| match role {
-                PresentationRole::User => theme().roles.you,
-                PresentationRole::Assistant => theme().roles.assistant,
-                PresentationRole::System => theme().roles.system,
-            }),
-        crate::app::HistoryEntry::PlanArtifact(_)
-        | crate::app::HistoryEntry::PlanHandoff(..)
-        | crate::app::HistoryEntry::ImplementationReviewStart(_)
-        | crate::app::HistoryEntry::ImplementationFix(_) => theme().workflow.plan,
-        crate::app::HistoryEntry::Ensemble(ensemble) => match ensemble.workflow {
-            EnsembleWorkflow::Plan => theme().workflow.plan,
-            EnsembleWorkflow::Review => theme().workflow.review,
-        },
-        crate::app::HistoryEntry::JobNotice(..) => theme().roles.system,
-        crate::app::HistoryEntry::Error(_) => theme().feedback.error,
-        crate::app::HistoryEntry::CompactionDivider => theme().text.muted,
+    // A single ACP entry can contain several role headings and message rules.
+    // Split only there, never at blank rows between items of the same message.
+    let boundaries = adornments.iter().filter_map(|&(row, kind)| {
+        (matches!(kind, RowAdornment::Role | RowAdornment::MessageRule)
+            && (rows.start()..rows.end()).contains(&row))
+        .then_some(row)
+    });
+    let fill = Style::new().bg(chrome_colors().selection_fill);
+    let mut start = rows.start();
+    for end in boundaries.chain(std::iter::once(rows.end())) {
+        if start < end {
+            paint_surface(
+                frame.buffer_mut(),
+                Rect::new(
+                    area.x,
+                    area.y + rows_to_u16(start),
+                    area.width,
+                    rows_to_u16(end - start),
+                ),
+                fill,
+            );
+        }
+        start = end + 1;
     }
-}
-
-fn history_has_visible_chat_group(
-    entry: &crate::app::HistoryEntry,
-    diagnostics_visible: bool,
-) -> bool {
-    matches!(
-        entry,
-        crate::app::HistoryEntry::Conversation(entry)
-            if entry
-                .blocks
-                .iter()
-                .any(|block| block.visible(diagnostics_visible) && block.role.is_some())
-    )
 }

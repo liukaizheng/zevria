@@ -1,5 +1,36 @@
 # TUI interaction contract
 
+The terminal workspace is a single column. Role headings end after their text.
+One horizontal rule fills the existing row between adjacent messages, even
+between consecutive Assistant calls. The body begins directly below its heading;
+spacing inside a message and before the live Turn summary stays blank. Rules
+span the pane insets and are never selected or copied. The two-cell role
+gutter stays reserved in all modes.
+
+Select fills the entire width between the pane insets without adding a marker
+or moving text. Message scope includes the gaps between its content blocks;
+Block scope includes only that block. Both cover indentation, blank lines,
+wrapped rows and trailing spaces, never role headings or the scrollbar.
+Entering text selection restores local row backgrounds and uses the text
+cursor and visual range instead. Selection paint never adds spaces to a copy.
+
+Inline `edit` diffs highlight code by file path, including context lines.
+For moves, deleted lines use the old path and added lines use the new one.
+Line numbers and `+`/`-` signs keep their green or red ink. Selecting the
+block replaces the full-width diff backgrounds without changing token colors
+or italic comments. Unknown file types keep plain green, red and muted text.
+
+The open `Message` editor shares the canvas. Its title and right-aligned action
+flags flank a single rule. The `›` prompt is inset one cell and the body grows
+to six wrapped rows before scrolling internally. With at least 21 terminal rows
+and room for the transcript and notices, blank rows separate the transcript,
+title, input, hints and status (eight rows total for a one-line draft). Shorter
+terminals drop extra gaps first, then the title if necessary to keep the caret
+visible. Completion menus end above the entire editor, including its top gap.
+Modal actions are local to the active surface; a pending Question keeps
+the underlying draft and displays `Waiting for your answer.`. Subtask inspect
+panes have no editor. See the [Stitch node-to-frame acceptance record](tui-stitch-acceptance.md).
+
 The terminal frontend is a projection of session/workflow authority, not a source of
 implicit approval. UI state and diagnostics never enter provider instructions,
 tool registration, model messages, or tool-result content.
@@ -18,8 +49,8 @@ user input. Modifier and press/repeat/release policy is normalized before routin
 | Live worker transcript/selection | Pane-local | Cancel only bound eligible worker input | Transcript | Yes |
 | Historical/child transcript | Read-only | No root cancellation or quit | Transcript | Yes |
 | Plan review | Pane-local | Hide, without a workflow decision | Reviewed transcript; arrows select choices | Yes |
-| Question | Global | Leave editor/review, then dismiss if allowed | Form/editor and option preview | No |
-| Model picker | Global | Close an idle picker or hide a pending next-turn change; retain correlation until settled | List/details/editor | No |
+| Question | Global | Dismiss the whole batch if allowed | Form/editor and option preview | No |
+| Model picker | Global | Close an idle picker, withdraw a pending change before application, or decline conversion | List/details/editor | No |
 | Session/skill picker | Global | Dismiss only this surface | List/details/editor | No |
 | Jobs | Global | Dismiss only this surface; jobs and the root turn keep running | Job list / stdout and stderr tails | No |
 | Subtasks | Global | Dismiss only this surface; subtasks and the root turn keep running | Subtask list | No |
@@ -105,15 +136,17 @@ is hidden below six rows; its rule appears above 20 rows.
 
 Every pane has a dedicated hints row above the footer when the terminal is taller
 than 16 rows, except while the Plan dialog shows its own choices and controls.
-The row fits whole bindings; `?` opens the full context help where offered.
+The row fits whole bindings separated by three spaces. `? help` sits at the
+right inset where bound; text entry never advertises it. Modal hints keep their
+own separators and key styling.
 Modal overlays stay within the body so the header, rule, hints, and status rows
 remain visible.
 
 The footer shares the canvas background. Inside the pane insets, the role and
 state (or a headline) sit on the left, followed by any warning detail, the model
 and its settings, then nonzero work counts. Related items use ` · `; groups use
-two spaces with no fixed columns or dividers. Telemetry ends at the right inset,
-with any spare space between the two zones. The footer appears from five rows in
+two spaces, widening to six before the model if all visible data still fits.
+Telemetry ends at the right inset, with spare space between the two zones. The footer appears from five rows in
 interactive panes and four in inspect panes.
 
 The full headline takes precedence over metadata. Its accented `●` appears

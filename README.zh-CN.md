@@ -24,7 +24,7 @@ Zevria 是一个用 Rust 编写的终端编程智能体。它可以检查代码�
 - **[RTK](https://github.com/rtk-ai/rtk)**：负责转发 shell 命令，并筛选或压缩命令输出，让结果更简洁。Zevria 的命令工作流需要它；例如，使用 `rtk rg "pattern" src` 搜索。
 - **仅限 Windows — [Git for Windows](https://gitforwindows.org/)**：提供 Git Bash，这是 Windows 上 Zevria 命令工具唯一使用的 shell。
 
-**终端支持：** Zevria 的状态标记（例如 `○`、`◐`、`✓` 和 `✗`）是带颜色的 Unicode 字符，并非特殊图片图标。任何支持 Unicode 字形和颜色的终端都可以显示它们。为获得完整的 TUI 输入体验，请选择支持增强键盘报告的终端；该功能让 Zevria 能区分 `Ctrl+Enter` 和 `Enter`（否则前者可能被当作普通 `Enter`）：
+**终端支持：** Zevria 的状态标记（例如 `○`、`⠏`、`✓` 和 `✗`）是带颜色的 Unicode 字符，并非特殊图片图标。任何支持 Unicode 字形和颜色的终端都可以显示它们。为获得完整的 TUI 输入体验，请选择支持增强键盘报告的终端；该功能让 Zevria 能区分 `Ctrl+Enter` 和 `Enter`（否则前者可能被当作普通 `Enter`）：
 
 - **[Ghostty](https://ghostty.org/)** — macOS 和 Linux 上可选的兼容终端；支持增强键盘输入和带颜色的 Unicode 字形。
 - **[WezTerm](https://wezterm.org/)** — macOS、Linux 和 Windows 上均可使用，支持同样的键盘输入和字形显示功能。
@@ -162,6 +162,8 @@ builder = { provider = "primary", model = "your-model-id", reasoning_level = "hi
 Zevria 使用 Vim 风格的键盘模式浏览对话、复制内容和折叠对话条目。它**不是完整的 Vim 编辑器**：这些按键控制 Zevria 的终端界面，同一个按键会根据你正在浏览、编写还是选择而有不同作用。
 
 ### 记住三种模式
+
+终端工作区采用紧凑单栏。开放式 `Message` 输入区最多显示六行正文，超出后内部滚动。Select 模式用连续底色高亮整条消息的正文或单个内容块，包括缩进、行尾空格和段内空行，不移动文字。只读子会话不显示输入框。参见 [TUI 交互](docs/tui-interaction.md)和[主题](docs/themes.md)。
 
 - **Normal — 浏览。** Zevria 启动时以及提交提示后通常处于此模式。使用 `j` / `k` 滚动，`gg` 跳到顶部，`G` 跳到底部。按 `i` 开始编写，按 `v` 选择对话内容。
 - **Insert — 编写。** 在输入框中输入和编辑提示。没有正在进行的补全时，`Enter` 会换行，`Ctrl+Enter` 会提交草稿。按 `Esc` 返回 Normal 模式。

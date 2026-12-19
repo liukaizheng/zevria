@@ -6,18 +6,10 @@ pub(super) fn render_composer_surface(
     parts: &mut crate::app::RenderParts<'_>,
     composer_layout: &ComposerLayout,
     cursor_owned: bool,
+    awaiting_question: bool,
 ) {
-    let (caption, mode_color) = match parts.mode {
-        SessionMode::Build => ("Build", theme().workflow.build),
-        SessionMode::Plan => ("Plan", theme().workflow.plan),
-    };
-    paint_surface(
-        frame.buffer_mut(),
-        layout.prompt,
-        Style::new()
-            .fg(theme().text.primary)
-            .bg(theme().surfaces.panel),
-    );
+    let accent = theme().roles.you;
+    let geometry = layout.editor;
     let mut flags = composer_flags(parts.chrome, parts.retained_plan, parts.composer_locked);
     if parts.draft_recovery == crate::input::DraftRecoveryHint::Saved {
         if !flags.is_empty() {
@@ -46,23 +38,8 @@ pub(super) fn render_composer_surface(
         }
         flags.push_str("pasting");
     }
-    let multiline = if composer_layout.rows().len() > 1 {
-        "multiline"
-    } else {
-        ""
-    };
-    paint_rounded_prompt(
-        frame.buffer_mut(),
-        layout.prompt,
-        Style::new().fg(mode_color).bg(theme().surfaces.panel),
-        caption,
-        PromptInfo {
-            left: &flags,
-            right: multiline,
-        },
-    );
-
-    let text_area = prompt_text_area(layout.prompt);
+    crate::chrome::paint_message_header(frame.buffer_mut(), layout.message_header, &flags);
+    let text_area = geometry.text;
     let viewport_rows = usize::from(text_area.height);
     let total_rows = composer_layout.rows().len();
     let caret_row = composer_layout.caret().row;
@@ -87,7 +64,7 @@ pub(super) fn render_composer_surface(
                 }
                 spans.push(Span::styled(
                     parts.input[start..end].to_string(),
-                    Style::default().fg(mode_color).add_modifier(Modifier::BOLD),
+                    Style::default().fg(accent).add_modifier(Modifier::BOLD),
                 ));
                 offset = end;
             }
@@ -101,11 +78,34 @@ pub(super) fn render_composer_surface(
         .collect::<Vec<_>>();
 
     if text_area.height > 0 {
-        let prefix_area = prompt_prefix_area(layout.prompt, text_area.y);
-        frame.render_widget(
-            Paragraph::new(Line::styled(PROMPT_PREFIX, Style::default().fg(mode_color))),
-            prefix_area,
-        );
+        if !awaiting_question {
+            frame.render_widget(
+                Paragraph::new(Line::styled(PROMPT_PREFIX, Style::default().fg(accent))),
+                geometry.prefix,
+            );
+        }
+        let placeholder = if awaiting_question {
+            Some("Waiting for your answer.")
+        } else if parts.input.is_empty() && !cursor_owned {
+            Some(match parts.chrome {
+                ComposerChrome::Selecting { scope, .. } => match scope {
+                    crate::app::SelectionScope::Message => "Esc, then i to type",
+                    crate::app::SelectionScope::Block => "Esc twice, then i to type",
+                },
+                _ if parts.composer_locked => "Input unavailable",
+                _ => "Press i to start typing",
+            })
+        } else {
+            None
+        };
+        let input_lines = if let Some(placeholder) = placeholder {
+            vec![Line::styled(
+                truncate_display_width(placeholder, usize::from(text_area.width)),
+                crate::chrome::dim_style(),
+            )]
+        } else {
+            input_lines
+        };
         frame.render_widget(
             Paragraph::new(input_lines).style(Style::default().fg(if parts.composer_locked {
                 theme().text.muted
@@ -115,9 +115,10 @@ pub(super) fn render_composer_surface(
             text_area,
         );
     }
-    render_scrollbar(frame, layout.prompt, &composer_viewport);
+    render_scrollbar(frame, geometry.scrollbar, &composer_viewport);
 
     if cursor_owned
+        && !awaiting_question
         && !parts.composer_locked
         && text_area.width > 0
         && viewport_rows > 0
@@ -133,32 +134,6 @@ pub(super) fn render_composer_surface(
             text_area.x.saturating_add(caret_column),
             text_area.y.saturating_add(local_caret_row),
         ));
-    }
-}
-
-fn prompt_text_area(prompt: Rect) -> Rect {
-    let left = CHROME_PAD_LEFT
-        .saturating_add(PROMPT_PREFIX_WIDTH)
-        .min(prompt.width);
-    let right = crate::chrome::CHROME_PAD_RIGHT.min(prompt.width.saturating_sub(left));
-    let top = u16::from(prompt.height > 0);
-    let bottom = u16::from(prompt.height > 1);
-    Rect {
-        x: prompt.x.saturating_add(left),
-        y: prompt.y.saturating_add(top),
-        width: prompt.width.saturating_sub(left).saturating_sub(right),
-        height: prompt.height.saturating_sub(top).saturating_sub(bottom),
-    }
-}
-
-fn prompt_prefix_area(prompt: Rect, y: u16) -> Rect {
-    let left = CHROME_PAD_LEFT.min(prompt.width);
-    let right = crate::chrome::CHROME_PAD_RIGHT.min(prompt.width.saturating_sub(left));
-    Rect {
-        x: prompt.x.saturating_add(left),
-        y,
-        width: PROMPT_PREFIX_WIDTH.min(prompt.width.saturating_sub(left).saturating_sub(right)),
-        height: u16::from(prompt.height > 2),
     }
 }
 

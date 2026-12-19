@@ -97,7 +97,7 @@ fn call_durations_exclude_dispatch_delay_and_freeze_independently_after_tools() 
     );
     let text = rendered_text(&mut app, 120, 30);
     assert!(text.contains("● Assistant · #(1 - 1) · 0s"));
-    assert!(text.contains("running… · 12s"));
+    assert!(text.contains("⠏ Turn #1 · 12s elapsed"));
     event_at(
         &mut app,
         SessionStreamState::new(TEST_TURN_ID, Message::assistant("first response").into()),
@@ -132,7 +132,7 @@ fn call_durations_exclude_dispatch_delay_and_freeze_independently_after_tools() 
     let text = rendered_text(&mut app, 120, 30);
     assert_eq!(text.matches("● Assistant").count(), 1);
     assert!(text.contains("● Assistant · #(1 - 1) · 58s"));
-    assert!(text.contains("running… · 1m 10s"));
+    assert!(text.contains("⠏ Turn #1 · 1m 10s elapsed"));
     event_at(
         &mut app,
         SessionEvent::Turn(TurnEvent::ModelCallStarted {
@@ -157,7 +157,7 @@ fn call_durations_exclude_dispatch_delay_and_freeze_independently_after_tools() 
     let text = rendered_text(&mut app, 120, 30);
     assert!(text.contains("● Assistant · #(1 - 1) · 58s"));
     assert!(text.contains("● Assistant · #(1 - 2) · 1m 05s"));
-    assert!(!text.contains("running…"));
+    assert!(!text.contains(" elapsed"));
     assert_eq!(duration(&mut app, 1, 2), Some(Duration::from_secs(65)));
     app.select_for_test(cursor(1, 0));
     assert_eq!(
@@ -266,7 +266,7 @@ fn long_command_headers_tick_without_events_until_all_their_tools_finish() {
         app.observe_clock(now + Duration::from_secs(240));
         let text = rendered_text(&mut app, 120, 30);
         assert!(text.contains("● Assistant · #(1 - 1) · 3m 00s"));
-        assert!(text.contains("running… · 4m 00s"));
+        assert!(text.contains("⠏ Turn #1 · 4m 00s elapsed"));
         assert_eq!(duration(&mut app, 1, 1), Some(Duration::from_secs(180)));
     }
 }
@@ -630,7 +630,7 @@ fn accepted_edits_prune_timing_before_ordinal_reuse_and_restore_discards_it() {
         assert_eq!(duration(&mut app, 2, 1), None);
         rendered_text(&mut app, 120, 20);
         assert_eq!(
-            line_text(&app.view_cache().entries()[1].lines[0]),
+            role_label_text(&app.view_cache().entries()[1].lines[0]),
             "● Assistant · #(1 - 1)"
         );
     }
@@ -649,9 +649,20 @@ fn call_start_stream_tools_and_completion_share_headers_not_status_indices() {
     start(&mut app, 1, "prompt");
     assert_eq!(app.status_for_test().primary, "Build · Waiting");
     let text = rendered_text(&mut app, 160, 35);
-    assert!(text.contains("● You · #1"));
+    assert!(text.contains("› You · #1"));
     assert!(!text.contains("● Assistant"));
     app.observe_clock(now + Duration::from_secs(12));
+    let frame = rendered_buffer(&mut app, 160, 35);
+    let y = (0..frame.area.height)
+        .find(|&y| buffer_row_text(&frame, y).trim() == "⠏ Turn #1 · 12s elapsed")
+        .expect("numbered running summary before the first model call");
+    let body = conversation_content_area(&frame, false);
+    assert_eq!(frame[(body.x, y)].fg, crate::theme::rgb(0xfb, 0xbf, 0x24));
+    assert_eq!(
+        frame[(body.x + 2, y)].fg,
+        crate::theme::rgb(0x9c, 0xa3, 0xaf)
+    );
+    assert_eq!(frame[(body.x, y)].symbol(), "⠏");
     call(&mut app, TEST_TURN_ID, 1);
     assert!(rendered_text(&mut app, 160, 35).contains("● Assistant · #(1 - 1)"));
     assert_eq!(app.history().len(), 1, "pending header is render-only");
@@ -661,7 +672,7 @@ fn call_start_stream_tools_and_completion_share_headers_not_status_indices() {
     ));
     let text = rendered_text(&mut app, 160, 35);
     assert_eq!(text.matches("● Assistant · #(1 - 1)").count(), 1);
-    assert!(text.contains("streaming · 12s"));
+    assert!(text.contains("⠏ Turn #1 · 12s elapsed"));
     assert_eq!(app.status_for_test().primary, "Build · Streaming");
     app.reduce_without_effects(SessionEvent::Turn(TurnEvent::Intermediate {
         turn_id: TEST_TURN_ID,
@@ -731,7 +742,7 @@ fn call_start_stream_tools_and_completion_share_headers_not_status_indices() {
         Some("Build · Waiting")
     );
     let text = rendered_text(&mut app, 160, 35);
-    assert!(text.contains("running… · 12s"));
+    assert!(text.contains("⠏ Turn #1 · 12s elapsed"));
     assert!(!text.contains("turn 1"));
     assert!(!text.contains("call 2"));
     complete(&mut app, 1, "done");
@@ -870,7 +881,7 @@ fn native_child_headers_and_status_titles_are_independent_of_root() {
     }
     views.handle_event(ctrl('i'));
     let text = rendered_views_text(&mut views, 180, 20);
-    assert!(text.contains("● You · #1"));
+    assert!(text.contains("› You · #1"));
     assert!(text.contains("indexed child"));
     assert_eq!(text.matches("#(1 - 1)").count(), 1);
     assert!(!text.contains("#(1 - 2)"));
@@ -922,9 +933,9 @@ fn prompt_metadata_only_rebuilds_native_header_and_never_changes_copy_recall_or_
         false,
         &crate::app::FoldState::default(),
     );
-    assert_eq!(line_text(&cache.entries()[0].lines[0]), "● You · #1");
+    assert_eq!(role_label_text(&cache.entries()[0].lines[0]), "› You ·…");
     let header_height = crate::layout::prepare::wrapped_height(&cache.entries()[0].lines[..1], 8);
-    assert!(header_height > 1);
+    assert_eq!(header_height, 1);
     assert_eq!(cache.entries()[0].items[0].1.start(), header_height);
     let rebuilt = cache.block_rebuilds;
     cache.refresh(
@@ -953,7 +964,7 @@ fn prompt_metadata_only_rebuilds_native_header_and_never_changes_copy_recall_or_
         &crate::app::FoldState::default(),
     );
     assert_eq!(cache.block_rebuilds, rebuilt + 1);
-    assert_eq!(line_text(&cache.entries()[0].lines[0]), "● You · #987654");
+    assert_eq!(role_label_text(&cache.entries()[0].lines[0]), "› You ·…");
     assert_eq!(
         conversation.recallable_selection(selected).unwrap().0,
         prompt
@@ -966,7 +977,7 @@ fn prompt_metadata_only_rebuilds_native_header_and_never_changes_copy_recall_or_
         false,
         &crate::app::FoldState::default(),
     );
-    assert_eq!(line_text(&cache.entries()[0].lines[0]), "● You");
+    assert_eq!(role_label_text(&cache.entries()[0].lines[0]), "› You");
     let mut acp = App::acp_inspect("ACP worker title");
     start(&mut acp, 1, "ACP prompt");
     call(&mut acp, TEST_TURN_ID, 1);
@@ -1126,7 +1137,7 @@ fn restore_counts_typed_anchors_and_canonical_responses_not_metadata_or_projecti
     let text = rendered_text(&mut live, 180, 100);
     assert!(text.contains("● Approved Plan handoff · #1"));
     assert!(text.contains("● Assistant · #(1 - 1)"));
-    assert!(!text.contains("● You"));
+    assert!(!text.contains("› You"));
 }
 
 #[test]
@@ -1274,17 +1285,17 @@ fn missing_authoritative_call_metadata_leaves_assistant_unnumbered() {
     start(&mut app, 9, "prompt");
     complete(&mut app, 9, "answer without a marker");
     let text = rendered_text(&mut app, 100, 20);
-    assert!(text.contains("● You · #1"));
+    assert!(text.contains("› You · #1"));
     assert!(text.contains("● Assistant"));
     assert!(!text.contains("#("));
     assert_eq!(
-        line_text(&app.view_cache().entries()[1].lines[0]),
+        role_label_text(&app.view_cache().entries()[1].lines[0]),
         "● Assistant"
     );
     app.observe_clock(Instant::now() + Duration::from_secs(65));
     rendered_text(&mut app, 100, 20);
     assert_eq!(
-        line_text(&app.view_cache().entries()[1].lines[0]),
+        role_label_text(&app.view_cache().entries()[1].lines[0]),
         "● Assistant"
     );
 }
@@ -1301,7 +1312,13 @@ fn pending_geometry_and_identical_stream_content_cache_include_header_identity()
         );
         let (lines, height) = cache.streaming().unwrap();
         assert_eq!(lines.len(), 1);
-        assert_eq!(line_text(&lines[0]), "● Assistant · #(123456 - 987654)");
+        assert_eq!(
+            role_label_text(&lines[0]),
+            crate::text::truncate_display_width(
+                "● Assistant · #(123456 - 987654)",
+                usize::from(width)
+            )
+        );
         assert_eq!(height, crate::layout::prepare::wrapped_height(lines, width));
         for row in 0..height {
             assert_eq!(cache.semantic_anchor(row), None);

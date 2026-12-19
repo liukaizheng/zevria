@@ -49,9 +49,16 @@ pub(super) fn render_plan_surface(
     let mut all_rows = choices
         .iter()
         .map(|(row_choice, label)| {
-            let mut row = Line::raw(truncate_display_width(label, usize::from(inner_area.width)));
+            let focused = *row_choice == choice;
+            let mut row = Line::from(vec![
+                zevria_tui_widgets::overlay::focus_marker(focused),
+                Span::raw(truncate_display_width(
+                    label,
+                    usize::from(inner_area.width.saturating_sub(2)),
+                )),
+            ]);
             if *row_choice == choice {
-                style_selected_line(&mut row);
+                row.style = crate::chrome::list_focus_style();
             }
             row
         })
@@ -79,11 +86,10 @@ pub(super) fn render_plan_surface(
         let y = inner_area
             .y
             .saturating_add(rows_to_u16(selected_index - visible.start()));
-        paint_selection(
+        paint_surface(
             frame.buffer_mut(),
-            inner_area,
-            ScreenRows::new(y, y.saturating_add(1)),
-            selection_style(),
+            Rect::new(inner_area.x, y, inner_area.width, 1),
+            crate::chrome::list_focus_style(),
         );
     }
     render_scrollbar(frame, layout.prompt, &viewport);

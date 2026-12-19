@@ -3,7 +3,7 @@ use crate::{
     hints::{Eligibility, hint_line},
     input::{Action, ChordState, KeyContext},
     jobs::job_ink,
-    status_icon::StatusIcon,
+    status_icon::{StatusIcon, running_frame},
     text::{display_width, truncate_display_width, truncate_leading_display_width},
     theme::theme,
     viewport::{render_scrollbar, rows_to_u16},
@@ -126,16 +126,8 @@ impl SubtasksOverlay {
 
     pub fn render(&mut self, frame: &mut Frame, body: Rect) {
         let row_count = self.rows.len().max(1);
-        // Paths need more breathing room than in the session picker, but cap
-        // the reading width on very wide terminals.
-        let width = (body.width - body.width / 5).clamp(24, 120).min(body.width);
-        let height = rows_to_u16((row_count.saturating_add(2)).min(MAX_HEIGHT)).min(body.height);
-        let area = Rect::new(
-            body.x + (body.width - width) / 2,
-            body.y + (body.height - height) / 2,
-            width,
-            height,
-        );
+        let height = rows_to_u16((row_count + 4).min(MAX_HEIGHT));
+        let area = zevria_tui_widgets::overlay::centered_dialog(body, 92, height);
         let title_width = usize::from(area.width.saturating_sub(2));
         let title = summary_title(self.rows.iter().map(|row| row.status));
         let footer = hint_line(CONTEXT, &self.hint_eligibility(), title_width);
@@ -147,7 +139,7 @@ impl SubtasksOverlay {
         );
         self.nav.reconcile(row_count, usize::from(inner.height));
         let visible = self.nav.viewport.visible_range();
-        let spin = ((self.opened_at.elapsed().as_millis() / 250) % 4) as usize;
+        let spin = running_frame(self.opened_at.elapsed());
         let items = if self.rows.is_empty() {
             vec![ListItem::new(Line::styled(
                 "No subtasks in this session.",
@@ -156,7 +148,12 @@ impl SubtasksOverlay {
         } else {
             (visible.start()..visible.end())
                 .map(|index| {
-                    let mut line = subtask_line(&self.rows[index], usize::from(inner.width), spin);
+                    let mut line = subtask_line(
+                        &self.rows[index],
+                        usize::from(inner.width),
+                        spin,
+                        self.nav.selected == index,
+                    );
                     self.nav.style_line(index, &mut line);
                     ListItem::new(line)
                 })
@@ -180,16 +177,16 @@ fn default_selection(rows: &[SubtaskRow]) -> usize {
         .unwrap_or(0)
 }
 
-fn subtask_line(row: &SubtaskRow, width: usize, spin: usize) -> Line<'static> {
-    let marker = if row.visible { "▸ " } else { "  " };
+fn subtask_line(row: &SubtaskRow, width: usize, spin: usize, focused: bool) -> Line<'static> {
+    let marker = zevria_tui_widgets::overlay::focus_marker(focused);
     let icon = row.status.map_or(StatusIcon::Pending, subtask_icon);
     let glyph = icon.glyph(spin);
     let (kind, ink) = match row.kind {
         SubtaskKind::Explore => ("Explore ", theme().workflow.explore),
         SubtaskKind::Build => ("Build   ", theme().workflow.build),
     };
-    let content = width
-        .saturating_sub(display_width(marker) + display_width(glyph) + 1 + display_width(kind));
+    let content =
+        width.saturating_sub(marker.width() + display_width(glyph) + 1 + display_width(kind));
     let meta = subtask_meta(row, (content / 2).saturating_sub(1));
     let meta_width = display_width(&meta);
     let title_width = if meta.is_empty() {
@@ -204,7 +201,7 @@ fn subtask_line(row: &SubtaskRow, width: usize, spin: usize) -> Line<'static> {
         content.saturating_sub(display_width(&title) + meta_width)
     };
     Line::from(vec![
-        Span::raw(marker),
+        marker,
         Span::styled(format!("{glyph} "), Style::new().fg(job_ink(icon))),
         Span::styled(kind, Style::new().fg(ink)),
         Span::raw(title),

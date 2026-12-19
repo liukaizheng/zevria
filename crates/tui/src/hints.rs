@@ -6,7 +6,7 @@ use ratatui::{
     text::Line,
     widgets::{Paragraph, Wrap},
 };
-pub(crate) use zevria_tui_input::hints::{Eligibility, hint_line};
+pub(crate) use zevria_tui_input::hints::{Eligibility, hint_line, pane_hint_line};
 use zevria_tui_widgets::{
     overlay::{ListNav, ListOutcome, modal},
     viewport::render_scrollbar,

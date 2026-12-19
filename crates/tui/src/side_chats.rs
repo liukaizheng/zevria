@@ -11,6 +11,7 @@ use crate::{
     app::UiAction,
     hints::{Eligibility, hint_line},
     input::{Action, ChordState, KeyContext},
+    status_icon::StatusIcon,
     text::truncate_display_width,
     viewport::render_scrollbar,
 };
@@ -144,7 +145,7 @@ impl SideChatsOverlay {
                 } else {
                     let row = &self.rows[index - 1];
                     let status = match row.status {
-                        SideChatStatus::Running => "◐",
+                        SideChatStatus::Running => StatusIcon::Running.glyph(0),
                         SideChatStatus::Failed => "!",
                         SideChatStatus::Idle => "○",
                     };

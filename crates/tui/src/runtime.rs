@@ -11,7 +11,7 @@ use ratatui::crossterm::event::{Event, KeyCode, KeyModifiers};
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Instant,
 };
 use tokio::sync::mpsc::{UnboundedSender, error::TryRecvError};
 use zevria_model::models::{ModelSelectionScope, SessionModels};
@@ -222,7 +222,7 @@ pub async fn run_ui(
     );
     let mut clipboard_id = 0u64;
     let mut pending_paste: Option<(u64, ClipboardOrigin, u64, usize, Instant)> = None;
-    let mut clock = tokio::time::interval(Duration::from_millis(250));
+    let mut clock = tokio::time::interval(crate::status_icon::RUNNING_FRAME_INTERVAL);
     clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     views.workspace.controls.skills.inspector.refresh();
 

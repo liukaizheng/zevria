@@ -287,7 +287,7 @@ fn streamed_tool_calls_are_hidden_until_finalized_intermediate() {
     assert_eq!(tool_status(&app, 0, 1), ToolCallStatus::Executing);
     let committed = rendered_text(&mut app, 500, 12);
     assert!(
-        committed.contains("◆ cargo test ◐"),
+        committed.contains("◆ cargo test ⠏"),
         "shell command and executing status should render"
     );
     assert!(!committed.contains("command("));
@@ -297,7 +297,7 @@ fn streamed_tool_calls_are_hidden_until_finalized_intermediate() {
         1,
         "only the committed message has a role header during tool execution"
     );
-    assert!(committed.contains("running… ·"));
+    assert!(committed.contains("⠏ Turn #1 ·"));
 }
 
 #[test]
@@ -325,15 +325,15 @@ fn command_tool_renders_shell_grammar_without_argument_wrapper() {
     assert_eq!(lines.len(), 2);
     let row = &lines[1];
     let rendered: String = row.spans.iter().map(|span| span.content.as_ref()).collect();
-    assert_eq!(rendered, "◆ git log -1 --format=fuller ◐");
-    assert!(row.spans.iter().any(|span| span.content == "git" && span.style.fg == Some(ZEVRIA_DARK.syntax.function)));
+    assert_eq!(rendered, "◆ git log -1 --format=fuller ⠏");
+    assert!(row.spans.iter().any(|span| span.content == "git" && span.style.fg == Some(TUI_DEFAULT.syntax.function)));
     assert_eq!(
         row.spans.first().unwrap().style.fg,
-        Some(ZEVRIA_DARK.roles.tools)
+        Some(TUI_DEFAULT.roles.tools)
     );
     assert_eq!(
         row.spans.last().unwrap().style.fg,
-        Some(ZEVRIA_DARK.feedback.info)
+        Some(TUI_DEFAULT.feedback.info)
     );
     assert!(
         row.spans[1..row.spans.len() - 1]
@@ -358,7 +358,7 @@ fn command_display_elision_keeps_y_copy_payload_exact() {
     );
     app.select_for_test(cursor(0, 0));
     let rendered = rendered_text(&mut app, 120, 16);
-    assert!(rendered.contains("◆ git log -1 --format=fuller ◐"));
+    assert!(rendered.contains("◆ git log -1 --format=fuller ⠏"));
     assert!(!rendered.contains("rtk"));
     // Native tool copies are the exact original argument payload, not the row.
     assert_eq!(
@@ -376,10 +376,13 @@ fn reasoning_markdown_is_uniform_muted_italic_even_for_bold_titles() {
     ]))]);
     let mut lines = Vec::new();
     layout_native_message(&message, None, &mut lines, 120, None);
-    for line in lines.iter().skip(1) {
-        for span in &line.spans {
+    assert_eq!(lines[1].spans[0].content, "• ");
+    for (index, line) in lines.iter().skip(1).enumerate() {
+        assert_eq!(line.spans[0].content, if index == 0 { "• " } else { "  " });
+        assert_eq!(line.spans[0].style.fg, Some(TUI_DEFAULT.text.muted));
+        for span in &line.spans[1..] {
             let style = line.style.patch(span.style);
-            assert_eq!(style.fg, Some(ZEVRIA_DARK.text.muted), "{span:?}");
+            assert_eq!(style.fg, Some(TUI_DEFAULT.text.muted), "{span:?}");
             assert!(style.add_modifier.contains(Modifier::ITALIC), "{span:?}");
         }
     }
@@ -532,18 +535,10 @@ fn command_tool_render_handles_multiline_encoded_denied_and_invalid_calls() {
         120,
         None,
     );
-    let encoded_text: Vec<String> = encoded_lines
-        .iter()
-        .map(|line| {
-            line.spans
-                .iter()
-                .map(|span| span.content.as_ref())
-                .collect()
-        })
-        .collect();
+    let encoded_text: Vec<String> = encoded_lines.iter().map(line_text).collect();
     assert_eq!(
         encoded_text,
-        vec!["● Assistant", "◆ printf one", "printf two ◐"]
+        vec!["● Assistant", "◆ printf one", "printf two ⠏"]
     );
 
     let denied_message = assistant_message(vec![tool_call(
@@ -578,7 +573,7 @@ fn command_tool_render_handles_multiline_encoded_denied_and_invalid_calls() {
     assert_eq!(denied_text, "◆ false ⊘");
     assert_eq!(
         denied_row.spans.last().unwrap().style.fg,
-        Some(ZEVRIA_DARK.feedback.error)
+        Some(TUI_DEFAULT.feedback.error)
     );
 
     let invalid_arguments = json!({ "value": "missing command" });
@@ -694,9 +689,9 @@ fn correlated_result_finishes_call_without_adding_visible_history() {
 }
 
 #[test]
-fn live_file_result_is_compact_rendered_and_copy_is_metadata_free() {
+fn live_edit_result_matches_the_inline_diff_and_copy_is_metadata_free() {
     let arguments = json!({
-        "file_path": "src/lib.rs",
+        "file_path": "src/parser.rs",
         "replacements": [{
             "old_string": "secret argument old",
             "new_string": "secret argument new",
@@ -706,9 +701,9 @@ fn live_file_result_is_compact_rendered_and_copy_is_metadata_free() {
     });
     let output = "applied edits (1 file changed)";
     #[cfg(windows)]
-    let (resolved_path, display_path) = (r"\\?\D:\repo\src\lib.rs", r"D:\repo\src\lib.rs");
+    let resolved_path = r"\\?\D:\repo\src\parser.rs";
     #[cfg(not(windows))]
-    let (resolved_path, display_path) = ("src/lib.rs", "src/lib.rs");
+    let resolved_path = "src/parser.rs";
     let mut app = App::new();
     apply_turn_event(
         &mut app,
@@ -725,7 +720,9 @@ fn live_file_result_is_compact_rendered_and_copy_is_metadata_free() {
     );
 
     let executing = rendered_text(&mut app, 120, 12);
-    assert!(executing.contains("edit src/lib.rs ◐"));
+    assert!(executing.contains("◆ edit · src/parser.rs"));
+    assert!(executing.contains("⠏ running"));
+    assert!(!executing.contains("(+"));
     assert!(!executing.contains("secret argument old"));
     assert!(!executing.contains("old_string"));
 
@@ -742,7 +739,15 @@ fn live_file_result_is_compact_rendered_and_copy_is_metadata_free() {
                 vec![FileChangeOutput {
                     path: resolved_path.into(),
                     change: FileChange::Update {
-                        unified_diff: diffy::create_patch("old\n", "new\n").to_string(),
+                        unified_diff: concat!(
+                            "@@ -42,4 +42,4 @@ fn parse(input: &str)\n",
+                            "     let mut rows = Vec::new();\n",
+                            "-    if input.is_empty() {\n",
+                            "+    if input.trim().is_empty() { // Ignore whitespace\n",
+                            "         return Ok(rows);\n",
+                            "     }\n",
+                        )
+                        .into(),
                         move_path: None,
                     },
                 }],
@@ -750,42 +755,80 @@ fn live_file_result_is_compact_rendered_and_copy_is_metadata_free() {
         }),
     );
 
-    let rendered = rendered_text(&mut app, 120, 24);
-    let path_row = format!("  {display_path} (+1 -1)");
-    for expected in [
-        "edit src/lib.rs ✓",
-        output,
-        "Edited 1 file",
-        &path_row,
-        "1 - old",
-        "1 + new",
-    ] {
-        assert!(rendered.contains(expected), "missing {expected:?}");
-    }
-    assert!(!rendered.contains("secret argument new"));
-
     let buffer = rendered_buffer(&mut app, 120, 24);
     let content = conversation_content_area(&buffer, false);
-    for (needle, background) in [
-        ("1 - old", ZEVRIA_DARK.content.diff_deletion_background),
-        ("1 + new", ZEVRIA_DARK.content.diff_addition_background),
-    ] {
-        let y = (content.y..content.bottom())
-            .find(|&y| {
-                (content.x..content.right())
-                    .map(|x| buffer[(x, y)].symbol())
-                    .collect::<String>()
-                    .contains(needle)
-            })
-            .unwrap_or_else(|| panic!("missing diff row containing {needle:?}"));
-        assert!(
-            (content.x..content.x + 4)
-                .all(|x| { buffer[(x, y)].bg == ZEVRIA_DARK.surfaces.canvas })
-        );
-        assert!((content.x + 4..content.right()).all(|x| { buffer[(x, y)].bg == background }));
+    let title = content.y + 1;
+    let role_x = content.x - 2;
+    let right = content.right();
+    assert_eq!(buffer[(role_x, title - 1)].symbol(), "●");
+    assert_eq!(buffer[(role_x + 1, title)].symbol(), "◆");
+    assert!(buffer_row_text(&buffer, title).contains("◆ edit · src/parser.rs (+1 -1)"));
+    assert_eq!(buffer[(right - 6, title)].symbol(), "✓");
+    assert_eq!(buffer[(right - 1, title)].symbol(), "e");
+    assert!(
+        buffer_row_text(&buffer, title + 1).contains("@@ -42,4 +42,4 @@ fn parse(input: &str)")
+    );
+    assert_eq!(buffer[(content.x + 2, title + 1)].symbol(), "@");
+    assert!(buffer_row_text(&buffer, title + 2).contains("42   "));
+    let rendered = (0..buffer.area.height)
+        .map(|y| buffer_row_text(&buffer, y))
+        .collect::<String>();
+    for duplicate in ["Edited 1 file", output, "secret argument new"] {
+        assert!(!rendered.contains(duplicate), "unexpected {duplicate:?}");
     }
-
+    super::stitch_frames::capture("Edit / inline diff", &buffer);
     app.select_for_test(cursor(0, 0));
+    let selected = rendered_buffer(&mut app, 120, 24);
+    super::stitch_frames::capture("Edit / selected inline diff", &selected);
+    // Include the outdented edit marker, status padding, code indentation,
+    // and every cell through the closing brace's right inset.
+    for y in content.y..content.bottom() {
+        for x in 0..buffer.area.width {
+            let mut expected = buffer[(x, y)].clone();
+            if (title..=title + 6).contains(&y) && (role_x..right).contains(&x) {
+                expected.set_bg(SELECTION_BG);
+            }
+            assert_eq!(selected[(x, y)], expected, "at ({x}, {y})");
+        }
+    }
+    for (y, marker, needle, ink, background) in [
+        (
+            title + 3,
+            "-",
+            "if input.is_empty()",
+            TUI_DEFAULT.content.diff_deletion,
+            TUI_DEFAULT.content.diff_deletion_background,
+        ),
+        (
+            title + 4,
+            "+",
+            "if input.trim().is_empty()",
+            TUI_DEFAULT.content.diff_addition,
+            TUI_DEFAULT.content.diff_addition_background,
+        ),
+    ] {
+        let row = buffer_row_text(&buffer, y);
+        let first = row.find(needle).expect("changed code row") as u16;
+        assert_eq!(buffer[(first, y)].fg, TUI_DEFAULT.syntax.keyword);
+        assert_eq!(buffer[(first + 3, y)].fg, TUI_DEFAULT.text.primary);
+        let number = content.x + 2;
+        assert_eq!(buffer[(number, y)].symbol(), "4");
+        assert_eq!(buffer[(number + 3, y)].symbol(), marker);
+        assert!((number..=number + 3).all(|x| buffer[(x, y)].fg == ink));
+        assert!((role_x..right).all(|x| buffer[(x, y)].bg == background));
+    }
+    let row = buffer_row_text(&buffer, title + 4);
+    let comment = &buffer[(row.find("Ignore whitespace").unwrap() as u16, title + 4)];
+    assert_eq!(comment.fg, TUI_DEFAULT.syntax.comment);
+    assert!(comment.modifier.contains(Modifier::ITALIC));
+    assert_eq!(
+        buffer[(right - 1, title + 2)].bg,
+        TUI_DEFAULT.surfaces.canvas
+    );
+    let compact = rendered_buffer(&mut app, 29, 30);
+    let area = conversation_content_area(&compact, false);
+    assert_eq!(compact[(area.right() - 6, area.y + 1)].symbol(), "✓");
+    rendered_buffer(&mut app, 120, 24);
     assert_eq!(
         app.handle_event(key(KeyCode::Char('y'))),
         Some(UiAction::Copy {
@@ -798,6 +841,30 @@ fn live_file_result_is_compact_rendered_and_copy_is_metadata_free() {
             text: output.to_string()
         }),
         "yy copies only the plain model-facing result"
+    );
+    app.handle_event(key(KeyCode::Enter));
+    app.handle_event(key(KeyCode::Char('V')));
+    let text_selection = rendered_buffer(&mut app, 120, 24);
+    assert_eq!(text_selection[(right - 6, title)].symbol(), "✓");
+    assert_eq!(
+        text_selection[(role_x, title)].bg,
+        TUI_DEFAULT.surfaces.canvas
+    );
+    for y in [title + 3, title + 4] {
+        for x in role_x..right {
+            assert_eq!(
+                text_selection[(x, y)],
+                buffer[(x, y)],
+                "diff restored at ({x}, {y})"
+            );
+        }
+    }
+    assert_eq!(
+        app.handle_event(key(KeyCode::Char('y'))),
+        Some(UiAction::Copy {
+            text: "◆ edit · src/parser.rs (+1 -1) ✓ done".into(),
+        }),
+        "alignment spaces do not enter transcript text selection"
     );
 }
 
@@ -1062,7 +1129,7 @@ fn successful_write_and_delete_render_only_one_compact_summary_row() {
                 .iter()
                 .find(|span| span.content.starts_with('+'))
                 .and_then(|span| span.style.fg),
-            Some(ZEVRIA_DARK.content.diff_addition)
+            Some(TUI_DEFAULT.content.diff_addition)
         );
         assert_eq!(
             lines[1]
@@ -1070,7 +1137,7 @@ fn successful_write_and_delete_render_only_one_compact_summary_row() {
                 .iter()
                 .find(|span| span.content.starts_with('-'))
                 .and_then(|span| span.style.fg),
-            Some(ZEVRIA_DARK.content.diff_deletion)
+            Some(TUI_DEFAULT.content.diff_deletion)
         );
         assert!(
             lines[1].spans.iter().all(|span| span.style.bg.is_none()),
@@ -1153,7 +1220,7 @@ fn compact_write_and_delete_keep_hidden_arguments_and_plain_results_copyable() {
         );
 
         let executing = rendered_text(&mut app, 100, 16);
-        assert!(executing.contains(&format!("{tool_name} copy.rs ◐")));
+        assert!(executing.contains(&format!("{tool_name} copy.rs ⠏")));
         assert!(!laid_out_transcript_text(&app).contains("hidden body"));
         assert_eq!(app.view_cache().entries()[0].height, 2);
 
@@ -1554,7 +1621,7 @@ fn restored_compound_file_results_keep_summaries_metadata_and_legacy_fallback() 
     for expected in [
         "write new.rs ✓ (+1 -0)",
         "delete obsolete.rs ✓ (+0 -1)",
-        "edit legacy.rs ?",
+        "edit · legacy.rs ? unconfirmed",
         "legacy plain output",
     ] {
         assert_eq!(
@@ -1973,13 +2040,11 @@ fn write_and_delete_selection_styles_only_the_summary_and_scrolling_never_reveal
             let layout = crate::frame_layout::FrameLayout::compute(
                 buffer.area,
                 false,
-                crate::frame_layout::LowerSurface::Composer {
-                    requested_height: 3,
-                },
+                crate::frame_layout::LowerSurface::Composer { input_rows: 1 },
                 false,
             );
             let content = layout.conversation_content;
-            let band = layout.selection_band;
+            let band = layout.conversation;
             let y = (content.y..content.bottom())
                 .find(|&y| {
                     (content.x..content.right())
@@ -1991,12 +2056,8 @@ fn write_and_delete_selection_styles_only_the_summary_and_scrolling_never_reveal
             for x in buffer.area.x..buffer.area.right() {
                 let selected = (band.x..band.right()).contains(&x);
                 assert_eq!(buffer[(x, y)].bg == SELECTION_BG, selected);
-                if selected {
-                    assert_eq!(
-                        buffer[(x, y)].fg,
-                        ZEVRIA_DARK.surfaces.selection_foreground,
-                        "selection overrides tool, status, and line-count foregrounds"
-                    );
+                if x == band.x {
+                    assert_eq!(buffer[(x, y)].symbol(), " ");
                 }
             }
         }
@@ -2061,24 +2122,26 @@ fn selected_edit_keeps_the_1000_wrapped_row_limit_and_notice() {
                 .collect::<String>();
             if row.contains("diff truncated after 1000 rendered lines") {
                 truncation_rows += 1;
-                assert!((1..99).all(|x| buffer[(x, y)].bg == SELECTION_BG));
+                assert!((2..98).all(|x| buffer[(x, y)].bg == SELECTION_BG));
             }
             row
         })
         .collect::<String>();
-    assert!(rendered.contains("edit large.rs ✓"));
-    assert!(rendered.contains("applied edits (1 file changed)"));
-    assert!(rendered.contains("Edited 1 file"));
+    assert!(rendered.contains("edit · large.rs (+1010 -0)"));
+    assert!(rendered.contains("✓ done"));
+    assert!(!rendered.contains("applied edits (1 file changed)"));
+    assert!(!rendered.contains("Edited 1 file"));
     assert_eq!(truncation_rows, 1);
     assert!(!rendered.contains("edited_1009"));
 }
 
 #[test]
-fn selection_overrides_nested_markdown_and_syntax_foregrounds_last() {
+fn selection_preserves_nested_markdown_and_syntax_foregrounds() {
     let mut app = App::new();
     app.seed_history_entry(history_message(Message::assistant(
         "# Zevria heading\n\n```rust\nlet value = 42; // selected comment\n```",
     )));
+    let original = rendered_buffer(&mut app, 100, 20);
     app.select_for_test(cursor(0, 0));
 
     let mut terminal = Terminal::new(TestBackend::new(100, 20)).expect("terminal");
@@ -2099,14 +2162,8 @@ fn selection_overrides_nested_markdown_and_syntax_foregrounds_last() {
             .unwrap_or_else(|| panic!("missing selected row containing {needle:?}"));
         for x in start..start + u16::try_from(needle.len()).expect("ASCII test width") {
             let cell = &buffer[(x, y)];
-            assert_eq!(
-                cell.fg, ZEVRIA_DARK.surfaces.selection_foreground,
-                "foreground for {needle:?}"
-            );
-            assert_eq!(
-                cell.bg, ZEVRIA_DARK.surfaces.selection_background,
-                "background for {needle:?}"
-            );
+            assert_eq!(cell.fg, original[(x, y)].fg, "foreground for {needle:?}");
+            assert_eq!(cell.bg, SELECTION_BG, "background for {needle:?}");
         }
         if !modifier.is_empty() {
             assert!(buffer[(start, y)].modifier.contains(modifier));
@@ -2839,8 +2896,7 @@ fn renders_roles_markdown_reasoning_and_finished_tool_calls() {
         "You",
         "hello there",
         "Assistant",
-        "reasoning",
-        "pondering",
+        "• pondering",
         "get_weather",
         "?",
         "Heading",
@@ -2941,6 +2997,14 @@ fn question_history_renders_and_restores_compact_answer_summaries() {
         },
     ]);
     let restored_rows = rendered_rows(&mut restored, 80, 32);
+    if std::env::var_os("ZEVRIA_FRAME_CAPTURE").is_some() {
+        restored.handle_event(key(KeyCode::Char('v')));
+        restored.handle_event(key(KeyCode::Enter));
+        super::stitch_frames::capture(
+            "Question / restored answer selected",
+            &rendered_buffer(&mut restored, 80, 32),
+        );
+    }
     for rows in [live_rows, restored_rows] {
         let answer_row = rows
             .iter()
@@ -2972,50 +3036,50 @@ fn question_status_icons_preserve_specialized_colors_and_dismissal() {
             ToolCallStatus::Executing,
             None,
             false,
-            "◐",
-            ZEVRIA_DARK.feedback.info,
+            "⠏",
+            TUI_DEFAULT.feedback.info,
         ),
         (
             ToolCallStatus::Interrupted,
             None,
             false,
             "◼",
-            ZEVRIA_DARK.feedback.warning,
+            TUI_DEFAULT.feedback.warning,
         ),
         (
             ToolCallStatus::Finished,
             Some(ToolCallOutcome::Success),
             false,
             "✓",
-            ZEVRIA_DARK.feedback.success,
+            TUI_DEFAULT.feedback.success,
         ),
         (
             ToolCallStatus::Finished,
             Some(ToolCallOutcome::Success),
             true,
             "–",
-            ZEVRIA_DARK.text.muted,
+            TUI_DEFAULT.text.muted,
         ),
         (
             ToolCallStatus::Finished,
             Some(ToolCallOutcome::Error),
             true,
             "✗",
-            ZEVRIA_DARK.feedback.error,
+            TUI_DEFAULT.feedback.error,
         ),
         (
             ToolCallStatus::Finished,
             Some(ToolCallOutcome::Denied),
             true,
             "⊘",
-            ZEVRIA_DARK.feedback.error,
+            TUI_DEFAULT.feedback.error,
         ),
         (
             ToolCallStatus::Finished,
             Some(ToolCallOutcome::Cancelled),
             true,
             "◼",
-            ZEVRIA_DARK.feedback.warning,
+            TUI_DEFAULT.feedback.warning,
         ),
     ] {
         let response = if dismissed {
@@ -3091,7 +3155,7 @@ fn task_history_renders_and_restores_a_compact_checklist() {
         }),
     );
     let executing = rendered_text(&mut live, 80, 20);
-    assert!(executing.contains("task · 1/3 completed ◐"));
+    assert!(executing.contains("task · 1/3 completed ⠏"));
 
     apply_turn_event(
         &mut live,
@@ -3117,7 +3181,7 @@ fn task_history_renders_and_restores_a_compact_checklist() {
         "task · 1/3 completed •",
         "Implementation is underway.",
         "✓ Inspect the workflow",
-        "◐ Implement the task tool",
+        "/ Implement the task tool",
         "○ Run workspace tests",
     ] {
         assert!(
@@ -3244,7 +3308,7 @@ fn launch_rows_render_compactly_with_lifecycle_without_leaking_private_details()
         }),
     );
     let rendered = rendered_text(&mut app, 100, 16);
-    assert!(rendered.contains("◆ explore · map config loading ◐"));
+    assert!(rendered.contains("◇ explore · map config loading ⠏"));
 
     apply_turn_event(
         &mut app,
@@ -3255,7 +3319,7 @@ fn launch_rows_render_compactly_with_lifecycle_without_leaking_private_details()
         }),
     );
     let rendered = rendered_text(&mut app, 100, 16);
-    assert!(rendered.contains("◆ explore · map config loading ◐"));
+    assert!(rendered.contains("◇ explore · map config loading ⠏"));
     assert_eq!(tool_status(&app, 1, 0), ToolCallStatus::Executing);
     assert!(app.has_executing_tool_calls());
 
@@ -3268,7 +3332,7 @@ fn launch_rows_render_compactly_with_lifecycle_without_leaking_private_details()
         }),
     );
     let rendered = rendered_text(&mut app, 100, 16);
-    assert!(rendered.contains("◆ explore · map config loading ✓"));
+    assert!(rendered.contains("◇ explore · map config loading ✓"));
     assert_eq!(tool_status(&app, 1, 0), ToolCallStatus::Executing);
     assert!(app.has_executing_tool_calls());
 
@@ -3294,7 +3358,7 @@ fn launch_rows_render_compactly_with_lifecycle_without_leaking_private_details()
     // The attached descriptor names and statuses the row; nothing private or
     // generic about the call is rendered.
     let rendered = rendered_text(&mut app, 100, 16);
-    assert!(rendered.contains("◆ explore · map config loading ✓"));
+    assert!(rendered.contains("◇ explore · map config loading ✓"));
     assert!(!rendered.contains("fallback args title"));
     assert!(!rendered.contains("SECRET"));
     assert!(!rendered.contains("status: launched"));
@@ -3351,7 +3415,7 @@ fn partial_launch_notices_appear_only_after_execution_stops() {
             );
 
             let rendered = rendered_text(&mut app, 100, 20);
-            assert!(rendered.contains("◆ explore · first child ◐"));
+            assert!(rendered.contains("◇ explore · first child ⠏"));
             assert!(!rendered.contains("not launched"));
             assert!(!rendered.contains("subtasks ·"));
             assert!(!rendered.contains("subtask launch"));
@@ -3404,9 +3468,9 @@ fn partial_launch_notices_appear_only_after_execution_stops() {
             assert_eq!(line_text(&lines[1]), "◆ 1 of 2 subtasks not launched");
             assert_eq!(
                 lines[1].spans.last().unwrap().style.fg,
-                Some(ZEVRIA_DARK.feedback.error)
+                Some(TUI_DEFAULT.feedback.error)
             );
-            assert!(line_text(&lines[2]).starts_with("◆ explore · first child "));
+            assert!(line_text(&lines[2]).starts_with("◇ explore · first child "));
         }
     }
 }
@@ -3517,11 +3581,11 @@ fn successful_launch_batches_have_only_child_rows_and_skip_the_batch_in_navigati
         None,
     );
     assert_eq!(
-        lines.iter().map(line_text).collect::<Vec<_>>(),
+        lines.iter().map(role_label_text).collect::<Vec<_>>(),
         [
             "● Assistant",
-            "◆ explore · first child ✓",
-            "◆ explore · second child ✓",
+            "◇ explore · first child ✓",
+            "◇ explore · second child ✓",
         ],
         "no summary or blank row may separate the header from the children"
     );
@@ -3790,12 +3854,12 @@ fn launch_batch_notices_prefer_nonempty_metadata_counts_and_fall_back_to_argumen
                 assert_eq!(line_text(&lines[1]), format!("◆ {notice}"));
                 assert_eq!(
                     lines[1].spans.last().unwrap().style.fg,
-                    Some(ZEVRIA_DARK.feedback.error)
+                    Some(TUI_DEFAULT.feedback.error)
                 );
             }
             assert_eq!(
                 line_text(lines.last().unwrap()),
-                "◆ explore · first child ◐"
+                "◇ explore · first child ⠏"
             );
         }
     }
@@ -3808,31 +3872,31 @@ fn descriptorless_launch_notices_preserve_status_precedence_and_tone() {
             ToolCallStatus::Executing,
             ToolCallOutcome::Denied,
             None,
-            ZEVRIA_DARK.feedback.error,
+            TUI_DEFAULT.feedback.error,
         ),
         (
             ToolCallStatus::Interrupted,
             ToolCallOutcome::Denied,
             Some("◼"),
-            ZEVRIA_DARK.feedback.warning,
+            TUI_DEFAULT.feedback.warning,
         ),
         (
             ToolCallStatus::Interrupted,
             ToolCallOutcome::Cancelled,
             Some("◼"),
-            ZEVRIA_DARK.feedback.warning,
+            TUI_DEFAULT.feedback.warning,
         ),
         (
             ToolCallStatus::Finished,
             ToolCallOutcome::Cancelled,
             Some("◼"),
-            ZEVRIA_DARK.feedback.warning,
+            TUI_DEFAULT.feedback.warning,
         ),
         (
             ToolCallStatus::Finished,
             ToolCallOutcome::Success,
             Some("✓"),
-            ZEVRIA_DARK.feedback.success,
+            TUI_DEFAULT.feedback.success,
         ),
     ] {
         let mut state = launch_state_with_result(outcome, "status: error\nerror: SECRET result");
@@ -3913,7 +3977,7 @@ fn launch_failure_diagnostics_are_single_line_sanitized_and_grapheme_bounded() {
         assert!(!diagnostic.contains("SECRET"));
         assert_eq!(
             lines[1].spans.last().unwrap().style.fg,
-            Some(ZEVRIA_DARK.feedback.error)
+            Some(TUI_DEFAULT.feedback.error)
         );
     }
 
@@ -3935,7 +3999,7 @@ fn launch_failure_diagnostics_are_single_line_sanitized_and_grapheme_bounded() {
         assert_eq!(line_text(&lines[1]), "◆ subtask launch ⊘");
         assert_eq!(
             lines[1].spans.last().unwrap().style.fg,
-            Some(ZEVRIA_DARK.feedback.error)
+            Some(TUI_DEFAULT.feedback.error)
         );
     }
 }
@@ -3993,7 +4057,7 @@ fn launch_successes_and_launched_children_never_expose_result_diagnostics() {
             assert_eq!(row, "◆ subtask launch ✓");
             assert_eq!(
                 lines[1].spans.last().unwrap().style.fg,
-                Some(ZEVRIA_DARK.feedback.success)
+                Some(TUI_DEFAULT.feedback.success)
             );
         }
     }
@@ -4066,8 +4130,8 @@ fn concurrent_launch_rows_update_independently_before_the_result_batch() {
     );
 
     let rendered = rendered_text(&mut app, 100, 20);
-    assert!(rendered.contains("◆ explore · trace first path ✓"));
-    assert!(rendered.contains("◆ explore · trace second path ◐"));
+    assert!(rendered.contains("◇ explore · trace first path ✓"));
+    assert!(rendered.contains("◇ explore · trace second path ⠏"));
     assert!(!rendered.contains("SECRET"));
     assert_eq!(tool_status(&app, 1, 0), ToolCallStatus::Executing);
     assert_eq!(tool_status(&app, 1, 2), ToolCallStatus::Executing);
@@ -4180,11 +4244,11 @@ fn launch_lifecycle_suffixes_use_semantic_styles() {
     layout_native_message(&message, Some(&states), &mut lines, 120, None);
 
     for (title, status, status_color) in [
-        ("completed child task", "✓", ZEVRIA_DARK.feedback.success),
-        ("failed child task", "✗", ZEVRIA_DARK.feedback.error),
-        ("cancelled child task", "◼", ZEVRIA_DARK.feedback.warning),
+        ("completed child task", "✓", TUI_DEFAULT.feedback.success),
+        ("failed child task", "✗", TUI_DEFAULT.feedback.error),
+        ("cancelled child task", "◼", TUI_DEFAULT.feedback.warning),
     ] {
-        let expected = format!("◆ explore · {title} {status}");
+        let expected = format!("◇ explore · {title} {status}");
         let row = lines
             .iter()
             .find(|line| {
@@ -4195,10 +4259,7 @@ fn launch_lifecycle_suffixes_use_semantic_styles() {
                     == expected
             })
             .expect("launch lifecycle row");
-        assert_eq!(
-            row.spans.first().unwrap().style.fg,
-            Some(ZEVRIA_DARK.roles.tools)
-        );
+        assert_eq!(row.spans.first().unwrap().style.fg, Some(status_color));
         assert_eq!(row.spans.last().unwrap().style.fg, Some(status_color));
     }
 }
@@ -4310,7 +4371,7 @@ fn launch_result_metadata_reconciles_restore_outcomes_and_preserves_terminal_eve
         );
         let rendered = rendered_text(&mut app, 100, 16);
         assert!(rendered.contains(&format!(
-            "◆ explore · {title} {}",
+            "◇ explore · {title} {}",
             crate::presentation::subtask_icon(expected_status).glyph(0)
         )));
         assert!(!rendered.contains("private prompt"));
@@ -4447,7 +4508,7 @@ fn late_terminal_status_updates_an_interrupted_row_after_turn_teardown() {
     let rendered = rendered_text(&mut app, 100, 18);
     assert!(!rendered.contains("subtasks ·"));
     assert!(!rendered.contains("subtask launch"));
-    assert!(rendered.contains("◆ explore · late cancelled child "));
+    assert!(rendered.contains("◇ explore · late cancelled child "));
 
     // This event deliberately arrives after active-turn state was cleared.
     app.reduce_without_effects(SessionEvent::Subtask(SubtaskEvent::Status {
@@ -4462,7 +4523,7 @@ fn late_terminal_status_updates_an_interrupted_row_after_turn_teardown() {
         Some(SubtaskStatus::Cancelled)
     );
     let rendered = rendered_text(&mut app, 100, 18);
-    assert!(rendered.contains("◆ explore · late cancelled child ◼"));
+    assert!(rendered.contains("◇ explore · late cancelled child ◼"));
     assert!(!rendered.contains("late cancelled child · interrupted"));
 }
 
@@ -4521,11 +4582,11 @@ fn explore_panes_inherit_profiles_and_override_nominal_build_turns() {
     views.handle_event(ctrl('i'));
     let rows = rendered_views_rows(&mut views, 160, 12);
     assert!(rows[0].contains("◂ Explore · inspect routing"));
-    assert!(rows[0].trim_end().ends_with("◐ starting · inspect"));
+    assert!(rows[0].trim_end().ends_with("⠏ starting · inspect"));
     assert!(
         rows[11]
             .trim_start()
-            .starts_with("● Explore · Compacting  runtime-explore/explore-v2"),
+            .starts_with("● Explore · Compacting      runtime-explore/explore-v2"),
         "{}",
         rows[11]
     );
@@ -4548,7 +4609,7 @@ fn explore_panes_inherit_profiles_and_override_nominal_build_turns() {
     assert!(
         rows[9]
             .trim_start()
-            .starts_with("● Explore · Normal  provider-explore/explore-model")
+            .starts_with("● Explore · Normal      provider-explore/explore-model")
     );
 }
 
@@ -5026,7 +5087,7 @@ fn skill_tool_calls_render_as_compact_rows_with_failures_surfaced() {
         }),
     );
     let rendered = rendered_text(&mut app, 100, 20);
-    assert!(rendered.contains("skill · commit ◐"));
+    assert!(rendered.contains("skill · commit ⠏"));
     assert!(
         rendered.matches("◆").count() == 1,
         "skill calls have exactly one logical header prefix"
@@ -5127,7 +5188,7 @@ fn reconcile_reports_renders_structured_rows_for_both_argument_encodings() {
         );
         assert_eq!(
             line_text(&lines[1]),
-            "◆ reconcile_reports · 4 disagreements · 4 decisions ◐"
+            "◆ reconcile_reports · 4 disagreements · 4 decisions ⠏"
         );
         assert_eq!(
             line_text(&lines[2]),
@@ -5199,8 +5260,8 @@ fn reconcile_reports_lifecycle_uses_semantic_labels_and_colors() {
             metadata: None,
             subtasks: Default::default(),
         },
-        "◐",
-        ZEVRIA_DARK.feedback.info,
+        "⠏",
+        TUI_DEFAULT.feedback.info,
     );
 
     let success_output =
@@ -5233,7 +5294,7 @@ fn reconcile_reports_lifecycle_uses_semantic_labels_and_colors() {
     );
     assert_eq!(
         accepted_lines[1].spans.last().unwrap().style.fg,
-        Some(ZEVRIA_DARK.feedback.success)
+        Some(TUI_DEFAULT.feedback.success)
     );
     assert!(!reconciliation_text(&accepted_lines).contains(success_output));
 
@@ -5269,7 +5330,7 @@ fn reconcile_reports_lifecycle_uses_semantic_labels_and_colors() {
     );
     assert_eq!(
         failed_lines[1].spans.last().unwrap().style.fg,
-        Some(ZEVRIA_DARK.feedback.error)
+        Some(TUI_DEFAULT.feedback.error)
     );
     assert_eq!(
         failed_lines[10..].iter().map(line_text).collect::<Vec<_>>(),
@@ -5281,7 +5342,7 @@ fn reconcile_reports_lifecycle_uses_semantic_labels_and_colors() {
     assert!(
         failed_lines[10..]
             .iter()
-            .all(|line| line.style.fg == Some(ZEVRIA_DARK.feedback.error))
+            .all(|line| line.style.fg == Some(TUI_DEFAULT.feedback.error))
     );
 
     assert_reconciliation_status(
@@ -5306,7 +5367,7 @@ fn reconcile_reports_lifecycle_uses_semantic_labels_and_colors() {
             subtasks: Default::default(),
         },
         "⊘",
-        ZEVRIA_DARK.feedback.error,
+        TUI_DEFAULT.feedback.error,
     );
 
     assert_reconciliation_status(
@@ -5321,7 +5382,7 @@ fn reconcile_reports_lifecycle_uses_semantic_labels_and_colors() {
             subtasks: Default::default(),
         },
         "◼",
-        ZEVRIA_DARK.feedback.warning,
+        TUI_DEFAULT.feedback.warning,
     );
 
     assert_reconciliation_status(
@@ -5340,7 +5401,7 @@ fn reconcile_reports_lifecycle_uses_semantic_labels_and_colors() {
             subtasks: Default::default(),
         },
         "?",
-        ZEVRIA_DARK.text.muted,
+        TUI_DEFAULT.text.muted,
     );
 }
 
@@ -5365,7 +5426,7 @@ fn reconcile_reports_count_labels_and_invalid_arguments_are_compact() {
     );
     assert_eq!(
         line_text(&empty_lines[1]),
-        "◆ reconcile_reports · 0 disagreements · 0 decisions ◐"
+        "◆ reconcile_reports · 0 disagreements · 0 decisions ⠏"
     );
     assert_eq!(empty_lines.len(), 2);
 
@@ -5404,7 +5465,7 @@ fn reconcile_reports_count_labels_and_invalid_arguments_are_compact() {
     );
     assert_eq!(
         line_text(&singular_lines[1]),
-        "◆ reconcile_reports · 1 disagreement · 1 decision ◐"
+        "◆ reconcile_reports · 1 disagreement · 1 decision ⠏"
     );
 
     let malformed_raw = "{\"disagreements\":[MALFORMED_SENTINEL";
@@ -5422,7 +5483,7 @@ fn reconcile_reports_count_labels_and_invalid_arguments_are_compact() {
     );
     assert_eq!(
         line_text(&malformed_lines[1]),
-        "◆ reconcile_reports · <invalid arguments> ◐"
+        "◆ reconcile_reports · <invalid arguments> ⠏"
     );
     assert_eq!(malformed_lines.len(), 2);
     assert!(!reconciliation_text(&malformed_lines).contains(malformed_raw));
@@ -5654,7 +5715,7 @@ fn submit_plan_tool_calls_render_compact_rows_for_both_argument_encodings() {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(rendered.contains("submit_plan ◐"));
+        assert!(rendered.contains("submit_plan ⠏"));
         assert!(!rendered.contains("submit_plan("));
         assert_eq!(rendered.matches("◆").count(), 1);
         assert!(!rendered.contains("## Implementation"));
@@ -5669,32 +5730,32 @@ fn submit_plan_tool_call_lifecycle_uses_semantic_labels_and_colors() {
         (
             ToolCallStatus::Executing,
             None,
-            "◐",
-            ZEVRIA_DARK.feedback.info,
+            "⠏",
+            TUI_DEFAULT.feedback.info,
         ),
         (
             ToolCallStatus::Finished,
             Some(ToolCallOutcome::Success),
             "✓",
-            ZEVRIA_DARK.feedback.success,
+            TUI_DEFAULT.feedback.success,
         ),
         (
             ToolCallStatus::Finished,
             Some(ToolCallOutcome::Error),
             "✗",
-            ZEVRIA_DARK.feedback.error,
+            TUI_DEFAULT.feedback.error,
         ),
         (
             ToolCallStatus::Finished,
             Some(ToolCallOutcome::Denied),
             "⊘",
-            ZEVRIA_DARK.feedback.error,
+            TUI_DEFAULT.feedback.error,
         ),
         (
             ToolCallStatus::Interrupted,
             None,
             "◼",
-            ZEVRIA_DARK.feedback.warning,
+            TUI_DEFAULT.feedback.warning,
         ),
     ];
 
@@ -5803,7 +5864,7 @@ fn submit_plan_failure_surfaces_error_without_rendering_markdown() {
     assert!(
         lines[2..]
             .iter()
-            .all(|line| line.style.fg == Some(ZEVRIA_DARK.feedback.error))
+            .all(|line| line.style.fg == Some(TUI_DEFAULT.feedback.error))
     );
 }
 
@@ -6413,7 +6474,7 @@ fn acp_messages_use_native_roles_markdown_reasoning_and_inline_diagnostics() {
 
     app.detach_follow_for_test();
     let polished = rendered_text(&mut app, 140, 40);
-    assert!(polished.contains("● You"));
+    assert!(polished.contains("› You"));
     assert!(
         polished.contains("review **this**"),
         "prompts stay plain text"
@@ -6421,8 +6482,8 @@ fn acp_messages_use_native_roles_markdown_reasoning_and_inline_diagnostics() {
     assert!(polished.contains("● Assistant"));
     assert!(polished.contains("Finding"));
     assert!(polished.contains("checked_add"));
-    assert!(polished.contains("reasoning"));
-    assert!(polished.contains("checking risk"));
+    assert!(!polished.contains("reasoning"));
+    assert!(polished.contains("• checking risk"));
     assert!(!polished.contains("ACP status"));
     assert!(!polished.contains("worker warning"));
     assert_eq!(polished.matches("● Assistant").count(), 1);
@@ -7183,8 +7244,8 @@ fn acp_pane_title_tracks_safe_mode_status_usage_and_diagnostic_hint() {
     )));
     let rows = rendered_views_rows(&mut views, 160, 24);
     assert!(rows[0].contains("◂ ACP · Fake ACP"));
-    assert!(rows[0].contains("read-only · ◐ running"));
-    assert!(rows[21].contains("d diagnostics"));
+    assert!(rows[0].contains("read-only · ⠏ running"));
+    assert!(rows[22].contains("d diagnostics"));
     assert!(rows[23].contains("ACP · Normal"));
     assert!(rows[23].trim_end().ends_with("Ctx 1.2k/8k (15.0%)"));
     let hidden = rows.concat();
@@ -7253,7 +7314,7 @@ fn acp_pane_transitions_from_resuming_to_running_without_losing_plan() {
     )));
     let rows = rendered_views_rows(&mut views, 160, 24);
     assert!(rows[0].contains("◂ ACP · Recovery ACP"));
-    assert!(rows[0].contains("plan · ◐ resuming"));
+    assert!(rows[0].contains("plan · ⠏ resuming"));
     for event in [
         AgentRunEvent::Plan {
             plan: AgentStructuredPlan {
@@ -7285,7 +7346,7 @@ fn acp_pane_transitions_from_resuming_to_running_without_losing_plan() {
     }
     let rows = rendered_views_rows(&mut views, 160, 24);
     assert!(rows[0].contains("◂ ACP · Recovery ACP"));
-    assert!(rows[0].contains("plan · ◐ running"));
+    assert!(rows[0].contains("plan · ⠏ running"));
     assert_eq!(rows.concat().matches("Retained recovery proof").count(), 1);
 }
 
@@ -7401,7 +7462,7 @@ fn proofless_completed_plan_worker_is_defensively_rendered_as_failed_red() {
     assert!(text.contains("failed"));
     assert!(!text.contains("completed"));
     let label_start = text.find("Proofless worker").expect("label position") as u16;
-    assert_eq!(buffer[(label_start, row)].fg, ZEVRIA_DARK.feedback.error);
+    assert_eq!(buffer[(label_start, row)].fg, TUI_DEFAULT.feedback.error);
     assert!(
         rendered_text(&mut app, 100, 12)
             .contains("Plan worker reported Completed without final Markdown proof")

@@ -25,7 +25,7 @@ use zevria_foundation::QuestionRequestId;
 use zevria_foundation::QuestionResponse;
 use zevria_foundation::TurnId;
 
-use crate::chrome::{ScreenRows, paint_selection, selection_style, style_selected_line};
+use crate::chrome::paint_surface;
 use crate::composer::{
     clamp_cursor, next_boundary, next_word_start, previous_boundary, previous_word_start,
 };
@@ -40,7 +40,7 @@ use crate::{
     keymap::{ChordState, KeyContext},
 };
 use zevria_presentation::question::{AnswerDraft, QuestionForm, QuestionPage, allows_other};
-use zevria_tui_widgets::overlay::{modal, modal_block};
+use zevria_tui_widgets::overlay::{centered_dialog, modal, modal_inner};
 
 mod detail;
 #[cfg(test)]
@@ -691,8 +691,7 @@ impl QuestionDialog {
             self.render_review(frame, modal_body, popup_width);
             return;
         }
-        let sizing_block = modal_block("", Line::default());
-        let max_inner = sizing_block.inner(Rect::new(0, 0, popup_width, modal_body.height));
+        let max_inner = modal_inner(Rect::new(0, 0, popup_width, modal_body.height));
         let inner_width = max_inner.width;
         let question_index = self.form.current;
         let prompt = &self.form.request.questions[question_index];
@@ -737,7 +736,7 @@ impl QuestionDialog {
             popup_width,
             pinned_rows.saturating_add(natural_body).saturating_add(2),
         );
-        let inner_area = sizing_block.inner(popup_area);
+        let inner_area = modal_inner(popup_area);
         let pinned_answer_rows = usize::from(inner_area.height).saturating_sub(pinned_rows);
         let answer_area = Rect {
             y: inner_area
@@ -909,7 +908,12 @@ impl QuestionDialog {
             .enumerate()
             .filter(|(i, _)| self.form.answer_at(*i).is_some())
             .count();
-        let mut title = format!(" {}/{}", self.form.current + 1, total);
+        let prefix = if popup_width >= 34 {
+            " Question · "
+        } else {
+            " "
+        };
+        let mut title = format!("{prefix}{}/{}", self.form.current + 1, total);
         let state = self.state();
         if state.detail.scrollable && state.viewport.overflows() {
             title.push_str(if state.page_list {
@@ -933,8 +937,7 @@ impl QuestionDialog {
     }
 
     fn render_review(&mut self, frame: &mut Frame, area: Rect, width: u16) {
-        let block = modal_block("", Line::default());
-        let inner_width = block.inner(Rect::new(0, 0, width, area.height)).width;
+        let inner_width = modal_inner(Rect::new(0, 0, width, area.height)).width;
         let mut lines = Vec::new();
         let mut rows = 0;
         let mut target = None;
@@ -991,7 +994,7 @@ impl QuestionDialog {
             }
         }
         let popup = centered_area(area, width, rows + 2);
-        let inner = block.inner(popup);
+        let inner = modal_inner(popup);
         let key = QuestionLayoutKey {
             inner_width,
             popup_height: popup.height,
@@ -1286,7 +1289,7 @@ struct WholeBody {
 
 fn selected_style(selected: bool) -> Style {
     if selected {
-        selection_style()
+        crate::chrome::list_focus_style()
     } else {
         Style::default()
     }
@@ -1312,7 +1315,7 @@ fn push_measured_segment(
 ) -> RowRange {
     if selected {
         for line in &mut segment {
-            style_selected_line(line);
+            line.style = line.style.patch(selected_style(true));
         }
     }
     let range = RowRange::from_start_len(*current_rows, rows);
@@ -1342,11 +1345,16 @@ fn paint_focus_selection(
     let screen_end = area
         .y
         .saturating_add(rows_to_u16(end.saturating_sub(visible.start())));
-    paint_selection(
+    paint_surface(
         frame.buffer_mut(),
-        area,
-        ScreenRows::new(screen_start, screen_end),
-        selection_style(),
+        Rect::new(
+            area.x,
+            screen_start,
+            area.width,
+            screen_end.saturating_sub(screen_start),
+        )
+        .intersection(area),
+        selected_style(true),
     );
 }
 
@@ -1528,26 +1536,11 @@ fn reconcile_prompt_viewport(
 }
 
 fn question_width(modal_body: Rect, has_details: bool) -> u16 {
-    let percent = if modal_body.width <= 48 {
-        100
-    } else if has_details {
-        92
-    } else {
-        70
-    };
-    ((u32::from(modal_body.width) * percent / 100) as u16)
-        .max(30)
-        .min(modal_body.width)
+    modal_body.width.min(if has_details { 112 } else { 86 })
 }
 
 fn centered_area(modal_body: Rect, width: u16, natural_height: usize) -> Rect {
-    let height = rows_to_u16(natural_height.min(usize::from(modal_body.height)));
-    Rect {
-        x: modal_body.x + modal_body.width.saturating_sub(width) / 2,
-        y: modal_body.y + modal_body.height.saturating_sub(height) / 2,
-        width,
-        height,
-    }
+    centered_dialog(modal_body, width, rows_to_u16(natural_height))
 }
 
 #[cfg(test)]
@@ -1950,7 +1943,7 @@ mod tests {
             assert_focus_reachable(&dialog);
             assert!(
                 buffer.content().iter().any(|cell| {
-                    cell.symbol() == "▌" && cell.bg == theme().surfaces.selection_background
+                    cell.symbol() == "▌" && cell.bg == crate::theme::chrome_colors().list_focus_fill
                 }),
                 "missing selected caret in {width}x{height}"
             );
@@ -2524,7 +2517,7 @@ mod tests {
                         ..EditorState::default()
                     };
                     let (_, measurement) =
-                        state.layout(EditorPrefix::Answer, selection_style(), width);
+                        state.layout(EditorPrefix::Answer, selected_style(true), width);
                     let (row, _, rows) = reference_editor_caret(&input, caret, width);
                     assert_eq!(
                         (measurement.caret_row, measurement.rows),
@@ -2563,7 +2556,7 @@ mod tests {
         state.measurement.set(Some(sentinel));
         assert_eq!(
             state
-                .layout(EditorPrefix::Answer, selection_style(), 20_000)
+                .layout(EditorPrefix::Answer, selected_style(true), 20_000)
                 .1,
             sentinel
         );
@@ -2651,7 +2644,10 @@ mod tests {
                     for x in inner_x..inner_x + key.inner_width {
                         assert_eq!(
                             buffer[(x, y)].bg,
-                            selection_style().bg.unwrap(),
+                            Style::new()
+                                .bg(crate::theme::chrome_colors().list_focus_fill)
+                                .bg
+                                .unwrap(),
                             "selection must include suffix rows and their blank right-hand cells"
                         );
                     }

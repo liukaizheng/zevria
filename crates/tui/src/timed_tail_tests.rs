@@ -149,7 +149,7 @@ fn routine_first_attempts_keep_the_ordinary_display_for_each_model_call() {
                 now,
             );
             let waiting = rendered_text(&mut app, 160, 20);
-            assert!(waiting.contains("running…"));
+            assert!(waiting.contains("⠏ Turn #1 · 0s elapsed"));
             for phase in [
                 NetworkStatus::AttemptStarted,
                 NetworkStatus::Connecting,
@@ -427,16 +427,16 @@ fn child_network_warning_is_isolated_from_root_preview_and_cleared_on_completion
 }
 
 const TIMED_FRAMES: [(u64, &str); 6] = [
-    (0, "◐"),
-    (249, "◐"),
-    (250, "◓"),
-    (500, "◑"),
-    (750, "◒"),
-    (1000, "◐"),
+    (0, "⠏"),
+    (249, "⠏"),
+    (250, "⠹"),
+    (500, "⠼"),
+    (750, "⠧"),
+    (1000, "⠏"),
 ];
 
 #[test]
-fn actual_tail_spinner_is_info_colored_independently_of_headline() {
+fn live_tail_markers_and_text_keep_distinct_semantic_inks() {
     for phase in ["waiting", "streaming", "compacting", "retrying"] {
         let mut app = App::new();
         let now = Instant::now();
@@ -462,20 +462,37 @@ fn actual_tail_spinner_is_info_colored_independently_of_headline() {
             ),
             _ => {}
         }
-        for (millis, glyph) in TIMED_FRAMES {
+        let ink = crate::theme::theme();
+        let normal = matches!(phase, "waiting" | "streaming");
+        let caption = match phase {
+            "retrying" => "⚠ reconnecting",
+            "compacting" => "Compacting context…",
+            _ => "Turn #1 ·",
+        };
+        for (millis, spinner) in TIMED_FRAMES {
             app.observe_clock(now + Duration::from_millis(millis));
             let buffer = rendered_buffer(&mut app, 100, 20);
-            let (x, y) = (0..buffer.area.height)
-                .flat_map(|y| (0..buffer.area.width).map(move |x| (x, y)))
-                .find(|&position| buffer[position].symbol() == glyph)
-                .unwrap();
-            assert_eq!(buffer[(x, y)].fg, crate::theme::theme().feedback.info);
+            let content = conversation_content_area(&buffer, false);
+            let x = content.x;
+            let y = (content.y..content.bottom())
+                .find(|&y| buffer_row_text(&buffer, y).contains(caption))
+                .expect("live status row");
+            assert_eq!(buffer[(x, y)].symbol(), spinner, "{phase} at {millis}ms");
+            assert_eq!(buffer[(x + 1, y)].symbol(), " ");
+            assert_eq!(
+                buffer[(x, y)].fg,
+                if normal {
+                    crate::theme::chrome_colors().running_summary
+                } else {
+                    ink.feedback.info
+                }
+            );
             assert_eq!(
                 buffer[(x + 2, y)].fg,
-                if phase == "retrying" {
-                    crate::theme::theme().feedback.warning
-                } else {
-                    crate::theme::theme().text.muted
+                match phase {
+                    "retrying" => ink.feedback.warning,
+                    _ if normal => ink.text.secondary,
+                    _ => ink.text.muted,
                 }
             );
         }
@@ -483,7 +500,7 @@ fn actual_tail_spinner_is_info_colored_independently_of_headline() {
 }
 
 fn assert_spinner(text: &str, expected: &str) {
-    for glyph in ["◐", "◓", "◑", "◒"] {
+    for glyph in ["⠏", "⠹", "⠼", "⠧"] {
         assert_eq!(
             text.matches(glyph).count(),
             usize::from(glyph == expected),
@@ -516,15 +533,15 @@ fn numbered_header_only_tail_refreshes_decoration_outside_selection_and_gutter()
     let rebuilds = (app.view_cache().rebuilds, app.view_cache().block_rebuilds);
     assert_eq!(header_height, 1);
     assert_blank_conversation_row(&reference, content.y + 1);
-    let gutter = crate::frame_layout::Metrics::for_height(reference.area.height).hpad_left;
+    let gutter = content.x.saturating_sub(crate::chrome::TRANSCRIPT_GUTTER);
     assert_eq!(
-        reference[(gutter, content.y)].fg,
-        crate::theme::ZEVRIA_DARK.roles.assistant
+        reference[(content.x, content.y)].fg,
+        crate::theme::TUI_DEFAULT.roles.assistant
     );
     assert_eq!(
         reference[(gutter, content.y + 2)].symbol(),
         " ",
-        "spinner has no assistant gutter"
+        "turn summary has no assistant gutter"
     );
     double_escape(&mut app);
     assert_eq!(
@@ -541,7 +558,7 @@ fn numbered_header_only_tail_refreshes_decoration_outside_selection_and_gutter()
                 .count(),
             1
         );
-        assert_spinner(&text, glyph);
+        assert!(text.contains(&format!("{glyph} Turn #1 · {}s elapsed", millis / 1000)));
         assert_eq!(
             app.view_cache().streaming().unwrap().0[0].spans[..2],
             header_spans
@@ -631,10 +648,13 @@ fn timed_stream_headers_advance_without_tokens_or_semantic_body_rebuilds() {
                 rendered_buffer(&mut app, width, 30);
                 let (lines, height) = app.view_cache().streaming().unwrap();
                 assert_eq!(
-                    line_text(&lines[0]),
-                    format!(
-                        "● Assistant · #(1 - 1) · {}",
-                        crate::text::format_elapsed(Duration::from_secs(seconds))
+                    role_label_text(&lines[0]),
+                    crate::text::truncate_display_width(
+                        &format!(
+                            "● Assistant · #(1 - 1) · {}",
+                            crate::text::format_elapsed(Duration::from_secs(seconds))
+                        ),
+                        usize::from(wrap_width)
                     )
                 );
                 assert_eq!(lines[1..], body);
@@ -740,11 +760,11 @@ fn pending_clock_starts_at_input_lock_and_waiting_frames_derive_from_elapsed() {
     }
     start_at(&mut app, now + Duration::from_secs(12));
     assert_eq!(elapsed(&mut app), Some(Duration::from_secs(12)));
-    assert!(rendered_text(&mut app, 80, 12).contains("◐ running… · 12s"));
+    assert!(rendered_text(&mut app, 80, 12).contains("⠏ Turn #1 · 12s elapsed"));
     // Rendering and backward observations cannot advance or rewind the clock.
     app.observe_clock(now);
     assert_eq!(elapsed(&mut app), Some(Duration::from_secs(12)));
-    assert!(rendered_text(&mut app, 80, 12).contains("◐ running… · 12s"));
+    assert!(rendered_text(&mut app, 80, 12).contains("⠏ Turn #1 · 12s elapsed"));
 }
 
 #[test]
@@ -768,8 +788,8 @@ fn tools_keep_waiting_and_retry_tails_and_progress_replaces_the_notice() {
     );
     assert_eq!(tool_status(&app, 0, 0), ToolCallStatus::Executing);
     let text = rendered_rows(&mut app, 120, 16).join("\n");
-    assert!(text.contains("slow tool ◐"));
-    assert!(text.contains("◐ running… · 12s"));
+    assert!(text.contains("slow tool ⠏"));
+    assert!(text.contains("⠏ Turn #1 · 12s elapsed"));
     assert_eq!(
         text.matches("Assistant").count(),
         1,
@@ -781,13 +801,13 @@ fn tools_keep_waiting_and_retry_tails_and_progress_replaces_the_notice() {
         app.observe_clock(now + Duration::from_secs(12) + Duration::from_millis(millis));
         let text = rendered_rows(&mut app, 120, 16).join("\n");
         assert!(
-            text.contains("slow tool ◐"),
+            text.contains("slow tool ⠏"),
             "cached tool icon stays static"
         );
-        assert_spinner(
-            text.lines().find(|line| line.contains("running…")).unwrap(),
-            glyph,
-        );
+        assert!(text.contains(&format!(
+            "{glyph} Turn #1 · {}s elapsed",
+            12 + millis / 1000
+        )));
         assert_eq!(app.view_cache().entries()[0].lines, cached);
         assert_eq!(
             (app.view_cache().rebuilds, app.view_cache().block_rebuilds),
@@ -800,9 +820,9 @@ fn tools_keep_waiting_and_retry_tails_and_progress_replaces_the_notice() {
         now + Duration::from_secs(13),
     );
     let text = rendered_rows(&mut app, 120, 16).join("\n");
-    assert!(text.contains("slow tool ◐"));
+    assert!(text.contains("slow tool ⠏"));
     assert!(text.contains(
-        "◐ ⚠ reconnecting (attempt 2) · next attempt in 4s · retrying up to 4m 44s · 13s"
+        "⠏ ⚠ reconnecting (attempt 2) · next attempt in 4s · retrying up to 4m 44s · 13s"
     ));
     assert_eq!(
         text.matches("Assistant").count(),
@@ -813,7 +833,7 @@ fn tools_keep_waiting_and_retry_tails_and_progress_replaces_the_notice() {
         text.lines()
             .find(|line| line.contains("reconnecting"))
             .unwrap(),
-        "◐",
+        "⠏",
     );
     reduce_at(
         &mut app,
@@ -830,11 +850,11 @@ fn tools_keep_waiting_and_retry_tails_and_progress_replaces_the_notice() {
     );
     assert!(app.retry_notice().is_none());
     assert_eq!(elapsed(&mut app), Some(Duration::from_secs(15)));
-    assert!(rendered_text(&mut app, 120, 16).contains("running… · 15s"));
+    assert!(rendered_text(&mut app, 120, 16).contains("⠏ Turn #1 · 15s elapsed"));
 }
 
 #[test]
-fn streaming_status_animates_outside_caches_even_for_opaque_or_empty_bodies() {
+fn streaming_turn_summary_ticks_outside_caches_even_for_opaque_or_empty_bodies() {
     for (message, has_message_rows) in [
         (Message::assistant("cached streamed body"), true),
         (opaque_reasoning_message(), false),
@@ -857,7 +877,7 @@ fn streaming_status_animates_outside_caches_even_for_opaque_or_empty_bodies() {
             now,
         );
         let first = rendered_text(&mut app, 100, 16);
-        assert!(first.contains("◐ streaming · 0s"));
+        assert!(first.contains("⠏ Turn #1 · 0s elapsed"));
         assert_eq!(
             first.matches("Assistant").count(),
             usize::from(has_message_rows)
@@ -867,11 +887,10 @@ fn streaming_status_animates_outside_caches_even_for_opaque_or_empty_bodies() {
             .streaming()
             .map(|(lines, _)| lines.to_vec());
         let rebuilds = (app.view_cache().rebuilds, app.view_cache().block_rebuilds);
-        for (millis, glyph) in TIMED_FRAMES {
+        for (millis, glyph) in TIMED_FRAMES.into_iter().chain([(1_250, "⠹")]) {
             app.observe_clock(now + Duration::from_millis(millis));
             let text = rendered_text(&mut app, 100, 16);
-            assert!(text.contains(&format!("{glyph} streaming · {}s", millis / 1000)));
-            assert_spinner(&text, glyph);
+            assert!(text.contains(&format!("{glyph} Turn #1 · {}s elapsed", millis / 1000)));
             assert_eq!(
                 text.matches("Assistant").count(),
                 usize::from(has_message_rows)
@@ -885,8 +904,7 @@ fn streaming_status_animates_outside_caches_even_for_opaque_or_empty_bodies() {
         }
         app.observe_clock(now + Duration::from_secs(65));
         let text = rendered_text(&mut app, 100, 16);
-        assert_eq!(text.matches("◐ streaming · 1m 05s").count(), 1);
-        assert_spinner(&text, "◐");
+        assert_eq!(text.matches("⠏ Turn #1 · 1m 05s elapsed").count(), 1);
         assert_eq!(
             text.matches("cached streamed body").count(),
             first.matches("cached streamed body").count()
@@ -929,20 +947,20 @@ fn retry_countdown_rounds_up_expires_without_recovery_and_uses_warning_style() {
         received,
     );
     for (millis, glyph, wording) in [
-        (0, "◐", "next attempt in 2s"),
-        (249, "◐", "next attempt in 2s"),
-        (250, "◓", "next attempt in 2s"),
-        (500, "◑", "next attempt in 1s"),
-        (750, "◒", "next attempt in 1s"),
-        (1000, "◐", "next attempt in 1s"),
-        (1500, "◑", "waiting for next attempt to start"),
-        (1750, "◒", "waiting for next attempt to start"),
-        (2000, "◐", "waiting for next attempt to start"),
-        (2249, "◐", "waiting for next attempt to start"),
-        (2250, "◓", "waiting for next attempt to start"),
-        (2500, "◑", "waiting for next attempt to start"),
-        (2750, "◒", "waiting for next attempt to start"),
-        (3000, "◐", "waiting for next attempt to start"),
+        (0, "⠏", "next attempt in 2s"),
+        (249, "⠏", "next attempt in 2s"),
+        (250, "⠹", "next attempt in 2s"),
+        (500, "⠼", "next attempt in 1s"),
+        (750, "⠧", "next attempt in 1s"),
+        (1000, "⠏", "next attempt in 1s"),
+        (1500, "⠼", "waiting for next attempt to start"),
+        (1750, "⠧", "waiting for next attempt to start"),
+        (2000, "⠏", "waiting for next attempt to start"),
+        (2249, "⠏", "waiting for next attempt to start"),
+        (2250, "⠹", "waiting for next attempt to start"),
+        (2500, "⠼", "waiting for next attempt to start"),
+        (2750, "⠧", "waiting for next attempt to start"),
+        (3000, "⠏", "waiting for next attempt to start"),
     ] {
         app.observe_clock(received + Duration::from_millis(millis));
         let text = rendered_text(&mut app, 120, 14);
@@ -1012,7 +1030,7 @@ fn retry_countdown_rounds_up_expires_without_recovery_and_uses_warning_style() {
         received + Duration::from_secs(4),
     );
     assert!(app.retry_notice().is_none());
-    assert!(rendered_text(&mut app, 120, 14).contains("streaming · 16s"));
+    assert!(rendered_text(&mut app, 120, 14).contains("⠏ Turn #1 · 16s elapsed"));
 }
 
 #[test]
@@ -1085,7 +1103,8 @@ fn compaction_animates_without_a_header_and_keeps_whole_operation_time() {
             };
             assert_eq!(elapsed(&mut app), Some(Duration::from_secs(expected)));
             assert!(
-                rendered_text(&mut app, 100, 12).contains(&format!("◐ running… · {expected}s"))
+                rendered_text(&mut app, 100, 12)
+                    .contains(&format!("⠏ Turn #1 · {expected}s elapsed"))
             );
         }
     }
@@ -1154,7 +1173,7 @@ fn accepted_terminals_and_restoration_remove_timers_and_retry_notices() {
             app.restore(vec![TranscriptItem::Message(Message::user("restored"))]);
             assert_eq!(elapsed(&mut app), None);
             assert!(app.retry_notice().is_none());
-            assert!(!rendered_text(&mut app, 100, 12).contains("running…"));
+            assert!(!rendered_text(&mut app, 100, 12).contains(" elapsed"));
         }
     }
 }
@@ -1184,7 +1203,7 @@ fn pending_plan_decisions_hide_the_tail_and_settlement_does_not_leak_time() {
         assert!(app.is_busy());
         app.observe_clock(now + Duration::from_secs(10));
         assert_eq!(elapsed(&mut app), None);
-        assert!(!rendered_text(&mut app, 120, 30).contains("running…"));
+        assert!(!rendered_text(&mut app, 120, 30).contains(" elapsed"));
         let implementation_id = zevria_workflow::PlanImplementationId::new();
         let handoff =
             zevria_workflow::PlanHandoff::new(implementation_id, artifact.clone(), "source");
@@ -1361,7 +1380,7 @@ fn child_call_clocks_are_independent_across_switches_and_hidden_completion() {
     views.observe_clock(now + Duration::from_secs(100));
     let text = rendered_views_text(&mut views, 120, 25);
     assert!(text.contains("● Assistant · #(1 - 1) · 20s"));
-    assert!(!text.contains("running…"));
+    assert!(!text.contains(" elapsed"));
     views.handle_event(ctrl('o'));
     assert!(views.clock_required());
     views.observe_clock(now + Duration::from_secs(101));
@@ -1407,7 +1426,7 @@ fn clock_redraws_follow_visible_native_lifecycle_not_hidden_root_or_acp_work() {
     views.handle_event(ctrl('i'));
     assert!(views.clock_required());
     views.observe_clock(now + Duration::from_secs(12));
-    assert!(rendered_views_text(&mut views, 100, 14).contains("running… · 12s"));
+    assert!(rendered_views_text(&mut views, 100, 14).contains("⠏ Turn #1 · 12s elapsed"));
     views.apply(SessionEvent::Subtask(SubtaskEvent::Session {
         id,
         event: Box::new(SessionEvent::Turn(TurnEvent::Cancelled {
@@ -1437,5 +1456,5 @@ fn clock_redraws_follow_visible_native_lifecycle_not_hidden_root_or_acp_work() {
         !views.clock_required(),
         "ACP panes do not fabricate native operation timers"
     );
-    assert!(!rendered_views_text(&mut views, 100, 14).contains("running…"));
+    assert!(!rendered_views_text(&mut views, 100, 14).contains(" elapsed"));
 }

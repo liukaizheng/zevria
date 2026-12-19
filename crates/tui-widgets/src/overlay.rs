@@ -1,19 +1,19 @@
 //! Shared modal chrome and geometry-aware list/inspect navigation.
 use crate::{
-    chrome::{self, ScreenRows},
+    chrome::{self, list_focus_style},
     theme::theme,
     viewport::{RowRange, Viewport, rows_to_u16},
 };
 use ratatui::{
     Frame,
     layout::Rect,
-    text::Line,
-    widgets::{Block, BorderType, Clear, Padding},
+    style::{Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Clear, Padding},
 };
 
-pub fn modal_block(title: impl Into<Line<'static>>, footer: Line<'static>) -> Block<'static> {
+fn modal_block(title: Line<'static>, footer: Line<'static>) -> Block<'static> {
     Block::bordered()
-        .border_type(BorderType::Rounded)
         .padding(Padding::new(
             chrome::CHROME_PAD_LEFT.saturating_sub(1),
             chrome::CHROME_PAD_RIGHT.saturating_sub(1),
@@ -32,12 +32,53 @@ pub fn modal(
     title: impl Into<Line<'static>>,
     footer: Line<'static>,
 ) -> Rect {
-    let block = modal_block(title, footer);
-    let inner = block.inner(area);
+    let inner = modal_inner(area);
     frame.render_widget(Clear, area);
     chrome::paint_surface(frame.buffer_mut(), area, chrome::overlay_style());
-    frame.render_widget(block, area);
+    if inner != area {
+        let mut title = title.into();
+        let title_width = usize::from(area.width.saturating_sub(3));
+        // Callers may provide styled titles; put the rule in its own span.
+        crate::text::truncate_line(&mut title, title_width);
+        title.spans.insert(
+            0,
+            Span::styled("─", Style::new().fg(theme().surfaces.border_strong)),
+        );
+        frame.render_widget(modal_block(title, footer), area);
+    }
     inner
+}
+
+pub fn modal_inner(area: Rect) -> Rect {
+    if area.width < 6 || area.height < 3 {
+        // A border must never consume the only actionable row.
+        return area;
+    }
+    modal_block(Line::default(), Line::default()).inner(area)
+}
+
+pub fn centered_dialog(bounds: Rect, width: u16, height: u16) -> Rect {
+    let width = width.min(bounds.width);
+    let height = height.min(bounds.height);
+    Rect::new(
+        bounds.x + (bounds.width - width) / 2,
+        bounds.y + (bounds.height - height) / 2,
+        width,
+        height,
+    )
+}
+
+pub fn focus_marker(current: bool) -> Span<'static> {
+    if current {
+        Span::styled(
+            "▸ ",
+            Style::new()
+                .fg(crate::theme::chrome_colors().list_focus_marker)
+                .add_modifier(Modifier::BOLD),
+        )
+    } else {
+        Span::raw("  ")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,7 +202,7 @@ impl ListNav {
     }
     pub fn style_line(&self, index: usize, line: &mut Line<'static>) {
         if index == self.selected {
-            chrome::style_selected_line(line);
+            line.style = line.style.patch(list_focus_style());
         }
     }
     pub fn paint_selected(&self, frame: &mut Frame, area: Rect) {
@@ -178,11 +219,10 @@ impl ListNav {
             let end = area.y.saturating_add(rows_to_u16(
                 row.end().min(visible.end()).saturating_sub(visible.start()),
             ));
-            chrome::paint_selection(
+            chrome::paint_surface(
                 frame.buffer_mut(),
-                area,
-                ScreenRows::new(start, end),
-                chrome::selection_style(),
+                Rect::new(area.x, start, area.width, end.saturating_sub(start)).intersection(area),
+                list_focus_style(),
             );
         }
     }

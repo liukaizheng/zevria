@@ -6,7 +6,7 @@ use ratatui::{
     crossterm::event::KeyEvent,
     layout::Rect,
     text::{Line, Span},
-    widgets::{List, ListItem, Paragraph, Wrap},
+    widgets::{Paragraph, Wrap},
 };
 use std::ops::{Deref, DerefMut};
 use zevria_foundation::SessionMode;
@@ -28,7 +28,7 @@ use zevria_session_api::SessionCommand;
 
 use crate::hints::{Eligibility, hint_line};
 use crate::input::{Action, ChordState, KeyContext};
-use zevria_tui_widgets::overlay::{ListNav, modal};
+use zevria_tui_widgets::overlay::{ListNav, centered_dialog, focus_marker, modal};
 
 #[cfg(test)]
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
@@ -292,14 +292,12 @@ impl ModelPicker {
         }
     }
     pub fn render(&mut self, frame: &mut Frame, body: Rect) {
-        let width = body.width.saturating_sub(4).min(100);
-        let height = body.height.min(18);
-        let area = Rect::new(
-            body.x + body.width.saturating_sub(width) / 2,
-            body.y + body.height.saturating_sub(height) / 2,
-            width,
-            height,
-        );
+        let height = if self.pending() || self.preview().is_some() {
+            16
+        } else {
+            (self.filtered().len().max(1) + 13).min(16) as u16
+        };
+        let area = centered_dialog(body, 92, height);
         let style = crate::chrome::overlay_style();
         let title = format!(
             " {} — {} ",
@@ -307,8 +305,8 @@ impl ModelPicker {
                 .scope
                 .map_or("Model", ModelSelectionScope::command),
             self.state.mode.map_or("", |mode| match mode {
-                SessionMode::Build => "Build role",
-                SessionMode::Plan => "Plan role",
+                SessionMode::Build => "Build",
+                SessionMode::Plan => "Plan",
             })
         );
         let hints = hint_line(
@@ -358,84 +356,113 @@ impl ModelPicker {
 
     fn render_selection(&mut self, frame: &mut Frame, inner: Rect) {
         let mut list_area = inner;
-        let error = self.error().map(|error| {
-            Paragraph::new(error.to_owned())
-                .style(crate::chrome::error_style())
-                .wrap(Wrap { trim: false })
-        });
-        // Reserve the controls before allocating list/header space; switching to
-        // a model without tiers must not change the list's measured page size.
-        let settings_height = inner
-            .height
-            .saturating_sub(u16::from(error.is_some()))
-            .min(2);
-        list_area.height -= settings_height;
-        let settings = Rect::new(inner.x, list_area.bottom(), inner.width, settings_height);
+        let filtered = self.filtered();
+        let staged = self.highlighted(&filtered);
         let show_filter = self.filtering || !self.filter.text().is_empty();
-        let filter_height = u16::from(show_filter && list_area.height > u16::from(error.is_some()));
-        let error_height = error.as_ref().map_or(0, |paragraph| {
-            // Preserve one list row where possible, even for a long rejection.
-            let limit = list_area
+        let filter_height = u16::from(show_filter && list_area.height > 0);
+        let error_rows = self
+            .error()
+            .map(|error| {
+                crate::text::wrap_lines(
+                    &error
+                        .lines()
+                        .map(|line| Line::styled(line.to_owned(), crate::chrome::error_style()))
+                        .collect::<Vec<_>>(),
+                    inner.width,
+                )
+            })
+            .unwrap_or_default();
+        let list_min = u16::from(list_area.height > 3 || error_rows.is_empty());
+        let error_min = u16::from(!error_rows.is_empty() && list_area.height > filter_height);
+        let settings_height = list_area
+            .height
+            .saturating_sub(filter_height + error_min + list_min)
+            .min(2);
+        let error_height = crate::viewport::rows_to_u16(error_rows.len()).min(4).min(
+            list_area
                 .height
-                .saturating_sub(filter_height + 1)
-                .max(1)
-                .min(list_area.height)
-                .min(4);
-            paragraph.line_count(inner.width).min(usize::from(limit)) as u16
-        });
-        list_area.height -= error_height;
-        let error_area = Rect::new(inner.x, list_area.bottom(), inner.width, error_height);
-        if let Some(error) = error {
-            frame.render_widget(error, error_area);
-        }
-
-        let style = crate::chrome::overlay_style();
-        let header_room = list_area.height.saturating_sub(filter_height + 1);
-        if header_room >= 2 {
+                .saturating_sub(settings_height + list_min + filter_height),
+        );
+        list_area.height -= settings_height + error_height;
+        let settings = Rect::new(inner.x, list_area.bottom(), inner.width, settings_height);
+        if error_height > 0 {
             frame.render_widget(
-                Paragraph::new(self.scope_label()).style(style),
+                Paragraph::new(error_rows),
+                Rect::new(inner.x, settings.bottom(), inner.width, error_height),
+            );
+        }
+        let muted = crate::chrome::dim_style();
+        let room = list_area.height.saturating_sub(filter_height);
+        if room >= 7 {
+            frame.render_widget(
+                Line::styled(self.scope_label(), muted),
                 take_rows(&mut list_area, 1),
             );
         }
-        if header_room >= 1 {
+        if room >= 5 {
             let current = self
                 .current
                 .as_ref()
                 .map_or_else(|| "unavailable".into(), ToString::to_string);
             frame.render_widget(
-                Paragraph::new(format!("Current: {current}")).style(style),
+                Line::from(vec![Span::styled("Current  ", muted), Span::raw(current)]),
                 take_rows(&mut list_area, 1),
             );
         }
-        let divider = || {
-            Paragraph::new("─".repeat(usize::from(inner.width))).style(
-                ratatui::style::Style::new().fg(crate::theme::theme().surfaces.border_strong),
-            )
-        };
-        if header_room >= 6 {
-            frame.render_widget(divider(), take_rows(&mut list_area, 1));
-            list_area.height -= 1;
+        if room >= 4
+            && let Some(staged) = staged
+        {
+            let model = &self.profiles[staged.profile];
+            let text = format!(
+                "{} · {} · {}",
+                model.context.profile,
+                model.reasoning_levels[staged.reasoning],
+                service_tier_label(staged.service_tier)
+            );
             frame.render_widget(
-                divider(),
-                Rect::new(inner.x, list_area.bottom(), inner.width, 1),
+                Line::from(vec![
+                    Span::styled("Staged   ", muted),
+                    Span::styled(
+                        text,
+                        ratatui::style::Style::new().fg(crate::theme::theme().feedback.warning),
+                    ),
+                ]),
+                take_rows(&mut list_area, 1),
             );
         }
-        if filter_height != 0 {
+        if room >= 9 {
+            crate::chrome::paint_rule(
+                frame.buffer_mut(),
+                take_rows(&mut list_area, 1),
+                ratatui::style::Style::new().fg(crate::theme::chrome_colors().rule),
+            );
+        }
+        if filter_height > 0 {
             let cursor = if self.filtering { "_" } else { "" };
             let query = truncate_display_width(
                 self.filter.text(),
                 usize::from(inner.width).saturating_sub(8 + cursor.len()),
             );
             frame.render_widget(
-                Paragraph::new(format!("Filter: {query}{cursor}")).style(style),
+                Line::styled(format!("Filter: {query}{cursor}"), muted),
                 take_rows(&mut list_area, 1),
             );
         }
-
-        let filtered = self.filtered();
+        let metrics = inner.width >= 50;
+        if metrics && room >= 7 {
+            let header = format!(
+                "{:<name$}{:>11}{:>9}{:>8}",
+                "Model",
+                "Input max",
+                "Context",
+                "Retain",
+                name = usize::from(inner.width) - 28
+            );
+            frame.render_widget(Line::styled(header, muted), take_rows(&mut list_area, 1));
+        }
         self.nav
             .reconcile(filtered.len(), usize::from(list_area.height));
-        self.render_settings(frame, settings, self.highlighted(&filtered));
+        self.render_settings(frame, settings, staged);
         if list_area.is_empty() {
             return;
         }
@@ -445,39 +472,49 @@ impl ModelPicker {
             } else {
                 "No selectable models"
             };
-            frame.render_widget(
-                Paragraph::new(label).style(crate::chrome::secondary_style()),
-                list_area,
-            );
+            frame.render_widget(Line::styled(label, muted), list_area);
             return;
         }
         let visible = self.nav.viewport.visible_range();
-        let items = visible.start()..visible.end();
-        let items = items
+        let rows = (visible.start()..visible.end())
             .map(|index| {
                 let profile = &self.state.profiles[filtered[index]].context;
                 let current = self
                     .current
                     .as_ref()
                     .is_some_and(|current| current.profile == profile.profile);
-                let selected = index == self.nav.selected;
-                let pointer = if selected { '▸' } else { ' ' };
-                let active = if current { '*' } else { ' ' };
-                ListItem::new(format!(
-                    "{pointer} {active} {} · input {} / context {} · retain {}",
-                    profile.profile,
-                    profile.input_token_limit,
-                    profile.context_window_tokens,
-                    profile.retained_user_tokens,
-                ))
-                .style(if selected {
-                    crate::chrome::selection_style()
+                let active = if current {
+                    Span::styled(
+                        "* ",
+                        ratatui::style::Style::new().fg(crate::theme::theme().feedback.success),
+                    )
                 } else {
-                    style
-                })
+                    Span::raw("  ")
+                };
+                let name_width =
+                    usize::from(inner.width).saturating_sub(4 + if metrics { 28 } else { 0 });
+                let name = truncate_display_width(&profile.profile.to_string(), name_width);
+                let mut spans = vec![
+                    focus_marker(index == self.nav.selected),
+                    active,
+                    Span::raw(name.clone()),
+                ];
+                if metrics {
+                    spans.push(Span::styled(
+                        format!(
+                            "{}{:>11}{:>9}{:>8}",
+                            " ".repeat(name_width - display_width(&name)),
+                            crate::status::format_token_count(profile.input_token_limit),
+                            crate::status::format_token_count(profile.context_window_tokens),
+                            crate::status::format_token_count(profile.retained_user_tokens)
+                        ),
+                        muted,
+                    ));
+                }
+                Line::from(spans)
             })
             .collect::<Vec<_>>();
-        frame.render_widget(List::new(items).style(style), list_area);
+        frame.render_widget(Paragraph::new(rows), list_area);
         self.nav.paint_selected(frame, list_area);
         render_scrollbar(frame, list_area, &self.nav.viewport);
     }
@@ -563,11 +600,16 @@ fn take_rows(area: &mut Rect, height: u16) -> Rect {
 }
 
 fn selected_pill(text: String) -> Span<'static> {
-    Span::styled(text, crate::chrome::selection_style())
+    Span::styled(
+        text,
+        ratatui::style::Style::new()
+            .fg(crate::theme::theme().feedback.warning)
+            .add_modifier(ratatui::style::Modifier::BOLD),
+    )
 }
 
 fn setting_heading(title: &str, keys: &str) -> String {
-    format!("{title:<6} [{keys}]  ")
+    format!("{title:<6} ({keys})  ")
 }
 
 /// Fit a contiguous option window around the selected pill. The arrows tell

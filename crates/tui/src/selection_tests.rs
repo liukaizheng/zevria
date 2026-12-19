@@ -57,7 +57,7 @@ fn inspect_status_tracks_selection_without_moving_identity_or_hints() {
     let rows = rendered_rows(&mut app, 24, 20);
     assert!(rows[0].trim().starts_with("◂ Explore · A long"));
     assert!(rows[0].contains('…'));
-    assert_eq!(rows[18].trim(), "Ctrl+O root · ? help");
+    assert_eq!(rows[18], " Ctrl+O root     ? help ");
     assert_eq!(rows[19].trim(), "● Explore · Normal");
 
     press_v(&mut app);
@@ -193,8 +193,8 @@ fn elapsed_header_wrapping_keeps_selected_and_folded_body_paint_separate() {
         }
     }
     assert!(
-        saw_growth,
-        "the duration crossed a real wrapped-header boundary"
+        !saw_growth,
+        "role headers stay one row across duration changes"
     );
 }
 
@@ -812,7 +812,9 @@ fn selection_shortcuts_select_the_bottom_visible_item_not_the_transcript_tail() 
         assert_eq!(app.view_scroll(), 3);
         let content = conversation_content_area(&after, false);
         for y in content.y..content.bottom() {
-            assert_eq!(buffer_row_text(&before, y), buffer_row_text(&after, y));
+            for x in content.x..content.right() {
+                assert_eq!(before[(x, y)].symbol(), after[(x, y)].symbol());
+            }
         }
         assert_eq!(
             app.handle_event(key(KeyCode::Char('y'))),
@@ -849,16 +851,21 @@ fn bottom_clipped_block_wins_over_a_later_block_in_the_same_message() {
         assert_eq!(app.selection_scope(), Some(SelectionScope::Message));
         let message_buffer = rendered_buffer(&mut app, 80, 11);
         let content = conversation_content_area(&message_buffer, false);
-        assert_eq!(
-            message_buffer[(content.x, content.bottom() - 2)].bg,
-            SELECTION_BG
-        );
+        // In message scope, the blank spacer belongs to the same painted band.
+        let gap_y = content.bottom() - 2;
+        for x in content.x - 2..content.right() {
+            assert_eq!(message_buffer[(x, gap_y)].symbol(), " ");
+            assert_eq!(message_buffer[(x, gap_y)].bg, SELECTION_BG);
+        }
         app.handle_event(key(KeyCode::Enter));
         let buffer = rendered_buffer(&mut app, 80, 11);
         assert_eq!(app.view_scroll(), 0);
         let content = conversation_content_area(&buffer, false);
         assert_eq!(buffer[(content.x, content.bottom() - 1)].bg, SELECTION_BG);
-        assert_ne!(buffer[(content.x, content.bottom() - 2)].bg, SELECTION_BG);
+        assert!(
+            (content.x - 2..content.right())
+                .all(|x| buffer[(x, gap_y)].bg == TUI_DEFAULT.surfaces.canvas)
+        );
 
         app.handle_event(key(KeyCode::Down));
         assert_eq!(app.selection(), cursor(0, 2));

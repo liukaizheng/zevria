@@ -10,11 +10,23 @@ fn normal_help_is_scrollable_and_esc_q_question_mark_close_without_editing() {
         assert_eq!(app.surface().id.kind, crate::input::SurfaceKind::Help);
         let first = rendered_text(&mut app, 60, 24);
         assert!(first.contains("Normal help"), "{first}");
-        assert!(first.contains("i input"));
+        // With the open composer, the input section can start on page two.
+        app.handle_event(key(KeyCode::PageDown));
+        let next = rendered_text(&mut app, 60, 24);
+        assert!(
+            first.contains("i input") || next.contains("i input"),
+            "{first}\n{next}"
+        );
         app.handle_event(key(KeyCode::End));
         let last = rendered_text(&mut app, 60, 24);
-        assert!(last.contains("zR unfold all"), "{last}");
+        assert!(last.contains("? help"), "{last}");
         assert_ne!(first, last);
+        app.handle_event(key(KeyCode::PageUp));
+        let previous = rendered_text(&mut app, 60, 24);
+        assert!(
+            last.contains("zR unfold all") || previous.contains("zR unfold all"),
+            "{previous}\n{last}"
+        );
         app.handle_event(Event::Paste("not a draft edit".into()));
         assert_eq!(app.input(), "retained draft");
         assert!(!cursor_visible_after_render(&mut app, 60, 24));

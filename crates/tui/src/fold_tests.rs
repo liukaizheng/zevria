@@ -878,7 +878,7 @@ fn span_summary_selection_navigation_enter_and_yank() {
     let summary_y = (0..buffer.area.height)
         .find(|&y| buffer_row_text(&buffer, y).contains("▸ 4 notes"))
         .unwrap();
-    let selection_bg = crate::chrome::selection_style().bg.unwrap();
+    let selection_bg = SELECTION_BG;
     for y in 0..buffer.area.height {
         assert_eq!(
             (0..buffer.area.width).any(|x| buffer[(x, y)].bg == selection_bg),
@@ -1108,7 +1108,7 @@ fn za_folds_selected_message_to_one_row_with_marker_and_count() {
         .map(|y| buffer_row_text(&buffer, y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(text.contains("● You"));
+    assert!(text.contains("› You"));
     assert!(text.contains("▸ row 0 · 5 more rows"));
     assert!(!text.contains("row 3"));
     let entry = &app.view_cache().entries()[0];
@@ -1119,11 +1119,11 @@ fn za_folds_selected_message_to_one_row_with_marker_and_count() {
         .iter()
         .find(|line| line_text(line).contains('▸'))
         .unwrap();
-    assert_eq!(row.style.bg, crate::chrome::selection_style().bg);
+    assert_eq!(row.style.bg, None, "selection is painted, not cached");
     let summary_y = (0..buffer.area.height)
         .find(|&y| buffer_row_text(&buffer, y).contains('▸'))
         .unwrap();
-    let selection_bg = crate::chrome::selection_style().bg.unwrap();
+    let selection_bg = SELECTION_BG;
     assert!(buffer.content().iter().any(|cell| cell.bg == selection_bg));
     for y in 0..buffer.area.height {
         let selected_cells = (0..buffer.area.width).any(|x| buffer[(x, y)].bg == selection_bg);
@@ -1311,10 +1311,12 @@ fn folds_survive_tool_revision_bumps_and_diagnostics_toggle() {
     finish_edit(&mut app, &numbered_lines(6));
     let text = rendered_text(&mut app, 80, 20);
     assert!(folded(&app, 0, 0));
-    assert!(text.contains("▸ ◆ edit src/main.rs ✗ · 6 more rows"));
+    assert!(text.contains("▸ ◆ edit · src/main.rs ✗ · 6 more rows"));
     assert!(!text.contains("row 3"));
     chord(&mut app, 'o');
-    assert!(rendered_text(&mut app, 80, 20).contains("row 3"));
+    let expanded = rendered_text(&mut app, 80, 20);
+    assert!(expanded.contains("row 3"));
+    assert!(expanded.contains("✗ failed"));
 
     let (mut inspect, mut reducer) = acp_transcript_app();
     apply_agent_event(
@@ -1664,7 +1666,7 @@ fn bulk_fold_hides_only_the_current_streaming_snapshot() {
     let text = rendered_text(&mut app, 80, 24);
     assert!(!text.contains("provisional body"));
     assert!(
-        text.contains("streaming ·"),
+        text.contains("⠏ Turn #1 ·") && text.contains(" elapsed"),
         "the progress row stays visible"
     );
     app.reduce_without_effects(snapshot("fresh snapshot"));
@@ -2237,7 +2239,7 @@ fn message_scope_recall_uses_first_editable_block() {
 }
 
 #[test]
-fn message_selection_rebuilds_only_the_affected_entries() {
+fn message_selection_reuses_the_semantic_cache() {
     let mut app = App::new();
     for _ in 0..3 {
         app.seed_history_entry(HistoryEntry::Conversation(ConversationEntry {
@@ -2255,8 +2257,8 @@ fn message_selection_rebuilds_only_the_affected_entries() {
     let blocks = app.view_cache().block_rebuilds;
     app.handle_event(key(KeyCode::Char('j')));
     rendered_text(&mut app, 80, 24);
-    assert_eq!(app.view_cache().rebuilds, entries + 2);
-    assert_eq!(app.view_cache().block_rebuilds, blocks + 6);
+    assert_eq!(app.view_cache().rebuilds, entries);
+    assert_eq!(app.view_cache().block_rebuilds, blocks);
     let entry = &app.view_cache().entries()[1];
     assert_eq!(
         entry.selection,
@@ -2269,7 +2271,7 @@ fn message_selection_rebuilds_only_the_affected_entries() {
         assert!(
             entry.lines[body.start()..body.end()]
                 .iter()
-                .all(|line| line.style.bg == crate::chrome::selection_style().bg)
+                .all(|line| line.style.bg != Some(SELECTION_BG))
         );
     }
     for pair in entry.items.windows(2) {
@@ -2278,14 +2280,14 @@ fn message_selection_rebuilds_only_the_affected_entries() {
         assert_eq!(gap.style, ratatui::style::Style::default());
     }
     rendered_text(&mut app, 80, 24);
-    assert_eq!(app.view_cache().rebuilds, entries + 2);
+    assert_eq!(app.view_cache().rebuilds, entries);
     app.handle_event(key(KeyCode::Enter));
     rendered_text(&mut app, 80, 24);
-    assert_eq!(app.view_cache().rebuilds, entries + 3);
+    assert_eq!(app.view_cache().rebuilds, entries);
     assert_eq!(
         app.view_cache().block_rebuilds,
-        blocks + 8,
-        "only the two newly unselected blocks rebuild"
+        blocks,
+        "drill-down only changes selection paint"
     );
 }
 

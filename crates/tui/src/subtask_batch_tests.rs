@@ -175,8 +175,8 @@ fn one_batch_rows_keep_stable_selection_and_independent_panes_with_duplicate_tit
     let rendered = rendered_views_text(&mut views, 160, 30);
     assert!(!rendered.contains("subtasks ·"));
     assert!(!rendered.contains("subtask launch"));
-    assert!(rendered.contains("◆ build · Duplicate title · pages/a ✓"));
-    assert!(rendered.contains("◆ explore · Duplicate title ◼"));
+    assert!(rendered.contains("◇ build · Duplicate title · pages/a ✓"));
+    assert!(rendered.contains("◇ explore · Duplicate title ◼"));
     assert!(!rendered.contains("SECRET"));
 }
 

@@ -765,16 +765,17 @@ Elapsed text uses completed seconds (`12s`, `1m 05s`, `1h 02m 03s`).
 
 Operation timing renders as a roleless status block without gutter accents,
 including wrapped status rows and retry details. The gutter remains reserved
-whitespace, preserving alignment and wrapping. Every timed phase animates with
-`◐ ◓ ◑ ◒`, derived from the already observed whole-operation elapsed time in
-250 ms frames. Waiting/running stays visible during tools as
-`◐ running… · 12s`; streaming shows `◐ streaming · 12s` even if the snapshot
-has no displayable message rows; manual compaction shows
-`◐ Compacting context… · 12s`. The status bar is also index-free, for example
-`Build · Waiting`; only transcript headers carry turn/call pairs.
-The running glyph uses `feedback.info` independently of the muted headline and
-elapsed text. Real committed and streamed messages retain
-their role headers and semantic accents; opaque reasoning remains opaque.
+whitespace, preserving alignment and wrapping. A single-cell four-dot corner
+rotates clockwise (`⠏ ⠹ ⠼ ⠧`) every 250 ms, using the already observed elapsed
+time for the whole operation. Waiting, tool execution and streaming share the
+same `⠏ Turn #1 · 12s elapsed` summary, even for a snapshot with no displayable
+rows. Unnumbered work shows `⠏ Running · 12s elapsed`. The marker uses the
+terminal's `running_summary` ink (amber by default), and the caption uses
+`text.secondary`. Preparation, MCP loading and compaction use `feedback.info`
+for the marker and muted text, e.g. `⠏ Compacting context… · 12s`.
+The status bar stays index-free, for example `Build · Waiting`. Real committed
+and streamed messages retain their role headers and semantic accents; opaque
+reasoning remains opaque.
 
 One layout-owned blank row separates visible transcript content from status,
 never a horizontal message divider. Status directly after committed history
@@ -787,7 +788,7 @@ persisted/model-input data and selection/copy history.
 
 Retry status uses the same info-colored animated `StatusIcon::Running` glyph,
 followed by a warning glyph and warning-colored headline/elapsed text, for example
-`◐ ⚠ reconnecting (attempt 3) · next attempt in 4s · retrying up to 4m 41s · 12s`.
+`⠏ ⚠ reconnecting (attempt 3) · next attempt in 4s · retrying up to 4m 41s · 12s`.
 The attempt is the upcoming attempt (without an attempt-cap denominator); the
 status bar shows `Reconnecting · attempt N`. A second receipt-time countdown
 shows the recovery window remaining. Quiet warnings use controller-computed
@@ -932,8 +933,8 @@ payloads remain unchanged. No header decoration becomes a selectable block.
 Plan-scope resets remain independent of origin: all accepted review inputs retain
 the review scope, including Initial inputs.
 
-The role header owns one mutable phase badge. Queued (`○`), dispatched (`◐`),
-cancelling (`◐ cancelling`), recovering (`◐ recovering N`, retaining the latest
+The role header owns one mutable phase badge. Queued (`○`), dispatched (`⠏`),
+cancelling (`⠏ cancelling`), recovering (`⠏ recovering N`, retaining the latest
 attempt number), failed (`✗`) and interrupted (`◼`) are projections of correlated
 host evidence. The running glyph is info-colored; separate cancelling/recovering
 explanatory spans are warning-colored.
@@ -980,7 +981,7 @@ existing semantic theme tokens, in generated light/dark themes and the fallback:
 | Icon | Meaning | Unselected foreground |
 | --- | --- | --- |
 | `○` | Pending | `text.muted` |
-| `◐◓◑◒` | Running | `feedback.info` |
+| `⠏ ⠹ ⠼ ⠧` | Running | `feedback.info` (Turn summary: `running_summary`) |
 | `✓` | Done | `feedback.success` |
 | `✗` | Failed | `feedback.error` |
 | `⊘` | Denied | `feedback.error` |
@@ -1012,9 +1013,9 @@ dismissed question uses `–`, and task/reconcile completion without both a resu
 and success metadata uses `?`, never an unearned `✓`. Hosted activity retains
 its per-action confirmation rules, full grouped counts and source ordering.
 Error-body visibility and compact diff eligibility are independent of glyph color.
-Clock-owned operation tails alone advance running frames every 250 ms; cached
-rows and badges use frame zero (`◐`). Clock-only frames do not invalidate completed
-content layouts. Fold summaries reserve status space and may omit `◆` only in
+Operation tails, job output titles and the Subtasks overlay advance running
+frames every 250 ms; cached rows and badges use frame zero (`⠏`). Clock-only
+frames do not invalidate completed content layouts. Fold summaries reserve status space and may omit `◆` only in
 the explicit tiny-width status-only fallback; zero-width areas paint nothing.
 
 Status glyphs and colors are presentation-only; they do not grant confirmation,
@@ -1336,13 +1337,13 @@ There is no hot reload or cache invalidation: root/child/ACP panes, session
 resume, and fresh Plan handoffs share the same palette until process restart.
 Configuration changes in another process apply only on a subsequent launch.
 
-Selection is a final compositing layer: selected rows use the selection
-background with canvas-colored text at both span and buffer levels (built-in
-`#739BC4` with `#282C34`).
-This polarity keeps selected content readable while preserving a distinct
-selection boundary against canvas, panel, and overlay surfaces. It deliberately
-replaces nested Markdown, diff, syntax, and role foregrounds while preserving
-glyphs and bold/italic/other modifiers. Palette contract tests require normal
+Message and block selection patch only the background of the visible body
+after paragraph and diff rendering. The same measured range drives reveal and
+paint, including internal blank rows but excluding role headings and message
+rules. No marker or synthetic padding enters the transcript. Nested Markdown,
+diff and syntax foregrounds and modifiers survive. Character and visual text
+selection instead use the theme's separate text selection pair.
+Palette contract tests require normal
 text pairs and every semantic foreground to meet WCAG AA 4.5:1 on all three
 surfaces, selected text to remain at least 4.5:1, and strong borders, focus
 indicators, and selection boundaries to reach 3:1 against adjacent surfaces.
@@ -2395,7 +2396,7 @@ remain chronological history. The TUI renders both live and restored calls as
 compact checklists instead of raw arguments, hides successful acknowledgement
 text, and preserves explicit interrupted (`◼`) or unknown (`?`) state rather than
 inferring success from a terminal turn event. Confirmed updates use `•`; item rows use
-`○`/`◐`/`✓`. Raw `y`/`yy` payloads remain distinct from Block-scope `Y` readable lists.
+`○`/`⠏`/`✓`. Raw `y`/`yy` payloads remain distinct from Block-scope `Y` readable lists.
 
 The root Build registry binds `edit`, `write`, and `delete` to the process
 filesystem under ordinary OS permissions. Absolute paths and paths relative to
@@ -2878,7 +2879,7 @@ are `◆ subtask launch ✗ · <reason>` / `◆ subtask launch ⊘ · <reason>`,
 error-colored icons and reasons. Descriptor-less interruption/cancellation uses
 `◆ subtask launch ◼` (warning icon); completion uses `◆ subtask launch ✓`
 (success icon). Prefixes and ordinary labels use `roles.tools`. Child Starting
-uses muted `○`, Running info `◐`, Completed success `✓`, Failed error `✗`, and
+uses muted `○`, Running info `⠏`, Completed success `✓`, Failed error `✗`, and
 Cancelled warning `◼`; selected-row foregrounds override these semantic colors.
 Hidden batch blocks take no
 space or role header and cannot be selected; visible ones still copy their raw

@@ -152,51 +152,51 @@ fn prompt_phase_badges_use_icons_and_keep_attempts_colors_and_copy() {
             Some(PromptPhase::Queued),
             None,
             " ○",
-            ZEVRIA_DARK.text.muted,
+            TUI_DEFAULT.text.muted,
         ),
         (
             Some(PromptPhase::Dispatched),
             None,
-            " ◐",
-            ZEVRIA_DARK.feedback.info,
+            " ⠏",
+            TUI_DEFAULT.feedback.info,
         ),
         (
             Some(PromptPhase::Recovering),
             Some(3),
-            " ◐ recovering 3",
-            ZEVRIA_DARK.feedback.warning,
+            " ⠏ recovering 3",
+            TUI_DEFAULT.feedback.warning,
         ),
         (
             Some(PromptPhase::Recovering),
             None,
-            " ◐ recovering 0",
-            ZEVRIA_DARK.feedback.warning,
+            " ⠏ recovering 0",
+            TUI_DEFAULT.feedback.warning,
         ),
         (
             Some(PromptPhase::Cancelling),
             None,
-            " ◐ cancelling",
-            ZEVRIA_DARK.feedback.warning,
+            " ⠏ cancelling",
+            TUI_DEFAULT.feedback.warning,
         ),
         (
             Some(PromptPhase::Failed),
             None,
             " ✗",
-            ZEVRIA_DARK.feedback.error,
+            TUI_DEFAULT.feedback.error,
         ),
         (
             Some(PromptPhase::Interrupted),
             None,
             " ◼",
-            ZEVRIA_DARK.feedback.warning,
+            TUI_DEFAULT.feedback.warning,
         ),
         (
             Some(PromptPhase::Succeeded),
             None,
             "",
-            ZEVRIA_DARK.text.muted,
+            TUI_DEFAULT.text.muted,
         ),
-        (None, None, "", ZEVRIA_DARK.text.muted),
+        (None, None, "", TUI_DEFAULT.text.muted),
     ] {
         let mut block = header(&app, 1).clone();
         let prompt = block.prompt.as_mut().unwrap();
@@ -212,16 +212,11 @@ fn prompt_phase_badges_use_icons_and_keep_attempts_colors_and_copy() {
                 header: None,
                 separator_before: false,
                 item_gap_before: false,
-                selected: false,
                 folded: crate::fold::BlockFold::Expanded,
-                reasoning_heading: false,
                 appearance: TranscriptAppearance::Acp,
             },
         );
-        assert_eq!(
-            lines[0].to_string().trim(),
-            format!("● You · feedback{badge}")
-        );
+        assert_eq!(line_text(&lines[0]), format!("› You · feedback{badge}"));
         assert_eq!(lines[0].spans.last().unwrap().style.fg, Some(color));
         if matches!(
             phase,
@@ -231,11 +226,11 @@ fn prompt_phase_badges_use_icons_and_keep_attempts_colors_and_copy() {
                 lines[0]
                     .spans
                     .iter()
-                    .find(|span| span.content == "◐")
+                    .find(|span| span.content == "⠏")
                     .unwrap()
                     .style
                     .fg,
-                Some(ZEVRIA_DARK.feedback.info)
+                Some(TUI_DEFAULT.feedback.info)
             );
         }
         assert_eq!(block.primary_copy(), "verbatim prompt");
@@ -343,7 +338,7 @@ fn lifecycle_is_in_place_terminal_and_generation_correlated() {
     );
     let buffer = rendered_buffer(&mut app, 120, 40);
     let text = buffer_text(&buffer);
-    assert!(text.contains("● You · feedback ○"));
+    assert!(text.contains("› You · feedback ○"));
     assert!(!text.contains("cancelling"));
     assert!(!text.contains("Input generation 1 · dispatched"));
     assert!(
@@ -412,7 +407,7 @@ fn host_lifecycle_diagnostics_do_not_split_streamed_assistant_text() {
     app.handle_event(key(KeyCode::Char('d')));
     let diagnostic = buffer_text(&rendered_buffer(&mut app, 120, 40));
     assert!(diagnostic.contains("Host review"));
-    assert_eq!(diagnostic.matches("● You").count(), 1);
+    assert_eq!(diagnostic.matches("› You").count(), 1);
     assert_eq!(diagnostic.matches("● Assistant").count(), 1);
 }
 
@@ -668,7 +663,7 @@ fn image_first_mixed_repeated_echoes_keep_one_group_without_queue_reset() {
     assert!(user[0].prompt.is_some());
     assert!(user[1].prompt.is_none());
     let text = buffer_text(&rendered_buffer(&mut app, 120, 40));
-    assert_eq!(text.matches("● You").count(), 2);
+    assert_eq!(text.matches("› You").count(), 2);
 }
 
 #[test]
@@ -703,7 +698,7 @@ fn unmatched_user_segments_group_images_but_keep_distinct_message_headers() {
         assert_eq!(annotation.phase, None);
     }
     let text = buffer_text(&rendered_buffer(&mut app, 80, 30));
-    assert_eq!(text.matches("● You").count(), 2);
+    assert_eq!(text.matches("› You").count(), 2);
     app.select_for_test(cursor(0, 0));
     app.handle_event(ctrl('d'));
     assert_eq!(app.selection(), cursor(0, 2));
@@ -1018,63 +1013,26 @@ fn cards_paint_panel_selection_and_bounded_role_accents() {
         },
     );
     let original = rendered_buffer(&mut app, 80, 20);
-    for selected in [false, true, false] {
-        app.select_for_test(if selected { cursor(0, 0) } else { None });
-        let buffer = rendered_buffer(&mut app, 80, 20);
-        let area = conversation_content_area(&buffer, true);
-        let find = |needle: &str| {
-            (0..buffer.area.height)
-                .find(|&y| {
-                    (0..buffer.area.width)
-                        .map(|x| buffer[(x, y)].symbol())
-                        .collect::<String>()
-                        .contains(needle)
-                })
-                .unwrap()
-        };
-        let header_y = find("● You");
-        let body_y = find("card body");
-        let assistant_y = find("assistant answer");
-        assert_conversation_row_background(&buffer, area, header_y, ZEVRIA_DARK.surfaces.panel);
-        assert_eq!(buffer[(area.x, header_y)].symbol(), " ", "card inset");
-        assert_eq!(buffer[(area.x + 1, header_y)].symbol(), "●");
-        assert_eq!(buffer[(area.x, body_y)].symbol(), " ", "body inset");
-        assert_eq!(buffer[(area.x + 1, body_y)].symbol(), "c");
-        for y in body_y..=find("second line") {
-            for x in area.x..area.right() {
-                let cell = &buffer[(x, y)];
-                assert_eq!(cell.symbol(), original[(x, y)].symbol());
-                assert_eq!(cell.modifier, original[(x, y)].modifier);
-                assert_eq!(
-                    cell.bg,
-                    if selected {
-                        ZEVRIA_DARK.surfaces.selection_background
-                    } else {
-                        ZEVRIA_DARK.surfaces.panel
-                    }
-                );
-                assert_eq!(
-                    cell.fg,
-                    if selected {
-                        ZEVRIA_DARK.surfaces.selection_foreground
-                    } else {
-                        original[(x, y)].fg
-                    }
-                );
-            }
+    let area = conversation_content_area(&original, true);
+    app.select_for_test(cursor(0, 0));
+    let selected = rendered_buffer(&mut app, 80, 20);
+    let range = app.view_cache().entries()[0].selection.unwrap();
+    for y in area.y..area.bottom() {
+        let active = (range.start()..range.end()).contains(&usize::from(y - area.y));
+        for x in area.x - 2..area.right() {
+            assert_eq!(selected[(x, y)].symbol(), original[(x, y)].symbol());
+            assert_eq!(selected[(x, y)].fg, original[(x, y)].fg);
+            assert_eq!(
+                selected[(x, y)].bg,
+                if active {
+                    SELECTION_BG
+                } else {
+                    TUI_DEFAULT.surfaces.canvas
+                }
+            );
         }
-        assert_blank_conversation_row(&buffer, find("● Assistant") - 1);
-        assert_conversation_row_background(&buffer, area, assistant_y, ZEVRIA_DARK.surfaces.canvas);
-        if !selected {
-            assert_eq!(buffer, original, "deselection restores the entire card");
-        }
-        let gutter = area.x.saturating_sub(1 + crate::chrome::BLOCK_PAD_LEFT);
-        assert_eq!(buffer[(gutter, header_y)].fg, ZEVRIA_DARK.roles.you);
-        assert_eq!(
-            buffer[(gutter, assistant_y)].fg,
-            ZEVRIA_DARK.roles.assistant
-        );
     }
+    assert!(buffer_row_text(&selected, area.y).contains("› You"));
 }
 
 #[test]
@@ -1100,11 +1058,11 @@ fn folded_cards_keep_their_panel_surface_and_insets() {
     let area = conversation_content_area(&folded, true);
     assert_eq!(app.view_cache().entries()[0].height, 2);
     assert!(buffer_row_text(&folded, area.y + 1).contains("▸ first line · 2 more rows"));
-    assert_eq!(folded[(area.x + 1, area.y)].symbol(), "●");
+    assert_eq!(folded[(area.x - 2, area.y)].symbol(), "›");
+    assert_eq!(folded[(area.x - 2, area.y + 1)].symbol(), " ");
     assert_eq!(folded[(area.x + 1, area.y + 1)].symbol(), "▸");
     for y in area.y..area.y + 2 {
-        assert_eq!(folded[(area.x, y)].symbol(), " ");
-        assert_conversation_row_background(&folded, area, y, ZEVRIA_DARK.surfaces.panel);
+        assert_conversation_row_background(&folded, area, y, TUI_DEFAULT.surfaces.canvas);
     }
     assert_blank_conversation_row(&folded, area.y + 2);
     app.handle_event(key(KeyCode::Char('z')));
@@ -1156,7 +1114,11 @@ fn user_message_surfaces_in_acp_do_not_require_card_metadata() {
             let assistant_header = find("● Assistant");
             let next_user = find("next user");
             let diagnostic_start = diagnostics.then(|| find("note"));
-            assert_eq!(buffer[(area.x, area.y)].symbol(), "●", "no card inset");
+            assert_eq!(
+                buffer[(area.x - 2, area.y)].symbol(),
+                "›",
+                "shared role column"
+            );
             assert_eq!(buffer[(area.x, area.y + 1)].symbol(), "n", "no body inset");
             assert!(
                 app.view_cache().entries()[0]
@@ -1174,13 +1136,17 @@ fn user_message_surfaces_in_acp_do_not_require_card_metadata() {
                     area,
                     y,
                     if y < assistant_header - 1 && !roleless {
-                        ZEVRIA_DARK.surfaces.panel
+                        TUI_DEFAULT.surfaces.canvas
                     } else {
-                        ZEVRIA_DARK.surfaces.canvas
+                        TUI_DEFAULT.surfaces.canvas
                     },
                 );
             }
-            assert_blank_conversation_row(&buffer, assistant_header - 1);
+            assert_eq!(
+                full_width_message_separator_rows(&buffer, true),
+                [assistant_header - 1]
+            );
+            assert_blank_conversation_row(&buffer, next_user - 1);
         }
     }
 }
@@ -1359,35 +1325,9 @@ fn partial_viewports_clip_card_surfaces_and_accents_using_cached_rows() {
             app.set_view_for_test(row, false);
             let buffer = rendered_buffer(&mut app, width, 7);
             let area = conversation_content_area(&buffer, true);
-            let top = app.view_scroll();
-            let entry = &app.view_cache().entries()[0];
-            for local in 0..usize::from(area.height) {
-                let physical = top + local;
-                let decoration = entry.decorations.iter().find(|decoration| {
-                    decoration.rows.start() <= physical && physical < decoration.rows.end()
-                });
-                let y = area.y + local as u16;
-                let expected_bg = if decoration.is_some_and(|decoration| decoration.card) {
-                    ZEVRIA_DARK.surfaces.panel
-                } else {
-                    ZEVRIA_DARK.surfaces.canvas
-                };
-                assert_eq!(
-                    buffer[(area.x, y)].bg,
-                    expected_bg,
-                    "width {width} row {physical}"
-                );
-                if let Some(role) = decoration.and_then(|decoration| decoration.role) {
-                    let color = match role {
-                        PresentationRole::User => ZEVRIA_DARK.roles.you,
-                        PresentationRole::Assistant => ZEVRIA_DARK.roles.assistant,
-                        PresentationRole::System => ZEVRIA_DARK.roles.system,
-                    };
-                    assert_eq!(
-                        buffer[(area.x - 1 - crate::chrome::BLOCK_PAD_LEFT, y)].fg,
-                        color
-                    );
-                }
+            for y in area.y..area.bottom() {
+                assert_conversation_row_background(&buffer, area, y, TUI_DEFAULT.surfaces.canvas);
+                assert_ne!(buffer[(area.x.saturating_sub(2), y)].symbol(), "┃");
             }
         }
     }
@@ -1409,38 +1349,38 @@ fn native_status_spans_share_icons_and_colors_without_cards() {
             (
                 ToolCallStatus::Executing,
                 None,
-                "◐",
-                ZEVRIA_DARK.feedback.info,
+                "⠏",
+                TUI_DEFAULT.feedback.info,
             ),
             (
                 ToolCallStatus::Interrupted,
                 None,
                 "◼",
-                ZEVRIA_DARK.feedback.warning,
+                TUI_DEFAULT.feedback.warning,
             ),
             (
                 ToolCallStatus::Finished,
                 Some(ToolCallOutcome::Success),
                 "✓",
-                ZEVRIA_DARK.feedback.success,
+                TUI_DEFAULT.feedback.success,
             ),
             (
                 ToolCallStatus::Finished,
                 Some(ToolCallOutcome::Denied),
                 "⊘",
-                ZEVRIA_DARK.feedback.error,
+                TUI_DEFAULT.feedback.error,
             ),
             (
                 ToolCallStatus::Finished,
                 Some(ToolCallOutcome::Error),
                 "✗",
-                ZEVRIA_DARK.feedback.error,
+                TUI_DEFAULT.feedback.error,
             ),
             (
                 ToolCallStatus::Finished,
                 Some(ToolCallOutcome::Cancelled),
                 "◼",
-                ZEVRIA_DARK.feedback.warning,
+                TUI_DEFAULT.feedback.warning,
             ),
         ] {
             let message = assistant_message(vec![tool_call("id", None, name, args.clone())]);
@@ -1478,29 +1418,29 @@ fn native_status_spans_share_icons_and_colors_without_cards() {
 fn semantic_status_colors_cover_acp_and_native_without_changing_copy() {
     use crate::presentation::PresentedToolStatus as Status;
     for (status, color) in [
-        (Status::Completed, ZEVRIA_DARK.feedback.success),
-        (Status::Running, ZEVRIA_DARK.feedback.info),
-        (Status::Failed, ZEVRIA_DARK.feedback.error),
-        (Status::Denied, ZEVRIA_DARK.feedback.error),
-        (Status::Interrupted, ZEVRIA_DARK.feedback.warning),
-        (Status::Pending, ZEVRIA_DARK.text.muted),
-        (Status::Unknown, ZEVRIA_DARK.text.muted),
+        (Status::Completed, TUI_DEFAULT.feedback.success),
+        (Status::Running, TUI_DEFAULT.feedback.info),
+        (Status::Failed, TUI_DEFAULT.feedback.error),
+        (Status::Denied, TUI_DEFAULT.feedback.error),
+        (Status::Interrupted, TUI_DEFAULT.feedback.warning),
+        (Status::Pending, TUI_DEFAULT.text.muted),
+        (Status::Unknown, TUI_DEFAULT.text.muted),
     ] {
         assert_eq!(status.icon().color(), color);
     }
     for (status, glyph, color) in [
-        ("completed", "✓", ZEVRIA_DARK.feedback.success),
-        ("finished", "✓", ZEVRIA_DARK.feedback.success),
-        ("in_progress", "◐", ZEVRIA_DARK.feedback.info),
-        ("running", "◐", ZEVRIA_DARK.feedback.info),
-        ("failed", "✗", ZEVRIA_DARK.feedback.error),
-        ("error", "✗", ZEVRIA_DARK.feedback.error),
-        ("denied", "⊘", ZEVRIA_DARK.feedback.error),
-        ("rejected", "⊘", ZEVRIA_DARK.feedback.error),
-        ("interrupted", "◼", ZEVRIA_DARK.feedback.warning),
-        ("cancelled", "◼", ZEVRIA_DARK.feedback.warning),
-        ("pending", "○", ZEVRIA_DARK.text.muted),
-        ("other", "?", ZEVRIA_DARK.text.muted),
+        ("completed", "✓", TUI_DEFAULT.feedback.success),
+        ("finished", "✓", TUI_DEFAULT.feedback.success),
+        ("in_progress", "⠏", TUI_DEFAULT.feedback.info),
+        ("running", "⠏", TUI_DEFAULT.feedback.info),
+        ("failed", "✗", TUI_DEFAULT.feedback.error),
+        ("error", "✗", TUI_DEFAULT.feedback.error),
+        ("denied", "⊘", TUI_DEFAULT.feedback.error),
+        ("rejected", "⊘", TUI_DEFAULT.feedback.error),
+        ("interrupted", "◼", TUI_DEFAULT.feedback.warning),
+        ("cancelled", "◼", TUI_DEFAULT.feedback.warning),
+        ("pending", "○", TUI_DEFAULT.text.muted),
+        ("other", "?", TUI_DEFAULT.text.muted),
     ] {
         let (mut app, mut reducer) = acp_transcript_app();
         apply_agent_event(

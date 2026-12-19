@@ -3,7 +3,8 @@
 //! Clock-owned rendering advances the running frame every 250 ms. Cached
 //! transcript rows have no clock and use frame zero to keep layout reusable.
 
-const RUNNING_FRAMES: [&str; 4] = ["◐", "◓", "◑", "◒"];
+// A four-dot corner turns clockwise within the same 2×3 Braille grid.
+const RUNNING_FRAMES: [&str; 4] = ["⠏", "⠹", "⠼", "⠧"];
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum StatusIcon {

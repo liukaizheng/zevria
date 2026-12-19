@@ -13,14 +13,14 @@ use ratatui::{
 };
 
 use crate::{
-    brand::{PROMPT_Z_WIDTH, prompt_z},
     text::{display_width, truncate_display_width, truncate_leading_display_width},
     theme::theme,
 };
 
-const WORKSPACE_PREFIX_WIDTH: u16 = PROMPT_Z_WIDTH + 1;
-const GIT_PREFIX: &str = " ";
-const HEADER_GAP_WIDTH: usize = 1;
+const WORKSPACE_PREFIX: &str = "zevria  ";
+const WORKSPACE_PREFIX_WIDTH: u16 = 8;
+const GIT_PREFIX: &str = "git:";
+const HEADER_GAP_WIDTH: usize = 2;
 const MIN_GIT_STATUS_WIDTH: usize = 2;
 const DETACHED_ID_WIDTH: usize = 8;
 
@@ -68,53 +68,53 @@ impl WorkspaceHeader {
             .map_or(GitState::None, |git_dir| read_head(&git_dir));
     }
 
-    /// Paint exactly one row, keeping the workspace on the left and Git on the
-    /// right without ever wrapping or splitting a grapheme cluster.
+    /// A single left-aligned workspace line; no dependency on a patched font.
     pub fn render(&self, buffer: &mut Buffer, area: Rect, accent: Color) {
         let area = area.intersection(buffer.area);
-        if area.width == 0 || area.height == 0 {
+        if area.is_empty() {
             return;
         }
         let row = Rect { height: 1, ..area };
+        let colors = theme();
         buffer.set_style(
             row,
             Style::new()
-                .fg(theme().text.primary)
-                .bg(theme().surfaces.canvas),
+                .fg(colors.text.primary)
+                .bg(colors.surfaces.canvas),
         );
-
-        let workspace_x = if row.width > WORKSPACE_PREFIX_WIDTH {
-            let [z, cursor] = prompt_z();
-            let (x, _) = buffer.set_span(row.x, row.y, &z, 1);
-            let (x, _) = buffer.set_span(x, row.y, &cursor, 1);
-            buffer[(x, row.y)].set_char(' ');
-            row.x + WORKSPACE_PREFIX_WIDTH
-        } else {
-            row.x
-        };
-        let (workspace, git) = self.fitted_segments(usize::from(row.right() - workspace_x));
-        let accent_style = Style::new().fg(accent).add_modifier(Modifier::BOLD);
-        if !workspace.is_empty() {
-            let prefix_end = workspace.rfind('/').map_or(0, |index| index + 1);
-            let (parent, leaf) = workspace.split_at(prefix_end);
-            let (leaf_x, _) = buffer.set_stringn(
-                workspace_x,
+        for x in row.x..row.right() {
+            buffer[(x, row.y)].set_symbol(" ");
+        }
+        let mut x = row.x;
+        if row.width > WORKSPACE_PREFIX_WIDTH {
+            buffer.set_stringn(
+                x,
                 row.y,
-                parent,
-                display_width(parent),
-                Style::new().fg(theme().text.muted),
+                WORKSPACE_PREFIX.trim_end(),
+                6,
+                Style::new().fg(accent).add_modifier(Modifier::BOLD),
             );
-            buffer.set_stringn(leaf_x, row.y, leaf, display_width(leaf), accent_style);
+            x += WORKSPACE_PREFIX_WIDTH;
         }
+        let (workspace, git) = self.fitted_segments(usize::from(row.right() - x));
+        let (end, _) = buffer.set_stringn(
+            x,
+            row.y,
+            &workspace,
+            display_width(&workspace),
+            Style::new().fg(colors.text.primary),
+        );
         if let Some(git) = git {
-            let git_width = display_width(&git);
-            let git_x = row
-                .right()
-                .saturating_sub(u16::try_from(git_width).unwrap_or(u16::MAX));
-            buffer.set_stringn(git_x, row.y, &git, git_width, accent_style);
+            buffer.set_stringn(
+                end + HEADER_GAP_WIDTH as u16,
+                row.y,
+                &git,
+                display_width(&git),
+                Style::new().fg(colors.text.muted),
+            );
         }
-        // Wide graphemes reset continuation cells, including their background.
-        buffer.set_style(row, Style::new().bg(theme().surfaces.canvas));
+        // Wide graphemes reset the continuation cells in Ratatui.
+        buffer.set_style(row, Style::new().bg(colors.surfaces.canvas));
     }
 
     fn fitted_segments(&self, max_width: usize) -> (String, Option<String>) {
@@ -251,7 +251,6 @@ mod tests {
     use unicode_segmentation::UnicodeSegmentation as _;
 
     const ACCENT: Color = Color::Green;
-    const WORKSPACE_PREFIX: &str = "Z_ ";
 
     fn write(path: &Path, content: &str) {
         if let Some(parent) = path.parent() {
@@ -280,16 +279,10 @@ mod tests {
             .collect()
     }
 
-    fn assert_prompt_z_style(buffer: &Buffer, x: u16, y: u16) {
-        let palette = theme();
-        for (offset, color, modifier) in [
-            (0, palette.text.primary, Modifier::BOLD),
-            (1, palette.workflow.build, Modifier::BOLD),
-            (2, palette.text.primary, Modifier::empty()),
-        ] {
-            let cell = &buffer[(x + offset, y)];
-            assert_eq!(cell.fg, color);
-            assert_eq!(cell.modifier, modifier);
+    fn assert_wordmark_style(buffer: &Buffer, x: u16, y: u16) {
+        for offset in 0..6 {
+            assert_eq!(buffer[(x + offset, y)].fg, ACCENT);
+            assert_eq!(buffer[(x + offset, y)].modifier, Modifier::BOLD);
         }
     }
 
@@ -299,7 +292,7 @@ mod tests {
             display_width(WORKSPACE_PREFIX),
             usize::from(WORKSPACE_PREFIX_WIDTH)
         );
-        assert_eq!(display_width(GIT_PREFIX), 2);
+        assert_eq!(display_width(GIT_PREFIX), 4);
     }
 
     fn assert_formatted_path(path: &Path, home: Option<&Path>, expected: &str) {
@@ -314,21 +307,14 @@ mod tests {
         let width = u16::try_from(display_width(WORKSPACE_PREFIX) + display_width(expected))
             .expect("header width");
         let buffer = render(&header, width, 1, Rect::new(0, 0, width, 1));
-        let parent_end = expected.rfind('/').map_or(0, |index| index + 1);
-        let leaf_start = display_width(WORKSPACE_PREFIX) + display_width(&expected[..parent_end]);
         assert!(row_text(&buffer, 0).starts_with(WORKSPACE_PREFIX));
-        assert_prompt_z_style(&buffer, 0, 0);
+        assert_wordmark_style(&buffer, 0, 0);
         let mut x = display_width(WORKSPACE_PREFIX);
         for grapheme in expected.graphemes(true) {
             let cell = &buffer[(u16::try_from(x).expect("cell offset"), 0)];
             assert_eq!(cell.symbol(), grapheme);
-            if (display_width(WORKSPACE_PREFIX)..leaf_start).contains(&x) {
-                assert_eq!(cell.fg, theme().text.muted);
-                assert_eq!(cell.modifier, Modifier::empty());
-            } else {
-                assert_eq!(cell.fg, ACCENT);
-                assert_eq!(cell.modifier, Modifier::BOLD);
-            }
+            assert_eq!(cell.fg, theme().text.primary);
+            assert_eq!(cell.modifier, Modifier::empty());
             let next = x + display_width(grapheme);
             for continuation in x + 1..next {
                 assert_eq!(
@@ -430,7 +416,7 @@ mod tests {
         let header = WorkspaceHeader::new(workspace.path().to_path_buf());
         assert_eq!(header.startup_workspace, workspace.path());
         assert_eq!(header.git, GitState::Branch("main".to_string()));
-        assert_eq!(header.git.label().as_deref(), Some(" main"));
+        assert_eq!(header.git.label().as_deref(), Some("git:main"));
     }
 
     #[test]
@@ -473,7 +459,7 @@ mod tests {
 
         let header = WorkspaceHeader::new(workspace.path().to_path_buf());
         assert_eq!(header.git, GitState::Detached("01234567".to_string()));
-        assert_eq!(header.git.label().as_deref(), Some(" detached@01234567"));
+        assert_eq!(header.git.label().as_deref(), Some("git:detached@01234567"));
     }
 
     #[test]
@@ -516,214 +502,40 @@ mod tests {
     }
 
     #[test]
-    fn full_width_header_aligns_and_styles_both_segments() {
-        let header = rendering_header("/workspace/project", GitState::Branch("main".to_string()));
-        let buffer = render(&header, 40, 1, Rect::new(0, 0, 40, 1));
-        let row = row_text(&buffer, 0);
-        assert_eq!(
-            row,
-            format!("Z_ /workspace/project{} main", " ".repeat(13))
-        );
-        assert_prompt_z_style(&buffer, 0, 0);
-        for x in (14..21).chain(34..40) {
-            assert_eq!(buffer[(x, 0)].fg, ACCENT);
-            assert_eq!(buffer[(x, 0)].modifier, Modifier::BOLD);
-        }
-        for x in 3..14 {
-            assert_eq!(buffer[(x, 0)].fg, theme().text.muted);
-            assert_eq!(buffer[(x, 0)].modifier, Modifier::empty());
-        }
-        for x in 21..34 {
-            assert_eq!(buffer[(x, 0)].symbol(), " ");
-            assert_eq!(buffer[(x, 0)].fg, theme().text.primary);
-            assert_eq!(buffer[(x, 0)].modifier, Modifier::empty());
-        }
-        assert!((0..40).all(|x| buffer[(x, 0)].bg == theme().surfaces.canvas));
-    }
-
-    #[test]
-    fn narrow_header_preserves_a_path_cell_and_compact_git_label() {
-        let header = rendering_header(
-            "/very/long/workspace",
-            GitState::Branch("very-long-branch".to_string()),
-        );
-        for (width, expected, gap_x) in [
-            (8, "Z_ …pace", None),
-            (9, "Z_ …  v…", Some(4)),
-            (10, "Z_ …e  v…", Some(5)),
-            (11, "Z_ …ce  v…", Some(6)),
+    fn compact_header_preserves_path_and_git_as_width_changes() {
+        for git in [
+            GitState::Branch("e\u{301}/用户/🧑🏽‍💻".into()),
+            GitState::Detached("01234567".into()),
+            GitState::None,
         ] {
-            let buffer = render(&header, width, 1, Rect::new(0, 0, width, 1));
-            assert_eq!(row_text(&buffer, 0), expected, "width {width}");
-            assert_prompt_z_style(&buffer, 0, 0);
-            for x in WORKSPACE_PREFIX_WIDTH..width {
-                let cell = &buffer[(x, 0)];
-                if Some(x) == gap_x {
-                    assert_eq!(cell.symbol(), " ");
-                    assert_eq!(cell.fg, theme().text.primary);
-                    assert_eq!(cell.modifier, Modifier::empty());
+            let header = rendering_header("/very/long/用户/e\u{301}cho", git);
+            for width in 0..=60 {
+                let buffer = render(&header, width, 1, Rect::new(0, 0, width, 1));
+                let prefix = if width > WORKSPACE_PREFIX_WIDTH {
+                    WORKSPACE_PREFIX
                 } else {
-                    assert_eq!(cell.fg, ACCENT);
-                    assert_eq!(cell.modifier, Modifier::BOLD);
+                    ""
+                };
+                let (path, git) =
+                    header.fitted_segments(usize::from(width) - display_width(prefix));
+                if !prefix.is_empty() {
+                    assert_wordmark_style(&buffer, 0, 0);
                 }
-                assert_eq!(cell.bg, theme().surfaces.canvas);
+                let mut expected = format!("{prefix}{path}");
+                if let Some(git) = git {
+                    let x = (display_width(&expected) + HEADER_GAP_WIDTH) as u16;
+                    expected.push_str(&format!("  {git}"));
+                    assert_eq!(buffer[(x, 0)].fg, theme().text.muted);
+                }
+                // Ratatui stores one blank placeholder after each wide grapheme.
+                let cells = expected
+                    .graphemes(true)
+                    .map(|g| format!("{g}{}", " ".repeat(display_width(g).saturating_sub(1))))
+                    .collect::<String>();
+                assert_eq!(row_text(&buffer, 0).trim_end(), cells.trim_end(), "{width}");
+                assert!((0..width).all(|x| buffer[(x, 0)].bg == theme().surfaces.canvas));
             }
         }
-    }
-
-    #[test]
-    fn zero_and_tiny_headers_show_the_full_mark_only_with_a_workspace_cell() {
-        let header = rendering_header("/very/long/workspace", GitState::Branch("main".to_string()));
-        let zero = render(&header, 0, 1, Rect::new(0, 0, 0, 1));
-        assert_eq!(zero.area.width, 0);
-
-        for (width, expected) in [
-            (1, "…"),
-            (2, "…e"),
-            (3, "…ce"),
-            (4, "Z_ …"),
-            (5, "Z_ …e"),
-            (6, "Z_ …ce"),
-            (7, "Z_ …ace"),
-        ] {
-            let buffer = render(&header, width, 1, Rect::new(0, 0, width, 1));
-            assert_eq!(row_text(&buffer, 0), expected);
-            let start = if width > WORKSPACE_PREFIX_WIDTH {
-                assert_prompt_z_style(&buffer, 0, 0);
-                WORKSPACE_PREFIX_WIDTH
-            } else {
-                0
-            };
-            assert!((start..width).all(|x| {
-                buffer[(x, 0)].fg == ACCENT
-                    && buffer[(x, 0)].modifier == Modifier::BOLD
-                    && buffer[(x, 0)].bg == theme().surfaces.canvas
-            }));
-        }
-
-        let empty = render(&header, 8, 1, Rect::new(0, 0, 8, 0));
-        assert_eq!(row_text(&empty, 0), "        ");
-    }
-
-    #[test]
-    fn unicode_path_truncation_keeps_complete_trailing_graphemes() {
-        let header = rendering_header("/用户/🧑🏽‍💻/workspace", GitState::None);
-        let (path, git) = header.fitted_segments(10);
-        assert_eq!(path, "…workspace");
-        assert_eq!(git, None);
-        assert!(display_width(&path) <= 10);
-
-        let buffer = render(&header, 13, 1, Rect::new(0, 0, 13, 1));
-        assert_eq!(row_text(&buffer, 0), "Z_ …workspace");
-        assert!(
-            (3..13).all(|x| {
-                buffer[(x, 0)].fg == ACCENT && buffer[(x, 0)].modifier == Modifier::BOLD
-            })
-        );
-    }
-
-    #[test]
-    fn unicode_parent_and_leaf_keep_graphemes_and_cell_offsets() {
-        let header = rendering_header("~/用户/🧑🏽‍💻/e\u{301}cho", GitState::None);
-        let buffer = render(&header, 20, 1, Rect::new(0, 0, 20, 1));
-        assert_eq!(buffer[(5, 0)].symbol(), "用");
-        assert_eq!(buffer[(7, 0)].symbol(), "户");
-        assert_eq!(buffer[(10, 0)].symbol(), "🧑🏽‍💻");
-        for x in [3, 4, 5, 7, 9, 10, 12] {
-            assert_eq!(buffer[(x, 0)].fg, theme().text.muted);
-            assert_eq!(buffer[(x, 0)].modifier, Modifier::empty());
-        }
-        assert_eq!(buffer[(13, 0)].symbol(), "e\u{301}");
-        for x in 13..17 {
-            assert_eq!(buffer[(x, 0)].fg, ACCENT);
-            assert_eq!(buffer[(x, 0)].modifier, Modifier::BOLD);
-        }
-        assert!((0..20).all(|x| buffer[(x, 0)].bg == theme().surfaces.canvas));
-
-        let header = rendering_header("/very/long/用户/e\u{301}cho", GitState::None);
-        let (path, _) = header.fitted_segments(10);
-        assert_eq!(path, "…用户/e\u{301}cho");
-        let buffer = render(&header, 13, 1, Rect::new(0, 0, 13, 1));
-        assert_eq!(buffer[(3, 0)].symbol(), "…");
-        assert_eq!(buffer[(3, 0)].fg, theme().text.muted);
-        assert_eq!(buffer[(9, 0)].symbol(), "e\u{301}");
-        assert_eq!(buffer[(9, 0)].fg, ACCENT);
-        assert_eq!(buffer[(9, 0)].modifier, Modifier::BOLD);
-    }
-
-    #[test]
-    fn long_branch_truncates_at_the_right_and_remains_right_aligned() {
-        let header = rendering_header(
-            "/w",
-            GitState::Branch("feature/super-long-branch-name".to_string()),
-        );
-        let segment_width = 25 - display_width(WORKSPACE_PREFIX);
-        let (path, git) = header.fitted_segments(segment_width);
-        let git = git.expect("git label");
-        assert_eq!(path, "/w");
-        assert_eq!(git, " feature/super-lo…");
-        assert!(display_width(&path) + HEADER_GAP_WIDTH + display_width(&git) <= segment_width);
-
-        let buffer = render(&header, 25, 1, Rect::new(0, 0, 25, 1));
-        assert!(row_text(&buffer, 0).ends_with(&git));
-        let x = 25 - u16::try_from(display_width(&git)).expect("git width");
-        assert_eq!(buffer[(x, 0)].fg, ACCENT);
-        assert_eq!(buffer[(x, 0)].modifier, Modifier::BOLD);
-    }
-
-    #[test]
-    fn unicode_branch_truncation_keeps_complete_graphemes_and_alignment() {
-        let header = rendering_header("/w", GitState::Branch("e\u{301}/用户/🧑🏽‍💻".to_string()));
-        for (width, expected_git) in [
-            (9, " e\u{301}…"),
-            (10, " e\u{301}…"),
-            (11, " e\u{301}/…"),
-            (13, " e\u{301}/用…"),
-            (15, " e\u{301}/用户…"),
-            (16, " e\u{301}/用户/…"),
-            (17, " e\u{301}/用户/🧑🏽‍💻"),
-        ] {
-            let (path, git) =
-                header.fitted_segments(usize::from(width) - display_width(WORKSPACE_PREFIX));
-            assert_eq!(git.as_deref(), Some(expected_git), "width {width}");
-            let buffer = render(&header, width, 1, Rect::new(0, 0, width, 1));
-            let mut x = width - u16::try_from(display_width(expected_git)).expect("Git width");
-            let workspace_end = display_width(WORKSPACE_PREFIX) + display_width(&path);
-            assert!(workspace_end + HEADER_GAP_WIDTH <= usize::from(x));
-            assert_eq!(buffer[(x - 1, 0)].symbol(), " ");
-            for grapheme in expected_git.graphemes(true) {
-                assert_eq!(buffer[(x, 0)].symbol(), grapheme, "width {width}, cell {x}");
-                assert_eq!(buffer[(x, 0)].fg, ACCENT);
-                assert_eq!(buffer[(x, 0)].modifier, Modifier::BOLD);
-                x += u16::try_from(display_width(grapheme)).expect("grapheme width");
-            }
-            assert_eq!(x, width);
-            assert!((0..width).all(|x| buffer[(x, 0)].bg == theme().surfaces.canvas));
-        }
-    }
-
-    #[test]
-    fn detached_and_non_git_labels_render_as_expected() {
-        let detached = rendering_header("/workspace", GitState::Detached("01234567".to_string()));
-        let detached_buffer = render(&detached, 40, 1, Rect::new(0, 0, 40, 1));
-        assert!(row_text(&detached_buffer, 0).starts_with("Z_ /workspace"));
-        assert!(row_text(&detached_buffer, 0).ends_with(" detached@01234567"));
-        assert!((22..40).all(|x| {
-            detached_buffer[(x, 0)].fg == ACCENT
-                && detached_buffer[(x, 0)].modifier == Modifier::BOLD
-        }));
-        assert!((0..40).all(|x| detached_buffer[(x, 0)].bg == theme().surfaces.canvas));
-
-        let plain = rendering_header("/workspace", GitState::None);
-        let plain_buffer = render(&plain, 20, 1, Rect::new(0, 0, 20, 1));
-        assert_eq!(row_text(&plain_buffer, 0), "Z_ /workspace       ");
-        assert_prompt_z_style(&plain_buffer, 0, 0);
-        assert_eq!(plain_buffer[(3, 0)].fg, theme().text.muted);
-        for x in 4..13 {
-            assert_eq!(plain_buffer[(x, 0)].fg, ACCENT);
-            assert_eq!(plain_buffer[(x, 0)].modifier, Modifier::BOLD);
-        }
-        assert!((0..20).all(|x| plain_buffer[(x, 0)].bg == theme().surfaces.canvas));
     }
 
     #[test]
@@ -764,10 +576,10 @@ mod tests {
                 let workspace_end = prefix_width + display_width(&path);
                 assert!(workspace_end <= row_width);
                 if let Some(git) = git {
-                    let git_start = row_width - display_width(&git);
-                    assert!(workspace_end + HEADER_GAP_WIDTH <= git_start);
+                    let git_start = workspace_end + HEADER_GAP_WIDTH;
+                    assert!(git_start + display_width(&git) <= row_width);
                     let x = clipped.x + u16::try_from(git_start).expect("Git offset");
-                    assert_eq!(buffer[(x, clipped.y)].symbol(), "");
+                    assert_eq!(buffer[(x, clipped.y)].symbol(), "g");
                 }
 
                 for y in 0..3 {
@@ -812,14 +624,11 @@ mod tests {
             assert_eq!(buffer[(x, 1)].fg, Color::Blue);
         }
         let rendered = (3..29).map(|x| buffer[(x, 1)].symbol()).collect::<String>();
-        assert!(rendered.starts_with("Z_ /workspace"));
-        assert!(rendered.ends_with(" main"));
-        assert_prompt_z_style(&buffer, 3, 1);
-        assert_eq!(buffer[(6, 1)].fg, theme().text.muted);
-        for x in (7..16).chain(23..29) {
-            assert_eq!(buffer[(x, 1)].fg, ACCENT);
-            assert_eq!(buffer[(x, 1)].modifier, Modifier::BOLD);
-        }
-        assert!((3..29).all(|x| buffer[(x, 1)].bg == theme().surfaces.canvas));
+        assert!(rendered.starts_with("zevria  "));
+        assert!(rendered.trim_end().ends_with("git:main"));
+        assert_wordmark_style(&buffer, 3, 1);
+        let git_x = 3 + 8 + "/workspace".len() as u16 + 2;
+        assert_eq!(buffer[(git_x, 1)].fg, theme().text.muted);
+        assert_eq!(buffer[(git_x, 1)].modifier, Modifier::empty());
     }
 }

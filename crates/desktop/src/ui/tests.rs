@@ -333,15 +333,16 @@ fn assert_live_activity(window: &NativeWindow, id: &'static str, expected: &str)
 
 #[track_caller]
 fn assert_no_legacy_indicators(window: &NativeWindow) {
+    use zevria_presentation::status_icon::StatusIcon;
+
     for text in test_support::texts(window)
         .iter()
         .filter(|text| text.visible())
     {
         assert!(
-            !text
-                .text()
-                .contains(['\u{25cb}', '\u{25d0}', '\u{25d1}', '\u{25d2}', '\u{25d3}']),
-            "legacy status glyph in {text:?}"
+            !text.text().contains(StatusIcon::Pending.glyph(0))
+                && !(0..4).any(|frame| text.text().contains(StatusIcon::Running.glyph(frame))),
+            "terminal status glyph in {text:?}"
         );
     }
 }

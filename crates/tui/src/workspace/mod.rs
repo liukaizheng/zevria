@@ -968,22 +968,25 @@ impl SessionViews {
         }
         let snapshot = self.surface_snapshot(self.visible_app());
         let owner = snapshot.owner;
-        let cursor = !owner.captures && owner.cursor;
+        let awaiting_question = self.workspace.controls.question().is_some();
         let pending_model = self
             .visible
             .is_none()
             .then(|| self.workspace.controls.models.deferred_status())
             .flatten();
-        let layout = self.visible_app_mut().render_surface_with_model_change(
+        let layout = self.visible_app_mut().render_workspace(
             frame,
             true,
-            cursor,
+            owner,
             pending_model,
+            awaiting_question,
         );
-        if self.visible.is_none() && layout.header_enabled {
-            let accent = self.workspace.root.status_accent().color();
-            self.workspace_header
-                .render(frame.buffer_mut(), layout.header, accent);
+        if self.visible.is_none() {
+            self.workspace_header.render(
+                frame.buffer_mut(),
+                layout.header,
+                crate::theme::theme().roles.you,
+            );
         }
         self.workspace.controls.render(
             &snapshot,
@@ -2187,6 +2190,7 @@ mod side_chat_tests {
             assert_eq!(buffer[(2, 0)].fg, accent);
             assert_eq!(buffer[(2, 23)].fg, accent);
             let hints = row(21);
+            assert!(row(22).trim().is_empty());
             let status = row(23);
             let is_composer = views.visible_app().surface().id.kind == SurfaceKind::Composer;
             assert_eq!(hints.contains("? help"), !is_composer);
@@ -2208,7 +2212,7 @@ mod side_chat_tests {
         assert!(
             status
                 .trim_start()
-                .starts_with("● Plan · Normal  fixture/profile")
+                .starts_with("● Plan · Normal      fixture/profile")
         );
         assert!(!status.contains("side chat"));
 
@@ -2244,7 +2248,7 @@ mod side_chat_tests {
             ..SessionStreamBatch::default()
         });
         let (header, _, status) = chrome(&mut views);
-        assert!(header.contains("◐ running · read-only"));
+        assert!(header.contains("⠏ running · read-only"));
         assert!(status.contains("Plan · Streaming"));
         views.apply(SessionEvent::SideChat(SideChatEvent::Failed {
             id,

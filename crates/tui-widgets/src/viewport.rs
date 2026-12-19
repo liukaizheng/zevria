@@ -54,7 +54,7 @@ impl RowRange {
         )
     }
 
-    #[cfg(test)]
+    /// Offset into a viewport, clipping rows above its origin.
     pub const fn relative_to(self, origin: usize) -> Self {
         Self::new(
             self.start.saturating_sub(origin),

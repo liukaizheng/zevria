@@ -14,10 +14,11 @@ use zevria_foundation::{ModelProfileRef, ModelRole};
 use zevria_model::{ContextTokenSnapshot, TokenUsage};
 use zevria_presentation::status::StatusSnapshot;
 
-use crate::theme::theme;
+use crate::theme::{chrome_colors, theme};
 
 const SEPARATOR: &str = " · ";
 const GROUP_GAP: &str = "  ";
+const MODEL_GAP: &str = "      ";
 const DOT: &str = "● ";
 const MIN_MODEL_CELLS: usize = 3;
 
@@ -464,64 +465,65 @@ fn build_status(view: &StatusBarView, width: usize) -> Line<'_> {
         .and_then(|label| label.media.as_ref())
         .is_some_and(|media| budget.spend(media.cells));
 
-    let muted = Style::new().fg(theme().text.muted);
-    let secondary = Style::new().fg(theme().text.secondary);
+    let colors = chrome_colors().footer;
+    let metadata = Style::new().fg(colors.metadata);
     if primary_cells > 0 {
         push_primary(&mut spans, primary.into(), view, dot);
     }
     if let Some(detail) = detail {
         push_group_gap(&mut spans);
-        spans.push(detail.span(muted));
+        spans.push(detail.span(metadata));
     }
     if let Some(model) = model {
-        push_group_gap(&mut spans);
-        if let Some(provider) = model.provider {
-            spans.push(provider.span(muted));
+        // Widen the model break only with cells left after fitting all data.
+        if !spans.is_empty() && budget.spend(MODEL_GAP.len() - GROUP_GAP.len()) {
+            spans.push(Span::raw(MODEL_GAP));
+        } else {
+            push_group_gap(&mut spans);
         }
-        spans.push(model.name.span(secondary));
-        let tier = Style::new()
-            .fg(theme().text.primary)
-            .add_modifier(Modifier::BOLD);
-        for (setting, style) in [(model.reasoning, muted), (model.tier, tier)] {
-            if let Some(setting) = setting {
-                spans.push(Span::styled(SEPARATOR, muted));
-                spans.push(setting.span(style));
-            }
+        let model_style = Style::new().fg(colors.model);
+        if let Some(provider) = model.provider {
+            spans.push(provider.span(model_style));
+        }
+        spans.push(model.name.span(model_style));
+        if let Some(reasoning) = model.reasoning {
+            spans.push(Span::styled(SEPARATOR, model_style));
+            spans.push(reasoning.span(model_style));
+        }
+        if let Some(tier) = model.tier {
+            spans.push(Span::styled(SEPARATOR, model_style));
+            spans.push(tier.span(Style::new().fg(colors.tier).add_modifier(Modifier::BOLD)));
         }
     }
     if !counts.is_empty() {
         push_group_gap(&mut spans);
+        let activity = Style::new().fg(colors.activity);
         for (i, count) in counts.into_iter().enumerate() {
             if i > 0 {
-                spans.push(Span::styled(SEPARATOR, muted));
+                spans.push(Span::styled(SEPARATOR, activity));
             }
-            spans.push(count.span(secondary));
+            spans.push(count.span(activity));
         }
     }
     if budget.right {
         spans.push(Span::raw(" ".repeat(budget.padding_before_telemetry())));
     }
     if let Some(cache) = cache {
-        spans.push(cache.span(muted));
+        spans.push(cache.span(metadata));
         if context.is_some() {
-            spans.push(Span::styled(SEPARATOR, muted));
+            spans.push(Span::styled(SEPARATOR, metadata));
         }
     }
     if let Some(context) = context {
-        let label_style = if context.warning {
+        let style = if context.warning {
             Style::new().fg(theme().feedback.warning)
         } else {
-            muted
+            metadata
         };
-        let value_style = if context.warning || context.media.is_some() {
-            label_style
-        } else {
-            secondary
-        };
-        spans.push(context.prefix.span(label_style));
-        spans.push(context.value.span(value_style));
+        spans.push(context.prefix.span(style));
+        spans.push(context.value.span(style));
         if show_media && let Some(media) = context.media {
-            spans.push(media.span(muted));
+            spans.push(media.span(metadata));
         }
     }
     Line::from(spans)
@@ -542,11 +544,12 @@ fn push_primary<'a>(
     if text.is_empty() {
         return;
     }
-    let color = match view.tone {
-        StatusTone::Normal => view.accent.color(),
-        StatusTone::Warning => theme().feedback.warning,
+    let headline = match view.tone {
+        StatusTone::Normal => Style::new().fg(view.accent.color()),
+        StatusTone::Warning => Style::new()
+            .fg(theme().feedback.warning)
+            .add_modifier(Modifier::BOLD),
     };
-    let headline = Style::new().fg(color).add_modifier(Modifier::BOLD);
     if dot {
         spans.push(Span::styled(DOT, headline));
     }
@@ -565,9 +568,10 @@ fn push_primary<'a>(
                 (Cow::Owned(text), Cow::Owned(state))
             }
         };
+        let metadata = Style::new().fg(chrome_colors().footer.metadata);
         spans.push(Span::styled(role, headline));
-        spans.push(Span::styled(SEPARATOR, Style::new().fg(theme().text.muted)));
-        spans.push(Span::styled(state, Style::new().fg(theme().text.primary)));
+        spans.push(Span::styled(SEPARATOR, metadata));
+        spans.push(Span::styled(state, metadata));
     } else {
         spans.push(Span::styled(text, headline));
     }
@@ -660,14 +664,14 @@ mod tests {
     }
 
     fn assert_context_style(buffer: &Buffer, row: &str, prefix: &str, value: &str, warning: bool) {
-        let (label_fg, value_fg) = if warning {
-            (theme().feedback.warning, theme().feedback.warning)
+        let color = if warning {
+            theme().feedback.warning
         } else {
-            (theme().text.muted, theme().text.secondary)
+            chrome_colors().footer.metadata
         };
-        assert!(row.ends_with(&format!("{prefix}{value}")), "{row}");
-        assert_style(buffer, row, prefix, label_fg, Modifier::empty());
-        assert_style(buffer, row, value, value_fg, Modifier::empty());
+        let context = format!("{prefix}{value}");
+        assert!(row.ends_with(&context), "{row}");
+        assert_style(buffer, row, &context, color, Modifier::empty());
     }
 
     #[test]
@@ -716,7 +720,7 @@ mod tests {
                 &buffer,
                 &row,
                 "Cache 82.9% (10.2k/12.3k) · ",
-                theme().text.muted,
+                chrome_colors().footer.metadata,
                 Modifier::empty(),
             );
         }
@@ -765,7 +769,7 @@ mod tests {
             let buffer = render(&view, width);
             let row = row_text(&buffer, buffer.area);
             assert!(
-                row.starts_with("● Build · Normal  test/model  1 job"),
+                row.starts_with("● Build · Normal      test/model  1 job"),
                 "{row}"
             );
             let telemetry = format!("Cache 82.9% (10.2k/12.3k) · {label}");
@@ -774,7 +778,7 @@ mod tests {
                 &buffer,
                 &row,
                 &telemetry,
-                theme().text.muted,
+                chrome_colors().footer.metadata,
                 Modifier::empty(),
             );
         }
@@ -785,24 +789,24 @@ mod tests {
         let mut view = complete_view();
         view.reasoning = Some(ReasoningLevel::High);
         view.service_tier = Some(ServiceTier::Priority);
-        for (width, model) in [
-            (77, "model-wide · high · priority"),
-            (94, "model-wide · high · priority"),
-            (105, "model-wide · high · priority"),
-            (114, "provider/model-wide · high · priority"),
-            (150, "provider/model-wide · high · priority"),
+        for (width, gap, model) in [
+            (77, "  ", "model-wide · high · priority"),
+            (94, "      ", "model-wide · high · priority"),
+            (105, "  ", "model-wide · high · priority"),
+            (114, "  ", "provider/model-wide · high · priority"),
+            (150, "      ", "provider/model-wide · high · priority"),
         ] {
             let buffer = render(&view, width);
             let row = row_text(&buffer, buffer.area);
             assert!(
-                row.starts_with(&format!("● Explore · running 🧭  {model}")),
+                row.starts_with(&format!("● Explore · running 🧭{gap}{model}")),
                 "{width}: {row}"
             );
             assert_style(
                 &buffer,
                 &row,
                 "priority",
-                theme().text.primary,
+                chrome_colors().footer.tier,
                 Modifier::BOLD,
             );
         }
@@ -839,15 +843,15 @@ mod tests {
             assert_style(
                 &buffer,
                 &row,
-                " · high · ",
-                theme().text.muted,
+                "… · high · ",
+                chrome_colors().footer.model,
                 Modifier::empty(),
             );
             assert_style(
                 &buffer,
                 &row,
                 "priority",
-                theme().text.primary,
+                chrome_colors().footer.tier,
                 Modifier::BOLD,
             );
             if let Some(value) = expected_ctx {
@@ -928,16 +932,22 @@ mod tests {
             &row,
             "● Plan",
             theme().workflow.plan,
-            Modifier::BOLD,
+            Modifier::empty(),
         );
         assert_style(
             &buffer,
             &row,
             "Insert",
-            theme().text.primary,
+            chrome_colors().footer.metadata,
             Modifier::empty(),
         );
-        assert_style(&buffer, &row, "fast", theme().text.primary, Modifier::BOLD);
+        assert_style(
+            &buffer,
+            &row,
+            "fast",
+            chrome_colors().footer.tier,
+            Modifier::BOLD,
+        );
 
         let telemetry = "Cache 82.9% (10.2k/12.3k) · Ctx 11.7k/500k (2.3%)";
         let full_left = "● Plan · Insert  openai/gpt-6.3-astra · max · fast";
@@ -963,7 +973,7 @@ mod tests {
             );
             assert_eq!(
                 buffer[(status.right() - 1, status.y)].fg,
-                theme().text.secondary
+                chrome_colors().footer.metadata
             );
         }
     }
@@ -1056,20 +1066,20 @@ mod tests {
                 assert_eq!(buffer[(area.right() - 1, area.y)].symbol(), ")");
                 assert_eq!(
                     buffer[(area.right() - 1, area.y)].fg,
-                    theme().text.secondary
+                    chrome_colors().footer.metadata
                 );
-                let name = if width == 102 && state.starts_with("Reconnecting") {
-                    "model"
+                let model_group = if width == 102 && state.starts_with("Reconnecting") {
+                    "  model"
                 } else {
-                    "test/model"
+                    "      test/model"
                 };
                 assert!(
-                    row.starts_with(&format!("● Build · {state}  {name}  1 job  ")),
+                    row.starts_with(&format!("● Build · {state}{model_group}  1 job  ")),
                     "{row}"
                 );
                 let state_x = area.x + column(&row, state);
                 for x in state_x..state_x + rendered_width(state) as u16 {
-                    assert_eq!(buffer[(x, area.y)].fg, theme().text.primary);
+                    assert_eq!(buffer[(x, area.y)].fg, chrome_colors().footer.metadata);
                     assert_eq!(buffer[(x, area.y)].modifier, Modifier::empty());
                 }
             }
@@ -1101,16 +1111,13 @@ mod tests {
         let buffer = render(&view, 60);
         let row = row_text(&buffer, buffer.area);
         assert_eq!(row.trim_end(), "● Build  2 jobs · 1 subtask · 2 side chats");
-        for label in ["2 jobs", "1 subtask", "2 side chats"] {
-            assert_style(
-                &buffer,
-                &row,
-                label,
-                theme().text.secondary,
-                Modifier::empty(),
-            );
-        }
-        assert_style(&buffer, &row, " · ", theme().text.muted, Modifier::empty());
+        assert_style(
+            &buffer,
+            &row,
+            "2 jobs · 1 subtask · 2 side chats",
+            chrome_colors().footer.activity,
+            Modifier::empty(),
+        );
 
         view.jobs = usize::MAX;
         view.side_chats = 0;
@@ -1140,7 +1147,7 @@ mod tests {
             &buffer,
             &row,
             "Cache 82.9%",
-            theme().text.muted,
+            chrome_colors().footer.metadata,
             Modifier::empty(),
         );
         let buffer = render(&view, 60);
@@ -1166,7 +1173,7 @@ mod tests {
         let buffer = render(&view, 120);
         let row = row_text(&buffer, buffer.area);
         assert!(
-            row.starts_with("● Persistence degraded  Build · Normal  test/model  1 job"),
+            row.starts_with("● Persistence degraded  Build · Normal      test/model  1 job"),
             "{row}"
         );
         assert_style(
@@ -1180,7 +1187,7 @@ mod tests {
             &buffer,
             &row,
             "Build · Normal",
-            theme().text.muted,
+            chrome_colors().footer.metadata,
             Modifier::empty(),
         );
     }
@@ -1202,7 +1209,7 @@ mod tests {
             let buffer = render(&view, 10);
             let row = row_text(&buffer, buffer.area);
             assert_eq!(row, "● State   ");
-            assert_style(&buffer, &row, "● State", expected, Modifier::BOLD);
+            assert_style(&buffer, &row, "● State", expected, Modifier::empty());
             assert_style(
                 &buffer,
                 &row,
@@ -1214,29 +1221,40 @@ mod tests {
     }
 
     #[test]
-    fn role_separator_and_model_components_have_independent_styles() {
-        let view = StatusBarView {
-            profile: Some(ModelProfileRef::new("proxy/vendor", "owner/model")),
+    fn footer_groups_match_copper_signal_in_normal_and_select() {
+        let mut view = StatusBarView {
+            profile: Some(ModelProfileRef::new("openai", "gpt-6.2-astra")),
             reasoning: Some(ReasoningLevel::High),
             service_tier: Some(ServiceTier::Priority),
+            jobs: 1,
+            subtasks: 1,
             ..build_view()
         };
-        let buffer = render(&view, 120);
-        let row = row_text(&buffer, buffer.area);
-        assert!(
-            row.starts_with("● Build · Normal  proxy/vendor/owner/model · high · priority"),
-            "{row}"
-        );
-        for (label, color, modifier) in [
-            ("● Build", theme().workflow.build, Modifier::BOLD),
-            (" · ", theme().text.muted, Modifier::empty()),
-            ("Normal", theme().text.primary, Modifier::empty()),
-            ("proxy/vendor/", theme().text.muted, Modifier::empty()),
-            ("owner/model", theme().text.secondary, Modifier::empty()),
-            (" · high · ", theme().text.muted, Modifier::empty()),
-            ("priority", theme().text.primary, Modifier::BOLD),
-        ] {
-            assert_style(&buffer, &row, label, color, modifier);
+        let azure = Color::Rgb(0x38, 0xbd, 0xf8);
+        let amber = Color::Rgb(0xfb, 0xbf, 0x24);
+        let metadata = Color::Rgb(0x9c, 0xa3, 0xaf);
+        let model = "openai/gpt-6.2-astra · high · ";
+        let counts = "1 job · 1 subtask";
+        let telemetry = "Cache 82.9% (10.2k/12.3k) · Ctx 17.8k/128k (13.9%)";
+        for state in ["Normal", "Select"] {
+            view.primary = format!("Build · {state}");
+            let state_label = format!(" · {state}");
+            let buffer = render(&view, 140);
+            let row = row_text(&buffer, buffer.area);
+            assert!(row.starts_with(&format!(
+                "● Build{state_label}      {model}priority  {counts}"
+            )));
+            assert!(row.ends_with(telemetry));
+            for (label, color, modifier) in [
+                ("● Build", azure, Modifier::empty()),
+                (state_label.as_str(), metadata, Modifier::empty()),
+                (model, Color::Rgb(0xe6, 0xed, 0xf3), Modifier::empty()),
+                ("priority", Color::Rgb(0x4a, 0xde, 0x80), Modifier::BOLD),
+                (counts, amber, Modifier::empty()),
+                (telemetry, metadata, Modifier::empty()),
+            ] {
+                assert_style(&buffer, &row, label, color, modifier);
+            }
         }
     }
 

@@ -1,4 +1,6 @@
 //! Shared fixtures and per-area TUI tests.
+#[path = "tests/frame_bench.rs"]
+mod frame_bench;
 #[path = "tests/hints.rs"]
 mod hints_tests;
 #[path = "tests/keys.rs"]
@@ -9,6 +11,8 @@ mod layout_tests;
 mod overlays_tests;
 #[path = "tests/rationalization.rs"]
 mod rationalization_tests;
+#[path = "tests/stitch_frames.rs"]
+mod stitch_frames;
 #[path = "tests/transcript.rs"]
 mod transcript_tests;
 
@@ -693,7 +697,7 @@ fn assert_blank_conversation_row(buffer: &ratatui::buffer::Buffer, y: u16) {
     for x in 0..buffer.area.width.saturating_sub(1) {
         let cell = &buffer[(x, y)];
         assert_eq!(cell.symbol(), " ", "gap at ({x}, {y})");
-        assert_eq!(cell.bg, ZEVRIA_DARK.surfaces.canvas, "gap at ({x}, {y})");
+        assert_eq!(cell.bg, TUI_DEFAULT.surfaces.canvas, "gap at ({x}, {y})");
     }
 }
 
@@ -704,9 +708,7 @@ fn conversation_content_area(
     let lower = if inspect {
         crate::frame_layout::LowerSurface::None
     } else {
-        crate::frame_layout::LowerSurface::Composer {
-            requested_height: 3,
-        }
+        crate::frame_layout::LowerSurface::Composer { input_rows: 1 }
     };
     crate::frame_layout::FrameLayout::compute(buffer.area, inspect, lower, inspect)
         .conversation_content
@@ -726,7 +728,7 @@ fn assert_conversation_row_background(
             background
         } else {
             // Surfaces exclude role accents, gutters, and the scrollbar.
-            ZEVRIA_DARK.surfaces.canvas
+            TUI_DEFAULT.surfaces.canvas
         };
         assert_eq!(cell.bg, expected, "background at ({x}, {y})");
         // Ratatui does not send cells covered by a wide glyph to TestBackend;
@@ -737,10 +739,10 @@ fn assert_conversation_row_background(
 
 fn full_width_message_separator_rows(buffer: &ratatui::buffer::Buffer, inspect: bool) -> Vec<u16> {
     let content = conversation_content_area(buffer, inspect);
+    let left = content.x.saturating_sub(crate::chrome::TRANSCRIPT_GUTTER);
     (content.y..content.bottom())
         .filter(|&y| {
-            content.width > 0
-                && (content.x..content.right()).all(|x| buffer[(x, y)].symbol() == "─")
+            content.width > 0 && (left..content.right()).all(|x| buffer[(x, y)].symbol() == "─")
         })
         .collect()
 }
@@ -752,11 +754,12 @@ fn bottom_row_cells(buffer: &ratatui::buffer::Buffer) -> Vec<ratatui::buffer::Ce
         .collect()
 }
 
+pub(crate) fn role_label_text(line: &ratatui::text::Line<'static>) -> String {
+    line_text(line)
+}
+
 fn line_text(line: &ratatui::text::Line<'static>) -> String {
-    line.spans
-        .iter()
-        .map(|span| span.content.as_ref())
-        .collect()
+    line.to_string()
 }
 
 fn render_reconciliation_lines(
@@ -1349,9 +1352,9 @@ fn expected_workspace_display(workspace: &std::path::Path) -> String {
 
 fn workspace_header_test_width(workspace: &str, git_label: &str, gutter: u16) -> u16 {
     u16::try_from(
-        crate::text::display_width("Z_ ")
+        crate::text::display_width("zevria  ")
             + crate::text::display_width(workspace)
-            + 1
+            + 2
             + crate::text::display_width(git_label),
     )
     .expect("workspace and Git label width")
@@ -1362,86 +1365,41 @@ fn assert_workspace_header_cells(
     cells: &[ratatui::buffer::Cell],
     workspace: &str,
     git_label: &str,
-    horizontal_gutter: usize,
-    accent: Color,
+    gutter: usize,
+    _old_mode_accent: Color,
 ) {
-    let content_end = cells
-        .len()
-        .checked_sub(horizontal_gutter)
-        .expect("header width must contain its right gutter");
-    assert!(horizontal_gutter <= content_end);
-
-    for cell in cells[..horizontal_gutter]
-        .iter()
-        .chain(cells[content_end..].iter())
-    {
-        assert_eq!(cell.symbol(), " ");
-        assert_eq!(cell.fg, ZEVRIA_DARK.text.primary);
-        assert_eq!(cell.bg, ZEVRIA_DARK.surfaces.canvas);
-        assert_eq!(cell.modifier, Modifier::empty());
-    }
-
-    let content = &cells[horizontal_gutter..content_end];
-    let content_text = cell_row_text(content);
+    let content = &cells[gutter..cells.len() - gutter];
+    let row = cell_row_text(content);
+    assert_eq!(
+        row.trim_end(),
+        format!("zevria  {workspace}  {git_label}").trim_end()
+    );
     assert!(
-        content
+        cells
             .iter()
-            .all(|cell| cell.bg == ZEVRIA_DARK.surfaces.canvas),
-        "workspace header content must use the canvas surface"
+            .all(|cell| cell.bg == TUI_DEFAULT.surfaces.canvas)
     );
     assert!(
-        content_text.starts_with(&format!("Z_ {workspace}")),
-        "Prompt Z and path must begin at the inset boundary: {content_text:?}"
+        content[..6]
+            .iter()
+            .all(|cell| cell.fg == TUI_DEFAULT.roles.you && cell.modifier == Modifier::BOLD)
     );
-    assert!(
-        content_text.ends_with(git_label),
-        "Git label must end at the inset boundary: {content_text:?}"
-    );
-    let workspace_start = horizontal_gutter + crate::text::display_width("Z_ ");
-    assert_eq!(content[0].fg, ZEVRIA_DARK.text.primary);
-    assert_eq!(content[0].modifier, Modifier::BOLD);
-    assert_eq!(content[1].fg, ZEVRIA_DARK.workflow.build);
-    assert_eq!(content[1].modifier, Modifier::BOLD);
-    assert_eq!(content[2].fg, ZEVRIA_DARK.text.primary);
-    assert_eq!(content[2].modifier, Modifier::empty());
-    let workspace_end = workspace_start + crate::text::display_width(workspace);
-    let parent_end = workspace.rfind('/').map_or(0, |index| index + 1);
-    let leaf_start = workspace_start + crate::text::display_width(&workspace[..parent_end]);
-    for cell in &cells[workspace_start..leaf_start] {
-        assert_eq!(cell.fg, ZEVRIA_DARK.text.muted);
-        assert_eq!(cell.modifier, Modifier::empty());
-    }
-
-    let git_width = crate::text::display_width(git_label);
-    let git_start = content_end
-        .checked_sub(git_width)
-        .expect("Git label must fit inside the header content area");
-    assert_eq!(cell_row_text(&cells[git_start..content_end]), git_label);
-    for cell in cells[leaf_start..workspace_end]
-        .iter()
-        .chain(cells[git_start..content_end].iter())
-    {
-        assert_eq!(cell.fg, accent);
-        assert_eq!(cell.modifier, Modifier::BOLD);
-    }
-    for cell in &cells[workspace_end..git_start] {
-        assert_eq!(cell.symbol(), " ");
-        assert_eq!(cell.fg, ZEVRIA_DARK.text.primary);
-        assert_eq!(cell.modifier, Modifier::empty());
-    }
 }
 
 fn assert_workspace_header_rule(cells: &[ratatui::buffer::Cell]) {
+    let inset = match cells.len() {
+        0..=5 => 0,
+        6..=19 => 1,
+        _ => 2,
+    };
     for (x, cell) in cells.iter().enumerate() {
-        if (2..cells.len().saturating_sub(2)).contains(&x) {
-            assert_eq!(cell.symbol(), "─");
-            assert_eq!(cell.fg, ZEVRIA_DARK.surfaces.border);
+        if (inset..cells.len() - inset).contains(&x) {
+            assert_eq!(cell.symbol(), "─", "header rule at {x}");
+            assert_eq!(cell.fg, crate::theme::chrome_colors().rule);
         } else {
             assert_eq!(cell.symbol(), " ");
-            assert_eq!(cell.fg, ZEVRIA_DARK.text.primary);
         }
-        assert_eq!(cell.bg, ZEVRIA_DARK.surfaces.canvas);
-        assert_eq!(cell.modifier, Modifier::empty());
+        assert_eq!(cell.bg, TUI_DEFAULT.surfaces.canvas);
     }
 }
 

@@ -1102,9 +1102,9 @@ impl App {
             hints
                 .disabled
                 .extend([Action::CopyOutput, Action::CopyList]);
-        } else if self.interaction.is_selecting() {
+        } else if let Some(selection) = self.interaction.selection() {
             hints.labels.extend([
-                (Action::Confirm, "inspect child"),
+                (Action::Confirm, self.block_confirm_label(selection)),
                 (Action::Down, "next block"),
                 (Action::Up, "previous block"),
             ]);

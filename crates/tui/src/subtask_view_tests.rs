@@ -60,7 +60,7 @@ fn rows_show_the_kind_status_workspace_and_visible_historical_pane() {
         "{historical}"
     );
     assert!(
-        historical.contains("completed · crates/tui · historical"),
+        historical.contains("completed · ") && historical.contains("/tui · historical"),
         "{historical}"
     );
     let live = screen
@@ -122,7 +122,7 @@ fn narrow_rows_keep_the_title_and_preserve_the_historical_suffix_when_it_fits() 
     let mut row = row("調べる\nRestore the transcript", Completed);
     row.historical = true;
     row.workspace = Some("a/long/historical/workspace/path/for/crates/desktop".into());
-    let line = subtask_line(&row, 68, 0).to_string();
+    let line = subtask_line(&row, 68, 0, row.visible).to_string();
     assert!(line.contains("調べる Restore"), "{line}");
     assert!(line.ends_with(" · historical"), "{line}");
     assert_eq!(display_width(&line), 68, "{line}");

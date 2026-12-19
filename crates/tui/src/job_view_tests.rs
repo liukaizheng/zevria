@@ -176,7 +176,7 @@ fn styled_list_and_inspect_hide_shell_routing_and_render_bounded_streams() {
     let list = render(&mut overlay, &model, 100, 20);
     let list_text = text(&list);
     assert!(list_text.contains("Jobs · 0 running · 1 finished"));
-    assert!(list_text.contains("✓ cargo test"));
+    assert!(list_text.contains("▸ cargo test"));
     assert!(list_text.contains("bg  1.2s  exited 0"));
     assert!(!list_text.contains("rtk") && !list_text.contains("job-inspect"));
     assert!(
@@ -184,12 +184,15 @@ fn styled_list_and_inspect_hide_shell_routing_and_render_bounded_streams() {
             .buffer()
             .content
             .iter()
-            .any(|cell| cell.symbol() == "✓" && cell.fg == theme().surfaces.selection_foreground)
+            .any(|cell| cell.symbol() == "✓" && cell.fg == theme().feedback.success)
     );
-    let unselected = list_lines(std::slice::from_ref(&job), 80, 0);
-    assert_eq!(
-        unselected[0].spans[0].style.fg,
-        Some(theme().feedback.success)
+    let (unselected, _) = list_lines(std::slice::from_ref(&job), 80, 1);
+    assert!(
+        unselected[0]
+            .spans
+            .iter()
+            .any(|span| span.content.ends_with('✓')
+                && span.style.fg == Some(theme().feedback.success))
     );
 
     press(&mut overlay, &mut model, KeyCode::Enter);

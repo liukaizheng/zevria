@@ -57,7 +57,7 @@ fn native(
 fn render(
     block: &PresentationBlock,
     width: u16,
-    selected: bool,
+    _selected: bool,
     folded: bool,
 ) -> Vec<ratatui::text::Line<'static>> {
     let mut lines = Vec::new();
@@ -70,13 +70,11 @@ fn render(
             header: None,
             separator_before: false,
             item_gap_before: false,
-            selected,
             folded: if folded {
                 crate::fold::BlockFold::Preview
             } else {
                 crate::fold::BlockFold::Expanded
             },
-            reasoning_heading: false,
             appearance: crate::presentation::TranscriptAppearance::Native,
         },
     );
@@ -84,9 +82,20 @@ fn render(
 }
 
 fn assert_icon(lines: &[ratatui::text::Line<'_>], icon: StatusIcon) {
+    use crate::theme::chrome_colors;
+    let chrome = chrome_colors();
+    let task = match icon {
+        StatusIcon::Done => Some(("✓", chrome.task_done)),
+        StatusIcon::Running => Some(("/", chrome.task_active)),
+        StatusIcon::Pending => Some(("○", chrome.task_pending)),
+        _ => None,
+    };
     assert!(
         lines.iter().flat_map(|line| &line.spans).any(|span| {
-            span.content.trim() == icon.glyph(0) && span.style.fg == Some(icon.color())
+            let text = span.content.trim();
+            let fg = span.style.fg;
+            (text == icon.glyph(0) && fg == Some(icon.color()))
+                || task.is_some_and(|(glyph, ink)| text == glyph && fg == Some(ink))
         }),
         "missing {icon:?} with semantic foreground: {lines:?}"
     );
@@ -203,12 +212,54 @@ fn every_native_header_path_has_one_diamond_and_semantic_outcome() {
             assert!(!before.contains('◆'));
             for folded in [false, true] {
                 let selected = render(&block, 40, true, folded);
-                assert!(
-                    selected
-                        .iter()
-                        .flat_map(|line| &line.spans)
-                        .all(|span| span.style.fg == Some(ZEVRIA_DARK.surfaces.canvas))
-                );
+                assert_eq!(selected, render(&block, 40, false, folded));
+            }
+        }
+    }
+}
+
+#[test]
+fn checklist_status_ink_covers_the_marker_and_step_in_normal_and_select() {
+    let chrome = crate::theme::chrome_colors();
+    let task = native(
+        TASK_TOOL_NAME,
+        task_arguments(),
+        ToolCallStatus::Finished,
+        Some(ToolCallOutcome::Success),
+    );
+    for (block, pending) in [(task, "Full pending text"), (checklist(), "waiting")] {
+        let mut app = App::new();
+        app.seed_history_entry(HistoryEntry::Conversation(ConversationEntry {
+            header: None,
+            references: Vec::new(),
+            file_selections: Default::default(),
+            blocks: vec![block],
+        }));
+        for selected in [false, true] {
+            if selected {
+                app.select_for_test(cursor(0, 0));
+            }
+            let buffer = rendered_buffer(&mut app, 80, 24);
+            for (step, glyph, ink) in [
+                ("finished", "✓", chrome.task_done),
+                ("working", "/", chrome.task_active),
+                (pending, "○", chrome.task_pending),
+            ] {
+                let needle = format!("{glyph} {step}");
+                let (x, y) = (0..buffer.area.height)
+                    .find_map(|y| {
+                        let row = buffer_row_text(&buffer, y);
+                        let byte = row.find(&needle)?;
+                        Some((row[..byte].chars().count() as u16, y))
+                    })
+                    .expect("rendered checklist row");
+                for column in x..x + 2 + step.len() as u16 {
+                    assert_eq!(
+                        buffer[(column, y)].fg,
+                        ink,
+                        "{needle:?}, selected={selected}"
+                    );
+                }
             }
         }
     }
@@ -217,7 +268,7 @@ fn every_native_header_path_has_one_diamond_and_semantic_outcome() {
 #[test]
 fn lists_and_subtasks_share_icons_in_rendering_and_primary_copy() {
     let list = checklist();
-    let expected = "○ waiting\n◐ working (high)\n✓ finished (low)\n? future status";
+    let expected = "○ waiting\n⠏ working (high)\n✓ finished (low)\n? future status";
     assert_eq!(list.primary_copy(), expected);
     assert_eq!(list.readable_list_copy().as_deref(), Some(expected));
     let lines = render(&list, 80, false, false);
@@ -252,7 +303,7 @@ fn lists_and_subtasks_share_icons_in_rendering_and_primary_copy() {
         let lines = render(&child, 80, false, false);
         assert_eq!(
             lines[0].to_string(),
-            format!("◆ explore · full title · pages/private {}", icon.glyph(0))
+            format!("◇ explore · full title · pages/private {}", icon.glyph(0))
         );
         assert_icon(&lines, icon);
         assert_eq!(
@@ -335,7 +386,7 @@ fn readable_native_lists_preserve_operation_evidence_full_source_and_raw_payload
                         readable
                             .contains(&format!("○ {}", args["tasks"][0]["step"].as_str().unwrap()))
                     );
-                    assert!(readable.contains("◐ working\n✓ finished"));
+                    assert!(readable.contains("⠏ working\n✓ finished"));
                     let rows = render(&block, 80, false, false);
                     assert_icon(&rows, StatusIcon::Pending);
                     assert_icon(&rows, StatusIcon::Running);
@@ -344,7 +395,10 @@ fn readable_native_lists_preserve_operation_evidence_full_source_and_raw_payload
                         .iter()
                         .find(|line| line.to_string() == "✓ finished")
                         .unwrap();
-                    assert_eq!(done.spans[1].style.fg, Some(ZEVRIA_DARK.text.muted));
+                    assert_eq!(
+                        done.spans[1].style.fg,
+                        Some(crate::theme::chrome_colors().task_done)
+                    );
                 } else if name == RECONCILE_REPORTS_TOOL_NAME {
                     assert!(readable.contains(&format!(
                         "⚖ {} · factual",
@@ -781,6 +835,7 @@ fn typed_folds_preserve_outcomes_geometry_selection_and_copy_across_cache_paths(
                 let mut cache = ConversationCache::default();
                 // Populate an expanded cache before folding a whole message.
                 cache.refresh(&history, None, width, false, &FoldState::default());
+                let expanded_rows = cache.entries()[0].items[0].1.len();
                 cache.refresh(&history, None, width, false, &folds);
                 let entry = &cache.entries()[0];
                 if width == 0 {
@@ -799,7 +854,7 @@ fn typed_folds_preserve_outcomes_geometry_selection_and_copy_across_cache_paths(
                     assert!(!summary.to_string().contains('◆'));
                 }
                 if width == 80 {
-                    assert!(summary.to_string().starts_with("▸ ◆ "));
+                    assert_eq!(summary.to_string().starts_with("▸ ◆ "), expanded_rows > 1);
                 }
                 let rebuilds = cache.block_rebuilds;
                 cache.refresh(&history, None, width, false, &folds);
@@ -825,7 +880,7 @@ fn typed_folds_preserve_outcomes_geometry_selection_and_copy_across_cache_paths(
                         .unwrap()
                         .spans
                         .iter()
-                        .all(|span| span.style.fg == Some(ZEVRIA_DARK.surfaces.canvas))
+                        .all(|span| span.style.bg != Some(SELECTION_BG))
                 );
             }
         }
@@ -859,7 +914,7 @@ fn launch_notice_folds_keep_missing_counts_statusless_and_hidden_batches_hidden(
         assert_eq!(crate::layout::prepare::wrapped_height(&lines, width), 1);
         assert!(lines[0].width() <= usize::from(width));
         let summary = lines[0].to_string();
-        for icon in ["○", "◐", "✓", "✗", "⊘", "◼", "–", "•"] {
+        for icon in ["○", "⠏", "✓", "✗", "⊘", "◼", "–", "•"] {
             assert!(!summary.contains(icon));
         }
         if width >= 12 {

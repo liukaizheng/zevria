@@ -5,15 +5,17 @@ use std::path::Path;
 
 use diffy::{Hunk, Patch};
 use ratatui::{
-    style::{Modifier, Style},
+    style::{Color, Modifier, Style},
     text::{Line, Span},
 };
+use unicode_segmentation::UnicodeSegmentation as _;
 use zevria_foundation::FileChange;
 use zevria_foundation::FileChangeOperation;
 use zevria_foundation::FileChangeOutput;
 
 use crate::{
     syntax::{CodeGrammar, CodeHighlighter, grammar_for_path, visible_code_line},
+    text::display_width,
     theme::theme,
 };
 
@@ -45,6 +47,8 @@ pub enum DiffRenderPolicy {
 pub enum DiffRowBackgrounds {
     Disabled,
     Enabled,
+    /// The transcript painter fills the full row from its style, including the gutter.
+    FullWidth,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,12 +206,37 @@ pub fn render_file_change_body(
     policy: DiffRenderPolicy,
     row_backgrounds: DiffRowBackgrounds,
 ) -> Vec<Line<'static>> {
-    let body_width = usize::from(width.saturating_sub(4).max(1));
-    let (old_grammar, new_grammar) = resolved_grammars(change);
+    render_body(change, width, 4, policy, row_backgrounds)
+}
+
+/// Compact native edit: use the same path-aware highlighting as other diffs,
+/// with a smaller inset and full-width backgrounds for changed rows.
+pub fn render_inline_edit_body(change: &FileChangeOutput, width: u16) -> Vec<Line<'static>> {
+    render_body(
+        change,
+        width,
+        2,
+        DiffRenderPolicy::Bounded {
+            max_rows: MAX_EDIT_RENDERED_DIFF_LINES,
+        },
+        DiffRowBackgrounds::FullWidth,
+    )
+}
+
+fn render_body(
+    change: &FileChangeOutput,
+    width: u16,
+    indent: u16,
+    policy: DiffRenderPolicy,
+    row_backgrounds: DiffRowBackgrounds,
+) -> Vec<Line<'static>> {
+    let inset = indent.min(width.saturating_sub(2));
+    let body_width = usize::from(width.saturating_sub(inset).max(1));
     let render_limit = match policy {
         DiffRenderPolicy::Complete => RenderLimit::Complete,
         DiffRenderPolicy::Bounded { max_rows } => RenderLimit::Rows(max_rows.saturating_add(1)),
     };
+    let (old_grammar, new_grammar) = resolved_grammars(change);
     let mut body = render_change_body(
         &change.change,
         body_width,
@@ -225,22 +254,19 @@ pub fn render_file_change_body(
         DiffRenderPolicy::Bounded { .. } => None,
     };
 
-    let mut lines = Vec::with_capacity(body.len() + usize::from(truncated_after.is_some()));
-    for line in body {
-        let mut spans = vec![Span::raw("    ")];
-        spans.extend(line.spans);
-        lines.push(Line::from(spans));
-    }
     if let Some(max_rows) = truncated_after {
-        lines.push(Line::from(vec![
-            Span::raw("    "),
-            Span::styled(
-                format!("⋮ diff truncated after {max_rows} rendered lines"),
-                muted_style(),
-            ),
-        ]));
+        body.push(Line::styled(
+            format!("⋮ diff truncated after {max_rows} rendered lines"),
+            muted_style(),
+        ));
     }
-    lines
+    if inset > 0 {
+        let padding = " ".repeat(usize::from(inset));
+        for line in &mut body {
+            line.spans.insert(0, Span::raw(padding.clone()));
+        }
+    }
+    body
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -538,17 +564,26 @@ impl DiffLineKind {
         }
     }
 
+    fn background(self) -> Option<Color> {
+        match self {
+            Self::Insert => Some(theme().content.diff_addition_background),
+            Self::Delete => Some(theme().content.diff_deletion_background),
+            Self::Context => None,
+        }
+    }
+
     fn style(self, row_backgrounds: DiffRowBackgrounds) -> Style {
-        match (self, row_backgrounds) {
-            (Self::Insert, DiffRowBackgrounds::Enabled) => {
-                add_style().bg(theme().content.diff_addition_background)
-            }
-            (Self::Delete, DiffRowBackgrounds::Enabled) => {
-                delete_style().bg(theme().content.diff_deletion_background)
-            }
-            (Self::Insert, DiffRowBackgrounds::Disabled) => add_style(),
-            (Self::Delete, DiffRowBackgrounds::Disabled) => delete_style(),
-            (Self::Context, _) => context_style(),
+        let style = match self {
+            Self::Insert => add_style(),
+            Self::Delete => delete_style(),
+            Self::Context => context_style(),
+        };
+        if row_backgrounds == DiffRowBackgrounds::Enabled
+            && let Some(bg) = self.background()
+        {
+            style.bg(bg)
+        } else {
+            style
         }
     }
 }
@@ -562,11 +597,23 @@ fn render_diff_line(
     limit: RenderLimit,
     row_backgrounds: DiffRowBackgrounds,
 ) -> Vec<Line<'static>> {
-    let gutter = Span::styled(
-        format!("{line_number:>number_width$} {} ", kind.sign()),
-        kind.style(row_backgrounds),
-    );
-    wrap_spans(gutter, body, width, limit)
+    let gutter = if width >= number_width + 5 {
+        format!("{line_number:>number_width$} {} ", kind.sign())
+    } else if width >= 4 {
+        format!("{} ", kind.sign())
+    } else {
+        String::new()
+    };
+    let gutter = Span::styled(gutter, kind.style(row_backgrounds));
+    let mut lines = wrap_spans(gutter, body, width, limit);
+    if row_backgrounds == DiffRowBackgrounds::FullWidth
+        && let Some(bg) = kind.background()
+    {
+        for line in &mut lines {
+            line.style = line.style.bg(bg);
+        }
+    }
+    lines
 }
 
 fn wrap_styled(
@@ -595,7 +642,7 @@ fn wrap_spans(
     }
 
     let width = width.max(1);
-    let gutter_width = gutter.content.chars().count();
+    let gutter_width = display_width(&gutter.content);
     let available = width.saturating_sub(gutter_width).max(1);
     let mut lines = Vec::new();
     let mut current = Vec::new();
@@ -604,11 +651,14 @@ fn wrap_spans(
 
     for span in body {
         let style = span.style;
-        for character in span.content.chars() {
-            saw_body = true;
-            push_styled_character(&mut current, character, style);
-            current_width += 1;
-            if current_width == available {
+        for grapheme in span.content.graphemes(true) {
+            let columns = display_width(grapheme);
+            let (grapheme, columns) = if columns > available {
+                ("…", 1)
+            } else {
+                (grapheme, columns)
+            };
+            if current_width + columns > available {
                 lines.push(wrapped_line(
                     &gutter,
                     gutter_width,
@@ -622,6 +672,9 @@ fn wrap_spans(
                 current = Vec::new();
                 current_width = 0;
             }
+            saw_body = true;
+            push_styled_grapheme(&mut current, grapheme, style);
+            current_width += columns;
         }
     }
 
@@ -667,14 +720,14 @@ fn wrapped_line(
     line
 }
 
-fn push_styled_character(spans: &mut Vec<Span<'static>>, character: char, style: Style) {
+fn push_styled_grapheme(spans: &mut Vec<Span<'static>>, grapheme: &str, style: Style) {
     if let Some(last) = spans.last_mut()
         && last.style == style
     {
-        last.content.to_mut().push(character);
+        last.content.to_mut().push_str(grapheme);
         return;
     }
-    spans.push(Span::styled(character.to_string(), style));
+    spans.push(Span::styled(grapheme.to_owned(), style));
 }
 
 #[cfg(test)]
@@ -1004,6 +1057,82 @@ mod tests {
     }
 
     #[test]
+    fn inline_edit_highlights_cpp_context_and_both_sides_of_a_change() {
+        let change = FileChangeOutput {
+            path: "src/count.cpp".into(),
+            change: FileChange::Update {
+                unified_diff: diffy::create_patch(
+                    "int parse(int value) {\n    return 0;\n}\n",
+                    concat!(
+                        "int parse(int value) {\n",
+                        "    if (value < 0) warn(\"negative\"); // invalid input\n",
+                        "    return 42;\n",
+                        "}\n",
+                    ),
+                )
+                .to_string(),
+                move_path: None,
+            },
+        };
+        let lines = render_inline_edit_body(&change, 80);
+        let context = find_line(&lines, "int parse");
+        let removed = find_line(&lines, "return 0");
+        let added = find_line(&lines, "if (value");
+        let syntax = theme().syntax;
+        for (line, token, color) in [
+            (context, "int", syntax.r#type),
+            (context, "parse", syntax.function),
+            (removed, "return", syntax.keyword),
+            (added, "if", syntax.keyword),
+            (added, "value", theme().text.primary),
+            (added, "warn", syntax.function),
+            (added, "negative", syntax.string),
+            (added, "invalid input", syntax.comment),
+            (find_line(&lines, "return 42"), "42", syntax.constant),
+        ] {
+            assert_eq!(find_span(line, token).style.fg, Some(color), "{token}");
+        }
+        let comment = find_span(added, "invalid input");
+        assert!(comment.style.add_modifier.contains(Modifier::ITALIC));
+    }
+
+    #[test]
+    fn inline_edit_wraps_graphemes_and_marks_each_changed_row_for_backing() {
+        let change = FileChangeOutput {
+            path: "src/示例.rs".into(),
+            change: FileChange::Update {
+                unified_diff: diffy::create_patch(
+                    "let old = \"中文e\u{301}👩🏽‍💻\";\n",
+                    "let new = \"中文e\u{301}👩🏽‍💻\";\n",
+                )
+                .to_string(),
+                move_path: None,
+            },
+        };
+        for width in [8, 13, 29] {
+            let lines = render_inline_edit_body(&change, width);
+            assert!(lines.iter().all(|line| line.width() <= usize::from(width)));
+            for background in [
+                theme().content.diff_deletion_background,
+                theme().content.diff_addition_background,
+            ] {
+                let changed = lines
+                    .iter()
+                    .filter(|line| line.style.bg == Some(background))
+                    .collect::<Vec<_>>();
+                for grapheme in ["中", "文", "e\u{301}", "👩🏽‍💻"] {
+                    assert!(changed.iter().any(|line| {
+                        line.spans.iter().any(|span| {
+                            span.content.contains(grapheme)
+                                && span.style.fg == Some(theme().syntax.string)
+                        })
+                    }));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn enabled_background_fills_an_empty_changed_row() {
         let lines = render_diff_line(
             2,
@@ -1094,29 +1223,31 @@ mod tests {
             Some(theme().content.diff_deletion)
         );
 
-        let update = render_file_change(
-            &FileChangeOutput {
-                path: "file.zevria-unknown".into(),
-                change: FileChange::Update {
-                    unified_diff: diffy::create_patch(
-                        "context body\ndeleted update\n",
-                        "context body\nadded update\n",
-                    )
-                    .to_string(),
-                    move_path: None,
-                },
+        let update = FileChangeOutput {
+            path: "file.zevria-unknown".into(),
+            change: FileChange::Update {
+                unified_diff: diffy::create_patch(
+                    "context body\ndeleted update\n",
+                    "context body\nadded update\n",
+                )
+                .to_string(),
+                move_path: None,
             },
-            80,
-        );
-        for (needle, color) in [
-            ("context body", theme().text.muted),
-            ("deleted update", theme().content.diff_deletion),
-            ("added update", theme().content.diff_addition),
+        };
+        for lines in [
+            render_file_change(&update, 80),
+            render_inline_edit_body(&update, 80),
         ] {
-            assert_eq!(
-                find_span(find_line(&update, needle), needle).style.fg,
-                Some(color)
-            );
+            for (needle, color) in [
+                ("context body", theme().text.muted),
+                ("deleted update", theme().content.diff_deletion),
+                ("added update", theme().content.diff_addition),
+            ] {
+                assert_eq!(
+                    find_span(find_line(&lines, needle), needle).style.fg,
+                    Some(color)
+                );
+            }
         }
     }
 

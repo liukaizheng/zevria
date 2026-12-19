@@ -17,7 +17,7 @@ pub fn render_startup_frame(frame: &mut ratatui::Frame, status: &str) {
     use ratatui::{
         style::Style,
         text::{Line, Span},
-        widgets::{Block, BorderType, Paragraph},
+        widgets::{Block, Paragraph},
     };
 
     let area = frame.area();
@@ -34,7 +34,6 @@ pub fn render_startup_frame(frame: &mut ratatui::Frame, status: &str) {
         Line::raw(TITLE)
     };
     let block = Block::bordered()
-        .border_type(BorderType::Rounded)
         .title(title)
         .style(canvas)
         .border_style(Style::new().fg(theme::theme().surfaces.border_strong));

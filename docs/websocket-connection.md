@@ -290,12 +290,12 @@ accents, and chat separators. The status and its blank boundary stay outside
 message caches and selection/copy history.
 
 A retry headline looks like
-`◐ ⚠ reconnecting (attempt 3) · next attempt in 4s · retrying up to 4m 41s · 12s`, with warning-colored
+`⠏ ⚠ reconnecting (attempt 3) · next attempt in 4s · retrying up to 4m 41s · 12s`, with warning-colored
 text and plain muted connection-error details below it. A positive remainder
 rounds up (500 ms displays `next attempt in 1s`); zero announced delay displays
 `reconnecting now`; elapsed backoff says it is waiting for the next attempt to
 start. The actual attempt-start event removes the countdown and displays the
-transport phase, rather than leaving an expired reconnect countdown visible. The `◐ ◓ ◑ ◒` spinner
+transport phase, rather than leaving an expired reconnect countdown visible. The `⠏ ⠹ ⠼ ⠧` spinner
 animates in 250 ms frames throughout positive backoff, immediate reconnect,
 and expired backoff, as it does for waiting/tool execution, streaming, and
 compaction. Queueing and busy, visible-pane-only redraws can introduce small

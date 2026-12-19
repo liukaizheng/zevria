@@ -22,7 +22,6 @@ use crate::app::{
     ActiveSelection, EntryFolds, FoldState, HeaderTimings, HistoryEntry, Selection, SelectionScope,
     SpanRole, ToolCallStatus, TurnStartTarget,
 };
-use crate::chrome::style_selected_line;
 use crate::layout::prepare::{
     ConversationBlockContext, FoldHeader, card_inset, fold_body_rows_measured,
     render_compaction_divider, render_conversation_block, render_ensemble, render_error,
@@ -45,20 +44,6 @@ pub(crate) enum EntrySelection {
     Block(usize),
 }
 
-impl EntrySelection {
-    pub(crate) fn includes(self, index: usize) -> bool {
-        self == Self::Message || self == Self::Block(index)
-    }
-
-    fn single_item(self) -> Option<usize> {
-        match self {
-            Self::None => None,
-            Self::Message => Some(0),
-            Self::Block(index) => Some(index),
-        }
-    }
-}
-
 /// Fingerprint of one visible semantic block. Every reducer mutation bumps
 /// its revision, regardless of whether the source is native Zevria or ACP.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -69,10 +54,7 @@ struct BlockFingerprint {
     header: Option<NativeHeader>,
     separator_before: bool,
     item_gap_before: bool,
-    selected: bool,
     folded: BlockFold,
-    reasoning: bool,
-    reasoning_heading: bool,
     appearance: TranscriptAppearance,
     inner_width: u16,
     prompt_group: Option<PresentationBlockId>,
@@ -85,15 +67,18 @@ struct PresentationBlockLayout {
     fingerprint: BlockFingerprint,
     width: u16,
     lines: Vec<Line<'static>>,
+    visual: Option<Vec<Line<'static>>>,
     assistant_header_line: Option<usize>,
     elapsed_seconds: Option<u64>,
     body_line_start: usize,
+    summary: Option<prepare::SummaryText>,
     ref_line_count: usize,
     fold_header: Option<FoldHeader>,
     height: usize,
     prefix_height: usize,
     rows: RowRange,
     decoration: RowRange,
+    #[cfg(test)]
     role: Option<PresentationRole>,
 }
 
@@ -113,28 +98,58 @@ impl PresentationBlockLayout {
                 header: fingerprint.header,
                 separator_before: fingerprint.separator_before,
                 item_gap_before: fingerprint.item_gap_before,
-                selected: fingerprint.selected,
                 folded: fingerprint.folded,
-                reasoning_heading: fingerprint.reasoning_heading,
                 appearance: fingerprint.appearance,
             },
         );
-        let height = wrapped_height(&lines, width);
+        let visual = wrapped_rows(&lines, width);
+        let height = visual.as_deref().unwrap_or(&lines).len();
         Self {
             fingerprint,
             width,
             lines,
+            visual,
             assistant_header_line: rows.assistant_header_line,
             elapsed_seconds: None,
             body_line_start: rows.content_line_start,
+            summary: rows.summary,
             ref_line_count: 0,
             fold_header: rows.fold_header,
             height,
             prefix_height: 0,
             rows: rows.body,
             decoration: rows.decoration,
+            #[cfg(test)]
             role: block.role,
         }
+    }
+
+    fn role_row(&self) -> Option<usize> {
+        // Before the title there is at most one delimiter, also one physical row.
+        self.fingerprint
+            .header_role
+            .and_then(|_| self.body_line_start.checked_sub(1))
+    }
+
+    fn row_adornments(&self) -> impl Iterator<Item = (usize, RowAdornment)> {
+        let separator = self
+            .fingerprint
+            .separator_before
+            .then_some((0, RowAdornment::MessageRule));
+        let role = self.role_row().map(|row| (row, RowAdornment::Role));
+        let edit = self
+            .fold_header
+            .as_ref()
+            .filter(|header| header.edit_tail_width > 0)
+            .map(|header| {
+                (
+                    self.body_line_start,
+                    RowAdornment::EditTitle {
+                        tail_width: header.edit_tail_width,
+                    },
+                )
+            });
+        [separator, role, edit].into_iter().flatten()
     }
 
     fn header_is_current(&self, timings: &HeaderTimings) -> bool {
@@ -153,11 +168,11 @@ impl PresentationBlockLayout {
             return;
         }
         self.elapsed_seconds = seconds;
-        self.lines[line] = prepare::native_assistant_header(header, seconds);
-        let start = wrapped_height(&self.lines[..self.body_line_start], self.width);
-        self.rows = RowRange::from_start_len(start, self.rows.len());
-        self.height = self.rows.end();
-        self.decoration = RowRange::new(self.decoration.start(), self.height);
+        self.lines[line] = prepare::native_assistant_header(header, seconds, self.width);
+        // Role headers always occupy one visual row. Ensuing body geometry is immutable.
+        if let Some(visual) = &mut self.visual {
+            visual[line] = self.lines[line].clone();
+        }
     }
 }
 
@@ -167,8 +182,8 @@ fn header_elapsed_seconds(header: Option<NativeHeader>, timings: &HeaderTimings)
         .map(|elapsed| elapsed.as_secs())
 }
 
-/// Physical decoration rows, measured alongside selection content. Roleless
-/// diagnostics and outcome notices never inherit adjacent card membership.
+#[cfg(test)]
+/// Group boundaries for validating selection and navigation in fixtures.
 pub(crate) struct DecorationRows {
     pub(crate) rows: RowRange,
     pub(crate) role: Option<PresentationRole>,
@@ -181,7 +196,6 @@ pub(crate) struct EntryLayout {
     width: u16,
     revision: Option<u64>,
     prefix_height: usize,
-    ends_with_reasoning: bool,
     pub(crate) span: Option<SpanRole>,
     /// Summary-only fingerprint; covered entries retain their real layouts.
     span_summary: Option<SpanSummary>,
@@ -189,6 +203,7 @@ pub(crate) struct EntryLayout {
     entry_selection: EntrySelection,
     diagnostics_visible: bool,
     appearance: TranscriptAppearance,
+    #[cfg(test)]
     pub(crate) decorations: Vec<DecorationRows>,
     conversation_blocks: Option<Vec<PresentationBlockLayout>>,
     item_folds: Vec<FoldMode>,
@@ -196,6 +211,7 @@ pub(crate) struct EntryLayout {
     /// Standalone lines for summaries and non-conversation entries. Unfolded
     /// conversation lines live only in their block layout.
     pub(crate) lines: Vec<Line<'static>>,
+    visual: Option<Vec<Line<'static>>>,
     /// Wrapped height of `lines` at `width`. The inter-entry gap row that
     /// follows every entry in the pane is not included.
     pub(crate) height: usize,
@@ -207,6 +223,61 @@ pub(crate) struct EntryLayout {
     pub(crate) selection: Option<RowRange>,
 }
 
+/// Most semantic lines fit without wrapping; retain one copy in that case.
+fn wrapped_rows(lines: &[Line<'static>], width: u16) -> Option<Vec<Line<'static>>> {
+    lines
+        .iter()
+        .any(|line| line.width() > usize::from(width.max(1)))
+        .then(|| crate::text::wrap_lines(lines, width))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowAdornment {
+    MessageRule,
+    Role,
+    EditTitle { tail_width: usize },
+}
+
+/// Cropped transcript rows and the paint-only treatment of particular rows.
+pub(crate) struct VisibleRows {
+    pub(crate) lines: Vec<Line<'static>>,
+    pub(crate) adornments: Vec<(usize, RowAdornment)>,
+}
+
+impl VisibleRows {
+    pub(crate) fn new(window: RowRange) -> Self {
+        Self {
+            lines: Vec::with_capacity(window.len()),
+            adornments: Vec::new(),
+        }
+    }
+
+    pub(crate) fn append(
+        &mut self,
+        lines: &[Line<'static>],
+        base: usize,
+        window: RowRange,
+        adornments: impl IntoIterator<Item = (usize, RowAdornment)>,
+    ) {
+        let start = window.start().saturating_sub(base).min(lines.len());
+        let end = window.end().saturating_sub(base).min(lines.len());
+        let offset = self.lines.len();
+        self.adornments
+            .extend(adornments.into_iter().filter_map(|(row, kind)| {
+                (start..end)
+                    .contains(&row)
+                    .then(|| (offset + row - start, kind))
+            }));
+        self.lines.extend(lines[start..end].iter().cloned());
+    }
+}
+
+pub(crate) struct BodyText<'a> {
+    pub(crate) lines: &'a [Line<'static>],
+    pub(crate) row: usize,
+    pub(crate) width: u16,
+}
+
 fn message_fold_mode(entry: &HistoryEntry, folds: EntryFolds<'_>) -> FoldMode {
     if entry.is_implementation_prompt() {
         folds.implementation_prompt_mode()
@@ -216,8 +287,22 @@ fn message_fold_mode(entry: &HistoryEntry, folds: EntryFolds<'_>) -> FoldMode {
 }
 
 impl EntryLayout {
-    pub(crate) fn width(&self) -> u16 {
-        self.width
+    fn selection_rows(items: &ItemRanges, selection: EntrySelection) -> Option<RowRange> {
+        match selection {
+            EntrySelection::None => None,
+            EntrySelection::Message => items
+                .first()
+                .zip(items.last())
+                .map(|((_, first), (_, last))| RowRange::new(first.start(), last.end())),
+            EntrySelection::Block(selected) => items
+                .iter()
+                .find_map(|&(index, rows)| (index == selected).then_some(rows)),
+        }
+    }
+
+    fn set_selection(&mut self, selection: EntrySelection) {
+        self.entry_selection = selection;
+        self.selection = Self::selection_rows(&self.items, selection);
     }
 
     fn text_block(&self, index: usize) -> Option<&PresentationBlockLayout> {
@@ -228,21 +313,42 @@ impl EntryLayout {
             .find(|block| block.rows.shifted(block.prefix_height) == range)
     }
 
-    pub(crate) fn text_body(&self, item: usize) -> Option<(&[Line<'static>], usize)> {
+    pub(crate) fn text_body(&self, item: usize) -> Option<BodyText<'_>> {
         if let Some(block) = self.text_block(item) {
-            let lines =
-                &block.lines[block.body_line_start..block.lines.len() - block.ref_line_count];
-            return (!lines.is_empty()).then_some((
+            let (lines, width) = block.summary.as_ref().map_or_else(
+                || {
+                    (
+                        &block.lines
+                            [block.body_line_start..block.lines.len() - block.ref_line_count],
+                        self.width,
+                    )
+                },
+                |summary| (summary.lines.as_slice(), summary.width),
+            );
+            return (!lines.is_empty()).then_some(BodyText {
                 lines,
-                self.offset() + block.prefix_height + block.rows.start(),
-            ));
+                row: self.offset() + block.prefix_height + block.rows.start(),
+                width,
+            });
         }
-        (!self.lines.is_empty() && self.conversation_blocks.is_none())
-            .then_some((&self.lines, self.offset()))
+        (!self.lines.is_empty() && self.conversation_blocks.is_none()).then_some(BodyText {
+            lines: &self.lines,
+            row: self.offset(),
+            width: self.width,
+        })
     }
 
     pub(crate) fn offset(&self) -> usize {
         self.prefix_height
+    }
+
+    /// Standalone artifacts and diagnostic-only entries do not start a chat group.
+    pub(crate) fn is_chat(&self) -> bool {
+        self.conversation_blocks.as_ref().is_some_and(|blocks| {
+            blocks
+                .iter()
+                .any(|block| block.fingerprint.header_role.is_some())
+        })
     }
 
     /// Painting, total height, and hit testing share the same trailing gap.
@@ -250,69 +356,80 @@ impl EntryLayout {
         self.height.saturating_add(usize::from(self.height > 0))
     }
 
-    pub(crate) fn append_visible_lines(
-        &self,
-        offset: usize,
-        window: RowRange,
-        start: &mut Option<usize>,
-        lines: &mut Vec<Line<'static>>,
-    ) {
-        self.append_visible_lines_with_text(offset, window, start, lines, None);
-    }
-
     pub(crate) fn append_visible_lines_with_text(
         &self,
         offset: usize,
         window: RowRange,
-        start: &mut Option<usize>,
-        lines: &mut Vec<Line<'static>>,
+        visible: &mut VisibleRows,
         text: Option<(usize, &crate::app::text_select::VimTextSelection)>,
     ) {
+        let selection_bg = crate::theme::theme().surfaces.selection_background;
         if let Some(blocks) = &self.conversation_blocks
             && !self.message_folded.is_folded()
         {
             let local_start = window.start().saturating_sub(offset);
-            let first = blocks.partition_point(|block| {
-                block.prefix_height.saturating_add(block.height) <= local_start
-            });
+            let first =
+                blocks.partition_point(|block| block.prefix_height + block.height <= local_start);
+            let target =
+                text.and_then(|(item, selection)| Some((self.text_block(item)?, selection)));
             for block in &blocks[first..] {
-                let base = offset.saturating_add(block.prefix_height);
+                let base = offset + block.prefix_height;
                 if base >= window.end() {
                     break;
                 }
-                if block.height != 0 {
-                    start.get_or_insert(base);
-                    if let Some((item, selection)) = text
-                        && self
-                            .text_block(item)
-                            .is_some_and(|target| std::ptr::eq(target, block))
-                    {
-                        lines.extend(block.lines[..block.body_line_start].iter().cloned());
-                        let reference_start = block.lines.len() - block.ref_line_count;
-                        lines.extend(crate::app::text_select::highlight_vim_selection(
-                            &block.lines[block.body_line_start..reference_start],
-                            selection,
-                            crate::theme::theme().surfaces.selection_background,
-                        ));
-                        lines.extend(block.lines[reference_start..].iter().cloned());
+                if let Some((target, selection)) = target
+                    && std::ptr::eq(target, block)
+                {
+                    let end = block.lines.len() - block.ref_line_count;
+                    let mut lines = block.lines[..block.body_line_start].to_vec();
+                    let body = block.summary.as_ref().map_or_else(
+                        || &block.lines[block.body_line_start..end],
+                        |summary| summary.lines.as_slice(),
+                    );
+                    let highlighted = crate::app::text_select::highlight_vim_selection(
+                        body,
+                        selection,
+                        selection_bg,
+                    );
+                    if let Some(summary) = &block.summary {
+                        lines.extend(summary.visualize(&highlighted));
                     } else {
-                        lines.extend(block.lines.iter().cloned());
+                        lines.extend(highlighted);
                     }
+                    lines.extend(block.lines[end..].iter().cloned());
+                    let rows = crate::text::wrap_lines(&lines, self.width);
+                    visible.append(&rows, base, window, block.row_adornments());
+                } else {
+                    visible.append(
+                        block.visual.as_deref().unwrap_or(&block.lines),
+                        base,
+                        window,
+                        block.row_adornments(),
+                    );
                 }
             }
-        } else if self.height > 0
-            && RowRange::from_start_len(offset, self.height).intersects(window)
-        {
-            start.get_or_insert(offset);
-            if let Some((_, selection)) = text {
-                lines.extend(crate::app::text_select::highlight_vim_selection(
-                    &self.lines,
-                    selection,
-                    crate::theme::theme().surfaces.selection_background,
-                ));
-            } else {
-                lines.extend(self.lines.iter().cloned());
-            }
+        } else if let Some((_, selection)) = text {
+            let lines = crate::app::text_select::highlight_vim_selection(
+                &self.lines,
+                selection,
+                selection_bg,
+            );
+            let rows = crate::text::wrap_lines(&lines, self.width);
+            visible.append(&rows, offset, window, None);
+        } else {
+            let blocks = self.conversation_blocks.as_deref().unwrap_or_default();
+            let single_body_row = matches!(blocks, [block] if block.rows.len() == 1);
+            let adornments = blocks
+                .first()
+                .into_iter()
+                .flat_map(PresentationBlockLayout::row_adornments)
+                .filter(|(_, kind)| single_body_row || *kind == RowAdornment::Role);
+            visible.append(
+                self.visual.as_deref().unwrap_or(&self.lines),
+                offset,
+                window,
+                adornments,
+            );
         }
     }
 
@@ -321,10 +438,8 @@ impl EntryLayout {
         &self,
         entry: &HistoryEntry,
         revision: Option<u64>,
-        entry_selection: EntrySelection,
         width: u16,
         diagnostics_visible: bool,
-        previous_reasoning: bool,
         appearance: TranscriptAppearance,
         entry_folds: EntryFolds<'_>,
         timings: &HeaderTimings,
@@ -332,17 +447,14 @@ impl EntryLayout {
         self.span.is_none()
             && self.appearance == appearance
             && self.width == width
-            && self.entry_selection == entry_selection
             && self.message_folded == message_fold_mode(entry, entry_folds)
             && self.diagnostics_visible == diagnostics_visible
             && self.absorbing_span == entry_folds.absorbing_span().map(|(start, _)| start)
             && match entry {
                 HistoryEntry::Conversation(entry) => self.conversation_matches(
                     entry,
-                    entry_selection,
                     width,
                     diagnostics_visible,
-                    previous_reasoning,
                     appearance,
                     entry_folds,
                     timings,
@@ -387,7 +499,6 @@ impl EntryLayout {
         entry_selection: EntrySelection,
         width: u16,
         diagnostics_visible: bool,
-        previous_reasoning: bool,
         appearance: TranscriptAppearance,
         entry_folds: EntryFolds<'_>,
         timings: &HeaderTimings,
@@ -396,15 +507,16 @@ impl EntryLayout {
             cached.matches(
                 entry,
                 revision,
-                entry_selection,
                 width,
                 diagnostics_visible,
-                previous_reasoning,
                 appearance,
                 entry_folds,
                 timings,
             )
         }) {
+            slot.as_mut()
+                .expect("cached entry matched")
+                .set_selection(entry_selection);
             return None;
         }
         let reusable = slot
@@ -417,7 +529,6 @@ impl EntryLayout {
             width,
             diagnostics_visible,
             reusable,
-            previous_reasoning,
             appearance,
             entry_folds,
             timings,
@@ -441,17 +552,13 @@ impl EntryLayout {
         } else {
             EntrySelection::None
         };
-        if self.span_summary.as_ref() == Some(&summary) && self.entry_selection == selection {
-            return false;
-        }
-        let mut line = span_summary_line(&summary, self.width);
-        if selected {
-            style_selected_line(&mut line);
-        }
-        self.lines = vec![line];
-        self.height = 1;
         self.entry_selection = selection;
         self.selection = selected.then_some(RowRange::new(0, 1));
+        if self.span_summary.as_ref() == Some(&summary) {
+            return false;
+        }
+        self.lines = vec![span_summary_line(&summary, self.width)];
+        self.height = 1;
         self.span_summary = Some(summary);
         true
     }
@@ -460,10 +567,8 @@ impl EntryLayout {
     fn conversation_matches(
         &self,
         entry: &ConversationEntry,
-        entry_selection: EntrySelection,
         width: u16,
         diagnostics_visible: bool,
-        previous_reasoning: bool,
         appearance: TranscriptAppearance,
         entry_folds: EntryFolds<'_>,
         timings: &HeaderTimings,
@@ -472,15 +577,9 @@ impl EntryLayout {
             return false;
         };
         let mut cached = cached.iter();
-        for (_, _, expected) in conversation_fingerprints(
-            entry,
-            entry_selection,
-            width,
-            diagnostics_visible,
-            previous_reasoning,
-            appearance,
-            entry_folds,
-        ) {
+        for (_, _, expected) in
+            conversation_fingerprints(entry, width, diagnostics_visible, appearance, entry_folds)
+        {
             if !cached.next().is_some_and(|layout| {
                 layout.width == width
                     && layout.fingerprint == expected
@@ -499,7 +598,6 @@ impl EntryLayout {
         width: u16,
         diagnostics_visible: bool,
         reusable_blocks: Vec<PresentationBlockLayout>,
-        previous_reasoning: bool,
         appearance: TranscriptAppearance,
         entry_folds: EntryFolds<'_>,
         timings: &HeaderTimings,
@@ -512,10 +610,8 @@ impl EntryLayout {
                 let (blocks, items, rebuilt) = build_conversation_blocks(
                     entry,
                     width,
-                    entry_selection,
                     diagnostics_visible,
                     reusable_blocks,
-                    previous_reasoning,
                     appearance,
                     entry_folds,
                     timings,
@@ -559,11 +655,6 @@ impl EntryLayout {
                         prefix_rows,
                         wrapped_height(&lines[prefix_len..], width),
                     );
-                    if entry_selection != EntrySelection::None {
-                        for line in &mut lines[prefix_len..] {
-                            style_selected_line(line);
-                        }
-                    }
                     items.into_iter().map(|(index, _)| (index, rows)).collect()
                 } else {
                     items
@@ -577,7 +668,6 @@ impl EntryLayout {
                         artifact,
                         &mut lines,
                         width,
-                        entry_selection.single_item(),
                         if message_folded.is_folded() {
                             message_folded
                         } else {
@@ -595,7 +685,6 @@ impl EntryLayout {
                         *header,
                         &mut lines,
                         width,
-                        entry_selection.single_item(),
                         if message_folded.is_folded() {
                             message_folded
                         } else {
@@ -624,7 +713,6 @@ impl EntryLayout {
                             prompt,
                             &mut lines,
                             width,
-                            entry_selection.single_item(),
                             message_folded,
                         ),
                     )],
@@ -639,7 +727,6 @@ impl EntryLayout {
                         *header,
                         &mut lines,
                         width,
-                        entry_selection.single_item(),
                         if message_folded.is_folded() {
                             message_folded
                         } else {
@@ -650,17 +737,10 @@ impl EntryLayout {
                 None,
             ),
             HistoryEntry::Ensemble(ensemble) => (
-                render_ensemble(
-                    ensemble,
-                    &mut lines,
-                    width,
-                    entry_selection,
-                    &entry_folds,
-                    message_folded,
-                )
-                .into_iter()
-                .enumerate()
-                .collect(),
+                render_ensemble(ensemble, &mut lines, width, &entry_folds, message_folded)
+                    .into_iter()
+                    .enumerate()
+                    .collect(),
                 None,
             ),
             HistoryEntry::CompactionDivider => {
@@ -684,11 +764,6 @@ impl EntryLayout {
                     0
                 };
                 let rows = RowRange::new(start, wrapped_height(&lines, width));
-                if entry_selection.includes(0) {
-                    for line in &mut lines[usize::from(message_folded.is_folded())..] {
-                        style_selected_line(line);
-                    }
-                }
                 (vec![(0, rows)], None)
             }
         };
@@ -700,17 +775,23 @@ impl EntryLayout {
         {
             lines.extend(blocks.iter().flat_map(|block| block.lines.iter().cloned()));
         }
-        let height = conversation_blocks
+        let blocks = conversation_blocks
             .as_ref()
-            .filter(|_| !message_folded.is_folded())
-            .map_or_else(
-                || wrapped_height(&lines, width),
-                |blocks| {
-                    blocks
-                        .last()
-                        .map_or(0, |last| last.prefix_height.saturating_add(last.height))
-                },
-            );
+            .filter(|_| !message_folded.is_folded());
+        let visual = if blocks.is_none() {
+            wrapped_rows(&lines, width)
+        } else {
+            None
+        };
+        let height = blocks.map_or_else(
+            || visual.as_deref().unwrap_or(&lines).len(),
+            |blocks| {
+                blocks
+                    .last()
+                    .map_or(0, |last| last.prefix_height + last.height)
+            },
+        );
+        #[cfg(test)]
         let decorations = conversation_blocks
             .as_ref()
             .map_or_else(Vec::new, |blocks| {
@@ -736,28 +817,19 @@ impl EntryLayout {
                     })
                     .collect()
             });
-        let selection = match entry_selection {
-            EntrySelection::None => None,
-            EntrySelection::Message => items
-                .first()
-                .zip(items.last())
-                .map(|((_, first), (_, last))| RowRange::new(first.start(), last.end())),
-            EntrySelection::Block(selected) => items
-                .iter()
-                .find_map(|&(index, rows)| (index == selected).then_some(rows)),
-        };
+        let selection = Self::selection_rows(&items, entry_selection);
         (
             Self {
                 width,
                 revision: None,
                 prefix_height: 0,
-                ends_with_reasoning: false,
                 span: None,
                 span_summary: None,
                 absorbing_span: entry_folds.absorbing_span().map(|(start, _)| start),
                 entry_selection,
                 diagnostics_visible,
                 appearance,
+                #[cfg(test)]
                 decorations,
                 message_folded,
                 item_folds: if conversation_blocks.is_some() {
@@ -769,6 +841,7 @@ impl EntryLayout {
                 },
                 conversation_blocks,
                 lines,
+                visual,
                 height,
                 items,
                 selection,
@@ -825,15 +898,14 @@ fn effective_width(block: &PresentationBlock, appearance: TranscriptAppearance, 
 
 fn conversation_fingerprints<'a>(
     entry: &'a ConversationEntry,
-    selection: EntrySelection,
     width: u16,
     diagnostics_visible: bool,
-    mut previous_reasoning: bool,
     appearance: TranscriptAppearance,
     entry_folds: EntryFolds<'a>,
 ) -> impl Iterator<Item = (usize, &'a PresentationBlock, BlockFingerprint)> + 'a {
     let mut current_role = None;
     let mut previous_item = None;
+    let mut previous_is_summary = false;
     let folds = entry_folds.block_folds(entry, diagnostics_visible);
     entry
         .blocks
@@ -851,16 +923,20 @@ fn conversation_fingerprints<'a>(
             let (header_role, separator_before, item_gap_before) = if folded == BlockFold::Merged {
                 (None, false, false)
             } else {
-                let gap = previous_item.is_some_and(|previous| previous != item);
+                // Provider summary items are individually selectable, but a run of
+                // contiguous items reads as one compact list, not separate paragraphs.
+                let summary = folded == BlockFold::Expanded
+                    && matches!(block.kind, PresentationBlockKind::Reasoning { .. });
+                let gap = previous_item.is_some_and(|previous| previous != item)
+                    && !(previous_is_summary && summary);
                 previous_item = Some(item);
+                previous_is_summary = summary;
                 let (role, separator) = block_header(block, current_role, appearance);
                 if let Some(role) = block.role {
                     current_role = Some(role);
                 }
                 (role, separator, gap)
             };
-            let reasoning = matches!(folded, BlockFold::Expanded | BlockFold::Preview)
-                && matches!(block.kind, PresentationBlockKind::Reasoning { .. });
             let fingerprint = BlockFingerprint {
                 id: block.id,
                 revision: block.revision,
@@ -868,17 +944,11 @@ fn conversation_fingerprints<'a>(
                 header: native_header(entry, header_role, appearance),
                 separator_before,
                 item_gap_before,
-                selected: !entry_folds.is_message_folded() && selection.includes(index),
                 folded,
-                reasoning,
-                reasoning_heading: reasoning && !previous_reasoning,
                 appearance,
                 inner_width: effective_width(block, appearance, width),
                 prompt_group: block.prompt_group,
             };
-            if folded != BlockFold::Merged {
-                previous_reasoning = reasoning;
-            }
             (index, block, fingerprint)
         })
 }
@@ -887,10 +957,8 @@ fn conversation_fingerprints<'a>(
 fn build_conversation_blocks(
     entry: &ConversationEntry,
     width: u16,
-    entry_selection: EntrySelection,
     diagnostics_visible: bool,
     reusable_blocks: Vec<PresentationBlockLayout>,
-    previous_reasoning: bool,
     appearance: TranscriptAppearance,
     entry_folds: EntryFolds<'_>,
     timings: &HeaderTimings,
@@ -916,15 +984,9 @@ fn build_conversation_blocks(
                 .map(|block| block.id)
         })
         .flatten();
-    for (index, block, fingerprint) in conversation_fingerprints(
-        entry,
-        entry_selection,
-        width,
-        diagnostics_visible,
-        previous_reasoning,
-        appearance,
-        entry_folds,
-    ) {
+    for (index, block, fingerprint) in
+        conversation_fingerprints(entry, width, diagnostics_visible, appearance, entry_folds)
+    {
         let mut layout = match reusable.remove(&block.id) {
             Some(layout) if layout.width == width && layout.fingerprint == fingerprint => layout,
             _ => {
@@ -952,6 +1014,9 @@ fn build_conversation_blocks(
                     layout.ref_line_count = layout.lines.len() - count;
                     layout.height += layout.ref_line_count;
                     layout.decoration = RowRange::new(layout.decoration.start(), layout.height);
+                    if let Some(visual) = &mut layout.visual {
+                        visual.extend(layout.lines[count..].iter().cloned());
+                    }
                 }
                 layout
             }
@@ -991,7 +1056,6 @@ struct StreamingKey {
     width: u16,
     folded: bool,
     has_body: bool,
-    previous_reasoning: bool,
 }
 
 struct StreamingLayout {
@@ -1038,7 +1102,6 @@ pub(crate) struct ConversationCache {
     covered: HashMap<usize, EntryLayout>,
     streaming: Option<StreamingLayout>,
     pending_prompt: Option<PendingPromptLayout>,
-    tail_reasoning: bool,
     appearance: TranscriptAppearance,
     header_timings: HeaderTimings,
     /// Entry rebuilds since startup, so tests can assert cache hits.
@@ -1068,7 +1131,8 @@ impl ConversationCache {
             return;
         }
         let lines = prepare::render_pending_prompt(preview, width);
-        let height = wrapped_height(&lines, width);
+        let lines = wrapped_rows(&lines, width).unwrap_or(lines);
+        let height = lines.len();
         self.pending_prompt = Some(PendingPromptLayout {
             id: preview.id(),
             width,
@@ -1197,9 +1261,6 @@ impl ConversationCache {
         self.geometry_revision += 1;
         self.entries.truncate(history.len());
         self.covered.retain(|&index, _| index < history.len());
-        let mut previous_reasoning = from
-            .checked_sub(1)
-            .is_some_and(|i| self.entries[i].ends_with_reasoning);
         for (index, entry) in history.iter().enumerate().skip(from) {
             let entry_folds = folds.entry(index);
             let role = entry_folds.span();
@@ -1209,7 +1270,6 @@ impl ConversationCache {
                     SelectionScope::Message => EntrySelection::Message,
                     SelectionScope::Block => EntrySelection::Block(active.selection.content_index),
                 });
-            let entry_previous_reasoning = previous_reasoning;
             let mut rendered = self.entries.get_mut(index).map(std::mem::take);
             let mut real = self.covered.remove(&index).or_else(|| {
                 if rendered
@@ -1228,7 +1288,6 @@ impl ConversationCache {
                 entry_selection,
                 width,
                 diagnostics_visible,
-                entry_previous_reasoning,
                 self.appearance,
                 entry_folds,
                 &self.header_timings,
@@ -1241,22 +1300,7 @@ impl ConversationCache {
                 self.block_rebuilds += blocks;
             }
             let real = real.expect("ensured layout");
-            previous_reasoning = if role.is_none() {
-                real.conversation_blocks.as_ref().is_some_and(|blocks| {
-                    let last = if real.message_folded.is_folded() {
-                        blocks.first()
-                    } else {
-                        blocks
-                            .iter()
-                            .rev()
-                            .find(|block| block.fingerprint.folded != BlockFold::Merged)
-                    };
-                    last.map_or(previous_reasoning, |block| block.fingerprint.reasoning)
-                })
-            } else {
-                false
-            };
-            let mut layout = if let Some(role) = role {
+            let layout = if let Some(role) = role {
                 self.covered.insert(index, real);
                 rendered
                     .filter(|cached| cached.span == Some(role) && cached.width == width)
@@ -1264,7 +1308,6 @@ impl ConversationCache {
             } else {
                 real
             };
-            layout.ends_with_reasoning = previous_reasoning;
             match self.entries.get_mut(index) {
                 Some(slot) => *slot = layout,
                 None => self.entries.push(layout),
@@ -1307,7 +1350,6 @@ impl ConversationCache {
             entry.prefix_height = offset;
             offset = offset.saturating_add(entry.extent());
         }
-        self.tail_reasoning = previous_reasoning;
     }
 
     /// Ordered destinations validated against the same extents and decoration
@@ -1527,6 +1569,27 @@ impl ConversationCache {
             .map(|streaming| (streaming.lines.as_slice(), streaming.height))
     }
 
+    pub(crate) fn append_streaming_rows(
+        &self,
+        visible: &mut VisibleRows,
+        base: usize,
+        window: RowRange,
+    ) {
+        if let Some(streaming) = &self.streaming {
+            let adornments = streaming
+                .blocks
+                .is_empty()
+                .then_some((0, RowAdornment::Role))
+                .into_iter()
+                .chain(streaming.blocks.iter().flat_map(|block| {
+                    block
+                        .row_adornments()
+                        .map(move |(row, kind)| (block.prefix_height + row, kind))
+                }));
+            visible.append(&streaming.lines, base, window, adornments);
+        }
+    }
+
     /// Cache streamed content, or only its native header before readable content
     /// arrives. The caller omits the header when committed content already owns it.
     #[cfg(test)]
@@ -1556,7 +1619,6 @@ impl ConversationCache {
             width,
             folded: entry_folds.stream_is_folded(),
             has_body: streaming.is_some(),
-            previous_reasoning: self.tail_reasoning,
         };
         if (streaming.is_none() || snapshot.is_some())
             && self
@@ -1574,7 +1636,11 @@ impl ConversationCache {
                 self.streaming = None;
                 return;
             };
-            let lines = vec![prepare::native_assistant_header(header, elapsed_seconds)];
+            let lines = vec![prepare::native_assistant_header(
+                header,
+                elapsed_seconds,
+                width,
+            )];
             let height = wrapped_height(&lines, width);
             self.streaming = Some(StreamingLayout {
                 key,
@@ -1597,10 +1663,8 @@ impl ConversationCache {
         let (blocks, _, rebuilt) = build_conversation_blocks(
             &entry,
             width,
-            EntrySelection::None,
             false,
             reusable,
-            self.tail_reasoning,
             TranscriptAppearance::Native,
             entry_folds,
             &self.header_timings,
@@ -1616,7 +1680,14 @@ impl ConversationCache {
             .map_or(0, |last| last.prefix_height.saturating_add(last.height));
         let lines = blocks
             .iter()
-            .flat_map(|block| block.lines.iter().cloned())
+            .flat_map(|block| {
+                block
+                    .visual
+                    .as_deref()
+                    .unwrap_or(&block.lines)
+                    .iter()
+                    .cloned()
+            })
             .collect();
         self.streaming = Some(StreamingLayout {
             key,
@@ -1721,18 +1792,16 @@ mod tests {
         use std::time::{Duration, Instant};
 
         fn assert_geometry(actual: &EntryLayout, expected: &EntryLayout) {
-            let lines = |entry: &EntryLayout| {
-                let mut lines = Vec::new();
-                entry.append_visible_lines(
-                    0,
-                    RowRange::from_start_len(0, entry.height),
-                    &mut None,
-                    &mut lines,
-                );
-                lines
+            let rows = |entry: &EntryLayout| {
+                let window = RowRange::from_start_len(0, entry.height);
+                let mut visible = VisibleRows::new(window);
+                entry.append_visible_lines_with_text(0, window, &mut visible, None);
+                (visible.lines, visible.adornments)
             };
-            let rendered = lines(actual);
-            assert_eq!(rendered, lines(expected));
+            let (rendered, adornments) = rows(actual);
+            let (expected_lines, expected_adornments) = rows(expected);
+            assert_eq!(rendered, expected_lines);
+            assert_eq!(adornments, expected_adornments);
             assert_eq!(actual.height, expected.height);
             assert_eq!(actual.items, expected.items);
             assert_eq!(actual.selection, expected.selection);
@@ -1892,8 +1961,11 @@ mod tests {
                         cache.refresh(conversation.history(), selected, width, false, &folds);
                         assert!(cache.covered.is_empty());
                         assert_eq!(
-                            cache.entries[1].lines[0].to_string(),
-                            "● Assistant · #(1 - 1) · 1h 02m 03s"
+                            crate::tests::role_label_text(&cache.entries[1].lines[0]),
+                            crate::text::truncate_display_width(
+                                "● Assistant · #(1 - 1) · 1h 02m 03s",
+                                usize::from(width)
+                            )
                         );
                         if selected.is_none() {
                             assert_eq!(
@@ -1905,7 +1977,10 @@ mod tests {
                 }
             }
         }
-        assert!(saw_growth, "exercise wrapping across duration boundaries");
+        assert!(
+            !saw_growth,
+            "duration changes must not change header height"
+        );
     }
 
     #[test]

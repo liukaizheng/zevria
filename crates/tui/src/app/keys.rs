@@ -622,24 +622,24 @@ impl App {
                     .conversation_cache()
                     .entries()
                     .get(selection.history_index)
-                    && let Some((lines, start)) = entry.text_body(selection.content_index)
+                    && let Some(body) = entry.text_body(selection.content_index)
                 {
-                    let width = entry.width();
                     let top = self.view.conversation_viewport().top();
-                    let hidden = top.saturating_sub(start);
+                    let hidden = top.saturating_sub(body.row);
                     let mut rows = 0;
-                    let first = lines
+                    let first = body
+                        .lines
                         .iter()
                         .position(|line| {
                             rows += crate::layout::prepare::wrapped_height(
                                 std::slice::from_ref(line),
-                                width,
+                                body.width,
                             );
                             rows > hidden
                         })
                         .unwrap_or(0);
                     self.text_selection = Some(text_select::VimTextSelection::new(
-                        text_select::visible_text(lines),
+                        text_select::visible_text(body.lines),
                         first,
                     ));
                 }
@@ -659,6 +659,22 @@ impl App {
             }
         } else {
             selection
+        }
+    }
+
+    pub(super) fn block_confirm_label(&self, selection: Selection) -> &'static str {
+        let conversation = &self.model.conversation;
+        if self
+            .selection_fold_key(selection, SelectionScope::Block)
+            .is_some_and(|key| self.folds.mode(key).is_folded())
+        {
+            "expand"
+        } else if conversation.selected_subtask_id(selection).is_some()
+            || conversation.selected_agent_run_id(selection).is_some()
+        {
+            "inspect child"
+        } else {
+            "select text"
         }
     }
 

@@ -72,7 +72,7 @@ use ratatui::{
 };
 
 use crate::{
-    chrome::{ScreenRows, paint_selection, selection_style, style_selected_line},
+    chrome::{list_focus_style, paint_surface},
     theme::theme,
     viewport::{RowRange, Viewport, render_scrollbar, rows_to_u16},
 };
@@ -83,7 +83,7 @@ pub struct MenuGeometry {
     pub modal_body: Rect,
 }
 
-/// Draw the completion menu directly above the input box.
+/// Draw the completion menu above the whole composer, including its top gap.
 pub fn render_menu(
     frame: &mut Frame,
     geometry: MenuGeometry,
@@ -98,7 +98,9 @@ pub fn render_menu(
         .iter()
         .enumerate()
         .map(|(index, entry)| {
+            let focused = index == menu.selected.min(matches.len().saturating_sub(1));
             let mut row = Line::from(vec![
+                zevria_tui_widgets::overlay::focus_marker(focused),
                 Span::styled(
                     entry.label(),
                     Style::default()
@@ -107,8 +109,8 @@ pub fn render_menu(
                 ),
                 Span::styled(format!("  {}", entry.description()), muted),
             ]);
-            if index == menu.selected.min(matches.len().saturating_sub(1)) {
-                style_selected_line(&mut row);
+            if focused {
+                row.style = list_focus_style();
             }
             row
         })
@@ -157,15 +159,16 @@ pub fn render_menu(
         .len()
         .saturating_add(usize::from(status.is_some()))
         .saturating_add(2);
-    let available_height = input_area.y.saturating_sub(geometry.modal_body.y);
+    let anchor = input_area.y;
+    let available_height = anchor.saturating_sub(geometry.modal_body.y);
     let popup_height = rows_to_u16(desired_height.min(usize::from(available_height)));
     if popup_height < 3 {
-        // No room above the input box inside the padded body.
+        // No room above the composer inside the padded body.
         return;
     }
     let popup_area = Rect {
         x: input_area.x,
-        y: input_area.y.saturating_sub(popup_height),
+        y: anchor.saturating_sub(popup_height),
         width: input_area.width,
         height: popup_height,
     };
@@ -211,11 +214,10 @@ pub fn render_menu(
             let y = inner_area
                 .y
                 .saturating_add(rows_to_u16(highlighted_index - visible.start()));
-            paint_selection(
+            paint_surface(
                 frame.buffer_mut(),
-                inner_area,
-                ScreenRows::new(y, y.saturating_add(1)),
-                selection_style(),
+                Rect::new(inner_area.x, y, inner_area.width, 1),
+                list_focus_style(),
             );
         }
     }

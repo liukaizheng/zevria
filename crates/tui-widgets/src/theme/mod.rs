@@ -5,9 +5,23 @@ pub use zevria_theme::{
     HexRgb, ReferencePalette, Rgb, ThemeDefinition, generate_theme, install_theme, validate_theme,
 };
 pub type ZevriaTheme = zevria_theme::ZevriaTheme<Color>;
-static THEME: OnceLock<ZevriaTheme> = OnceLock::new();
+type TerminalChrome = zevria_theme::terminal::TerminalChrome<Color>;
+static THEME: OnceLock<(ZevriaTheme, TerminalChrome)> = OnceLock::new();
+
+fn terminal_palette() -> &'static (ZevriaTheme, TerminalChrome) {
+    THEME.get_or_init(|| {
+        let (theme, chrome) = zevria_theme::terminal::palette();
+        let to_color = |c: Rgb| rgb(c.0, c.1, c.2);
+        (theme.map(to_color), chrome.map(to_color))
+    })
+}
+
 pub fn theme() -> &'static ZevriaTheme {
-    THEME.get_or_init(|| zevria_theme::theme().map(|c| rgb(c.0, c.1, c.2)))
+    &terminal_palette().0
+}
+
+pub fn chrome_colors() -> &'static TerminalChrome {
+    &terminal_palette().1
 }
 pub const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color::Rgb(r, g, b)
@@ -18,8 +32,10 @@ pub fn rgb_channels(color: Color) -> (u8, u8, u8) {
         _ => unreachable!("theme tokens are RGB"),
     }
 }
-/// Compile-time fallback, byte-for-byte identical to the shared palette.
-pub const ZEVRIA_DARK: ZevriaTheme = convert(zevria_theme::ZEVRIA_DARK);
+/// Unconfigured TUI reference, also available to fixtures without freezing the source.
+pub const TUI_DEFAULT: ZevriaTheme = convert(zevria_theme::terminal::TUI_DEFAULT);
+#[cfg(test)]
+pub(crate) const ZEVRIA_DARK: ZevriaTheme = convert(zevria_theme::ZEVRIA_DARK);
 const fn convert(t: zevria_theme::ZevriaTheme) -> ZevriaTheme {
     ZevriaTheme {
         surfaces: zevria_theme::SurfaceTokens {

@@ -2114,7 +2114,7 @@ fn updates_stream_then_commit_and_error_clear_busy() {
 }
 
 #[test]
-fn rounded_lower_surfaces_keep_controls_local_and_shared_hints_composer_only() {
+fn bordered_popups_keep_controls_local_and_shared_hints_composer_only() {
     let mut commands = App::new();
     enter_insert(&mut commands);
     commands.handle_event(key(KeyCode::Char('/')));
@@ -2123,12 +2123,17 @@ fn rounded_lower_surfaces_keep_controls_local_and_shared_hints_composer_only() {
         .iter()
         .find(|row| row.contains("Commands"))
         .expect("command title");
-    assert!(command_title.contains('╭'));
+    assert!(command_title.contains('┌'));
     assert!(rows.iter().any(|row| row.contains("Tab complete")));
     assert!(rows.iter().any(|row| row.contains("Esc cancel")));
-    assert!((0..100).all(|x| rows[0].chars().nth(x).unwrap_or(' ') == ' '));
+    assert!(rows[12].contains('└'));
+    assert!(rows[13].trim().is_empty());
+    assert!(rows[14].starts_with("  Message ─"));
+    assert!(rows[14].trim_end().ends_with(" command"));
+    assert!(rows[16].starts_with("   › /"));
     assert!(rows[18].contains("Ctrl+Enter send"));
     assert!(!rows[18].contains("↑/↓ select"));
+    assert!(rows[19].trim().is_empty());
     let mut terminal = Terminal::new(TestBackend::new(100, 21)).expect("terminal");
     terminal
         .draw(|frame| commands.render(frame))
@@ -2143,19 +2148,18 @@ fn rounded_lower_surfaces_keep_controls_local_and_shared_hints_composer_only() {
         })
         .expect("command title row");
     let command_border_x = (0..buffer.area.width)
-        .find(|&x| buffer[(x, command_title_y)].symbol() == "╭")
+        .find(|&x| buffer[(x, command_title_y)].symbol() == "┌")
         .expect("command border");
     assert_eq!(
         buffer[(command_border_x, command_title_y)].fg,
-        ZEVRIA_DARK.surfaces.border_strong
+        TUI_DEFAULT.surfaces.border_strong
     );
     assert_eq!(
         buffer[(command_border_x, command_title_y)].bg,
-        ZEVRIA_DARK.surfaces.overlay
+        TUI_DEFAULT.surfaces.overlay
     );
     assert!(buffer.content().iter().any(|cell| {
-        cell.bg == ZEVRIA_DARK.surfaces.selection_background
-            && cell.fg == ZEVRIA_DARK.surfaces.selection_foreground
+        cell.bg == crate::theme::chrome_colors().list_focus_fill && cell.symbol() == "▸"
     }));
     let compact_y = (0..buffer.area.height)
         .find(|&y| {
@@ -2167,7 +2171,7 @@ fn rounded_lower_surfaces_keep_controls_local_and_shared_hints_composer_only() {
         .expect("unselected command row");
     assert_eq!(
         buffer[(command_border_x + 2, compact_y)].bg,
-        ZEVRIA_DARK.surfaces.overlay
+        TUI_DEFAULT.surfaces.overlay
     );
 
     let mut skills = App::new().with_skills(vec![SkillMeta {
@@ -2181,7 +2185,7 @@ fn rounded_lower_surfaces_keep_controls_local_and_shared_hints_composer_only() {
         .iter()
         .find(|row| row.contains("Skills"))
         .expect("skill title");
-    assert!(skill_title.contains('╭'));
+    assert!(skill_title.contains('┌'));
     assert!(
         rows.iter()
             .any(|row| row.contains("Enter complete · Tab complete"))
@@ -2192,12 +2196,12 @@ fn rounded_lower_surfaces_keep_controls_local_and_shared_hints_composer_only() {
     let version = artifact.version;
     plan.restore_plan_state(PlanWorkflowState::Ready { artifact });
     let rows = rendered_rows(&mut plan, 100, 20);
-    assert!(rows[15].contains('╭'));
+    assert!(rows[15].contains('┌'));
     assert!(rows[15].contains(&version.to_string()));
     assert!(rows[16].contains("1. Implement in new session"));
     assert!(rows[17].contains("2. Revise the plan"));
     assert!(rows[18].contains("j next"));
-    assert!(rows[18].contains('╰'));
+    assert!(rows[18].contains('└'));
     assert!(!rows[..19].concat().contains("Ctrl+Enter send"));
     let mut terminal = Terminal::new(TestBackend::new(100, 20)).expect("terminal");
     terminal
@@ -2212,24 +2216,23 @@ fn rounded_lower_surfaces_keep_controls_local_and_shared_hints_composer_only() {
                 .contains("2. Revise the plan")
         })
         .expect("selected Plan choice");
-    assert!((0..buffer.area.width).any(|x| buffer[(x, selected_y)].bg == SELECTION_BG));
     assert!(
         (0..buffer.area.width)
-            .filter(|&x| buffer[(x, selected_y)].bg == SELECTION_BG)
-            .all(|x| buffer[(x, selected_y)].fg == ZEVRIA_DARK.surfaces.selection_foreground)
+            .any(|x| buffer[(x, selected_y)].bg == crate::theme::chrome_colors().list_focus_fill)
     );
+
     let plan_border_x = (0..buffer.area.width)
-        .find(|&x| buffer[(x, 15)].symbol() == "╭")
+        .find(|&x| buffer[(x, 15)].symbol() == "┌")
         .expect("Plan border");
     assert_eq!(
         buffer[(plan_border_x, 15)].fg,
-        ZEVRIA_DARK.surfaces.border_strong
+        TUI_DEFAULT.surfaces.border_strong
     );
-    assert_eq!(buffer[(plan_border_x, 15)].bg, ZEVRIA_DARK.surfaces.overlay);
+    assert_eq!(buffer[(plan_border_x, 15)].bg, TUI_DEFAULT.surfaces.overlay);
 }
 
 #[test]
-fn picker_and_question_are_rounded_and_confined_above_footer() {
+fn picker_and_question_are_square_and_confined_above_footer() {
     let mut baseline = test_session_views(App::new());
     let expected_status = rendered_views_status_cells(&mut baseline, 80, 20);
 
@@ -2252,15 +2255,15 @@ fn picker_and_question_are_rounded_and_confined_above_footer() {
         })
         .expect("picker title");
     let picker_left = (0..buffer.area.width)
-        .find(|&x| buffer[(x, picker_title_y)].symbol() == "╭")
+        .find(|&x| buffer[(x, picker_title_y)].symbol() == "┌")
         .expect("picker left border");
     assert_eq!(
         buffer[(picker_left, picker_title_y)].fg,
-        ZEVRIA_DARK.surfaces.border_strong
+        TUI_DEFAULT.surfaces.border_strong
     );
     assert_eq!(
         buffer[(picker_left, picker_title_y)].bg,
-        ZEVRIA_DARK.surfaces.overlay
+        TUI_DEFAULT.surfaces.overlay
     );
     let picker_selected_y = (0..buffer.area.height)
         .find(|&y| {
@@ -2273,10 +2276,10 @@ fn picker_and_question_are_rounded_and_confined_above_footer() {
     assert!(
         (0..buffer.area.width)
             .filter(|&x| {
-                buffer[(x, picker_selected_y)].bg == ZEVRIA_DARK.surfaces.selection_background
+                buffer[(x, picker_selected_y)].bg == TUI_DEFAULT.surfaces.selection_background
             })
             .all(|x| {
-                buffer[(x, picker_selected_y)].fg == ZEVRIA_DARK.surfaces.selection_foreground
+                buffer[(x, picker_selected_y)].fg == TUI_DEFAULT.surfaces.selection_foreground
             })
     );
     assert_eq!(bottom_row_cells(buffer), expected_status);
@@ -2297,17 +2300,17 @@ fn picker_and_question_are_rounded_and_confined_above_footer() {
     let (question_left, question_top) = (0..buffer.area.height - 1)
         .find_map(|y| {
             (0..buffer.area.width)
-                .find(|&x| buffer[(x, y)].symbol() == "╭")
+                .find(|&x| buffer[(x, y)].symbol() == "┌")
                 .map(|x| (x, y))
         })
         .expect("question border");
     assert_eq!(
         buffer[(question_left, question_top)].fg,
-        ZEVRIA_DARK.surfaces.border_strong
+        TUI_DEFAULT.surfaces.border_strong
     );
     assert_eq!(
         buffer[(question_left, question_top)].bg,
-        ZEVRIA_DARK.surfaces.overlay
+        TUI_DEFAULT.surfaces.overlay
     );
     let focused_y = (0..buffer.area.height)
         .find(|&y| {
@@ -2317,12 +2320,11 @@ fn picker_and_question_are_rounded_and_confined_above_footer() {
                 .contains("Focused")
         })
         .expect("selected question option");
-    assert!((0..buffer.area.width).any(|x| buffer[(x, focused_y)].bg == SELECTION_BG));
     assert!(
         (0..buffer.area.width)
-            .filter(|&x| buffer[(x, focused_y)].bg == SELECTION_BG)
-            .all(|x| buffer[(x, focused_y)].fg == ZEVRIA_DARK.surfaces.selection_foreground)
+            .any(|x| buffer[(x, focused_y)].bg == crate::theme::chrome_colors().list_focus_fill)
     );
+
     assert_eq!(bottom_row_cells(buffer), expected_status);
 }
 
@@ -2943,9 +2945,9 @@ fn completion_hints_distinguish_command_activation_from_skill_completion_at_narr
             let rows = rendered_rows(&mut app, width, 21);
             let popup = rows
                 .iter()
-                .find(|row| row.contains('╰') && row.contains("Enter"))
+                .find(|row| row.contains('└') && row.contains("Enter"))
                 .expect("completion popup footer");
-            let footer = &rows[18];
+            let footer = &rows[rows.len() - 3];
             if skill {
                 assert!(popup.contains("Enter complete · Tab complete"), "{popup}");
                 assert!(footer.contains("Enter complete"), "{footer}");
@@ -3739,7 +3741,8 @@ fn session_picker_renders_navigates_and_resumes_the_chosen_session() {
                     .map(|x| buffer[(x, y)].symbol())
                     .collect::<String>();
                 row.contains(needle)
-                    && (0..buffer.area.width).any(|x| buffer[(x, y)].bg == SELECTION_BG)
+                    && (0..buffer.area.width)
+                        .any(|x| buffer[(x, y)].bg == crate::theme::chrome_colors().list_focus_fill)
             })
         };
         assert!(row_has_selection("(no messages)"));

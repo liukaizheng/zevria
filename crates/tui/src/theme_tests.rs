@@ -79,13 +79,11 @@ fn assert_status_tokens_and_selection() {
                             header: None,
                             separator_before: false,
                             item_gap_before: false,
-                            selected,
                             folded: if folded {
                                 crate::fold::BlockFold::Preview
                             } else {
                                 crate::fold::BlockFold::Expanded
                             },
-                            reasoning_heading: false,
                             appearance: TranscriptAppearance::Native,
                         },
                     );
@@ -94,21 +92,13 @@ fn assert_status_tokens_and_selection() {
                         .flat_map(|line| &line.spans)
                         .find(|span| span.content == icon.glyph(0))
                         .unwrap();
-                    assert_eq!(
-                        glyph.style.fg,
-                        Some(if selected {
-                            t.surfaces.canvas
-                        } else {
-                            expected
-                        })
-                    );
+                    assert_eq!(glyph.style.fg, Some(expected));
                     if selected {
                         assert!(
                             lines
                                 .iter()
                                 .flat_map(|line| &line.spans)
-                                .all(|span| span.style.fg == Some(t.surfaces.canvas)
-                                    && span.style.bg == Some(t.surfaces.selection_background))
+                                .all(|span| span.style.bg.is_none())
                         );
                     }
                 }
@@ -146,7 +136,13 @@ fn assert_footer_palette() {
             for (cell, symbol) in row[inset..].iter().zip(headline.chars()) {
                 assert_eq!(cell.symbol(), symbol.to_string());
                 assert_eq!(cell.fg, accent);
-                assert_eq!(cell.modifier, Modifier::BOLD);
+                assert_eq!(cell.modifier, Modifier::empty());
+            }
+            let start = inset + headline.chars().count();
+            for (cell, symbol) in row[start..].iter().zip(" · Normal".chars()) {
+                assert_eq!(cell.symbol(), symbol.to_string());
+                assert_eq!(cell.fg, theme::chrome_colors().footer.metadata);
+                assert_eq!(cell.modifier, Modifier::empty());
             }
         }
     }
@@ -160,7 +156,7 @@ fn installed_palette_child() {
     let background = if mode == "fallback" { "#FFFFFF" } else { &mode };
     let definition = generate_theme(background.parse().unwrap()).unwrap();
     if mode == "fallback" {
-        assert_eq!(*theme::theme(), theme::ZEVRIA_DARK);
+        assert_eq!(*theme::theme(), theme::TUI_DEFAULT);
         assert!(install_theme(&definition).is_err());
     } else {
         install_theme(&definition).unwrap();
@@ -171,7 +167,7 @@ fn installed_palette_child() {
         return;
     }
     let t = *theme::theme();
-    assert_ne!(t, theme::ZEVRIA_DARK);
+    assert_ne!(t, theme::TUI_DEFAULT);
     let HexRgb(r, g, b) = definition.palette.canvas;
     assert_eq!(t.surfaces.canvas, Color::Rgb(r, g, b));
     let HexRgb(r, g, b) = definition.palette.panel;
@@ -203,7 +199,7 @@ fn installed_palette_child() {
     );
     for (needle, expected) in [
         ("Heading", t.content.heading),
-        ("strong", t.workflow.plan),
+        ("strong", t.content.strong),
         ("inline", t.syntax.string),
         ("link", t.feedback.info),
         ("fn", t.syntax.keyword),
@@ -219,11 +215,10 @@ fn installed_palette_child() {
         );
     }
     for line in &mut lines {
-        chrome::style_selected_line(line);
-        for span in &line.spans {
-            assert_eq!(span.style.fg, Some(t.surfaces.canvas));
-            assert_eq!(span.style.bg, Some(t.surfaces.selection_background));
-        }
+        let original = line.spans.clone();
+        line.style = line.style.patch(chrome::list_focus_style());
+        assert_eq!(line.spans, original);
+        assert_eq!(line.style.bg, Some(theme::chrome_colors().list_focus_fill));
     }
     let change = zevria_foundation::FileChangeOutput {
         path: "demo.rs".into(),
@@ -266,7 +261,7 @@ fn installed_palette_child() {
 
     // Full frames, role/status accents, fresh panes and reconstructed content.
     for (message, color, background) in [
-        (Message::user("user body"), t.roles.you, t.surfaces.panel),
+        (Message::user("user body"), t.roles.you, t.surfaces.canvas),
         (
             Message::assistant("assistant body"),
             t.roles.assistant,
@@ -301,15 +296,15 @@ fn installed_palette_child() {
                 .draw(|f| content = app.render_surface(f, false, true).conversation_content)
                 .unwrap();
             let buffer = terminal.backend().buffer();
-            assert!(
-                buffer
-                    .content()
-                    .iter()
-                    .any(|c| c.symbol() == "┃" && c.fg == color)
-            );
+            assert!(!buffer.content().iter().any(|c| c.symbol() == "┃"));
             assert_eq!(buffer[(content.x, content.y)].fg, color);
             assert_eq!(buffer[(content.x, content.y + 1)].fg, t.text.primary);
             let first_end = content.y + app.view_cache().entries()[0].height as u16;
+            assert_eq!(buffer[(content.x, first_end)].symbol(), "─");
+            assert_eq!(
+                buffer[(content.x, first_end)].fg,
+                theme::chrome_colors().rule
+            );
             for y in content.y..content.bottom() {
                 for x in 0..buffer.area.width {
                     let expected = if y < first_end && (content.x..content.right()).contains(&x) {
@@ -336,18 +331,17 @@ fn installed_palette_child() {
     terminal.draw(|f| views.render(f)).unwrap();
     let original = terminal.backend().buffer().clone();
     assert!((0..100).all(|x| original[(x, 0)].bg == t.surfaces.canvas));
-    assert_eq!(original[(2, 0)].symbol(), "Z");
-    assert_eq!(original[(2, 0)].fg, t.text.primary);
-    assert_eq!(original[(2, 0)].modifier, Modifier::BOLD);
-    assert_eq!(original[(3, 0)].symbol(), "_");
-    assert_eq!(original[(3, 0)].fg, t.workflow.build);
-    assert_eq!(original[(3, 0)].modifier, Modifier::BOLD);
-    assert_eq!(original[(6, 0)].fg, t.text.muted);
-    for x in 2..98 {
-        assert_eq!(original[(x, 1)].symbol(), "─");
-        assert_eq!(original[(x, 1)].fg, t.surfaces.border);
-        assert_eq!(original[(x, 1)].bg, t.surfaces.canvas);
+    for (x, symbol) in (2..8).zip(["z", "e", "v", "r", "i", "a"]) {
+        assert_eq!(original[(x, 0)].symbol(), symbol);
+        assert_eq!(original[(x, 0)].fg, t.roles.you);
+        assert_eq!(original[(x, 0)].modifier, Modifier::BOLD);
     }
+    assert_eq!(original[(10, 0)].fg, t.text.primary);
+    assert!((2..98).all(|x| original[(x, 1)].bg == t.surfaces.canvas));
+    assert!(
+        (2..98).all(|x| original[(x, 1)].symbol() == "─"
+            && original[(x, 1)].fg == theme::chrome_colors().rule)
+    );
     assert!(
         original
             .content()

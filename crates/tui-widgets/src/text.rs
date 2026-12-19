@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use ratatui::text::{Line, Span};
+
 use unicode_segmentation::UnicodeSegmentation as _;
 use unicode_width::UnicodeWidthStr as _;
 
@@ -90,6 +92,188 @@ pub fn truncate_leading_display_width(value: &str, max_width: usize) -> String {
         truncated.push_str(grapheme);
     }
     truncated
+}
+
+/// Reflow styled terminal lines into measured rows. A word that cannot fit
+/// on an empty row is broken at grapheme boundaries, not byte offsets.
+/// Leading whitespace is meaningful (code, lists and diff indentation).
+pub fn wrap_lines(lines: &[Line<'static>], width: u16) -> Vec<Line<'static>> {
+    let width = usize::from(width.max(1));
+    let mut rows = Vec::with_capacity(lines.len());
+    for line in lines {
+        if line.width() <= width {
+            rows.push(line.clone());
+        } else {
+            visit_wrapped_rows(line, width, |_, glyphs| {
+                let mut row = Line::default().style(line.style);
+                row.alignment = line.alignment;
+                for glyph in glyphs {
+                    if let Some(last) = row.spans.last_mut()
+                        && last.style == glyph.style
+                    {
+                        last.content.to_mut().push_str(glyph.symbol);
+                    } else {
+                        row.spans
+                            .push(Span::styled(glyph.symbol.to_owned(), glyph.style));
+                    }
+                }
+                rows.push(row);
+            });
+        }
+    }
+    rows
+}
+
+pub fn wrapped_rows(lines: &[Line<'static>], width: u16) -> usize {
+    let width = usize::from(width.max(1));
+    lines
+        .iter()
+        .map(|line| {
+            if line.width() <= width {
+                return 1;
+            }
+            let mut count = 0;
+            visit_wrapped_rows(line, width, |_, _| count += 1);
+            count
+        })
+        .sum()
+}
+
+/// Row containing a logical grapheme (including an end-of-line caret). Text
+/// selection reveal uses the same word boundaries as the painted transcript.
+pub fn visual_row_at_grapheme(line: &Line<'static>, width: u16, grapheme: usize) -> usize {
+    let width = usize::from(width.max(1));
+    if line.width() <= width {
+        return 0;
+    }
+    let mut row = 0usize;
+    let mut found = None;
+    visit_wrapped_rows(line, width, |source, _| {
+        if source.contains(&grapheme) {
+            found = Some(row);
+        }
+        row += 1;
+    });
+    found.unwrap_or_else(|| row.saturating_sub(1))
+}
+
+struct Glyph<'a> {
+    symbol: &'a str,
+    columns: usize,
+    style: ratatui::style::Style,
+    space: bool,
+}
+
+fn visit_wrapped_rows(
+    line: &Line<'_>,
+    width: usize,
+    mut visit: impl FnMut(std::ops::Range<usize>, &[Glyph<'_>]),
+) {
+    let glyphs: Vec<_> = line
+        .spans
+        .iter()
+        .flat_map(|span| {
+            span.content.graphemes(true).map(move |symbol| {
+                let columns = display_width(symbol);
+                let (symbol, columns) = if columns > width {
+                    ("…", 1)
+                } else {
+                    (symbol, columns)
+                };
+                Glyph {
+                    symbol,
+                    columns,
+                    style: span.style,
+                    space: symbol.chars().all(char::is_whitespace),
+                }
+            })
+        })
+        .collect();
+    let mut start = 0;
+    while start < glyphs.len() {
+        let mut end = start;
+        let mut used = 0;
+        let mut word_boundary = None;
+        let mut seen_word = false;
+        while let Some(glyph) = glyphs.get(end) {
+            if used + glyph.columns > width {
+                break;
+            }
+            if glyph.space && seen_word && !glyphs[end - 1].space {
+                word_boundary = Some(end);
+            }
+            seen_word |= !glyph.space;
+            used += glyph.columns;
+            end += 1;
+        }
+        let mut next = end;
+        if end < glyphs.len() {
+            if !glyphs[end].space
+                && let Some(boundary) = word_boundary
+            {
+                end = boundary;
+            }
+            next = end;
+            if seen_word {
+                while glyphs.get(next).is_some_and(|glyph| glyph.space) {
+                    next += 1;
+                }
+            }
+        }
+        visit(start..next, &glyphs[start..end]);
+        start = next;
+    }
+}
+
+/// Lay out a semantic suffix (tool state, counters) without crowding the label.
+pub fn with_right_tail(mut label: Line<'static>, tail: Span<'static>, width: u16) -> Line<'static> {
+    let width = usize::from(width);
+    let tail_width = tail.width().min(width);
+    if tail_width == 0 {
+        return label;
+    }
+    let head_width = width.saturating_sub(tail_width + 1);
+    truncate_line(&mut label, head_width);
+    let pad = width.saturating_sub(label.width() + tail_width);
+    if pad > 0 {
+        label.spans.push(Span::raw(" ".repeat(pad)));
+    }
+    label.spans.push(Span::styled(
+        truncate_display_width(&tail.content, tail_width),
+        tail.style,
+    ));
+    label
+}
+
+pub fn truncate_line(line: &mut Line<'static>, width: usize) {
+    if line.width() <= width {
+        return;
+    }
+    let mut remaining = width.saturating_sub(1);
+    let mut truncated = Vec::with_capacity(line.spans.len());
+    let mut style = line.style;
+    for span in &line.spans {
+        style = span.style;
+        let mut len = 0;
+        for grapheme in span.content.graphemes(true) {
+            let columns = display_width(grapheme);
+            if columns > remaining {
+                break;
+            }
+            remaining -= columns;
+            len += grapheme.len();
+        }
+        if len > 0 {
+            truncated.push(Span::styled(span.content[..len].to_owned(), style));
+        }
+        if len < span.content.len() {
+            break;
+        }
+    }
+    if width > 0 {
+        truncated.push(Span::styled("…", style));
+    }
+    line.spans = truncated;
 }
 
 #[cfg(test)]

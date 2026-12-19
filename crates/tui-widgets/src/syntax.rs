@@ -162,8 +162,10 @@ fn zevria_code_theme(tokens: &ZevriaTheme) -> Theme {
                 tokens.syntax.function,
                 FontStyle::empty(),
             ),
+            // Both C and C++ scope primitive types as `storage.type.c`.
+            // Keep other storage scopes (e.g. Rust `fn`) as keywords.
             theme_item(
-                "entity.name.type, entity.name.class, entity.name.struct, entity.name.enum, entity.name.trait, entity.name.interface, support.type, support.class",
+                "entity.name.type, entity.name.class, entity.name.struct, entity.name.enum, entity.name.trait, entity.name.interface, support.type, support.class, storage.type.c",
                 tokens.syntax.r#type,
                 FontStyle::empty(),
             ),
