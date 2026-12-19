@@ -688,9 +688,7 @@ mod tests {
                 "rawInput": {"Path": path, "ArtifactMetadata": {"RequestFeedback": true}}
             })
         };
-        let done = |id: &str| {
-            json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed"})
-        };
+        let done = |id: &str| json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed"});
         let before_exit = [call("first"), done("first"), call("interrupted")];
         for delivered in 0..=before_exit.len() {
             let handoff = AntigravityPlanHandoff {
