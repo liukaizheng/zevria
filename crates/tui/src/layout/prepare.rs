@@ -9,9 +9,9 @@ use crate::presentation::{
     PresentationBlock, PresentationBlockKind, PresentationRole, PresentedChecklist, PresentedPlan,
     PresentedPlanContent, PresentedTool, PromptPhase, TextFlavor, TranscriptAppearance,
     WebActivityPresentation, image_facts_label, image_read_summary, image_resized_label,
-    launch_batch_notice, native_header_status, native_list, question_answer_text,
-    question_note_lines, question_response, sanitize_structured_list_field, subtask_icon,
-    tool_argument, tool_call_denied, tool_call_failed, tool_result_plain_text,
+    launch_batch_notice, native_header_status, native_list, question_history,
+    sanitize_structured_list_field, subtask_icon, tool_argument, tool_call_denied,
+    tool_call_failed, tool_result_plain_text,
 };
 use crate::status_icon::{StatusIcon, StatusIconColor};
 use crate::text::{display_width, format_elapsed};
@@ -26,9 +26,8 @@ use rig_core::message::ToolCall;
 use unicode_segmentation::UnicodeSegmentation as _;
 use zevria_foundation::{
     CREATE_PLAN_TOOL_NAME, FileChange, LAUNCH_SUBTASKS_TOOL_NAME, QUESTION_TOOL_NAME,
-    QuestionResponse, READ_IMAGE_TOOL_NAME, READ_PLAN_TOOL_NAME, RECONCILE_REPORTS_TOOL_NAME,
-    SKILL_TOOL_NAME, SUBMIT_PLAN_TOOL_NAME, TASK_TOOL_NAME, UPDATE_PLAN_TOOL_NAME,
-    WEB_SEARCH_TOOL_NAME,
+    READ_IMAGE_TOOL_NAME, READ_PLAN_TOOL_NAME, RECONCILE_REPORTS_TOOL_NAME, SKILL_TOOL_NAME,
+    SUBMIT_PLAN_TOOL_NAME, TASK_TOOL_NAME, UPDATE_PLAN_TOOL_NAME, WEB_SEARCH_TOOL_NAME,
 };
 use zevria_workflow::{AgentRunStatus, EnsembleWorkflow, PlanArtifact, PlanHandoff};
 
@@ -2072,53 +2071,53 @@ fn render_question_call(
     state: &ToolCallState,
     lines: &mut Vec<Line<'static>>,
 ) -> FoldHeader {
-    let prompts = question_prompts_from_arguments(state);
-    let response = question_response(state);
-    let denied = tool_call_denied(state);
-    let failed = !denied && tool_call_failed(state);
-    let summary = match prompts.as_slice() {
-        [] => "question".to_string(),
-        [(_, header)] => format!("question · {header}"),
-        _ => format!("question · {} prompts", prompts.len()),
-    };
-    let header = FoldHeader::single(summary, native_header_status(call, state));
+    let history = question_history(state);
+    let header = FoldHeader::single(
+        format!("question · {}", history.summary),
+        native_header_status(call, state),
+    );
     lines.push(header.expanded());
-
-    if let Some(QuestionResponse::Answered { answers }) = response {
-        for (id, header) in prompts {
-            if let Some(answer) = answers.iter().find(|answer| answer.id == id) {
-                let muted = Style::default().fg(theme().text.muted);
-                lines.push(Line::from(vec![
-                    Span::styled(format!("{header}: "), muted),
-                    Span::raw(question_answer_text(answer)),
-                ]));
-                if let Some(note) = &answer.note {
-                    lines.extend(question_note_lines(note).map(|line| Line::styled(line, muted)));
+    let muted = Style::default().fg(theme().text.secondary);
+    for (i, q) in history.entries.iter().enumerate() {
+        push_plain_text(
+            &format!("{}. {}", i + 1, q.header),
+            Style::default().add_modifier(Modifier::BOLD),
+            lines,
+        );
+        if q.question != q.header {
+            push_plain_text(&q.question, Style::default(), lines);
+        }
+        for label in &q.options {
+            push_plain_text(&format!("  · {label}"), muted, lines);
+        }
+        for (label, value, style) in [
+            (
+                "Answer",
+                Some(q.answer.as_deref().unwrap_or("Unanswered")),
+                Style::default(),
+            ),
+            ("Note", q.note.as_deref(), muted),
+        ] {
+            if let Some(value) = value {
+                let prefix = format!("  {label}: ");
+                for (row, line) in value.split('\n').enumerate() {
+                    let indent = if row == 0 {
+                        prefix.clone()
+                    } else {
+                        " ".repeat(prefix.len())
+                    };
+                    lines.push(Line::from(vec![
+                        Span::styled(indent, muted),
+                        Span::styled(line.to_owned(), style),
+                    ]));
                 }
             }
         }
-    } else if denied || failed {
+    }
+    if tool_call_denied(state) || tool_call_failed(state) {
         render_tool_diagnostic(state, lines);
     }
     header
-}
-
-fn question_prompts_from_arguments(state: &ToolCallState) -> Vec<(String, String)> {
-    let Some(arguments) = &state.arguments else {
-        return Vec::new();
-    };
-    arguments
-        .get("questions")
-        .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|question| {
-            Some((
-                question.get("id")?.as_str()?.to_string(),
-                question.get("header")?.as_str()?.to_string(),
-            ))
-        })
-        .collect()
 }
 
 fn file_tool_target(state: &ToolCallState) -> Option<String> {

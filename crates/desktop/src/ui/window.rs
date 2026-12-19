@@ -581,7 +581,21 @@ impl DesktopWindow {
             return;
         }
         if let Some(question) = &self.controller.read(cx).model().controls.question {
-            if !question.request.dismissible {
+            if question.pending || self.question_composing(window, cx) {
+                return;
+            }
+            if self.back_from_question_editor(window, cx) {
+                return;
+            }
+            if !self
+                .controller
+                .read(cx)
+                .model()
+                .controls
+                .question
+                .as_ref()
+                .is_some_and(|q| q.request.dismissible)
+            {
                 return;
             }
             self.controller
@@ -676,13 +690,16 @@ impl DesktopWindow {
         }
         self.transcript.update(cx, f);
     }
-    fn confirm_decision(&mut self, cx: &mut Context<Self>) {
+    fn confirm_decision(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let controller = self.controller.read(cx);
         if controller.pending_quit() || controller.capturing_dialog() {
             return;
         }
         let model = controller.model();
         if model.controls.question.is_some() {
+            if self.question_composing(window, cx) {
+                return;
+            }
             self.controller
                 .update(cx, |controller, cx| controller.answer_question(false, cx));
         } else if !model.controls.models.is_open() && model.root.workflow.dialog().is_some() {
@@ -1456,7 +1473,7 @@ impl Render for DesktopWindow {
             ))
             .on_action(background_action(
                 cx,
-                |this, _: &actions::ConfirmDecision, _, cx| this.confirm_decision(cx),
+                |this, _: &actions::ConfirmDecision, window, cx| this.confirm_decision(window, cx),
             ))
             .on_action(background_action(
                 cx,

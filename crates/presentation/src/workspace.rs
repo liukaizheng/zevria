@@ -59,6 +59,7 @@ impl<R, S, A, O> WorkspaceModel<R, S, A, O> {
 
 #[derive(Default)]
 pub struct WorkspaceControls {
+    pub question_requests: QuestionRequests,
     pub question: Option<QuestionForm>,
     pub models: crate::models::ModelPicker,
     pub mcp: crate::mcp::McpInspector,
@@ -214,13 +215,40 @@ pub enum QuestionRoute {
     Ignore,
 }
 
+/// Request IDs are single use within a turn, including after Closed. Keep this
+/// ledger local to the session, never in replayed conversation data.
+#[derive(Default, Debug)]
+pub struct QuestionRequests {
+    turn: Option<TurnId>,
+    seen: Vec<QuestionRequestId>,
+}
+
+impl QuestionRequests {
+    fn first(&mut self, turn: TurnId, id: &QuestionRequestId) -> bool {
+        if self.turn != Some(turn) {
+            self.turn = Some(turn);
+            self.seen.clear();
+        }
+        if self.seen.contains(id) {
+            return false;
+        }
+        self.seen.push(id.clone());
+        true
+    }
+}
+
 pub fn route_question(
+    requests: &mut QuestionRequests,
     event: QuestionEvent,
     active: Option<(TurnId, &QuestionRequestId)>,
     accepts_progress: impl FnOnce(TurnId) -> bool,
 ) -> QuestionRoute {
     match event {
-        QuestionEvent::Asked { turn_id, request } if accepts_progress(turn_id) => {
+        QuestionEvent::Asked { turn_id, request }
+            if accepts_progress(turn_id)
+                && !request.questions.is_empty()
+                && requests.first(turn_id, &request.id) =>
+        {
             QuestionRoute::Open { turn_id, request }
         }
         QuestionEvent::Closed {
@@ -446,7 +474,9 @@ impl WorkspaceModel {
                     .question
                     .as_ref()
                     .map(|q| (q.turn_id, &q.request.id));
-                match route_question(event, active, |id| self.root.accepts_progress(id)) {
+                match route_question(&mut self.controls.question_requests, event, active, |id| {
+                    self.root.accepts_progress(id)
+                }) {
                     QuestionRoute::Open { turn_id, request } => {
                         self.controls.question = Some(QuestionForm::new(turn_id, request));
                     }

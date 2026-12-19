@@ -172,12 +172,40 @@ fn paging_prefers_the_overflowing_preview_and_focus_resets_its_scroll() {
     press(&mut dialog, KeyCode::Up);
     let short_preview = rendered_text(&render(&mut dialog, 120, 12));
     assert!(short_preview.contains("fn build_core()"));
-    assert!(!short_preview.contains("PgDn scroll"));
+    assert!(short_preview.contains("PgDn scroll"));
     press(&mut dialog, KeyCode::PageDown);
     assert!(dialog.state().viewport.top() > list_top);
     press(&mut dialog, KeyCode::Down);
     assert!(rendered_text(&render(&mut dialog, 120, 12)).contains("fn build_tui()"));
     assert_eq!(dialog.state().detail.viewport.top(), 0);
+}
+
+#[test]
+fn tab_reaches_both_tails_without_losing_the_manual_position() {
+    for width in [80, 95, 96, 120] {
+        let mut request = request();
+        let option = &mut request.questions[0].options[0];
+        option.description = format!("{}\nLISTTAIL", "好👩‍💻e\u{301}".repeat(350));
+        option.detail = Some(format!("{}\n\nDETAILTAIL", "Read me.\n\n".repeat(70)));
+        let mut dialog = QuestionDialog::new(TurnId::new(1), request);
+        let text = rendered_text(&render(&mut dialog, width, 18));
+        assert!(text.contains("Pg: detail"), "{text}");
+        for _ in 0..60 {
+            press(&mut dialog, KeyCode::PageDown);
+        }
+        assert!(rendered_text(&render(&mut dialog, width, 18)).contains("DETAILTAIL"));
+        press(&mut dialog, KeyCode::Tab);
+        let mut tail = false;
+        for _ in 0..30 {
+            press(&mut dialog, KeyCode::PageDown);
+            let frame = rendered_text(&render(&mut dialog, width, 18));
+            assert!(frame.contains("Pg: list") && frame.contains("DETAILTAIL"));
+            tail |= frame.contains("LISTTAIL");
+        }
+        assert!(tail);
+        assert_eq!(dialog.state().cursor, 0);
+        assert!(dialog.form.answers[0].selected.is_empty());
+    }
 }
 
 #[test]
@@ -249,14 +277,20 @@ fn native_multi_select_toggles_and_confirms_the_batch_without_duplicate_other() 
     press(&mut dialog, KeyCode::Char(' '));
     dialog.paste(" Core ");
     press(&mut dialog, KeyCode::Enter); // accept Other, return to choices
-    assert_eq!(dialog.question_index, 0);
+    assert_eq!(dialog.form.current, 0);
     press(&mut dialog, KeyCode::Enter); // confirm the selected choices
-    assert_eq!(dialog.question_index, 1);
+    assert_eq!(dialog.form.current, 1);
     render(&mut dialog, 80, 24);
     let layout = dialog.state().last_layout.unwrap();
     assert_eq!(layout.mode, QuestionLayoutMode::Pinned);
     assert_eq!(layout.inner_width, 80 * 92 / 100 - 4);
     dialog.paste("0.9");
+    assert_eq!(
+        press(&mut dialog, KeyCode::Enter),
+        QuestionDialogAction::Handled
+    );
+    assert!(dialog.form.reviewing());
+    press(&mut dialog, KeyCode::End);
     let QuestionDialogAction::Respond {
         response: QuestionResponse::Answered { answers },
         ..

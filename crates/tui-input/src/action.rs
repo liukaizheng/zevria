@@ -44,6 +44,7 @@ pub enum Action {
     End,
     Confirm,
     EditChoiceNote,
+    SwitchPageTarget,
     Help,
     Select,
     Insert,

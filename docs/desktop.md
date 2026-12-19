@@ -229,8 +229,21 @@ markers (`~`), unresolved-media explanations, and last-response cached/total
 counts.
 
 Questions **dock at the end of the thread in place of the composer**, without a
-scrim. The transcript stays scrollable, and the dock scrolls internally above
-55% of the window height (70% when the batch includes option details). Markdown
+scrim. The transcript stays scrollable; the current prompt scrolls independently
+between numbered navigation and the action bar. Select a number or Previous to
+return to an earlier draft. Check marks indicate explicit confirmation, not a
+default or preview. Skip omits the current optional answer. **Dismiss all**
+ends the whole request when allowed; **Stop** cancels the turn.
+
+The primary button and Cmd/Ctrl+Enter perform the same action. A single answer
+sends immediately; a batch advances through **Next**, **Review answers**, then
+**Send all**. Edit returns to review after confirming the change. Navigation and
+review are local, including in Plan mode. Esc exits a note editor or review before
+dismissing. The pending form waits for a matching close or the end of the turn;
+only the tool result records the outcome. Expand history to read questions,
+choices, answers and notes without reopening the form.
+
+Markdown
 previews have their own scroll area, syntax highlighting, and a **Copy code**
 action on code blocks. The preview sits beside the choices on wide layouts and
 below them in compact layouts. Choose a row to follow it in the preview, or use
@@ -924,7 +937,7 @@ menus. Quit is in the Zevria menu on both platforms.
 | Collapse details / expand details | ⇧⌘R / ⌥⌘R | `Ctrl+Shift+R` / `Ctrl+Shift+A` |
 
 Enter sends a draft, Shift+Enter adds a line, and Shift+Tab remains reverse focus
-traversal. Confirm sends the open question answer or implements the open Plan;
+traversal. Confirm performs the current question action or implements the open Plan;
 it does not send an ordinary composer draft. Standard text editing still works
 in inputs. Esc dismisses the quit confirmation if open, then follows the usual
 priority for the shortcuts sheet, model picker, dismissible question, completion,

@@ -1512,32 +1512,44 @@ impl BlockView {
                     }));
             }
             ToolDetail::Questions(questions) => {
-                content = content.children(questions.iter().map(|question| {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.))
-                        .child(style::label().child(question.question.clone()))
-                        .when(!question.options.is_empty(), |r| {
-                            r.child(
-                                style::SECONDARY
+                content =
+                    content.children(questions.iter().enumerate().map(|(index, question)| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .child(
+                                style::CHROME
                                     .apply(div())
-                                    .text_color(t.text.muted)
-                                    .child(question.options.join(", ")),
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(format!("{}. {}", index + 1, question.header)),
                             )
-                        })
-                        .when_some(question.answer.clone(), |r, answer| {
-                            r.child(style::body().child(format!("Answer: {answer}")))
-                        })
-                        .when_some(question.note.clone(), |r, note| {
-                            r.child(
-                                style::SECONDARY
-                                    .apply(div())
-                                    .text_color(t.text.secondary)
-                                    .child(format!("Note: {note}")),
-                            )
-                        })
-                }));
+                            .when(question.question != question.header, |r| {
+                                r.child(
+                                    style::READING.apply(div()).child(question.question.clone()),
+                                )
+                            })
+                            .when(!question.options.is_empty(), |r| {
+                                r.child(
+                                    style::SECONDARY
+                                        .apply(div())
+                                        .text_color(t.text.muted)
+                                        .child(question.options.join(" · ")),
+                                )
+                            })
+                            .child(style::body().child(format!(
+                                "Answer: {}",
+                                question.answer.as_deref().unwrap_or("Unanswered")
+                            )))
+                            .when_some(question.note.clone(), |r, note| {
+                                r.child(
+                                    style::SECONDARY
+                                        .apply(div())
+                                        .text_color(t.text.secondary)
+                                        .child(format!("Note: {note}")),
+                                )
+                            })
+                    }));
             }
             ToolDetail::WebSearch {
                 activity,

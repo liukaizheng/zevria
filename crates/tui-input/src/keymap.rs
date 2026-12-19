@@ -726,6 +726,13 @@ const PLAN: &[Binding] = &[
 ];
 const QUESTION: &[Binding] = &[
     b!(Confirm, "answer", 1, "Question", key(Enter)),
+    b!(
+        SwitchPageTarget,
+        "switch scroll target",
+        0,
+        "Question",
+        key(Tab)
+    ),
     b!(EditChoiceNote, "add note", 2, "Question", key(Char('n'))),
     b!(Close, "dismiss", 2, "Question", key(Esc), key(Char('q'))),
     b!(Home, "first choice", 0, "Question", key(Char('g'))),
@@ -737,6 +744,13 @@ const QUESTION: &[Binding] = &[
 ];
 const TEXT: &[Binding] = &[
     b!(Confirm, "accept", 1, "Text entry", key(Enter)),
+    b!(
+        SwitchPageTarget,
+        "switch scroll target",
+        0,
+        "Text entry",
+        key(Tab)
+    ),
     b!(Close, "back", 2, "Text entry", key(Esc)),
     b!(Backspace, "delete left", 0, "Text entry", key(Backspace)),
     b!(Delete, "delete right", 0, "Text entry", key(Delete)),

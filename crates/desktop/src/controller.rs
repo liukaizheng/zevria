@@ -1462,35 +1462,27 @@ impl SessionController {
         }
     }
     pub fn answer_question(&mut self, dismiss: bool, cx: &mut Context<Self>) {
-        let Some(slot) = self.active_mut() else {
-            return;
-        };
-        if slot.phase != Phase::Live {
+        if self.capturing_dialog() || self.pending_quit() {
             return;
         }
+        let Some(slot) = self
+            .active_mut()
+            .filter(|slot| slot.phase == Phase::Live && !slot.cancelling)
+        else {
+            return;
+        };
         let Some(form) = slot.model.controls.question.as_mut() else {
             return;
         };
-        if form.pending {
-            return;
-        }
-        match if dismiss {
-            form.dismiss()
-        } else {
-            form.response()
-        } {
-            Ok(response) => {
-                form.pending = true;
-                let request_id = form.request.id.clone();
-                self.send(
-                    SessionCommand::Control(ControlCommand::AnswerQuestion {
-                        request_id,
-                        response,
-                    }),
-                    cx,
-                );
-            }
-            Err(error) => form.error = Some(error.to_string()),
+        if let Some(response) = form.advance(dismiss) {
+            let request_id = form.request.id.clone();
+            self.send(
+                SessionCommand::Control(ControlCommand::AnswerQuestion {
+                    request_id,
+                    response,
+                }),
+                cx,
+            );
         }
         cx.notify();
     }

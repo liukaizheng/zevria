@@ -18,7 +18,7 @@ user input. Modifier and press/repeat/release policy is normalized before routin
 | Live worker transcript/selection | Pane-local | Cancel only bound eligible worker input | Transcript | Yes |
 | Historical/child transcript | Read-only | No root cancellation or quit | Transcript | Yes |
 | Plan review | Pane-local | Hide, without a workflow decision | Reviewed transcript; arrows select choices | Yes |
-| Question | Global | Correlated Dismissed response | Form/editor and option preview | No |
+| Question | Global | Leave editor/review, then dismiss if allowed | Form/editor and option preview | No |
 | Model picker | Global | Close an idle picker or hide a pending next-turn change; retain correlation until settled | List/details/editor | No |
 | Session/skill picker | Global | Dismiss only this surface | List/details/editor | No |
 | Jobs | Global | Dismiss only this surface; jobs and the root turn keep running | Job list / stdout and stderr tails | No |
@@ -29,11 +29,26 @@ models, questions, help. Jobs and Subtasks replace each other; other suspended
 surfaces retain state. Only the resolved owner can install the cursor.
 Text in a dialog belongs to the dialog, never the pane composer.
 
-In the question wizard, ↑/↓ focus choices, Space toggles a choice on a
-multi-select step, and Enter confirms the answer and advances. Markdown details
-follow the focused choice. PgUp/PgDn scroll an overflowing preview without
-moving focus; otherwise they pan the list or the single viewport on a very
-small terminal. The `PgDn scroll` hint appears only for a scrollable preview.
+In the question wizard, ↑/↓ or j/k move `>` without selecting. Enter chooses
+a radio answer; Space toggles checkboxes. Enter on Other opens its editor;
+for multi-select, accept the custom value, then Enter again to confirm the
+selection. Space clears a checked Other without deleting its draft. Use `n`
+on an eligible radio choice to edit its note. Printable keys and paste are
+text inside editors. Left returns to the previous question (in a text field,
+move to the beginning first). Skip omits just that optional answer.
+
+PgUp/PgDn pan the overflowing region without moving focus. If both the list and
+Markdown preview overflow, Tab switches the target shown in the border. On a
+short terminal the title, question, choices and preview scroll together.
+
+Enter sends a single answer. With multiple questions it advances locally and
+then opens Review. Select a question and press Enter to revise it, or select
+**Send all** and press Enter to send once. Esc leaves an inline editor or
+Review first. Only dismissible requests accept Esc at the question level or
+Ctrl+C to dismiss the entire batch. The dialog retains input until the request
+closes or the turn ends. Closed is not evidence of a successful tool result.
+Expand the read-only tool record for the original questions, answers and notes;
+resuming history does not reopen a form.
 
 `Alt+J` opens the Jobs overlay from the composer (including completion), Normal,
 or Selection without changing the draft. `/jobs` opens it too, even while the

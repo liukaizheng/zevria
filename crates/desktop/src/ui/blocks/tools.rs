@@ -6,9 +6,8 @@ use rig_core::message::ToolCall;
 use std::{ops::Range, sync::Arc, time::SystemTime};
 use zevria_content::{ImageReadSummary, readable::sanitize_readable};
 use zevria_foundation::{
-    CommandJobId, CommandJobSnapshot, FileChange, FileChangeOutput, QuestionResponse,
-    READ_IMAGE_TOOL_NAME, RECONCILE_REPORTS_TOOL_NAME, TASK_TOOL_NAME, WEB_SEARCH_TOOL_NAME,
-    WebSearchResultDetail,
+    CommandJobId, CommandJobSnapshot, FileChange, FileChangeOutput, READ_IMAGE_TOOL_NAME,
+    RECONCILE_REPORTS_TOOL_NAME, TASK_TOOL_NAME, WEB_SEARCH_TOOL_NAME, WebSearchResultDetail,
 };
 use zevria_presentation::{
     blocks::*,
@@ -94,14 +93,6 @@ pub struct ListItem {
     pub marker: ListMarker,
     pub text: String,
     pub muted: bool,
-}
-
-#[derive(Debug)]
-pub struct QuestionDetail {
-    pub question: String,
-    pub options: Vec<String>,
-    pub answer: Option<String>,
-    pub note: Option<String>,
 }
 
 #[derive(Debug)]
@@ -280,14 +271,9 @@ impl ToolPresentation {
                 }
             }
             "question" => {
-                let entries = question_details(state);
-                if let Some(answer) = entries
-                    .first()
-                    .and_then(|question| question.answer.as_deref())
-                {
-                    summary = one_line(&format!("{summary} → {answer}"));
-                }
-                ToolDetail::Questions(entries)
+                let history = question_history(state);
+                summary = history.summary;
+                ToolDetail::Questions(history.entries)
             }
             "create_plan" => {
                 body = tool_argument(state, "markdown").unwrap_or_default();
@@ -638,52 +624,6 @@ pub fn diff_height(changes: &[FileChangeOutput], file_headers: bool) -> f32 {
         })
         .sum::<f32>();
     height.clamp(72., 420.)
-}
-
-fn question_details(state: &NativeToolState) -> Vec<QuestionDetail> {
-    let Some(questions) = state
-        .arguments
-        .as_ref()
-        .and_then(|args| args.get("questions"))
-        .and_then(|v| v.as_array())
-    else {
-        return vec![];
-    };
-    let answers = match question_response(state) {
-        Some(QuestionResponse::Answered { answers }) => answers,
-        _ => vec![],
-    };
-    questions
-        .iter()
-        .map(|prompt| {
-            let question = prompt
-                .get("question")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
-            let options = prompt
-                .get("options")
-                .and_then(|v| v.as_array())
-                .into_iter()
-                .flatten()
-                .filter_map(|option| option.get("label")?.as_str())
-                .map(sanitize_readable)
-                .collect();
-            let answer = prompt
-                .get("id")
-                .and_then(|v| v.as_str())
-                .and_then(|id| answers.iter().find(|answer| answer.id == id));
-            QuestionDetail {
-                question: sanitize_readable(question),
-                options,
-                answer: answer
-                    .map(question_answer_text)
-                    .map(|s| sanitize_readable(&s)),
-                note: answer
-                    .and_then(|a| a.note.as_deref())
-                    .map(sanitize_readable),
-            }
-        })
-        .collect()
 }
 
 #[cfg(test)]

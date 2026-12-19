@@ -2859,7 +2859,7 @@ fn question_history_renders_and_restores_compact_answer_summaries() {
     let arguments = json!({
         "questions": [
             {
-                "id": "scope",
+                "id": " scope ",
                 "header": "Scope",
                 "question": "Which scope?",
                 "options": [
@@ -2894,7 +2894,7 @@ fn question_history_renders_and_restores_compact_answer_summaries() {
             QuestionAnswer {
                 note: None,
                 id: "tests".to_string(),
-                answer: Some(QuestionAnswerValue::String("Full".to_string())),
+                answer: Some(QuestionAnswerValue::String("Full\nFinal line".to_string())),
             },
         ],
     };
@@ -2929,7 +2929,7 @@ fn question_history_renders_and_restores_compact_answer_summaries() {
             metadata: vec![metadata.clone()],
         }),
     );
-    let live_rows = rendered_rows(&mut live, 80, 20);
+    let live_rows = rendered_rows(&mut live, 80, 32);
 
     let mut restored = App::new();
     restored.restore(vec![
@@ -2940,17 +2940,21 @@ fn question_history_renders_and_restores_compact_answer_summaries() {
             metadata: vec![metadata],
         },
     ]);
-    let restored_rows = rendered_rows(&mut restored, 80, 20);
+    let restored_rows = rendered_rows(&mut restored, 80, 32);
     for rows in [live_rows, restored_rows] {
         let answer_row = rows
             .iter()
-            .position(|row| row.contains("Scope: Focused"))
+            .position(|row| row.contains("Answer: Focused"))
             .unwrap();
-        assert!(rows[answer_row - 1].contains("question · 2 prompts ✓"));
+        assert!(
+            rows.concat().contains("question · 2 prompts · Answered ✓"),
+            "{rows:?}"
+        );
         assert!(rows[answer_row + 1].contains("  Note: Only for **the first release**"));
         assert!(rows[answer_row + 2].contains("        Revisit [2J later"));
-        assert!(rows[answer_row + 3].contains("Tests: Full"));
-        assert!(!rows.concat().contains("Which scope?"));
+        assert!(rows.concat().contains("Answer: Full"));
+        assert!(rows.concat().contains("Final line"));
+        assert!(rows.concat().contains("Which scope?"));
         assert!(!rows.concat().contains('\x1b'));
     }
 }
@@ -3041,7 +3045,8 @@ fn question_status_icons_preserve_specialized_colors_and_dismissal() {
         }
         let mut lines = Vec::new();
         layout_native_message(&message, Some(&[Some(state)]), &mut lines, 80, None);
-        assert_eq!(line_text(&lines[1]), format!("◆ question · Scope {glyph}"));
+        assert!(line_text(&lines[1]).starts_with("◆ question · Scope → "));
+        assert!(line_text(&lines[1]).ends_with(glyph));
         assert_eq!(lines[1].spans.last().unwrap().style.fg, Some(color));
     }
 }

@@ -439,31 +439,118 @@ pub fn question_response(state: &NativeToolState) -> Option<QuestionResponse> {
         .and_then(|output| serde_json::from_str(&output).ok())
 }
 
-pub fn question_answer_text(answer: &QuestionAnswer) -> String {
-    match &answer.answer {
-        Some(QuestionAnswerValue::String(value)) => value.clone(),
-        Some(QuestionAnswerValue::Strings(values)) => values.join(", "),
-        None => "Skipped".to_string(),
-    }
+#[derive(Debug)]
+pub struct QuestionDetail {
+    pub header: String,
+    pub question: String,
+    pub options: Vec<String>,
+    pub answer: Option<String>,
+    pub note: Option<String>,
 }
 
-/// Plain display lines only: keep the submitted note unchanged in the result
-/// and copy payload, but do not feed controls into either renderer.
-pub fn question_note_lines(note: &str) -> impl Iterator<Item = String> + '_ {
-    note.lines().enumerate().map(|(index, line)| {
-        let prefix = if index == 0 { "  Note: " } else { "        " };
-        let mut display = prefix.to_owned();
-        display.extend(line.chars().map(|ch| {
-            if ch.is_control()
-                || matches!(ch, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-            {
-                ' '
-            } else {
-                ch
+pub struct QuestionHistory {
+    pub summary: String,
+    pub entries: Vec<QuestionDetail>,
+}
+
+fn question_display(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n").chars().map(|ch| {
+        if (ch != '\n' && ch.is_control()) || matches!(ch, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') { ' ' } else { ch }
+    }).collect()
+}
+
+fn question_brief(text: &str, budget: usize) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut parts = line.graphemes(true);
+    let mut brief: String = parts.by_ref().take(budget).collect();
+    if parts.next().is_some() {
+        brief.push('…');
+    }
+    brief
+}
+
+/// Project the original arguments, never the live form. Normalize only the
+/// native argument ID: a malformed result must not match by position or prefix.
+pub fn question_history(state: &NativeToolState) -> QuestionHistory {
+    let result = question_response(state);
+    let (status, answers): (&str, &[QuestionAnswer]) = match (native_tool_status(state), &result) {
+        (PresentedToolStatus::Failed, _) => ("Failed", &[]),
+        (PresentedToolStatus::Denied, _) => ("Denied", &[]),
+        (PresentedToolStatus::Interrupted, _) => ("Interrupted", &[]),
+        (_, Some(QuestionResponse::Dismissed)) => ("Dismissed", &[]),
+        (_, Some(QuestionResponse::Answered { answers })) => ("Answered", answers),
+        _ => ("Unanswered", &[]),
+    };
+    let entries = state
+        .arguments
+        .as_ref()
+        .and_then(|args| args.get("questions"))
+        .and_then(|qs| qs.as_array())
+        .into_iter()
+        .flatten()
+        .map(|q| {
+            let field = |key: &str| {
+                question_display(
+                    q.get(key)
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .trim(),
+                )
+            };
+            let options = q
+                .get("options")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|o| o.get("label")?.as_str())
+                .map(|s| question_display(s.trim()))
+                .collect();
+            let answer = q
+                .get("id")
+                .and_then(|id| id.as_str())
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .and_then(|id| answers.iter().find(|a| a.id == id));
+            QuestionDetail {
+                header: field("header"),
+                question: field("question"),
+                options,
+                answer: answer.map(|a| match &a.answer {
+                    Some(QuestionAnswerValue::String(value)) => question_display(value),
+                    Some(QuestionAnswerValue::Strings(values)) => values
+                        .iter()
+                        .map(|v| question_display(v))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    None => "Skipped".into(),
+                }),
+                note: answer.and_then(|a| a.note.as_deref()).map(question_display),
             }
-        }));
-        display
-    })
+        })
+        .collect::<Vec<_>>();
+    let status = if status == "Answered" && entries.iter().any(|q| q.answer.is_none()) {
+        "Incomplete"
+    } else {
+        status
+    };
+    let summary = match entries.as_slice() {
+        [] => status.to_string(),
+        [q] => format!(
+            "{} → {}",
+            question_brief(
+                if q.header.is_empty() {
+                    &q.question
+                } else {
+                    &q.header
+                },
+                16
+            ),
+            question_brief(q.answer.as_deref().unwrap_or(status), 24)
+        ),
+        _ => format!("{} prompts · {status}", entries.len()),
+    };
+    QuestionHistory { summary, entries }
 }
 
 /// Resolved operation outcome shared by expanded headers, readable lists and

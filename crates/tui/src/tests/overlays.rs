@@ -3839,6 +3839,12 @@ fn temporary_input_owners_close_groups_and_preserve_composer_history() {
         } else {
             key(KeyCode::Esc)
         });
+        if owner == "question" {
+            views.apply(SessionEvent::Question(QuestionEvent::Closed {
+                turn_id: TEST_TURN_ID,
+                request_id: QuestionRequestId::new("undo-question"),
+            }));
+        }
         views.handle_event(key(KeyCode::Char('!')));
         assert_eq!(views.root().input(), "draft!");
         views.handle_event(ctrl('z'));
@@ -3873,7 +3879,7 @@ fn capturing_dialogs_keep_v_from_the_normal_transcript() {
             views.open_session_picker(vec![session_summary("some-session", None)]);
         }
         let title = if question {
-            "Scope · 1/2"
+            "1/2 · 0 answered"
         } else {
             "Resume session"
         };
@@ -3891,6 +3897,12 @@ fn capturing_dialogs_keep_v_from_the_normal_transcript() {
         );
         assert!(rendered_views_text(&mut views, 100, 28).contains(title));
         views.handle_event(key(KeyCode::Esc));
+        if question {
+            views.apply(SessionEvent::Question(QuestionEvent::Closed {
+                turn_id: TEST_TURN_ID,
+                request_id: QuestionRequestId::new("selection-question"),
+            }));
+        }
         rendered_views_text(&mut views, 100, 28);
         assert_eq!(views.handle_event(key(KeyCode::Char('v'))), None);
         assert_eq!(views.root().selection(), cursor(0, 0));
@@ -3931,7 +3943,7 @@ fn picker_and_question_modals_consume_paste_before_the_hidden_composer() {
         None
     );
     assert_eq!(question_views.root().input(), "question draft");
-    assert!(rendered_views_text(&mut question_views, 100, 28).contains("Scope · 1/2"));
+    assert!(rendered_views_text(&mut question_views, 100, 28).contains("1/2 · 0 answered"));
 }
 
 #[test]
@@ -4094,6 +4106,11 @@ fn question_modal_cursor_edits_are_correlated_and_isolated_from_main_composer() 
         );
         assert_eq!(views.root().input(), "hidden draft");
         assert_eq!(views.root().input_cursor(), 6);
+        assert_eq!(views.handle_event(key(KeyCode::Enter)), None);
+        views.apply(SessionEvent::Question(QuestionEvent::Closed {
+            turn_id: TEST_TURN_ID,
+            request_id: QuestionRequestId::new("cursor-question"),
+        }));
         assert!(
             !rendered_views_text(&mut views, 100, 28).contains("How broad should this change be?")
         );
@@ -4133,12 +4150,17 @@ fn choice_note_captures_printable_keys_and_paste_without_touching_the_composer()
     assert!(rendered_views_text(&mut views, 100, 28).contains("n edit note"));
     assert_eq!(views.handle_event(key(KeyCode::Enter)), None);
     let plain = rendered_views_text(&mut views, 100, 28);
-    assert!(plain.contains("Tests · 2/2"));
+    assert!(plain.contains("2/2 · 1 answered"));
     assert!(!plain.contains("n add note"));
     assert_eq!(views.handle_event(key(KeyCode::Char('n'))), None);
     assert_eq!(rendered_views_text(&mut views, 100, 28), plain);
     assert_eq!(
-        views.handle_event(key(KeyCode::Enter)),
+        {
+            assert_eq!(views.handle_event(key(KeyCode::Enter)), None);
+            assert!(rendered_views_text(&mut views, 100, 28).contains("Send all"));
+            assert_eq!(views.handle_event(key(KeyCode::End)), None);
+            views.handle_event(key(KeyCode::Enter))
+        },
         Some(UiAction::Session(
             zevria_session_api::SessionCommand::Control(
                 zevria_session_api::ControlCommand::AnswerQuestion {
@@ -4200,7 +4222,12 @@ fn question_modal_antigravity_folds_other_into_three_steps_with_per_prompt_choic
     }));
 
     let first = rendered_views_text(&mut views, 100, 28);
-    assert!(first.contains("Antigravity CLI · Scope · 1/3"), "{first}");
+    assert!(
+        first.contains("Asked by Antigravity CLI")
+            && first.contains("Scope")
+            && first.contains("1/3"),
+        "{first}"
+    );
     assert!(first.contains("Other") && first.contains("Skip") && first.contains("n add note"));
     let note = "Only for the first release";
     for event in [
@@ -4212,7 +4239,12 @@ fn question_modal_antigravity_folds_other_into_three_steps_with_per_prompt_choic
     }
 
     let second = rendered_views_text(&mut views, 100, 28);
-    assert!(second.contains("Antigravity CLI · Tests · 2/3"), "{second}");
+    assert!(
+        second.contains("Asked by Antigravity CLI")
+            && second.contains("Tests")
+            && second.contains("2/3"),
+        "{second}"
+    );
     assert!(second.contains("Other") && second.contains("Skip"));
     assert!(!second.contains("n add note"));
     assert_eq!(views.handle_event(key(KeyCode::Char('n'))), None);
@@ -4230,11 +4262,21 @@ fn question_modal_antigravity_folds_other_into_three_steps_with_per_prompt_choic
     }
 
     let third = rendered_views_text(&mut views, 100, 28);
-    assert!(third.contains("Antigravity CLI · Format · 3/3"), "{third}");
+    assert!(
+        third.contains("Asked by Antigravity CLI")
+            && third.contains("Format")
+            && third.contains("3/3"),
+        "{third}"
+    );
     assert!(third.contains("n add note"));
     assert_eq!(views.handle_event(key(KeyCode::End)), None);
     assert!(!rendered_views_text(&mut views, 100, 28).contains("n add note"));
-    let answer = views.handle_event(key(KeyCode::Enter));
+    let answer = {
+        assert_eq!(views.handle_event(key(KeyCode::Enter)), None);
+        assert!(rendered_views_text(&mut views, 100, 28).contains("Send all"));
+        assert_eq!(views.handle_event(key(KeyCode::End)), None);
+        views.handle_event(key(KeyCode::Enter))
+    };
     assert_eq!(
         answer,
         Some(UiAction::Session(
@@ -4288,7 +4330,7 @@ fn question_modal_is_global_collects_the_batch_and_dismisses_with_escape() {
 
     let rendered = rendered_views_text(&mut views, 100, 28);
     for expected in [
-        "Scope · 1/2",
+        "1/2 · 0 answered",
         "How broad should this change be?",
         "Focused",
         "Change only the requested workflow.",
@@ -4307,7 +4349,12 @@ fn question_modal_is_global_collects_the_batch_and_dismisses_with_escape() {
     assert_eq!(views.handle_event(key(KeyCode::Enter)), None);
     assert_eq!(views.handle_event(key(KeyCode::Down)), None);
     assert_eq!(
-        views.handle_event(key(KeyCode::Enter)),
+        {
+            assert_eq!(views.handle_event(key(KeyCode::Enter)), None);
+            assert!(rendered_views_text(&mut views, 100, 28).contains("Send all"));
+            assert_eq!(views.handle_event(key(KeyCode::End)), None);
+            views.handle_event(key(KeyCode::Enter))
+        },
         Some(UiAction::Session(
             zevria_session_api::SessionCommand::Control(
                 zevria_session_api::ControlCommand::AnswerQuestion {
@@ -4446,7 +4493,9 @@ fn question_modal_codex_three_questions_use_inline_other_without_note_steps() {
     for index in 0..3 {
         let rendered = rendered_views_text(&mut views, 100, 28);
         assert!(
-            rendered.contains(&format!("Codex ACP · Scope {index} · {}/3", index + 1)),
+            rendered.contains("Asked by Codex ACP")
+                && rendered.contains(&format!("Scope {index}"))
+                && rendered.contains(&format!("{}/3", index + 1)),
             "{rendered}"
         );
         assert!(rendered.contains("Other"));
@@ -4472,7 +4521,7 @@ fn question_modal_codex_three_questions_use_inline_other_without_note_steps() {
                     None
                 );
                 let editing = rendered_views_text(&mut views, 100, 28);
-                assert!(editing.contains("Scope 1 · 2/3"));
+                assert!(editing.contains("2/3 · 1 answered"));
                 assert!(editing.contains("Custom scope▌"), "{editing}");
                 assert!(!editing.contains("Additional answer or note"));
                 assert_eq!(views.handle_event(key(KeyCode::Enter)), None);
@@ -4480,7 +4529,12 @@ fn question_modal_codex_three_questions_use_inline_other_without_note_steps() {
             2 => {
                 assert_eq!(views.handle_event(key(KeyCode::Down)), None);
                 assert_eq!(
-                    views.handle_event(key(KeyCode::Enter)),
+                    {
+                        assert_eq!(views.handle_event(key(KeyCode::Enter)), None);
+                        assert!(rendered_views_text(&mut views, 100, 28).contains("Send all"));
+                        assert_eq!(views.handle_event(key(KeyCode::End)), None);
+                        views.handle_event(key(KeyCode::Enter))
+                    },
                     Some(UiAction::Session(
                         zevria_session_api::SessionCommand::Control(
                             zevria_session_api::ControlCommand::AnswerQuestion {
@@ -4543,7 +4597,12 @@ fn question_modal_preserves_ctrl_c_and_clears_on_terminal_events() {
             )
         ))
     );
-    assert!(!rendered_views_text(&mut views, 100, 28).contains("Scope · 1/2"));
+    assert_eq!(views.handle_event(key(KeyCode::Enter)), None);
+    views.apply(SessionEvent::Question(QuestionEvent::Closed {
+        turn_id: TurnId::new(42),
+        request_id: QuestionRequestId::new("question-42"),
+    }));
+    assert!(!rendered_views_text(&mut views, 100, 28).contains("1/2 · 0 answered"));
     assert!(views.root().is_busy());
     views.apply(SessionEvent::Question(QuestionEvent::Asked {
         turn_id: TurnId::new(42),
@@ -4553,7 +4612,7 @@ fn question_modal_preserves_ctrl_c_and_clears_on_terminal_events() {
     views.apply(SessionEvent::Turn(TurnEvent::Cancelled {
         turn_id: TurnId::new(42),
     }));
-    assert!(!rendered_views_text(&mut views, 100, 28).contains("Scope · 1/2"));
+    assert!(!rendered_views_text(&mut views, 100, 28).contains("1/2 · 0 answered"));
 }
 
 #[test]
@@ -4573,19 +4632,19 @@ fn question_close_matches_both_turn_and_request_before_clearing_modal() {
         turn_id: TurnId::new(7),
         request_id: QuestionRequestId::new("older"),
     }));
-    assert!(rendered_views_text(&mut views, 100, 28).contains("Scope · 1/2"));
+    assert!(rendered_views_text(&mut views, 100, 28).contains("1/2 · 0 answered"));
 
     views.apply(SessionEvent::Question(QuestionEvent::Closed {
         turn_id: TurnId::new(8),
         request_id: QuestionRequestId::new("newer"),
     }));
-    assert!(rendered_views_text(&mut views, 100, 28).contains("Scope · 1/2"));
+    assert!(rendered_views_text(&mut views, 100, 28).contains("1/2 · 0 answered"));
 
     views.apply(SessionEvent::Question(QuestionEvent::Closed {
         turn_id: TurnId::new(7),
         request_id: QuestionRequestId::new("newer"),
     }));
-    assert!(!rendered_views_text(&mut views, 100, 28).contains("Scope · 1/2"));
+    assert!(!rendered_views_text(&mut views, 100, 28).contains("1/2 · 0 answered"));
 }
 
 #[test]

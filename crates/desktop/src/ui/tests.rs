@@ -1623,6 +1623,90 @@ fn question_dialog_pauses_rail_and_clock_until_answer_is_sent(cx: &mut TestAppCo
     });
 }
 #[gpui_kit::test]
+fn question_short_window_revises_without_sending_until_review(cx: &mut TestAppContext) {
+    let (window, _, controller, mut receiver) = setup_at_size(cx, 720., 520.);
+    let turn_id = TurnId::new(9);
+    event(
+        &controller,
+        E::Turn(TurnEvent::Started {
+            turn_id,
+            mode: SessionMode::Plan,
+            message: Message::user("ask"),
+            file_selections: Default::default(),
+            references: Vec::new(),
+        }),
+        cx,
+    );
+    let request = QuestionRequest {
+        id: QuestionRequestId::new("review"),
+        source_label: Some("规划助手".into()),
+        dismissible: false,
+        questions: (0..2)
+            .map(|i| QuestionPrompt {
+                id: format!("q{i}"),
+                header: format!("恢复哪些内容？ {i}"),
+                question: "选择一个范围".into(),
+                kind: QuestionPromptKind::SingleSelect {
+                    allow_other: true,
+                    allow_note: true,
+                },
+                options: ["本机", "全部"]
+                    .into_iter()
+                    .map(|label| QuestionOption {
+                        label: label.into(),
+                        description: String::new(),
+                        detail: None,
+                    })
+                    .collect(),
+                required: true,
+                default: Some("本机".to_string().into()),
+            })
+            .collect(),
+    };
+    event(
+        &controller,
+        E::Question(QuestionEvent::Asked { turn_id, request }),
+        cx,
+    );
+    let press = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let b = window.find("answer-question").bounds();
+            assert!(b.bottom() <= px(520.) && b.right() <= px(720.));
+            window.dispatch_action(Box::new(crate::actions::ConfirmDecision), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    press(cx);
+    press(cx);
+    assert!(receiver.try_recv().is_err());
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("revise-question", 0usize), cx);
+        window.render_frame(cx);
+        window.click(("question-option", 1usize), cx);
+        window.render_frame(cx);
+        window.click("answer-question", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(receiver.try_recv().is_err());
+    press(cx);
+    press(cx);
+    let SessionCommand::Control(ControlCommand::AnswerQuestion { response, .. }) =
+        receiver.try_recv().unwrap()
+    else {
+        panic!("expected exactly one batch")
+    };
+    assert_eq!(
+        serde_json::to_value(response).unwrap(),
+        serde_json::json!({"status":"answered","answers":[{"id":"q0","answer":"全部"},{"id":"q1","answer":"本机"}]})
+    );
+    assert!(receiver.try_recv().is_err());
+}
+
+#[gpui_kit::test]
 fn native_choice_note_editor_keeps_drafts_and_sends_the_chosen_note(cx: &mut TestAppContext) {
     use gpui_kit::Focusable as _;
     use gpui_kit::component::input::InputEvent;

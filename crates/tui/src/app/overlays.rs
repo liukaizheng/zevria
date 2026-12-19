@@ -46,6 +46,7 @@ pub(crate) struct SurfaceSnapshot {
 #[derive(Default)]
 pub(crate) struct OverlayController {
     stack: Vec<Overlay>,
+    pub(crate) question_requests: zevria_presentation::workspace::QuestionRequests,
     // Correlated management requests live beyond the modal that initiated them.
     pub(crate) models: ModelPicker,
     pub(crate) skills: SkillManager,
@@ -270,7 +271,7 @@ impl OverlayController {
                         request_id,
                         response,
                     } => {
-                        close = true;
+                        // Keep capturing input until the matching Closed or terminal event.
                         Some(UiAction::Session(
                             zevria_session_api::SessionCommand::Control(
                                 zevria_session_api::ControlCommand::AnswerQuestion {

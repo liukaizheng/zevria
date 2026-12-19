@@ -39,7 +39,7 @@ use crate::{
     hints::{Eligibility, hint_line},
     keymap::{ChordState, KeyContext},
 };
-use zevria_presentation::question::{QuestionForm, StepwiseAnswers};
+use zevria_presentation::question::{AnswerDraft, QuestionForm, QuestionPage, allows_other};
 use zevria_tui_widgets::overlay::{modal, modal_block};
 
 mod detail;
@@ -131,8 +131,7 @@ struct PromptState {
     editor: EditorState,
     choice_editor: ChoiceEditor,
     choice_notes: BTreeMap<usize, EditorState>,
-    other_selected: bool,
-    multi_selected: Vec<bool>,
+    page_list: bool,
     viewport: Viewport,
     detail: DetailPane,
     reveal_requested: bool,
@@ -141,50 +140,17 @@ struct PromptState {
 
 impl PromptState {
     fn new(prompt: &QuestionPrompt) -> Self {
-        let mut state = Self {
-            multi_selected: vec![false; prompt.options.len()],
-            ..Self::default()
-        };
-        match (&prompt.kind, &prompt.default) {
-            (QuestionPromptKind::Text { .. }, Some(QuestionAnswerValue::String(value))) => {
-                state.editor.input.clone_from(value);
-            }
-            (
-                QuestionPromptKind::SingleSelect { allow_other, .. },
-                Some(QuestionAnswerValue::String(value)),
-            ) => {
-                if let Some(index) = prompt
-                    .options
-                    .iter()
-                    .position(|option| option.label == *value)
-                {
-                    state.cursor = index;
-                } else if *allow_other && !value.trim().is_empty() {
-                    state.cursor = prompt.options.len();
-                    state.editor.input.clone_from(value);
-                }
-            }
-            (
-                QuestionPromptKind::MultiSelect { allow_other, .. },
-                Some(QuestionAnswerValue::Strings(values)),
-            ) => {
-                for value in values {
-                    if let Some(index) = prompt
-                        .options
-                        .iter()
-                        .position(|option| option.label == *value)
-                    {
-                        state.multi_selected[index] = true;
-                    } else if *allow_other && !state.other_selected && !value.trim().is_empty() {
-                        state.editor.input.clone_from(value);
-                        state.other_selected = true;
-                    }
-                }
-            }
-            _ => {}
+        let draft = AnswerDraft::new(prompt);
+        let mut state = Self::default();
+        if matches!(prompt.kind, QuestionPromptKind::SingleSelect { .. }) {
+            state.cursor = if draft.other {
+                prompt.options.len()
+            } else {
+                draft.selected.first().copied().unwrap_or(0)
+            };
         }
+        state.editor.input = draft.text;
         state.editor.caret = state.editor.input.len();
-        state.reveal_requested = true;
         state
     }
 
@@ -211,7 +177,13 @@ impl PromptState {
 
 impl EditorState {
     fn paste(&mut self, text: &str) -> bool {
-        let text: String = text.chars().filter(|ch| !ch.is_control()).collect();
+        let text: String = text
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .replace('\t', " ")
+            .chars()
+            .filter(|&ch| ch == '\n' || !ch.is_control())
+            .collect();
         if text.is_empty() {
             return false;
         }
@@ -278,8 +250,8 @@ impl EditorState {
 
 /// Step-by-step state for a native or ACP question batch.
 pub struct QuestionDialog {
-    form: QuestionForm<StepwiseAnswers>,
-    question_index: usize,
+    form: QuestionForm,
+    review: PromptState,
     states: Vec<PromptState>,
 }
 
@@ -287,8 +259,8 @@ impl QuestionDialog {
     pub fn new(turn_id: TurnId, request: QuestionRequest) -> Self {
         let states = request.questions.iter().map(PromptState::new).collect();
         Self {
-            form: QuestionForm::stepwise(turn_id, request),
-            question_index: 0,
+            form: QuestionForm::new(turn_id, request),
+            review: PromptState::default(),
             states,
         }
     }
@@ -311,18 +283,51 @@ impl QuestionDialog {
 
     /// Paste is text in this form, never a sequence of activation keys.
     pub fn paste(&mut self, text: &str) {
-        if self.state().choice_editor != ChoiceEditor::Browsing
+        if self.form.pending || self.form.reviewing() {
+            return;
+        }
+        if (self.state().choice_editor != ChoiceEditor::Browsing
             || (matches!(self.current().kind, QuestionPromptKind::Text { .. })
-                && self.state().cursor == 0)
+                && self.state().cursor == 0))
+            && self.state_mut().active_editor_mut().paste(text)
         {
-            let state = self.state_mut();
-            state.reveal_requested |= state.active_editor_mut().paste(text);
+            self.sync_editor();
         }
     }
 
+    fn sync_editor(&mut self) {
+        let i = self.form.current;
+        let state = &mut self.states[i];
+        state.reveal_requested = true;
+        let text = state.active_editor_mut().input.clone();
+        match state.choice_editor {
+            ChoiceEditor::Note(option) => {
+                self.form.set_choice_note_draft(i, option, text);
+            }
+            _ => {
+                self.form.set_text(i, text);
+            }
+        }
+    }
+
+    fn edit(&mut self, code: KeyCode, modifiers: KeyModifiers) -> bool {
+        let revision = self.state_mut().active_editor_mut().revision;
+        let Some(changed) = self.state_mut().handle_editor_key(code, modifiers) else {
+            return false;
+        };
+        if changed {
+            self.form.error = None;
+        }
+        if self.state_mut().active_editor_mut().revision != revision {
+            self.sync_editor();
+        }
+        true
+    }
+
     pub fn context(&self) -> KeyContext {
-        if self.state().choice_editor != ChoiceEditor::Browsing
-            || matches!(self.current().kind, QuestionPromptKind::Text { .. })
+        if !self.form.reviewing()
+            && (self.state().choice_editor != ChoiceEditor::Browsing
+                || matches!(self.current().kind, QuestionPromptKind::Text { .. }))
         {
             KeyContext::TextEntry
         } else {
@@ -332,25 +337,39 @@ impl QuestionDialog {
 
     pub fn hint_eligibility(&self) -> Eligibility {
         let mut hints = Eligibility::default();
+        let review = self.form.reviewing();
         let editing = self.state().choice_editor;
-        if !self.form.request.dismissible && editing == ChoiceEditor::Browsing {
+        let state = if review { &self.review } else { self.state() };
+        if !review && !self.form.request.dismissible && editing == ChoiceEditor::Browsing {
             hints.disabled.push(Action::Close);
         }
-        if !matches!(self.current().kind, QuestionPromptKind::MultiSelect { .. }) {
+        if review || !matches!(self.current().kind, QuestionPromptKind::MultiSelect { .. }) {
             hints.disabled.push(Action::Toggle);
         }
-        if self.question_index == 0 {
+        if self.form.current == 0 || review {
             hints.disabled.push(Action::Back);
         }
-        if self.state().detail.scrollable {
+        if state.detail.scrollable && state.viewport.overflows() {
+            hints.promoted.push((Action::SwitchPageTarget, 1));
+            hints.labels.push((
+                Action::SwitchPageTarget,
+                if state.page_list {
+                    "to detail"
+                } else {
+                    "to list"
+                },
+            ));
+        } else {
+            hints.disabled.push(Action::SwitchPageTarget);
+        }
+        if state.detail.scrollable || state.viewport.overflows() {
             hints.promoted.push((Action::PageDown, 2));
             hints.labels.push((Action::PageDown, "scroll"));
         }
-        if self.can_edit_choice_note() {
-            let draft = self.state().choice_note(self.state().cursor);
+        if !review && self.can_edit_choice_note() {
             hints.labels.push((
                 Action::EditChoiceNote,
-                if draft.is_some() {
+                if state.choice_note(state.cursor).is_some() {
                     "edit note"
                 } else {
                     "add note"
@@ -359,21 +378,40 @@ impl QuestionDialog {
         } else {
             hints.disabled.push(Action::EditChoiceNote);
         }
-        hints.labels.push((
-            Action::Confirm,
-            if editing == ChoiceEditor::Other {
-                "accept"
-            } else if matches!(self.current().kind, QuestionPromptKind::Text { .. })
-                && self.state().cursor > 0
-            {
-                "skip"
+        let confirm = if review {
+            if state.cursor == self.states.len() {
+                "send all"
             } else {
-                "answer"
-            },
-        ));
+                "edit"
+            }
+        } else if editing == ChoiceEditor::Other
+            && matches!(self.current().kind, QuestionPromptKind::MultiSelect { .. })
+        {
+            "accept"
+        } else if editing == ChoiceEditor::Browsing
+            && allows_other(self.current())
+            && state.cursor == self.current().options.len()
+            && (!self.form.answers[self.form.current].other
+                || matches!(self.current().kind, QuestionPromptKind::SingleSelect { .. }))
+        {
+            "edit"
+        } else if !self.current().required && state.cursor + 1 == self.selectable_row_count() {
+            "skip"
+        } else if self.states.len() == 1 {
+            "send"
+        } else if self.form.page == QuestionPage::Revise
+            || self.form.current + 1 == self.states.len()
+        {
+            "review"
+        } else {
+            "next"
+        };
+        hints.labels.push((Action::Confirm, confirm));
         hints.labels.push((
             Action::Close,
-            if editing != ChoiceEditor::Browsing {
+            if review {
+                "back"
+            } else if editing != ChoiceEditor::Browsing {
                 "choices"
             } else {
                 "dismiss"
@@ -383,33 +421,38 @@ impl QuestionDialog {
     }
 
     pub fn handle_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> QuestionDialogAction {
+        use QuestionDialogAction::Handled;
+        if self.form.pending || self.states.is_empty() {
+            return Handled;
+        }
         let action = ChordState::default().resolve(
             self.context(),
             ratatui::crossterm::event::KeyEvent::new(code, modifiers),
         );
-        if action == Some(Action::EditChoiceNote) {
-            if self.can_edit_choice_note() {
-                let state = self.state_mut();
-                let index = state.cursor;
-                state.choice_notes.entry(index).or_default();
-                state.choice_editor = ChoiceEditor::Note(index);
-                state.reveal_requested = true;
-                self.form.error = None;
+        if action == Some(Action::SwitchPageTarget) {
+            let state = self.state_mut();
+            if state.detail.scrollable && state.viewport.overflows() {
+                state.page_list = !state.page_list;
             }
-            return QuestionDialogAction::Handled;
+            return Handled;
         }
         if let Some(
             action
             @ (Action::PageUp | Action::PageDown | Action::HalfPageUp | Action::HalfPageDown),
         ) = action
         {
-            let state = self.state_mut();
-            let viewport = if state.detail.scrollable {
-                &mut state.detail.viewport
+            let state = if self.form.reviewing() {
+                &mut self.review
             } else {
-                state.reveal_requested = false;
-                &mut state.viewport
+                self.state_mut()
             };
+            let viewport =
+                if state.detail.scrollable && (!state.page_list || !state.viewport.overflows()) {
+                    &mut state.detail.viewport
+                } else {
+                    state.reveal_requested = false;
+                    &mut state.viewport
+                };
             let page = viewport.visible_rows();
             let rows = if matches!(action, Action::HalfPageUp | Action::HalfPageDown) {
                 page / 2
@@ -422,7 +465,7 @@ impl QuestionDialog {
             } else {
                 viewport.page_down(rows);
             }
-            return QuestionDialogAction::Handled;
+            return Handled;
         }
         let code = match action {
             Some(Action::Confirm) => KeyCode::Enter,
@@ -433,277 +476,132 @@ impl QuestionDialog {
             Some(Action::End) => KeyCode::End,
             _ => code,
         };
-        // SHIFT contributes to a reported character, not to activation keys.
-        // Standalone users of this reusable form get the same policy as the TUI.
         let modifiers = if modifiers == KeyModifiers::SHIFT && matches!(code, KeyCode::Char(_)) {
             KeyModifiers::NONE
         } else {
             modifiers
         };
         if (code, modifiers) == (KeyCode::Char('c'), KeyModifiers::CONTROL) {
-            return self.respond(QuestionResponse::Dismissed);
+            return self.advance(true);
         }
         if !modifiers.is_empty() {
             if modifiers == KeyModifiers::CONTROL
                 && matches!(code, KeyCode::Left | KeyCode::Right)
                 && self.context() == KeyContext::TextEntry
             {
-                self.form.error = None;
-                self.state_mut().handle_editor_key(code, modifiers);
+                self.edit(code, modifiers);
             }
-            return QuestionDialogAction::Handled;
+            return Handled;
         }
-        self.form.error = None;
-        match self.state().choice_editor {
-            ChoiceEditor::Other => return self.handle_other_key(code, modifiers),
-            ChoiceEditor::Note(index) => return self.handle_note_key(index, code, modifiers),
-            ChoiceEditor::Browsing => {}
-        }
-        let editor = &self.state().editor;
-        let text_back = code == KeyCode::Left
-            && modifiers.is_empty()
-            && clamp_cursor(&editor.input, editor.caret) == 0;
-        if matches!(&self.current().kind, QuestionPromptKind::Text { .. })
-            && self.state().cursor == 0
-            && !text_back
-            && self
-                .state_mut()
-                .handle_editor_key(code, modifiers)
-                .is_some()
-        {
-            return QuestionDialogAction::Handled;
-        }
-        if matches!(code, KeyCode::Home | KeyCode::End) {
-            self.select_boundary(code == KeyCode::End);
-            return QuestionDialogAction::Handled;
-        }
-        if code == KeyCode::Esc {
-            return if self.form.request.dismissible {
-                self.respond(QuestionResponse::Dismissed)
-            } else {
-                QuestionDialogAction::Handled
-            };
-        }
-        if code == KeyCode::Left && self.question_index > 0 {
-            self.question_index -= 1;
-            self.request_reveal();
-            return QuestionDialogAction::Handled;
-        }
-
-        match self.current().kind.clone() {
-            QuestionPromptKind::Text {
-                min_length,
-                max_length,
-            } => self.handle_text_key(code, modifiers, min_length, max_length),
-            QuestionPromptKind::SingleSelect { allow_other, .. } => {
-                self.handle_single_key(code, allow_other)
+        if self.form.reviewing() {
+            let end = self.states.len();
+            let index = self.review.cursor;
+            match code {
+                KeyCode::Up => self.review.cursor = index.saturating_sub(1),
+                KeyCode::Down => self.review.cursor = (index + 1).min(end),
+                KeyCode::Home => self.review.cursor = 0,
+                KeyCode::End => self.review.cursor = end,
+                KeyCode::Enter if index == end => return self.advance(false),
+                KeyCode::Enter => self.form.jump(index),
+                KeyCode::Esc | KeyCode::Left => self.form.previous(),
+                _ => return Handled,
             }
-            QuestionPromptKind::MultiSelect {
-                min_selections,
-                max_selections,
-                allow_other,
-            } => self.handle_multi_key(code, min_selections, max_selections, allow_other),
+            self.review.reveal_requested = true;
+            return Handled;
         }
-    }
-
-    fn handle_text_key(
-        &mut self,
-        code: KeyCode,
-        modifiers: KeyModifiers,
-        min_length: Option<usize>,
-        max_length: Option<usize>,
-    ) -> QuestionDialogAction {
-        let skip_index = usize::from(!self.current().required);
+        let i = self.form.current;
+        let cursor = self.state().cursor;
+        let editor = self.state().choice_editor;
+        let multi = matches!(self.current().kind, QuestionPromptKind::MultiSelect { .. });
+        if editor != ChoiceEditor::Browsing {
+            if self.edit(code, modifiers) {
+                return Handled;
+            }
+            match code {
+                KeyCode::Esc => {
+                    self.state_mut().choice_editor = ChoiceEditor::Browsing;
+                    self.form.error = None;
+                    self.request_reveal();
+                }
+                KeyCode::Enter => {
+                    if editor == ChoiceEditor::Other {
+                        if self.state().editor.input.trim().is_empty() {
+                            self.form.error = Some("Enter a nonblank answer for Other.".into());
+                            self.request_reveal();
+                            return Handled;
+                        }
+                        self.form.set_other(i, true);
+                    }
+                    self.state_mut().choice_editor = ChoiceEditor::Browsing;
+                    self.request_reveal();
+                    if !multi {
+                        return self.advance(false);
+                    }
+                }
+                _ => {}
+            }
+            return Handled;
+        }
+        let text = matches!(self.current().kind, QuestionPromptKind::Text { .. });
+        if text {
+            if cursor != 0 && matches!(code, KeyCode::Char(_) | KeyCode::Backspace) {
+                self.set_cursor(0);
+            }
+            if self.state().cursor == 0
+                && !(code == KeyCode::Left && self.state().editor.caret == 0)
+                && self.edit(code, modifiers)
+            {
+                return Handled;
+            }
+        }
+        if self.selectable_row_count() == 0 && !matches!(code, KeyCode::Left | KeyCode::Esc) {
+            self.form.error = Some("No choices are available for this question.".into());
+            return Handled;
+        }
+        let count = self.current().options.len();
+        let other = allows_other(self.current()) && cursor == count;
+        let last = self.selectable_row_count().saturating_sub(1);
         match code {
-            KeyCode::Down if skip_index > 0 => {
-                let next = self.state().cursor.saturating_add(1).min(skip_index);
-                self.set_cursor(next);
-                QuestionDialogAction::Handled
+            KeyCode::Esc => return self.advance(true),
+            KeyCode::Left => self.form.previous(),
+            KeyCode::Up => self.set_cursor(cursor.saturating_sub(1)),
+            KeyCode::Down => self.set_cursor((cursor + 1).min(last)),
+            KeyCode::Home | KeyCode::End => self.select_boundary(code == KeyCode::End),
+            KeyCode::Char('n') if self.can_edit_choice_note() => {
+                self.form.choose(i, cursor, true);
+                self.state_mut().choice_notes.entry(cursor).or_default();
+                self.state_mut().choice_editor = ChoiceEditor::Note(cursor);
+                self.request_reveal();
             }
-            KeyCode::Up if skip_index > 0 => {
-                let previous = self.state().cursor.saturating_sub(1);
-                self.set_cursor(previous);
-                QuestionDialogAction::Handled
+            KeyCode::Char(' ') if multi && cursor < count => {
+                self.form
+                    .choose(i, cursor, !self.form.answers[i].selected.contains(&cursor));
+                self.request_reveal();
             }
-            KeyCode::Enter if !self.current().required && self.state().cursor == 1 => {
-                self.accept_answer(None)
+            KeyCode::Char(' ') if multi && other && self.form.answers[i].other => {
+                self.form.set_other(i, false);
+                self.request_reveal();
+            }
+            KeyCode::Enter if !self.current().required && cursor == last => {
+                self.form.set_skip(i, true);
+                return self.advance(false);
+            }
+            KeyCode::Enter | KeyCode::Char(' ')
+                if other && (!multi || !self.form.answers[i].other) =>
+            {
+                self.state_mut().choice_editor = ChoiceEditor::Other;
+                self.request_reveal();
             }
             KeyCode::Enter => {
-                let length = self.state().editor.input.chars().count();
-                if let Some(minimum) = min_length
-                    && length < minimum
-                {
-                    return self.invalid(format!("Enter at least {minimum} characters."));
+                self.form.set_skip(i, false);
+                if !multi && !text {
+                    self.form.choose(i, cursor, true);
                 }
-                if let Some(maximum) = max_length
-                    && length > maximum
-                {
-                    return self.invalid(format!("Enter no more than {maximum} characters."));
-                }
-                self.accept_answer(Some(QuestionAnswerValue::String(
-                    self.state().editor.input.clone(),
-                )))
+                return self.advance(false);
             }
-            KeyCode::Backspace => {
-                self.set_cursor(0);
-                self.state_mut().handle_editor_key(code, modifiers);
-                QuestionDialogAction::Handled
-            }
-            KeyCode::Char(character)
-                if !character.is_control()
-                    && !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-            {
-                self.set_cursor(0);
-                self.state_mut().handle_editor_key(code, modifiers);
-                QuestionDialogAction::Handled
-            }
-            _ => QuestionDialogAction::Handled,
+            _ => {}
         }
-    }
-
-    fn handle_single_key(&mut self, code: KeyCode, allow_other: bool) -> QuestionDialogAction {
-        let option_count = self.current().options.len();
-        let required = self.current().required;
-        let row_count = option_count + usize::from(allow_other) + usize::from(!required);
-        if row_count == 0 {
-            return self.invalid("No choices are available for this question.".to_string());
-        }
-        match code {
-            KeyCode::Down | KeyCode::Char('j') => {
-                let next = self
-                    .state()
-                    .cursor
-                    .saturating_add(1)
-                    .min(row_count.saturating_sub(1));
-                self.set_cursor(next);
-                QuestionDialogAction::Handled
-            }
-            KeyCode::Up | KeyCode::Char('k') => {
-                let previous = self.state().cursor.saturating_sub(1);
-                self.set_cursor(previous);
-                QuestionDialogAction::Handled
-            }
-            KeyCode::Enter if self.state().cursor < option_count => {
-                self.accept_choice(self.state().cursor)
-            }
-            KeyCode::Enter if allow_other && self.state().cursor == option_count => {
-                self.state_mut().choice_editor = ChoiceEditor::Other;
-                self.request_reveal();
-                QuestionDialogAction::Handled
-            }
-            KeyCode::Enter if !required => self.accept_answer(None),
-            KeyCode::Enter => self.invalid("Select a choice before continuing.".to_string()),
-            _ => QuestionDialogAction::Handled,
-        }
-    }
-
-    fn handle_multi_key(
-        &mut self,
-        code: KeyCode,
-        min_selections: Option<usize>,
-        max_selections: Option<usize>,
-        allow_other: bool,
-    ) -> QuestionDialogAction {
-        let option_count = self.current().options.len();
-        let other_index = allow_other.then_some(option_count);
-        let skip_index =
-            (!self.current().required).then_some(option_count + usize::from(allow_other));
-        let row_count = option_count + usize::from(allow_other) + usize::from(skip_index.is_some());
-        if row_count == 0 {
-            return self.invalid("No choices are available for this question.".to_string());
-        }
-        match code {
-            KeyCode::Down | KeyCode::Char('j') => {
-                let next = self
-                    .state()
-                    .cursor
-                    .saturating_add(1)
-                    .min(row_count.saturating_sub(1));
-                self.set_cursor(next);
-                QuestionDialogAction::Handled
-            }
-            KeyCode::Up | KeyCode::Char('k') => {
-                let previous = self.state().cursor.saturating_sub(1);
-                self.set_cursor(previous);
-                QuestionDialogAction::Handled
-            }
-            KeyCode::Char(' ') if self.state().cursor < option_count => {
-                let cursor = self.state().cursor;
-                self.state_mut().multi_selected[cursor] = !self.state().multi_selected[cursor];
-                self.request_reveal();
-                QuestionDialogAction::Handled
-            }
-            KeyCode::Char(' ') if other_index == Some(self.state().cursor) => {
-                if self.state().other_selected {
-                    self.state_mut().other_selected = false;
-                } else {
-                    self.state_mut().choice_editor = ChoiceEditor::Other;
-                }
-                self.request_reveal();
-                QuestionDialogAction::Handled
-            }
-            KeyCode::Enter if skip_index == Some(self.state().cursor) => self.accept_answer(None),
-            KeyCode::Enter
-                if other_index == Some(self.state().cursor)
-                    && (!self.state().other_selected
-                        || self.state().editor.input.trim().is_empty()) =>
-            {
-                self.state_mut().choice_editor = ChoiceEditor::Other;
-                self.request_reveal();
-                QuestionDialogAction::Handled
-            }
-            KeyCode::Enter => self.accept_multi(min_selections, max_selections),
-            _ => QuestionDialogAction::Handled,
-        }
-    }
-
-    fn handle_other_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> QuestionDialogAction {
-        if self
-            .state_mut()
-            .handle_editor_key(code, modifiers)
-            .is_some()
-        {
-            return QuestionDialogAction::Handled;
-        }
-        match code {
-            KeyCode::Esc => {
-                self.state_mut().choice_editor = ChoiceEditor::Browsing;
-                self.request_reveal();
-                QuestionDialogAction::Handled
-            }
-            KeyCode::Enter if !self.state().editor.input.trim().is_empty() => {
-                self.state_mut().choice_editor = ChoiceEditor::Browsing;
-                self.state_mut().other_selected = true;
-                self.request_reveal();
-                match self.current().kind.clone() {
-                    QuestionPromptKind::SingleSelect { .. } => self.accept_answer(Some(
-                        QuestionAnswerValue::String(self.state().editor.input.trim().to_string()),
-                    )),
-                    QuestionPromptKind::MultiSelect { .. } => QuestionDialogAction::Handled,
-                    QuestionPromptKind::Text { .. } => QuestionDialogAction::Handled,
-                }
-            }
-            _ => QuestionDialogAction::Handled,
-        }
-    }
-
-    fn handle_note_key(
-        &mut self,
-        option: usize,
-        code: KeyCode,
-        modifiers: KeyModifiers,
-    ) -> QuestionDialogAction {
-        match code {
-            KeyCode::Esc => {
-                self.state_mut().choice_editor = ChoiceEditor::Browsing;
-                self.request_reveal();
-            }
-            KeyCode::Enter => return self.accept_choice(option),
-            _ => {
-                self.state_mut().handle_editor_key(code, modifiers);
-            }
-        }
-        QuestionDialogAction::Handled
+        Handled
     }
 
     fn can_edit_choice_note(&self) -> bool {
@@ -711,89 +609,26 @@ impl QuestionDialog {
             && self
                 .form
                 .request
-                .allows_choice_note(self.question_index, self.state().cursor)
+                .allows_choice_note(self.form.current, self.state().cursor)
     }
 
-    fn accept_choice(&mut self, index: usize) -> QuestionDialogAction {
-        let label = self.current().options[index].label.clone();
-        let note = if self
-            .form
-            .request
-            .allows_choice_note(self.question_index, index)
-        {
-            self.state().choice_note(index).map(str::to_owned)
-        } else {
-            None
-        };
-        self.state_mut().choice_editor = ChoiceEditor::Browsing;
-        self.record_answer(Some(QuestionAnswerValue::String(label)), note)
-    }
-
-    fn accept_multi(
-        &mut self,
-        min_selections: Option<usize>,
-        max_selections: Option<usize>,
-    ) -> QuestionDialogAction {
-        let mut answers = self
-            .current()
-            .options
-            .iter()
-            .zip(&self.state().multi_selected)
-            .filter_map(|(option, selected)| selected.then_some(option.label.clone()))
-            .collect::<Vec<_>>();
-        let other = self.state().editor.input.trim();
-        if self.state().other_selected
-            && !other.is_empty()
-            && !answers.iter().any(|value| value == other)
-        {
-            answers.push(other.to_string());
+    fn advance(&mut self, dismiss: bool) -> QuestionDialogAction {
+        if let Some(response) = self.form.advance(dismiss) {
+            return QuestionDialogAction::Respond {
+                request_id: self.form.request.id.clone(),
+                response,
+            };
         }
-        if let Some(minimum) = min_selections
-            && answers.len() < minimum
-        {
-            return self.invalid(if minimum == 1 {
-                "Select at least one choice.".into()
-            } else {
-                format!("Select at least {minimum} choices.")
-            });
+        if self.form.reviewing() && !dismiss {
+            self.review = PromptState {
+                cursor: self.review.cursor.min(self.states.len() - 1),
+                reveal_requested: true,
+                ..PromptState::default()
+            };
+        } else if self.form.error.is_some() {
+            self.request_reveal();
         }
-        if let Some(maximum) = max_selections
-            && answers.len() > maximum
-        {
-            return self.invalid(format!("Select no more than {maximum} choices."));
-        }
-        self.accept_answer(Some(QuestionAnswerValue::Strings(answers)))
-    }
-
-    fn invalid(&mut self, message: String) -> QuestionDialogAction {
-        self.form.error = Some(message);
-        self.request_reveal();
         QuestionDialogAction::Handled
-    }
-
-    fn accept_answer(&mut self, answer: Option<QuestionAnswerValue>) -> QuestionDialogAction {
-        self.record_answer(answer, None)
-    }
-
-    fn record_answer(
-        &mut self,
-        answer: Option<QuestionAnswerValue>,
-        note: Option<String>,
-    ) -> QuestionDialogAction {
-        if let Some(response) = self.form.commit_step(self.question_index, answer, note) {
-            return self.respond(response);
-        }
-
-        self.question_index += 1;
-        self.request_reveal();
-        QuestionDialogAction::Handled
-    }
-
-    fn respond(&self, response: QuestionResponse) -> QuestionDialogAction {
-        QuestionDialogAction::Respond {
-            request_id: self.form.request.id.clone(),
-            response,
-        }
     }
 
     fn selectable_row_count(&self) -> usize {
@@ -826,6 +661,7 @@ impl QuestionDialog {
         if state.cursor != cursor {
             state.cursor = cursor;
             state.detail.set_owner(cursor);
+            state.page_list = false;
             state.reveal_requested = true;
         }
     }
@@ -835,36 +671,37 @@ impl QuestionDialog {
     }
 
     fn current(&self) -> &zevria_foundation::QuestionPrompt {
-        &self.form.request.questions[self.question_index]
+        &self.form.request.questions[self.form.current]
     }
 
     fn state(&self) -> &PromptState {
-        &self.states[self.question_index]
+        &self.states[self.form.current]
     }
 
     fn state_mut(&mut self) -> &mut PromptState {
-        &mut self.states[self.question_index]
+        &mut self.states[self.form.current]
     }
 
     pub fn render(&mut self, frame: &mut Frame, modal_body: Rect) {
+        if self.states.is_empty() {
+            return;
+        }
         let popup_width = question_width(modal_body, self.form.request.has_details());
+        if self.form.reviewing() {
+            self.render_review(frame, modal_body, popup_width);
+            return;
+        }
         let sizing_block = modal_block("", Line::default());
         let max_inner = sizing_block.inner(Rect::new(0, 0, popup_width, modal_body.height));
         let inner_width = max_inner.width;
-        let question_index = self.question_index;
+        let question_index = self.form.current;
         let prompt = &self.form.request.questions[question_index];
         let state = &mut self.states[question_index];
         let selected = state.cursor;
         let has_details = prompt.has_details();
         let layout = has_details.then(|| DetailLayout::new(inner_width));
         let make_content = |state: &PromptState, answer_width| {
-            QuestionContent::new(
-                prompt,
-                state,
-                self.form.error.as_deref(),
-                inner_width,
-                answer_width,
-            )
+            QuestionContent::new(&self.form, state, inner_width, answer_width)
         };
         let list_width = layout
             .as_ref()
@@ -926,6 +763,15 @@ impl QuestionDialog {
             |layout| layout.mode,
         );
 
+        // Resolve both overflow flags before composing this frame's hints.
+        if mode != QuestionLayoutMode::WholeBody {
+            state.viewport.reconcile(
+                content.answer_rows,
+                panes
+                    .as_ref()
+                    .map_or(pinned_answer_rows, |p| usize::from(p.list.height)),
+            );
+        }
         let progress = self.title(popup_area.width);
         let footer = hint_line(
             self.context(),
@@ -1055,29 +901,125 @@ impl QuestionDialog {
     }
 
     fn title(&self, popup_width: u16) -> String {
-        let current = self.current();
-        let progress = self.form.request.source_label.as_deref().map_or_else(
-            || {
-                format!(
-                    "{} · {}/{}",
-                    current.header,
-                    self.question_index + 1,
-                    self.form.request.questions.len()
-                )
-            },
-            |label| {
-                format!(
-                    "{label} · {} · {}/{}",
-                    current.header,
-                    self.question_index + 1,
-                    self.form.request.questions.len()
-                )
-            },
-        );
-        crate::text::truncate_display_width(
-            &format!(" {progress} "),
+        let total = self.form.request.questions.len();
+        let done = self
+            .form
+            .answers
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| self.form.answer_at(*i).is_some())
+            .count();
+        let mut title = format!(" {}/{}", self.form.current + 1, total);
+        let state = self.state();
+        if state.detail.scrollable && state.viewport.overflows() {
+            title.push_str(if state.page_list {
+                " · Pg: list"
+            } else {
+                " · Pg: detail"
+            });
+        }
+        let status = if self.form.pending {
+            "Sending…".to_owned()
+        } else {
+            format!("{done} answered")
+        };
+        if title.len() + status.len() + 6 <= usize::from(popup_width) {
+            title.push_str(&format!(" · {status}"));
+        }
+        truncate_display_width(
+            &format!("{title} "),
             usize::from(popup_width.saturating_sub(2)),
         )
+    }
+
+    fn render_review(&mut self, frame: &mut Frame, area: Rect, width: u16) {
+        let block = modal_block("", Line::default());
+        let inner_width = block.inner(Rect::new(0, 0, width, area.height)).width;
+        let mut lines = Vec::new();
+        let mut rows = 0;
+        let mut target = None;
+        let cursor = self.review.cursor;
+        for i in 0..=self.states.len() {
+            let selected = i == cursor;
+            let style = selected_style(selected);
+            let marker = if selected { "> " } else { "  " };
+            let mut item = Vec::new();
+            if let Some(answer) = self.form.answer_at(i) {
+                let prompt = &self.form.request.questions[i];
+                item.extend(wrapped(
+                    &prompt.header,
+                    &format!("{marker}{}. ", i + 1),
+                    style.add_modifier(Modifier::BOLD),
+                    inner_width,
+                ));
+                let mut value = |v: &str| item.extend(wrapped(v, "    ", style, inner_width));
+                match &answer.answer {
+                    None => value("Skipped"),
+                    Some(QuestionAnswerValue::String(v)) => {
+                        value(&zevria_presentation::question::display_value(v))
+                    }
+                    Some(QuestionAnswerValue::Strings(v)) if v.is_empty() => value("No selections"),
+                    Some(QuestionAnswerValue::Strings(v)) => {
+                        for v in v {
+                            value(v);
+                        }
+                    }
+                }
+                if let Some(note) = &answer.note {
+                    item.extend(wrapped(
+                        note,
+                        "    Note: ",
+                        style.fg(theme().text.secondary),
+                        inner_width,
+                    ));
+                }
+            } else {
+                item.extend(wrapped(
+                    if self.form.pending {
+                        "Sending…"
+                    } else {
+                        "Send all"
+                    },
+                    marker,
+                    style.add_modifier(Modifier::BOLD),
+                    inner_width,
+                ));
+            }
+            let range = push_segment(&mut lines, &mut rows, item, inner_width, selected);
+            if selected {
+                target = Some(FocusTarget::full(range));
+            }
+        }
+        let popup = centered_area(area, width, rows + 2);
+        let inner = block.inner(popup);
+        let key = QuestionLayoutKey {
+            inner_width,
+            popup_height: popup.height,
+            mode: QuestionLayoutMode::WholeBody,
+            prompt_rows: 0,
+            content_rows: rows,
+            visible_rows: usize::from(inner.height),
+            validation_rows: 0,
+            detail_size: None,
+        };
+        reconcile_prompt_viewport(&mut self.review, key, rows, key.visible_rows, target);
+        let footer = hint_line(
+            self.context(),
+            &self.hint_eligibility(),
+            usize::from(width.saturating_sub(2)),
+        );
+        modal(
+            frame,
+            popup,
+            format!(" Review · {} answered ", self.states.len()),
+            footer,
+        );
+        frame.render_widget(
+            Paragraph::new(lines).scroll((self.review.viewport.paragraph_offset(), 0)),
+            inner,
+        );
+        paint_focus_selection(frame, inner, &self.review.viewport, target);
+        render_scrollbar(frame, popup, &self.review.viewport);
     }
 }
 
@@ -1135,145 +1077,158 @@ struct QuestionContent {
     validation_rows: usize,
 }
 
+/// Build physical rows once. Continuations align under their text, not under
+/// the focus marker. Never split a grapheme or ask Line to encode a newline.
+fn wrapped(text: &str, prefix: &str, style: Style, width: u16) -> Vec<Line<'static>> {
+    use unicode_segmentation::UnicodeSegmentation;
+    use unicode_width::UnicodeWidthStr;
+    let width = usize::from(width).max(1);
+    let margin = if prefix.width() + 2 <= width {
+        prefix.width()
+    } else {
+        0
+    };
+    let mut lines = Vec::new();
+    let mut start = if margin > 0 {
+        prefix.to_owned()
+    } else {
+        String::new()
+    };
+    let indent = " ".repeat(margin);
+    for part in text.split('\n') {
+        let mut n = margin;
+        for g in part.graphemes(true) {
+            let g = if g.chars().any(char::is_control) {
+                " "
+            } else {
+                g
+            };
+            let size = g.width();
+            if n > margin && n + size > width {
+                lines.push(Line::styled(start, style));
+                start = indent.clone();
+                n = margin;
+            }
+            start.push_str(g);
+            n += size;
+        }
+        lines.push(Line::styled(start, style));
+        start = indent.clone();
+    }
+    lines
+}
+
 impl QuestionContent {
-    fn new(
-        prompt: &QuestionPrompt,
-        state: &PromptState,
-        validation_error: Option<&str>,
-        prompt_width: u16,
-        width: u16,
-    ) -> Self {
-        let prompt_lines = vec![
-            Line::styled(
-                prompt.question.clone(),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Line::default(),
-        ];
+    fn new(form: &QuestionForm, state: &PromptState, prompt_width: u16, width: u16) -> Self {
+        let prompt = &form.request.questions[form.current];
+        let draft = &form.answers[form.current];
+        let secondary = Style::default().fg(theme().text.secondary);
+        let mut prompt_lines = wrapped(
+            &prompt.header,
+            "",
+            Style::default().add_modifier(Modifier::BOLD),
+            prompt_width,
+        );
+        if let Some(label) = &form.request.source_label {
+            prompt_lines.extend(wrapped(
+                &format!("Asked by {label}"),
+                "",
+                secondary,
+                prompt_width,
+            ));
+        }
+        if prompt.header != prompt.question {
+            prompt_lines.extend(wrapped(
+                &prompt.question,
+                "",
+                Style::default(),
+                prompt_width,
+            ));
+        }
+        prompt_lines.extend(wrapped(&form.constraints(), "", secondary, prompt_width));
         let prompt_rows = measured_rows(&prompt_lines, prompt_width);
         let mut answer_lines = Vec::new();
         let mut answer_rows = 0;
         let mut focus_targets = Vec::new();
-
-        match &prompt.kind {
-            QuestionPromptKind::Text { .. } => {
-                let selected = state.cursor == 0;
-                let style = selected_style(selected);
-                let (line, measurement) = state.editor.layout(EditorPrefix::Answer, style, width);
-                let range = push_measured_segment(
-                    &mut answer_lines,
-                    &mut answer_rows,
-                    vec![line],
-                    measurement.rows,
-                    selected,
-                );
-                focus_targets.push(FocusTarget::row(range, measurement.caret_row));
-            }
-            QuestionPromptKind::SingleSelect { .. } | QuestionPromptKind::MultiSelect { .. } => {
-                let multi = matches!(&prompt.kind, QuestionPromptKind::MultiSelect { .. });
-                for (index, option) in prompt.options.iter().enumerate() {
-                    let selected = state.cursor == index;
-                    let style = selected_style(selected);
-                    let prefix = if multi {
-                        if state.multi_selected.get(index).copied().unwrap_or(false) {
-                            "[x] "
-                        } else {
-                            "[ ] "
-                        }
-                    } else {
-                        ""
-                    };
-                    let muted = style.fg(theme().text.muted);
-                    let mut lines = vec![
-                        Line::from(Span::styled(format!("{prefix}{}", option.label), style)),
-                        Line::from(Span::styled(format!("  {}", option.description), muted)),
-                    ];
-                    let mut rows = measured_rows(&lines, width);
-                    let mut caret_row = None;
-                    if prompt.allows_choice_note() {
-                        if state.choice_editor == ChoiceEditor::Note(index) {
-                            let editor = &state.choice_notes[&index];
-                            let (line, measurement) =
-                                editor.layout(EditorPrefix::Note, style, width);
-                            caret_row = Some(rows.saturating_add(measurement.caret_row));
-                            rows = rows.saturating_add(measurement.rows);
-                            lines.push(line);
-                        } else if let Some(note) = state.choice_note(index).filter(|_| width > 0) {
-                            let preview = truncate_display_width(
-                                &format!("{}{note}", EditorPrefix::Note.text()),
-                                usize::from(width),
-                            );
-                            lines.push(Line::styled(preview, muted));
-                            rows = rows.saturating_add(1);
-                        }
-                    }
-                    let range = push_measured_segment(
-                        &mut answer_lines,
-                        &mut answer_rows,
-                        lines,
-                        rows,
-                        selected,
-                    );
-                    focus_targets.push(caret_row.map_or_else(
-                        || FocusTarget::full(range),
-                        |row| FocusTarget::row(range, row),
-                    ));
-                }
-            }
+        let multi = matches!(prompt.kind, QuestionPromptKind::MultiSelect { .. });
+        if matches!(prompt.kind, QuestionPromptKind::Text { .. }) {
+            let selected = state.cursor == 0;
+            let (lines, measurement) =
+                state
+                    .editor
+                    .layout(EditorPrefix::Answer, selected_style(selected), width);
+            let range = push_measured_segment(
+                &mut answer_lines,
+                &mut answer_rows,
+                lines,
+                measurement.rows,
+                selected,
+            );
+            focus_targets.push(FocusTarget::row(range, measurement.caret_row));
         }
-
-        let allow_other = match &prompt.kind {
-            QuestionPromptKind::SingleSelect { allow_other, .. }
-            | QuestionPromptKind::MultiSelect { allow_other, .. } => *allow_other,
-            QuestionPromptKind::Text { .. } => false,
-        };
-        if allow_other {
-            let index = focus_targets.len();
+        let count = prompt.options.len();
+        for index in 0..count + usize::from(allows_other(prompt)) {
             let selected = state.cursor == index;
             let style = selected_style(selected);
-            let multi = matches!(&prompt.kind, QuestionPromptKind::MultiSelect { .. });
-            let prefix = if multi {
-                if state.other_selected { "[x] " } else { "[ ] " }
-            } else {
-                ""
+            let option = prompt.options.get(index);
+            let checked = !draft.skip
+                && if option.is_some() {
+                    draft.selected.contains(&index)
+                } else {
+                    draft.other
+                };
+            let mark = match (multi, checked) {
+                (true, true) => "[x]",
+                (true, false) => "[ ]",
+                (false, true) => "(●)",
+                (false, false) => "( )",
             };
-            let mut lines = vec![Line::from(Span::styled(format!("{prefix}Other"), style))];
-            let mut rows = measured_rows(&lines, width);
-            let mut caret_row = 0;
-            let editing_other = state.choice_editor == ChoiceEditor::Other;
-            if editing_other {
-                let (line, measurement) = state.editor.layout(EditorPrefix::Answer, style, width);
-                caret_row = rows.saturating_add(measurement.caret_row);
-                rows = rows.saturating_add(measurement.rows);
-                lines.push(line);
+            let prefix = format!("{} {mark} ", if selected { '>' } else { ' ' });
+            let label = option.map_or("Other", |o| o.label.as_str());
+            let mut lines = wrapped(label, &prefix, style, width);
+            if let Some(o) = option.filter(|o| !o.description.is_empty()) {
+                lines.extend(wrapped(&o.description, "      ", secondary, width));
             }
-            let range =
-                push_measured_segment(&mut answer_lines, &mut answer_rows, lines, rows, selected);
-            focus_targets.push(if editing_other {
-                FocusTarget::row(range, caret_row)
-            } else {
-                FocusTarget::full(range)
-            });
+            let mut caret = None;
+            let editor = match state.choice_editor {
+                ChoiceEditor::Other if option.is_none() => {
+                    Some((&state.editor, EditorPrefix::Answer))
+                }
+                ChoiceEditor::Note(i) if i == index => {
+                    Some((&state.choice_notes[&index], EditorPrefix::Note))
+                }
+                _ => None,
+            };
+            if let Some((editor, prefix)) = editor {
+                let (input, measurement) = editor.layout(prefix, style, width);
+                caret = Some(measured_rows(&lines, width) + measurement.caret_row);
+                lines.extend(input);
+            } else if option.is_none() && !draft.text.is_empty() {
+                lines.extend(wrapped(&draft.text, "      ", secondary, width));
+            } else if let Some(note) = state.choice_note(index) {
+                lines.extend(wrapped(note, EditorPrefix::Note.text(), secondary, width));
+            }
+            let range = push_segment(&mut answer_lines, &mut answer_rows, lines, width, selected);
+            focus_targets.push(caret.map_or_else(
+                || FocusTarget::full(range),
+                |row| FocusTarget::row(range, row),
+            ));
         }
         if !prompt.required {
-            let index = focus_targets.len();
-            let selected = state.cursor == index;
-            let style = selected_style(selected);
+            let selected = state.cursor == focus_targets.len();
+            let prefix = if selected { "> " } else { "  " };
+            let label = if draft.skip { "Skip (skipped)" } else { "Skip" };
             let range = push_segment(
                 &mut answer_lines,
                 &mut answer_rows,
-                vec![Line::from(Span::styled("Skip", style))],
+                wrapped(label, prefix, selected_style(selected), width),
                 width,
                 selected,
             );
             focus_targets.push(FocusTarget::full(range));
         }
-
-        let validation_lines = validation_error.map_or_else(Vec::new, |error| {
-            vec![Line::from(Span::styled(
-                error.to_string(),
-                crate::chrome::error_style(),
-            ))]
+        let validation_lines = form.error.as_ref().map_or_else(Vec::new, |error| {
+            wrapped(error, "", crate::chrome::error_style(), prompt_width)
         });
         let validation_rows = measured_rows(&validation_lines, prompt_width);
         Self {
@@ -1401,7 +1356,7 @@ impl EditorState {
         prefix: EditorPrefix,
         style: Style,
         width: u16,
-    ) -> (Line<'static>, EditorMeasurement) {
+    ) -> (Vec<Line<'static>>, EditorMeasurement) {
         let key = EditorMeasurementKey {
             revision: self.revision,
             caret: clamp_cursor(&self.input, self.caret),
@@ -1412,27 +1367,46 @@ impl EditorState {
             EditorPrefix::Answer => theme().roles.tools,
             EditorPrefix::Note => theme().text.muted,
         };
-        let line = Line::from(vec![
-            Span::styled(prefix.text(), style.fg(prefix_color)),
-            Span::styled(self.input[..key.caret].to_string(), style),
-            Span::styled("▌", style.fg(theme().roles.tools)),
-            Span::styled(self.input[key.caret..].to_string(), style),
-        ]);
+        let mut lines = Vec::new();
+        let mut start = 0;
+        let mut caret_line = 0;
+        for (index, part) in self.input.split('\n').enumerate() {
+            let lead = if index == 0 { prefix.text() } else { "" };
+            let end = start + part.len();
+            if (start..=end).contains(&key.caret) {
+                caret_line = index;
+                lines.push(Line::from(vec![
+                    Span::styled(lead, style.fg(prefix_color)),
+                    Span::styled(self.input[start..key.caret].to_string(), style),
+                    Span::styled("▌", style.fg(theme().roles.tools)),
+                    Span::styled(self.input[key.caret..end].to_string(), style),
+                ]));
+            } else {
+                lines.push(Line::styled(format!("{lead}{part}"), style));
+            }
+            start = end + 1;
+        }
         let measurement = self
             .measurement
             .get()
             .filter(|cached| cached.key == key)
             .unwrap_or_else(|| {
-                let rows = measured_rows(std::slice::from_ref(&line), width);
+                let rows = measured_rows(&lines, width);
+                let line = &lines[caret_line];
                 let measurement = EditorMeasurement {
                     key,
                     rows,
-                    caret_row: measured_caret_row(&line, width, rows),
+                    caret_row: measured_rows(&lines[..caret_line], width)
+                        + measured_caret_row(
+                            line,
+                            width,
+                            measured_rows(std::slice::from_ref(line), width),
+                        ),
                 };
                 self.measurement.set(Some(measurement));
                 measurement
             });
-        (line, measurement)
+        (lines, measurement)
     }
 }
 
@@ -1531,7 +1505,8 @@ fn reconcile_prompt_viewport(
     target: Option<FocusTarget>,
 ) {
     if state.last_layout != Some(key) {
-        state.reveal_requested = true;
+        state.reveal_requested |=
+            state.last_layout.is_some() || key.mode != QuestionLayoutMode::WholeBody;
         state.last_layout = Some(key);
     }
     state.viewport.reconcile(content_rows, visible_rows);
@@ -1542,7 +1517,9 @@ fn reconcile_prompt_viewport(
                 FocusAnchor::End => state.viewport.reveal_end(target.range),
                 FocusAnchor::Row(offset) => state.viewport.reveal(RowRange::from_start_len(
                     target.range.start().saturating_add(offset),
-                    1,
+                    (target.range.len().saturating_sub(offset))
+                        .min(visible_rows)
+                        .min(2),
                 )),
             }
         }
@@ -1551,7 +1528,13 @@ fn reconcile_prompt_viewport(
 }
 
 fn question_width(modal_body: Rect, has_details: bool) -> u16 {
-    let percent = if has_details { 92 } else { 70 };
+    let percent = if modal_body.width <= 48 {
+        100
+    } else if has_details {
+        92
+    } else {
+        70
+    };
     ((u32::from(modal_body.width) * percent / 100) as u16)
         .max(30)
         .min(modal_body.width)
@@ -1650,6 +1633,51 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn regression_question_title_and_body_are_reachable_from_the_top() {
+        for (w, h) in [(40, 10), (80, 24), (120, 32)] {
+            let mut request = request();
+            request.source_label = Some("source".repeat(60));
+            request.questions[0].header =
+                format!("START{}\nENDTITLE", "本地会话👩‍💻e\u{301}".repeat(22));
+            request.questions[0].question = format!("{}\nENDBODY", "a".repeat(500));
+            let mut dialog = QuestionDialog::new(TurnId::new(1), request);
+            let mut text = render_text(&mut dialog, w, h);
+            assert!(text.contains("1/2") && text.contains("START"), "{text}");
+            for _ in 0..16 {
+                dialog.handle_key(KeyCode::PageDown, KeyModifiers::NONE);
+                text += &render_text(&mut dialog, w, h);
+            }
+            assert!(text.contains("ENDTITLE") && text.contains("ENDBODY"));
+        }
+    }
+
+    #[test]
+    fn regression_question_requires_permission_and_nonblank_native_input() {
+        let mut request = editor_request(
+            QuestionPromptKind::Text {
+                min_length: Some(1),
+                max_length: None,
+            },
+            " ",
+            true,
+        );
+        request.dismissible = false;
+        let mut dialog = QuestionDialog::new(TurnId::new(1), request);
+        assert_eq!(
+            dialog.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            QuestionDialogAction::Handled
+        );
+        assert_eq!(
+            note_key(&mut dialog, KeyCode::Enter),
+            QuestionDialogAction::Handled
+        );
+        assert!(dialog.form.error.is_some());
+        dialog.paste("a\r\nb\x00");
+        assert!(dialog.form.error.is_none());
+        assert_eq!(dialog.state().editor.input, " a\nb");
+    }
+
     fn text_kind() -> QuestionPromptKind {
         QuestionPromptKind::Text {
             min_length: None,
@@ -1692,7 +1720,12 @@ mod tests {
         let mut dialog =
             QuestionDialog::new(TurnId::new(21), editor_request(kind, input, required));
         if !matches!(dialog.current().kind, QuestionPromptKind::Text { .. }) {
-            if dialog.state().other_selected {
+            if dialog.form.answers[dialog.form.current].other
+                && matches!(
+                    dialog.current().kind,
+                    QuestionPromptKind::MultiSelect { .. }
+                )
+            {
                 dialog.handle_key(KeyCode::Char(' '), KeyModifiers::NONE);
             }
             dialog.handle_key(KeyCode::Enter, KeyModifiers::NONE);
@@ -1739,6 +1772,23 @@ mod tests {
 
     fn note_key(dialog: &mut QuestionDialog, code: KeyCode) -> QuestionDialogAction {
         dialog.handle_key(code, KeyModifiers::NONE)
+    }
+
+    fn send_review(dialog: &mut QuestionDialog) -> QuestionDialogAction {
+        assert_eq!(
+            note_key(dialog, KeyCode::Enter),
+            QuestionDialogAction::Handled
+        );
+        assert!(dialog.form.reviewing());
+        assert_eq!(dialog.review.cursor, 0);
+        assert!(render_text(dialog, 80, 24).contains("Send all"));
+        note_key(dialog, KeyCode::End);
+        let action = note_key(dialog, KeyCode::Enter);
+        assert_eq!(
+            note_key(dialog, KeyCode::Enter),
+            QuestionDialogAction::Handled
+        );
+        action
     }
 
     fn note_hint(dialog: &QuestionDialog) -> String {
@@ -1804,7 +1854,7 @@ mod tests {
             note_key(&mut dialog, KeyCode::Esc),
             QuestionDialogAction::Handled
         );
-        assert!(dialog.form.answer_at(dialog.question_index).is_none());
+        assert!(dialog.form.answer_at(dialog.form.current).is_none());
         assert!(note_hint(&dialog).contains("n edit note"));
         assert!(render_text(&mut dialog, 100, 16).contains("Note: qjkn? first release only"));
 
@@ -1813,7 +1863,7 @@ mod tests {
         note_key(&mut dialog, KeyCode::Char('n'));
         type_text(&mut dialog, "keep separate");
         note_key(&mut dialog, KeyCode::Enter);
-        assert_eq!(dialog.question_index, 1);
+        assert_eq!(dialog.form.current, 1);
         assert_eq!(
             dialog.form.answer_at(0).unwrap().note.as_deref(),
             Some("keep separate")
@@ -1826,12 +1876,12 @@ mod tests {
         assert!(render_text(&mut dialog, 100, 16).contains("first release only▌"));
         note_key(&mut dialog, KeyCode::Esc);
         note_key(&mut dialog, KeyCode::Enter); // Direct Enter includes the saved draft.
-        assert_eq!(dialog.question_index, 1);
+        assert_eq!(dialog.form.current, 1);
         note_key(&mut dialog, KeyCode::Down);
         note_key(&mut dialog, KeyCode::Char('n'));
         dialog.paste("Run before release");
         assert_eq!(
-            note_key(&mut dialog, KeyCode::Enter),
+            send_review(&mut dialog),
             QuestionDialogAction::Respond {
                 request_id: QuestionRequestId::new("request-1"),
                 response: QuestionResponse::Answered {
@@ -1877,7 +1927,7 @@ mod tests {
     }
 
     #[test]
-    fn prefixed_note_reveals_its_caret_across_viewports_and_closes_to_one_row() {
+    fn prefixed_note_reveals_its_caret_and_wraps_in_browsing_mode() {
         let mut dialog = QuestionDialog::new(TurnId::new(1), native_request());
         note_key(&mut dialog, KeyCode::Char('n'));
         let rendered = render_text(&mut dialog, 100, 20);
@@ -1915,8 +1965,8 @@ mod tests {
         let preview = rows.iter().position(|row| row.contains("  Note:")).unwrap();
         assert!(rows[preview - 2].contains("Focused"));
         assert!(rows[preview - 1].contains("  Keep it narrow."));
-        assert!(rows[preview].contains('…'));
-        assert!(rows[preview + 1].contains("Broad"));
+        assert!(!rows[preview].contains('…'));
+        assert!(rows[preview + 1].contains("Only for"), "{rows:?}");
     }
 
     #[test]
@@ -1961,7 +2011,7 @@ mod tests {
                         dialog.handle_key(KeyCode::Enter, KeyModifiers::NONE),
                         QuestionDialogAction::Handled
                     );
-                    assert!(dialog.state().other_selected);
+                    assert!(dialog.form.answers[dialog.form.current].other);
                     assert!(dialog.state().choice_editor != ChoiceEditor::Other);
                     assert_submitted(
                         &mut dialog,
@@ -2052,7 +2102,7 @@ mod tests {
                     dialog.handle_key(code, KeyModifiers::CONTROL);
                     assert_eq!(dialog.state().editor.caret, expected, "{code:?} at {start}");
                     assert_eq!(dialog.state().editor.input, input);
-                    assert_eq!(dialog.question_index, 0);
+                    assert_eq!(dialog.form.current, 0);
                 }
             }
         }
@@ -2138,6 +2188,10 @@ mod tests {
             dialog
                 .states
                 .push(PromptState::new(&dialog.form.request.questions[1]));
+            dialog
+                .form
+                .answers
+                .push(AnswerDraft::new(&dialog.form.request.questions[1]));
             dialog.handle_key(KeyCode::Left, KeyModifiers::NONE);
             dialog.handle_key(KeyCode::Esc, KeyModifiers::NONE);
             assert!(dialog.state().choice_editor != ChoiceEditor::Other);
@@ -2151,9 +2205,9 @@ mod tests {
             if multi {
                 dialog.handle_key(KeyCode::Enter, KeyModifiers::NONE);
             }
-            assert_eq!(dialog.question_index, 1);
+            assert_eq!(dialog.form.current, 1);
             dialog.handle_key(KeyCode::Left, KeyModifiers::NONE);
-            assert_eq!(dialog.question_index, 0);
+            assert_eq!(dialog.form.current, 0);
             if multi {
                 dialog.handle_key(KeyCode::Char(' '), KeyModifiers::NONE);
             }
@@ -2177,14 +2231,14 @@ mod tests {
         dialog.handle_key(KeyCode::Enter, KeyModifiers::NONE);
         for expected in [1, 0] {
             dialog.handle_key(KeyCode::Left, KeyModifiers::NONE);
-            assert_eq!(dialog.question_index, 1);
+            assert_eq!(dialog.form.current, 1);
             assert_eq!(dialog.state().editor.caret, expected);
         }
         dialog.handle_key(KeyCode::Left, KeyModifiers::CONTROL);
         dialog.handle_key(KeyCode::Left, KeyModifiers::SHIFT);
-        assert_eq!(dialog.question_index, 1);
+        assert_eq!(dialog.form.current, 1);
         dialog.handle_key(KeyCode::Left, KeyModifiers::NONE);
-        assert_eq!(dialog.question_index, 0);
+        assert_eq!(dialog.form.current, 0);
         assert_eq!(
             (&*dialog.state().editor.input, dialog.state().editor.caret),
             ("first", 4)
@@ -2192,7 +2246,7 @@ mod tests {
         dialog.handle_key(KeyCode::Home, KeyModifiers::NONE);
         dialog.state_mut().reveal_requested = false;
         dialog.handle_key(KeyCode::Left, KeyModifiers::NONE);
-        assert_eq!(dialog.question_index, 0);
+        assert_eq!(dialog.form.current, 0);
         assert!(!dialog.state().reveal_requested);
         dialog.handle_key(KeyCode::Enter, KeyModifiers::NONE);
         assert_eq!(
@@ -2202,7 +2256,7 @@ mod tests {
         dialog.handle_key(KeyCode::End, KeyModifiers::NONE);
         dialog.handle_key(KeyCode::Down, KeyModifiers::NONE);
         dialog.handle_key(KeyCode::Left, KeyModifiers::NONE);
-        assert_eq!(dialog.question_index, 0, "Skip's Left still goes back");
+        assert_eq!(dialog.form.current, 0, "Skip's Left still goes back");
         assert_eq!(dialog.states[1].editor.caret, 2);
     }
 
@@ -2218,7 +2272,11 @@ mod tests {
             dialog
                 .states
                 .insert(0, PromptState::new(&dialog.form.request.questions[0]));
-            dialog.question_index = 1;
+            dialog
+                .form
+                .answers
+                .insert(0, AnswerDraft::new(&dialog.form.request.questions[0]));
+            dialog.form.current = 1;
             for code in [
                 KeyCode::Left,
                 KeyCode::Right,
@@ -2230,13 +2288,13 @@ mod tests {
                 for modifiers in [KeyModifiers::NONE, KeyModifiers::CONTROL] {
                     dialog.handle_key(code, modifiers);
                     assert!(dialog.state().choice_editor == ChoiceEditor::Other);
-                    assert_eq!(dialog.question_index, 1);
+                    assert_eq!(dialog.form.current, 1);
                 }
             }
             type_text(&mut dialog, "jk ");
             assert_eq!(dialog.state().editor.input, "jk ");
             assert_eq!(dialog.state().cursor, 0);
-            assert!(!dialog.state().other_selected);
+            assert!(!dialog.form.answers[dialog.form.current].other);
         }
     }
 
@@ -2305,6 +2363,8 @@ mod tests {
         dialog.handle_key(KeyCode::Backspace, KeyModifiers::NONE);
         assert!(dialog.form.error.is_none());
         assert_submitted(&mut dialog, Some(QuestionAnswerValue::String(" ab".into())));
+        let mut dialog = QuestionDialog::new(TurnId::new(1), dialog.form.request.clone());
+        dialog.handle_key(KeyCode::Backspace, KeyModifiers::NONE);
         dialog.handle_key(KeyCode::Home, KeyModifiers::NONE);
         for _ in 0..3 {
             dialog.handle_key(KeyCode::Delete, KeyModifiers::NONE);
@@ -2321,7 +2381,7 @@ mod tests {
         let mut dialog = QuestionDialog::new(TurnId::new(18), request());
 
         let first = render_text(&mut dialog, 80, 20);
-        assert!(first.contains("Enter answer"));
+        assert!(first.contains("Enter next"));
         assert!(first.contains("Esc dismiss"));
 
         assert_eq!(
@@ -2329,7 +2389,7 @@ mod tests {
             QuestionDialogAction::Handled
         );
         let second = render_text(&mut dialog, 80, 20);
-        assert!(second.contains("Enter answer"));
+        assert!(second.contains("Enter review"));
         assert!(second.contains("Esc dismiss"));
     }
 
@@ -2375,21 +2435,11 @@ mod tests {
             key.inner_width,
         );
         let label_rows = if state.choice_editor == ChoiceEditor::Other {
-            let label = if matches!(
-                dialog.current().kind,
-                QuestionPromptKind::MultiSelect { .. }
-            ) {
-                if state.other_selected {
-                    "[x] Other"
-                } else {
-                    "[ ] Other"
-                }
+            if key.inner_width >= 8 {
+                5usize.div_ceil(usize::from(key.inner_width - 6))
             } else {
-                "Other"
-            };
-            Paragraph::new(label)
-                .wrap(Wrap { trim: false })
-                .line_count(key.inner_width)
+                5usize.div_ceil(usize::from(key.inner_width))
+            }
         } else {
             0
         };
@@ -2559,10 +2609,10 @@ mod tests {
         for kind in editor_kinds() {
             for (input, caret) in &fixtures {
                 for (width, height, mode) in [
-                    (36, 5, QuestionLayoutMode::Pinned),
-                    (14, 5, QuestionLayoutMode::Pinned),
-                    (9, 5, QuestionLayoutMode::Pinned),
-                    (6, 5, QuestionLayoutMode::Pinned),
+                    (36, 5, QuestionLayoutMode::WholeBody),
+                    (14, 5, QuestionLayoutMode::WholeBody),
+                    (9, 5, QuestionLayoutMode::WholeBody),
+                    (6, 5, QuestionLayoutMode::WholeBody),
                     (36, 3, QuestionLayoutMode::WholeBody),
                     (14, 3, QuestionLayoutMode::WholeBody),
                     (9, 3, QuestionLayoutMode::WholeBody),
@@ -2570,6 +2620,7 @@ mod tests {
                 ] {
                     let mut dialog = editor_dialog(kind.clone(), input, true);
                     dialog.state_mut().editor.caret = *caret;
+                    dialog.request_reveal();
                     let buffer = render_buffer(&mut dialog, width, height);
                     assert_eq!(dialog.state().last_layout.unwrap().mode, mode);
                     assert_caret_visible(&dialog, &buffer);
@@ -2613,6 +2664,7 @@ mod tests {
     fn editor_boundary_noops_preserve_pan_but_movement_and_mutation_reveal_again() {
         for kind in editor_kinds() {
             let mut dialog = editor_dialog(kind, &"word ".repeat(80), true);
+            dialog.request_reveal();
             let buffer = render_buffer(&mut dialog, 36, 5);
             assert_caret_visible(&dialog, &buffer);
             let cached = dialog.state().editor.measurement.get();
@@ -2632,7 +2684,7 @@ mod tests {
                 assert_eq!(dialog.state().editor.measurement.get(), cached);
                 assert_eq!(dialog.state().editor.caret, caret);
                 assert_eq!(dialog.state().editor.input, input);
-                assert!(dialog.form.answer_at(dialog.question_index).is_none());
+                assert!(dialog.form.answer_at(dialog.form.current).is_none());
             }
             dialog.handle_key(KeyCode::Left, KeyModifiers::NONE);
             let buffer = render_buffer(&mut dialog, 36, 5);
@@ -2757,7 +2809,11 @@ mod tests {
                 dialog
                     .states
                     .insert(0, PromptState::new(&dialog.form.request.questions[0]));
-                dialog.question_index = 1;
+                dialog
+                    .form
+                    .answers
+                    .insert(0, AnswerDraft::new(&dialog.form.request.questions[0]));
+                dialog.form.current = 1;
                 assert!(dialog.title(300).contains("2/2"));
                 dialog.handle_key(KeyCode::Down, KeyModifiers::NONE);
                 let footer =
@@ -2772,9 +2828,8 @@ mod tests {
         let state = dialog.state();
         let key = state.last_layout.expect("the dialog was rendered");
         let content = QuestionContent::new(
-            dialog.current(),
+            &dialog.form,
             state,
-            dialog.form.error.as_deref(),
             key.inner_width,
             if key.mode == QuestionLayoutMode::SideBySide {
                 DetailLayout::new(key.inner_width).list_width
@@ -2910,14 +2965,14 @@ mod tests {
             dialog.handle_key(KeyCode::Enter, KeyModifiers::NONE),
             QuestionDialogAction::Handled
         );
-        assert_eq!(dialog.question_index, 1);
+        assert_eq!(dialog.form.current, 1);
         assert_eq!(
             dialog.handle_key(KeyCode::Left, KeyModifiers::NONE),
             QuestionDialogAction::Handled
         );
         dialog.handle_key(KeyCode::Down, KeyModifiers::NONE);
         dialog.handle_key(KeyCode::Enter, KeyModifiers::NONE);
-        let action = dialog.handle_key(KeyCode::Enter, KeyModifiers::NONE);
+        let action = send_review(&mut dialog);
         assert_eq!(
             action,
             QuestionDialogAction::Respond {
@@ -2957,9 +3012,9 @@ mod tests {
         assert_eq!(dialog.state().editor.input, "x", "the draft survives Esc");
         dialog.handle_key(KeyCode::Char('y'), KeyModifiers::NONE);
         dialog.handle_key(KeyCode::Enter, KeyModifiers::NONE);
-        assert_eq!(dialog.question_index, 1);
+        assert_eq!(dialog.form.current, 1);
         assert_eq!(
-            dialog.handle_key(KeyCode::Enter, KeyModifiers::NONE),
+            send_review(&mut dialog),
             QuestionDialogAction::Respond {
                 request_id: QuestionRequestId::new("request-1"),
                 response: QuestionResponse::Answered {
@@ -2997,7 +3052,7 @@ mod tests {
         assert_eq!(dialog.state().cursor, 2);
         assert_eq!(dialog.state().editor.input, " custom scope ");
         assert!(dialog.state().choice_editor != ChoiceEditor::Other);
-        assert!(dialog.form.answer_at(dialog.question_index).is_none());
+        assert!(dialog.form.answer_at(dialog.form.current).is_none());
         let rendered = render_text(&mut dialog, 120, 24);
         assert_eq!(rendered.matches("Other").count(), 1);
         assert!(!rendered.contains("Skip"));
@@ -3007,7 +3062,7 @@ mod tests {
         );
         assert!(dialog.state().choice_editor == ChoiceEditor::Other);
         assert_eq!(
-            dialog.question_index, 0,
+            dialog.form.current, 0,
             "Enter opens the editor, not another question"
         );
         assert!(render_text(&mut dialog, 120, 24).contains("custom scope"));
@@ -3031,7 +3086,7 @@ mod tests {
             dialog.handle_key(KeyCode::Char(character), KeyModifiers::NONE);
         }
         dialog.handle_key(KeyCode::Enter, KeyModifiers::NONE);
-        assert_eq!(dialog.question_index, 1);
+        assert_eq!(dialog.form.current, 1);
         assert_eq!(
             dialog.form.answer_at(0).cloned(),
             Some(QuestionAnswer {
@@ -3061,7 +3116,7 @@ mod tests {
             dialog.handle_key(KeyCode::Enter, KeyModifiers::NONE),
             QuestionDialogAction::Handled
         );
-        assert_eq!(dialog.question_index, 1);
+        assert_eq!(dialog.form.current, 1);
         assert_eq!(dialog.current().id, "tests");
         assert!(dialog.state().choice_editor != ChoiceEditor::Other);
         assert_eq!(dialog.state().cursor, 1, "ordinary defaults are unchanged");
@@ -3070,7 +3125,7 @@ mod tests {
         assert!(rendered.contains("Skip"));
         dialog.handle_key(KeyCode::End, KeyModifiers::NONE);
         assert_eq!(
-            dialog.handle_key(KeyCode::Enter, KeyModifiers::NONE),
+            send_review(&mut dialog),
             QuestionDialogAction::Respond {
                 request_id: QuestionRequestId::new("request-1"),
                 response: QuestionResponse::Answered {
@@ -3105,8 +3160,8 @@ mod tests {
             " custom ".into(),
         ]));
         let mut dialog = QuestionDialog::new(TurnId::new(1), request.clone());
-        assert_eq!(dialog.state().multi_selected, [true, false]);
-        assert!(dialog.state().other_selected);
+        assert_eq!(dialog.form.answers[dialog.form.current].selected, [0]);
+        assert!(dialog.form.answers[dialog.form.current].other);
         assert_eq!(dialog.state().editor.input, " custom ");
         assert!(dialog.state().choice_editor != ChoiceEditor::Other);
         let rendered = render_text(&mut dialog, 120, 24);
@@ -3125,7 +3180,7 @@ mod tests {
         dialog.handle_key(KeyCode::Char(' '), KeyModifiers::NONE);
         dialog.handle_key(KeyCode::End, KeyModifiers::NONE);
         dialog.handle_key(KeyCode::Char(' '), KeyModifiers::NONE);
-        assert!(!dialog.state().other_selected);
+        assert!(!dialog.form.answers[dialog.form.current].other);
         dialog.handle_key(KeyCode::Enter, KeyModifiers::NONE);
         assert!(dialog.state().choice_editor == ChoiceEditor::Other);
         assert_eq!(
@@ -3143,7 +3198,7 @@ mod tests {
             QuestionDialogAction::Handled
         );
         assert!(dialog.state().choice_editor != ChoiceEditor::Other);
-        assert!(dialog.state().other_selected);
+        assert!(dialog.form.answers[dialog.form.current].other);
         assert_eq!(
             dialog.handle_key(KeyCode::Enter, KeyModifiers::NONE),
             QuestionDialogAction::Respond {
@@ -3201,9 +3256,9 @@ mod tests {
             let state = PromptState::new(&prompt);
             assert_eq!(state.cursor, 0);
             assert!(state.editor.input.is_empty());
-            assert!(!state.other_selected);
+            assert!(!AnswerDraft::new(&prompt).other);
             assert!(state.choice_editor != ChoiceEditor::Other);
-            assert_eq!(state.multi_selected, [false, false]);
+            assert!(AnswerDraft::new(&prompt).selected.is_empty());
         }
     }
 
@@ -3239,7 +3294,11 @@ mod tests {
             dismissible: true,
         };
         let mut dialog = QuestionDialog::new(TurnId::new(3), multi);
-        assert!(dialog.state().multi_selected[0]);
+        assert!(
+            dialog.form.answers[dialog.form.current]
+                .selected
+                .contains(&0)
+        );
         assert_eq!(
             dialog.handle_key(KeyCode::Enter, KeyModifiers::NONE),
             QuestionDialogAction::Handled
@@ -3320,7 +3379,7 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect::<String>();
-        assert!(text.contains("Codex · Optional"));
+        assert!(text.contains("Asked by Codex") && text.contains("Optional"));
         assert!(text.contains("Skip"));
     }
 
@@ -3374,7 +3433,7 @@ mod tests {
             QuestionDialogAction::Handled,
             "accepting Other should return to the checkbox list"
         );
-        assert!(dialog.state().other_selected);
+        assert!(dialog.form.answers[dialog.form.current].other);
         assert!(dialog.state().choice_editor != ChoiceEditor::Other);
 
         dialog.handle_key(KeyCode::Up, KeyModifiers::NONE);
@@ -3478,17 +3537,14 @@ mod tests {
         dialog.handle_key(KeyCode::End, KeyModifiers::NONE);
         render_text(&mut dialog, 42, 11);
         let selected = dialog.state().cursor;
-        let answer = dialog.form.answer_at(dialog.question_index).cloned();
+        let answer = dialog.form.answer_at(dialog.form.current).cloned();
         let input = dialog.state().editor.input.clone();
         let bottom = dialog.state().viewport.top();
         dialog.handle_key(KeyCode::PageUp, KeyModifiers::NONE);
         render_text(&mut dialog, 42, 11);
         assert!(dialog.state().viewport.top() < bottom);
         assert_eq!(dialog.state().cursor, selected);
-        assert_eq!(
-            dialog.form.answer_at(dialog.question_index),
-            answer.as_ref()
-        );
+        assert_eq!(dialog.form.answer_at(dialog.form.current), answer.as_ref());
         assert_eq!(dialog.state().editor.input, input);
 
         dialog.handle_key(KeyCode::Up, KeyModifiers::NONE);
@@ -3507,6 +3563,9 @@ mod tests {
     #[test]
     fn one_row_page_panning_moves_by_one_without_changing_selection() {
         let mut one_row = request();
+        one_row.questions[0]
+            .header
+            .clone_from(&"Which scope?".into());
         one_row.questions.truncate(1);
         let mut dialog = QuestionDialog::new(TurnId::new(19), one_row);
         dialog.handle_key(KeyCode::End, KeyModifiers::NONE);
@@ -3533,8 +3592,8 @@ mod tests {
     #[test]
     fn tiny_pinned_and_fallback_viewports_keep_question_scrollbars_visible() {
         for (height, mode, visible_rows) in [
-            (5, QuestionLayoutMode::Pinned, 1),
-            (6, QuestionLayoutMode::Pinned, 2),
+            (6, QuestionLayoutMode::Pinned, 1),
+            (7, QuestionLayoutMode::Pinned, 2),
             (3, QuestionLayoutMode::WholeBody, 1),
             (4, QuestionLayoutMode::WholeBody, 2),
         ] {
@@ -3711,9 +3770,8 @@ mod tests {
         let rendered = render_text(&mut fitting, 80, 30);
         let fit_layout = fitting.state().last_layout.expect("fitting layout");
         let fit_content = QuestionContent::new(
-            fitting.current(),
+            &fitting.form,
             fitting.state(),
-            None,
             fit_layout.inner_width,
             fit_layout.inner_width,
         );
@@ -3812,11 +3870,11 @@ mod tests {
         assert!(first_top > 0);
         dialog.handle_key(KeyCode::Enter, KeyModifiers::NONE);
         render_text(&mut dialog, 42, 10);
-        assert_eq!(dialog.question_index, 1);
+        assert_eq!(dialog.form.current, 1);
         assert_eq!(dialog.states[1].viewport.top(), 0);
         dialog.handle_key(KeyCode::Left, KeyModifiers::NONE);
         render_text(&mut dialog, 42, 10);
-        assert_eq!(dialog.question_index, 0);
+        assert_eq!(dialog.form.current, 0);
         assert_eq!(dialog.states[0].viewport.top(), first_top);
         assert_focus_reachable(&dialog);
     }

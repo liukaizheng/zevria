@@ -217,7 +217,10 @@ mod tests {
         assert_eq!(owner.id.kind, SurfaceKind::Question);
         assert!(owner.captures);
         assert!(!owner.pane_navigation);
-        assert_eq!(owner.action(KeyEvent::new(KeyCode::Tab, NONE)), None);
+        assert_eq!(
+            owner.action(KeyEvent::new(KeyCode::Tab, NONE)),
+            Some(Action::SwitchPageTarget)
+        );
     }
 
     #[test]

@@ -139,6 +139,25 @@ mod native {
         if std::env::var_os("ZEVRIA_DESKTOP_GALLERY_SHORTCUTS_ONLY").is_some() {
             return capture_shortcuts(&directory);
         }
+        if std::env::var_os("ZEVRIA_DESKTOP_GALLERY_QUESTIONS_ONLY").is_some() {
+            for (width, height) in [(720., 520.), (720., 840.), (1240., 840.), (1920., 1080.)] {
+                for scene in [Scene::Question, Scene::QuestionDetail, Scene::QuestionNote] {
+                    for (name, tokens) in
+                        [("dark", zevria_theme::ZEVRIA_GRAPHITE), ("light", light)]
+                    {
+                        capture(
+                            scene,
+                            width,
+                            height,
+                            tokens,
+                            &directory
+                                .join(format!("{}-{name}-{width}x{height}.png", scene.name())),
+                        )?;
+                    }
+                }
+            }
+            return Ok(());
+        }
         if std::env::var_os("ZEVRIA_DESKTOP_GALLERY_SIDE_CHAT_ONLY").is_some() {
             for width in [1240., 720.] {
                 for (suffix, tokens) in [("", zevria_theme::ZEVRIA_GRAPHITE), ("-light", light)] {
@@ -561,6 +580,7 @@ references: Vec::new(), },
                     let message = Message::user(format!("Fold this finding into the replay notes: @side:{}#1", id.short()));
                     c.fixture_event(E::Turn(TurnEvent::Started {
                         turn_id: TurnId::new(2), mode: SessionMode::Build, message,
+                        file_selections: Default::default(),
                         references: vec![zevria_foundation::SideChatReferenceAttachment {
                             id, short_id: id.short(), title: "Native replay at the fork".into(), turn_ordinal: Some(1),
                             question_preview: "Does this branch keep the old conversation?".into(),
@@ -610,7 +630,7 @@ references: Vec::new(), }), cx);
                         id: QuestionRequestId::new("gallery-question-detail"), source_label: None,
                         dismissible: true,
                         questions: vec![QuestionPrompt {
-                            id: "targets".into(), header: "Validation targets".into(),
+                            id: "targets".into(), header: "首次发布时，意外退出后应如何恢复本地会话？\nValidation targets".into(),
                             question: "Which crates should get dedicated regression tests?".into(),
                             kind: QuestionPromptKind::MultiSelect { min_selections: Some(1), max_selections: None, allow_other: true },
                             required: true, default: Some(vec!["Core".to_string()].into()),

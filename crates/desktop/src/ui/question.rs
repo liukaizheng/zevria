@@ -19,19 +19,25 @@ use gpui_kit::component::{
     text::TextViewState,
 };
 use gpui_kit::{prelude::*, *};
-use zevria_foundation::{QuestionPromptKind, QuestionRequestId};
+use zevria_foundation::{QuestionAnswerValue, QuestionPromptKind, QuestionRequestId, TurnId};
+use zevria_presentation::question::{QuestionPage, allows_other, display_value};
 
 #[derive(Clone, PartialEq, Eq)]
 struct ChoiceNoteTarget {
     slot: SlotId,
     request_id: QuestionRequestId,
+    turn: TurnId,
     prompt: usize,
     option: usize,
 }
 
 impl ChoiceNoteTarget {
     fn draft<'a>(&self, form: &'a QuestionForm) -> Option<&'a str> {
-        if form.request.id != self.request_id {
+        if form.request.id != self.request_id
+            || form.turn_id != self.turn
+            || form.current != self.prompt
+            || form.reviewing()
+        {
             return None;
         }
         form.choice_note_draft(self.prompt, self.option)
@@ -46,7 +52,10 @@ pub(super) struct ChoiceNoteEditor {
 
 #[derive(Default)]
 pub(super) struct QuestionView {
-    id: Option<(SlotId, QuestionRequestId)>,
+    id: Option<(SlotId, TurnId, QuestionRequestId)>,
+    page: Option<(usize, QuestionPage)>,
+    fields: ScrollHandle,
+    navigation: ScrollHandle,
     pub(super) inputs: Vec<Entity<TextareaState>>,
     details: Vec<Vec<Option<Entity<TextViewState>>>>,
     subscriptions: Vec<Subscription>,
@@ -56,6 +65,7 @@ pub(super) struct QuestionView {
 fn active_question_mut<'a>(
     controller: &'a mut SessionController,
     slot: SlotId,
+    turn: TurnId,
     request: &QuestionRequestId,
 ) -> Option<&'a mut QuestionForm> {
     if controller.capturing_dialog() {
@@ -68,7 +78,7 @@ fn active_question_mut<'a>(
         .controls
         .question
         .as_mut()
-        .filter(|form| &form.request.id == request)
+        .filter(|form| form.turn_id == turn && &form.request.id == request)
 }
 
 impl DesktopWindow {
@@ -100,14 +110,32 @@ impl DesktopWindow {
             self.question_ui = QuestionView::default();
             return;
         };
+        let turn = form.turn_id;
+        let can_focus = !self.shortcuts_open() && !controller.capturing_dialog();
+        let page = (form.current, form.page);
         if self
             .question_ui
             .id
             .as_ref()
-            .is_some_and(|(slot, id)| *slot == slot_id && *id == form.request.id)
+            .is_some_and(|(slot, id_turn, id)| {
+                *slot == slot_id && *id_turn == turn && *id == form.request.id
+            })
         {
+            let drop_note = self
+                .question_ui
+                .note_editor
+                .as_ref()
+                .is_some_and(|editor| editor.target.draft(form).is_none());
+            if self.question_ui.page != Some(page) {
+                self.question_ui.page = Some(page);
+                self.question_ui.fields = ScrollHandle::new();
+                self.question_ui.navigation.scroll_to_item(form.current);
+                if can_focus {
+                    window.focus(&self.question_focus, cx);
+                }
+            }
             if let Some(editor) = &self.question_ui.note_editor
-                && editor.target.draft(form).is_none()
+                && drop_note
             {
                 if editor.input.focus_handle(cx).is_focused(window) {
                     window.focus(&self.question_focus, cx);
@@ -119,7 +147,12 @@ impl DesktopWindow {
         // Draft text and Markdown are only copied on a new request. The
         // retained text views survive preview and selection changes.
         let request_id = form.request.id.clone();
-        self.question_ui.id = Some((slot_id, request_id.clone()));
+        self.question_ui = QuestionView {
+            id: Some((slot_id, turn, request_id.clone())),
+            page: Some(page),
+            ..Default::default()
+        };
+        self.question_ui.navigation.scroll_to_item(form.current);
         let values = form
             .answers
             .iter()
@@ -148,12 +181,9 @@ impl DesktopWindow {
                     .collect()
             })
             .collect();
-        self.question_ui.note_editor = None;
-        if !self.shortcuts_open() {
+        if can_focus {
             window.focus(&self.question_focus, cx);
         }
-        self.question_ui.inputs.clear();
-        self.question_ui.subscriptions.clear();
         for (index, value) in values.into_iter().enumerate() {
             let request_id = request_id.clone();
             let input = cx.new(|cx| {
@@ -170,12 +200,11 @@ impl DesktopWindow {
                     if matches!(event, InputEvent::Change) {
                         let value = input.read(cx).value().to_string();
                         this.controller.update(cx, |this, cx| {
-                            if let Some(question) = active_question_mut(this, slot_id, &request_id)
+                            if let Some(question) =
+                                active_question_mut(this, slot_id, turn, &request_id)
                                 && !question.pending
-                                && let Some(answer) = question.answers.get_mut(index)
+                                && question.set_text(index, value)
                             {
-                                answer.text = value;
-                                question.error = None;
                                 cx.notify();
                             }
                         });
@@ -229,14 +258,16 @@ impl DesktopWindow {
                 }
                 let value = input.read(cx).value().to_string();
                 this.controller.update(cx, |this, cx| {
-                    if let Some(form) =
-                        active_question_mut(this, request_target.slot, &request_target.request_id)
-                        && form.set_choice_note_draft(
-                            request_target.prompt,
-                            request_target.option,
-                            value,
-                        )
-                    {
+                    if let Some(form) = active_question_mut(
+                        this,
+                        request_target.slot,
+                        request_target.turn,
+                        &request_target.request_id,
+                    ) && form.set_choice_note_draft(
+                        request_target.prompt,
+                        request_target.option,
+                        value,
+                    ) {
                         cx.notify();
                     }
                 });
@@ -251,13 +282,57 @@ impl DesktopWindow {
         cx.notify();
     }
 
+    pub(super) fn question_composing(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.question_ui
+            .inputs
+            .iter()
+            .chain(self.question_ui.note_editor.iter().map(|e| &e.input))
+            .any(|input| {
+                input.focus_handle(cx).is_focused(window)
+                    && super::window::textarea_is_composing(input, window, cx)
+            })
+    }
+
+    pub(super) fn back_from_question_editor(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.question_ui.note_editor.take().is_some() {
+            window.focus(&self.question_focus, cx);
+            cx.notify();
+            return true;
+        }
+        if self
+            .controller
+            .read(cx)
+            .model()
+            .controls
+            .question
+            .as_ref()
+            .is_some_and(|q| q.reviewing())
+        {
+            self.controller.update(cx, |c, cx| {
+                if let Some(form) = c
+                    .active_mut()
+                    .and_then(|s| s.model.controls.question.as_mut())
+                {
+                    form.previous();
+                    cx.notify();
+                }
+            });
+            return true;
+        }
+        false
+    }
+
     fn question_preview(
         &self,
         prompt: usize,
         option: Option<usize>,
         label: Option<&str>,
-        cx: &App,
-    ) -> impl IntoElement {
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let t = palette(cx);
         let pane = div()
             .id(("question-preview-pane", prompt))
@@ -275,27 +350,47 @@ impl DesktopWindow {
         let state =
             option.and_then(|option| self.question_ui.details.get(prompt)?.get(option)?.as_ref());
         let content = div()
-            .id(("question-preview-scroll", option.unwrap_or(usize::MAX)))
+            .id(SharedString::from(format!(
+                "preview-{:?}-{prompt}-{option:?}",
+                self.question_ui.id
+            )))
             .max_h(px(if self.compact { 208. } else { 288. }))
             .min_w_0()
             .overflow_y_scroll();
-        pane.child(style::label().child(label.unwrap_or("Preview").to_owned()))
-            .child(if let Some(state) = state {
-                content.child(
-                    style::READING
-                        .apply(TextView::new(state))
-                        .style(style::markdown(cx, false))
-                        .code_block_actions(code_block_header)
-                        .scrollable(false)
-                        .font_family(style::UI_FONT),
-                )
-            } else {
-                content.child(
-                    style::meta()
-                        .text_color(t.text.muted)
-                        .child("No additional detail."),
-                )
-            })
+        pane.when(self.compact, |pane| {
+            pane.child(
+                Button::new("return-to-choices")
+                    .small()
+                    .ghost()
+                    .label("Back to choices")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.question_ui.fields.scroll_to_item(1);
+                        cx.notify();
+                    })),
+            )
+        })
+        .child(
+            style::SECONDARY
+                .apply(div())
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(label.unwrap_or("Preview").to_owned()),
+        )
+        .child(if let Some(state) = state {
+            content.child(
+                style::READING
+                    .apply(TextView::new(state))
+                    .style(style::markdown(cx, false))
+                    .code_block_actions(code_block_header)
+                    .scrollable(false)
+                    .font_family(style::UI_FONT),
+            )
+        } else {
+            content.child(
+                style::meta()
+                    .text_color(t.text.muted)
+                    .child("No additional detail."),
+            )
+        })
     }
 
     pub(super) fn question_dialog(
@@ -306,51 +401,204 @@ impl DesktopWindow {
         let slot = self.controller.read(cx).active()?;
         let slot_id = slot.id;
         let form = slot.model.controls.question.as_ref()?;
+        let turn = form.turn_id;
         let t = palette(cx);
-        let pending = form.pending;
+        let pending = form.pending || slot.cancelling;
+        let count = form.answers.len();
+        let index = form.current;
+        let reviewing = form.reviewing();
+        let page = form.page;
+        let height = f32::from(window.viewport_size().height);
+        let short = height < 640.;
+        let scroll = &self.question_ui.fields;
         let mut fields = div()
-            .id("question-fields")
-            .flex_1()
+            .id(SharedString::from(format!(
+                "question-fields-{slot_id:?}-{turn:?}-{}-{page:?}-{index}",
+                form.request.id
+            )))
+            .test_support()
+            .track_scroll(scroll)
             .min_h_0()
+            .min_w_0()
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap_4();
-        for (index, (question, answer)) in
-            form.request.questions.iter().zip(&form.answers).enumerate()
-        {
-            let mut field = div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    style::CHROME
-                        .apply(div())
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(question.header.clone()),
-                )
-                .child(
-                    style::CHROME
-                        .apply(div())
-                        .text_color(t.text.secondary)
-                        .child(question.question.clone()),
+            .gap(px(8.));
+        let jump = |target: usize| {
+            let request = form.request.id.clone();
+            move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                this.controller.update(cx, |c, cx| {
+                    if let Some(form) = active_question_mut(c, slot_id, turn, &request)
+                        && form.page == page
+                        && form.current == index
+                    {
+                        form.jump(target);
+                        cx.notify();
+                    }
+                })
+            }
+        };
+        let mut navigation = div()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .flex_shrink_0()
+            .gap(px(8.));
+        if reviewing {
+            navigation = navigation.child(
+                style::HEADINGS[0]
+                    .apply(div())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format!("Review answers ({count})")),
+            );
+            for (i, q) in form.request.questions.iter().enumerate() {
+                let answer = form.answer_at(i)?;
+                let mut block = div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(4.))
+                    .child(
+                        style::CHROME
+                            .apply(div())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("{}. {}", i + 1, q.header)),
+                    );
+                let values = match &answer.answer {
+                    None => vec!["Skipped".to_string()],
+                    Some(QuestionAnswerValue::String(value)) => vec![display_value(value)],
+                    Some(QuestionAnswerValue::Strings(values)) if values.is_empty() => {
+                        vec!["No selections".to_string()]
+                    }
+                    Some(QuestionAnswerValue::Strings(values)) => values.clone(),
+                };
+                for value in values {
+                    block = block.child(style::READING.apply(div()).child(value));
+                }
+                if let Some(note) = &answer.note {
+                    block = block.child(
+                        style::SECONDARY
+                            .apply(div())
+                            .text_color(t.text.secondary)
+                            .child(format!("Note: {note}")),
+                    );
+                }
+                fields = fields.child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .items_start()
+                        .gap(px(8.))
+                        .child(block)
+                        .child(
+                            Button::new(("revise-question", i))
+                                .ghost()
+                                .small()
+                                .disabled(pending)
+                                .label("Edit")
+                                .accessibility_label(format!("Edit answer {}", i + 1))
+                                .on_click(cx.listener(jump(i))),
+                        ),
                 );
+            }
+        } else {
+            let question = &form.request.questions[index];
+            let answer = &form.answers[index];
+            let done = (0..count).filter(|&i| form.answer_at(i).is_some()).count();
+            navigation = navigation.child(
+                style::SECONDARY
+                    .apply(div())
+                    .flex_shrink_0()
+                    .child(format!("{} / {count} · {done} answered", index + 1)),
+            );
+            if count > 1 {
+                let mut numbers = div()
+                    .id("question-numbers")
+                    .track_scroll(&self.question_ui.navigation)
+                    .overflow_x_scroll()
+                    .min_w_0()
+                    .flex()
+                    .gap(px(4.));
+                for i in 0..count {
+                    let status = match form.answer_at(i) {
+                        Some(a) if a.answer.is_none() => " –",
+                        Some(_) => " ✓",
+                        None => "",
+                    };
+                    let number = format!("{}{status}", i + 1);
+                    numbers = numbers.child(
+                        Button::new(("jump-question", i))
+                            .ghost()
+                            .small()
+                            .flex_shrink_0()
+                            .disabled(pending)
+                            .label(if i == index {
+                                format!("[{number}]")
+                            } else {
+                                number
+                            })
+                            .accessibility_label(format!(
+                                "Question {}: {}",
+                                i + 1,
+                                form.request.questions[i].header
+                            ))
+                            .on_click(cx.listener(jump(i))),
+                    );
+                }
+                navigation = navigation.child(numbers);
+            }
+            let mut field = div().flex().flex_col().flex_shrink_0().gap(px(8.));
+            field = field.child(
+                style::HEADINGS[0]
+                    .apply(div())
+                    .id("question-title")
+                    .test_support()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(question.header.clone()),
+            );
+            if let Some(source) = &form.request.source_label {
+                let inline = self.compact
+                    || count > 4
+                    || source.chars().count() > 24
+                    || source.contains('\n');
+                let source = style::SECONDARY
+                    .apply(div())
+                    .text_color(t.text.secondary)
+                    .min_w_0()
+                    .child(format!("Asked by {source}"));
+                if inline {
+                    field = field.child(source);
+                } else {
+                    navigation = navigation.child(div().flex_1()).child(source);
+                }
+            }
+            if question.header != question.question {
+                field = field.child(style::READING.apply(div()).child(question.question.clone()));
+            }
+            field = field.child(
+                style::SECONDARY
+                    .apply(div())
+                    .text_color(t.text.secondary)
+                    .child(form.constraints()),
+            );
+            fields = fields.child(field);
             let multiple = matches!(question.kind, QuestionPromptKind::MultiSelect { .. });
             let has_details = question.has_details();
             let preview = form.preview(index);
-            if multiple {
-                field = field.child(
-                    style::meta()
-                        .text_color(t.text.muted)
-                        .child("Select one or more"),
-                );
-            }
-            let mut choices = div().flex().flex_col().gap_2().min_w_0();
+            let mut choices = div()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .gap(px(8.))
+                .min_w_0();
             for (option_index, option) in question.options.iter().enumerate() {
                 let label = div()
                     .flex()
                     .flex_col()
                     .items_start()
+                    .min_w_0()
+                    .flex_1()
                     .gap(px(4.))
                     .child(
                         style::CHROME
@@ -359,17 +607,18 @@ impl DesktopWindow {
                             .child(option.label.clone()),
                     )
                     .child(
-                        style::LABEL
+                        style::SECONDARY
                             .apply(div())
-                            .text_color(t.text.muted)
+                            .text_color(t.text.secondary)
                             .child(option.description.clone()),
                     );
-                let checked =
-                    answer.selected.contains(&option_index) && (multiple || !answer.other);
+                let checked = !answer.skip
+                    && answer.selected.contains(&option_index)
+                    && (multiple || !answer.other);
                 let request_id = form.request.id.clone();
                 let on_change = cx.listener(move |this, value: &bool, _: &mut Window, cx| {
                     this.controller.update(cx, |this, cx| {
-                        if let Some(form) = active_question_mut(this, slot_id, &request_id)
+                        if let Some(form) = active_question_mut(this, slot_id, turn, &request_id)
                             && form.choose(index, option_index, *value)
                         {
                             cx.notify();
@@ -402,11 +651,7 @@ impl DesktopWindow {
                         .flex()
                         .items_center()
                         .gap(px(4.))
-                        .px(px(6.))
-                        .rounded(px(style::RADIUS_M))
-                        .when(preview == Some(option_index), |row| {
-                            row.bg(tones(cx).list_active)
-                        })
+                        .flex_shrink_0()
                         .child(div().flex_1().min_w_0().child(choice));
                     if option.detail.is_some() {
                         let request_id = form.request.id.clone();
@@ -415,13 +660,20 @@ impl DesktopWindow {
                                 .ghost()
                                 .small()
                                 .flex_shrink_0()
-                                .label("Preview")
+                                .label(if preview == Some(option_index) {
+                                    "Previewing"
+                                } else {
+                                    "Preview"
+                                })
                                 .accessibility_label(format!("Preview {}", option.label))
                                 .disabled(pending)
                                 .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.compact {
+                                        this.question_ui.fields.scroll_to_item(2);
+                                    }
                                     this.controller.update(cx, |this, cx| {
                                         if let Some(form) =
-                                            active_question_mut(this, slot_id, &request_id)
+                                            active_question_mut(this, slot_id, turn, &request_id)
                                             && form.set_preview(index, option_index)
                                         {
                                             cx.notify();
@@ -437,11 +689,12 @@ impl DesktopWindow {
                 if let Some(draft) = form.choice_note_draft(index, option_index) {
                     let target = ChoiceNoteTarget {
                         slot: slot_id,
+                        turn,
                         request_id: form.request.id.clone(),
                         prompt: index,
                         option: option_index,
                     };
-                    let inline = div().pl(px(24.));
+                    let inline = div().flex().flex_col().items_start().pl(px(24.));
                     choices = choices.child(
                         if let Some(editor) = &self.question_ui.note_editor
                             && editor.target == target
@@ -455,160 +708,184 @@ impl DesktopWindow {
                                     .disabled(pending),
                             )
                         } else {
-                            inline.child(
-                                Button::new(("question-note", index))
-                                    .ghost()
-                                    .small()
-                                    .label(if draft.trim().is_empty() {
-                                        "Add note"
-                                    } else {
-                                        "Edit note"
-                                    })
-                                    .disabled(pending)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.open_choice_note(target.clone(), window, cx)
-                                    })),
-                            )
+                            inline
+                                .when(!draft.trim().is_empty(), |row| {
+                                    row.child(
+                                        style::SECONDARY
+                                            .apply(div())
+                                            .text_color(t.text.secondary)
+                                            .child(draft.to_owned()),
+                                    )
+                                })
+                                .child(
+                                    Button::new(("question-note", index))
+                                        .ghost()
+                                        .small()
+                                        .label(if draft.trim().is_empty() {
+                                            "Add note"
+                                        } else {
+                                            "Edit note"
+                                        })
+                                        .disabled(pending)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.open_choice_note(target.clone(), window, cx)
+                                        })),
+                                )
                         },
                     );
                 }
             }
-            let allow_other = matches!(
-                question.kind,
-                QuestionPromptKind::SingleSelect {
-                    allow_other: true,
-                    ..
-                } | QuestionPromptKind::MultiSelect {
-                    allow_other: true,
-                    ..
-                }
-            );
-            if allow_other {
-                let request_id = form.request.id.clone();
-                choices = choices.child(
-                    Checkbox::new(("question-other", index))
-                        .label("Other")
-                        .checked(answer.other)
-                        .disabled(pending)
-                        .on_change(cx.listener(move |this, value, _, cx| {
-                            this.controller.update(cx, |this, cx| {
-                                if let Some(form) = active_question_mut(this, slot_id, &request_id)
-                                    && !form.pending
-                                {
-                                    form.answers[index].other = *value;
-                                    form.answers[index].skip = false;
-                                }
-                                cx.notify();
-                            })
-                        })),
-                );
+            if allows_other(question) {
+                let request = form.request.id.clone();
+                let change = cx.listener(move |this, value: &bool, window, cx| {
+                    let changed = this.controller.update(cx, |c, cx| {
+                        let changed = active_question_mut(c, slot_id, turn, &request)
+                            .is_some_and(|form| form.set_other(index, *value));
+                        if changed {
+                            cx.notify();
+                        }
+                        changed
+                    });
+                    if changed
+                        && *value
+                        && let Some(input) = this.question_ui.inputs.get(index)
+                    {
+                        input.update(cx, |input, cx| input.focus(window, cx));
+                    }
+                });
+                let checked = !answer.skip && answer.other;
+                let id = ("question-other", index);
+                choices = if multiple {
+                    choices.child(
+                        Checkbox::new(id)
+                            .label("Other")
+                            .checked(checked)
+                            .disabled(pending)
+                            .on_change(change),
+                    )
+                } else {
+                    choices.child(
+                        Radio::new(id)
+                            .label("Other")
+                            .checked(checked)
+                            .disabled(pending)
+                            .on_change(change),
+                    )
+                };
             }
-            if (matches!(question.kind, QuestionPromptKind::Text { .. })
-                || (allow_other && answer.other))
+            if !answer.skip
+                && (matches!(question.kind, QuestionPromptKind::Text { .. }) || answer.other)
                 && let Some(input) = self.question_ui.inputs.get(index)
             {
-                choices = choices.child(Textarea::new(input).disabled(pending));
+                choices = choices.child(
+                    Textarea::new(input)
+                        .w_full()
+                        .aria_label(question.header.clone())
+                        .disabled(pending),
+                );
             }
             if !question.required {
-                let request_id = form.request.id.clone();
+                let request = form.request.id.clone();
                 choices = choices.child(
                     Checkbox::new(("question-skip", index))
                         .label("Skip this question")
                         .checked(answer.skip)
                         .disabled(pending)
                         .on_change(cx.listener(move |this, value, _, cx| {
-                            this.controller.update(cx, |this, cx| {
-                                if let Some(form) = active_question_mut(this, slot_id, &request_id)
-                                    && !form.pending
+                            this.controller.update(cx, |c, cx| {
+                                if let Some(form) = active_question_mut(c, slot_id, turn, &request)
+                                    && form.set_skip(index, *value)
                                 {
-                                    form.answers[index].skip = *value;
+                                    cx.notify();
                                 }
-                                cx.notify();
                             })
                         })),
                 );
             }
-            let content = if has_details {
-                let row = div()
-                    .id(("question-master-detail", index))
-                    .flex()
-                    .gap(px(16.));
-                let row = if self.compact {
-                    row.flex_col().child(choices.w_full())
+            if has_details {
+                let option = preview.and_then(|i| question.options.get(i));
+                let pane =
+                    self.question_preview(index, preview, option.map(|o| o.label.as_str()), cx);
+                fields = if self.compact {
+                    fields.child(choices.w_full()).child(pane)
                 } else {
-                    row.items_start().child(choices.w(px(320.)).flex_shrink_0())
+                    fields.child(
+                        div()
+                            .id(("question-master-detail", index))
+                            .flex()
+                            .flex_shrink_0()
+                            .items_start()
+                            .gap(px(16.))
+                            .child(choices.w(px(320.)))
+                            .child(pane),
+                    )
                 };
-                let option = preview.and_then(|option| question.options.get(option));
-                row.child(self.question_preview(
-                    index,
-                    preview,
-                    option.map(|option| option.label.as_str()),
-                    cx,
-                ))
-                .into_any_element()
             } else {
-                choices.into_any_element()
-            };
-            fields = fields.child(field.child(content));
+                fields = fields.child(choices);
+            }
         }
-        let count = form.request.questions.len();
-        let height_ratio = if form.request.has_details() {
-            0.70
-        } else {
-            0.55
-        };
+        let max_height = (height
+            * if form.request.has_details() || short {
+                0.70
+            } else {
+                0.60
+            })
+        .min((height - 150.).max(140.));
         let mut dialog = style::sheet(cx)
             .w_full()
             .max_w(px(style::COLUMN))
-            .max_h(px((f32::from(window.viewport_size().height)
-                * height_ratio)
-                .max(180.)))
-            .p(px(16.))
+            .max_h(px(max_height))
+            .p(px(if short { 8. } else { 16. }))
+            .gap(px(if short { 8. } else { 16. }))
             .track_focus(&self.question_focus)
-            .child(
-                style::HEADINGS[0]
-                    .apply(div())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(if count == 1 {
-                        "Zevria has a question".into()
-                    } else {
-                        format!("Zevria has {count} questions")
-                    }),
-            );
-        if let Some(source) = &form.request.source_label {
-            dialog = dialog.child(
-                style::label()
-                    .text_color(t.text.muted)
-                    .child(format!("Asked by {source}")),
-            );
-        }
-        dialog = dialog.child(fields);
+            .child(navigation)
+            .child(fields);
         if let Some(error) = &form.error {
             dialog = dialog.child(
-                style::LABEL
+                style::SECONDARY
                     .apply(div())
+                    .flex_shrink_0()
                     .text_color(t.feedback.error)
-                    .child(error.clone()),
+                    .child(format!("Question {}: {error}", index + 1)),
             );
         }
+        let action = |dismiss: bool| {
+            let request = form.request.id.clone();
+            move |this: &mut Self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>| {
+                if this.shortcuts_open() || this.question_composing(window, cx) {
+                    return;
+                }
+                this.controller.update(cx, |c, cx| {
+                    if let Some(form) = active_question_mut(c, slot_id, turn, &request)
+                        && form.page == page
+                        && form.current == index
+                    {
+                        c.answer_question(dismiss, cx);
+                    }
+                });
+            }
+        };
+        let label = form.primary_label();
+        let (mode, accent) = match slot.model.root.display_role() {
+            zevria_foundation::ModelRole::Plan => {
+                (zevria_foundation::SessionMode::Plan, t.workflow.plan)
+            }
+            _ => (zevria_foundation::SessionMode::Build, t.workflow.build),
+        };
         let answer_button = Button::new("answer-question")
-            .custom(style::mode_button(slot.model.root.next_mode(), cx))
-            .label(if pending {
-                "Sending…"
-            } else if count == 1 {
-                "Send answer"
-            } else {
-                "Send answers"
-            })
+            .custom(style::mode_button(mode, cx))
+            // The kit mixes custom backgrounds with transparent. Keep the
+            // theme's intended canvas/operation contrast for this action.
+            .when(!pending, |b| b.bg(accent))
+            .label(label)
             .disabled(pending)
-            .tooltip(format!("Send answer {}", Shortcut::CONFIRM.label()))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.controller
-                    .update(cx, |this, cx| this.answer_question(false, cx))
-            }));
+            .tooltip(format!("{label} {}", Shortcut::CONFIRM.label()))
+            .on_click(cx.listener(action(false)));
         let cancelling = slot.cancelling;
+        let request = form.request.id.clone();
         let mut buttons = div()
             .flex()
+            .flex_shrink_0()
             .flex_wrap()
             .items_center()
             .justify_end()
@@ -620,40 +897,50 @@ impl DesktopWindow {
                     .label(if cancelling { "Stopping" } else { "Stop" })
                     .tooltip(format!("Stop the current turn {}", Shortcut::STOP.label()))
                     .disabled(cancelling)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.controller
-                            .update(cx, |controller, cx| controller.cancel(cx))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.controller.update(cx, |c, cx| {
+                            if active_question_mut(c, slot_id, turn, &request).is_some() {
+                                c.cancel(cx);
+                            }
+                        })
                     })),
             )
             .child(div().flex_1());
         if form.request.dismissible {
             buttons = buttons.child(
                 Button::new("dismiss-question")
+                    .small()
                     .ghost()
-                    .label("Dismiss")
+                    .label("Dismiss all")
                     .disabled(pending)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.controller
-                            .update(cx, |this, cx| this.answer_question(true, cx))
-                    })),
+                    .on_click(cx.listener(action(true))),
             );
+        }
+        if index > 0 || reviewing {
+            buttons = buttons.child(
+                Button::new("previous-question")
+                    .small()
+                    .ghost()
+                    .label("Previous")
+                    .disabled(pending)
+                    .on_click(cx.listener(jump(if reviewing { count - 1 } else { index - 1 }))),
+            );
+        }
+        if !self.compact {
+            buttons = buttons.child(style::key_hint(Shortcut::CONFIRM, "", cx));
         }
         Some(
             div()
                 .id("question-dialog")
                 .test_support()
                 .flex_shrink_0()
-                .px(px(style::COLUMN_INSET))
-                .py(px(12.))
-                .child(
-                    style::Measure::column().child(
-                        dialog.child(
-                            buttons
-                                .child(style::key_hint(Shortcut::CONFIRM, "Send answer", cx))
-                                .child(answer_button),
-                        ),
-                    ),
-                )
+                .px(px(if self.compact {
+                    8.
+                } else {
+                    style::COLUMN_INSET
+                }))
+                .py(px(if short { 4. } else { 12. }))
+                .child(style::Measure::column().child(dialog.child(buttons.child(answer_button))))
                 .into_any_element(),
         )
     }

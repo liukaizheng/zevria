@@ -154,6 +154,91 @@ fn fresh_handoff_is_typed_and_disconnect_clears_modal() {
     assert!(!workspace.root.is_busy());
 }
 #[test]
+fn question_batch_requires_confirmation_and_sends_reviewed_slots_once() {
+    let mut request = question(QuestionPromptKind::SingleSelect {
+        allow_note: true,
+        allow_other: true,
+    });
+    let mut second = request.questions[0].clone();
+    second.id = "two".into();
+    request.questions[0].default = Some("A".to_string().into());
+    request.questions.push(second);
+    let mut form = QuestionForm::new(TURN, request);
+    form.jump(1);
+    assert!(form.choose(1, 1, true));
+    assert!(form.set_choice_note_draft(1, 1, " keep\nthis ".into()));
+    assert_eq!(form.advance(false), None);
+    assert_eq!(form.current, 0);
+    assert!(form.error.is_some());
+    assert_eq!(form.answer_at(0), None, "default isn't confirmation");
+    assert_eq!(form.advance(false), None);
+    assert_eq!(form.advance(false), None);
+    assert!(form.reviewing());
+    form.jump(0);
+    assert!(form.set_other(0, true));
+    assert_eq!(form.answer_at(0), None);
+    assert!(form.set_text(0, "Custom".into()));
+    assert_eq!(form.advance(false), None);
+    assert!(form.reviewing());
+    let reviewed = (0..2)
+        .map(|i| form.answer_at(i).unwrap().clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        reviewed[0].answer.as_ref().unwrap().as_str(),
+        Some("Custom")
+    );
+    assert_eq!(reviewed[1].note.as_deref(), Some(" keep\nthis "));
+    assert_eq!(
+        form.advance(false),
+        Some(QuestionResponse::Answered { answers: reviewed })
+    );
+    assert_eq!(form.advance(false), None);
+    assert_eq!(form.advance(true), None);
+}
+#[test]
+fn regression_question_acp_text_is_counted_and_sent_verbatim() {
+    let mut request = question(QuestionPromptKind::Text {
+        min_length: Some(2),
+        max_length: Some(2),
+    });
+    request.questions[0].options.clear();
+    request.source_label = Some("ACP".into());
+    let mut form = QuestionForm::new(TURN, request);
+    for value in ["  ", " 中", "👋 "] {
+        form.answers[0].text = value.into();
+        let QuestionResponse::Answered { answers } = form.response().unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            answers[0].answer,
+            Some(QuestionAnswerValue::String(value.into()))
+        );
+    }
+}
+#[test]
+fn acp_other_default_keeps_significant_whitespace_and_explicit_empty_arrays() {
+    let mut request = question(QuestionPromptKind::MultiSelect {
+        min_selections: Some(0),
+        max_selections: Some(1),
+        allow_other: true,
+    });
+    request.source_label = Some("ACP".into());
+    request.questions[0].default = Some(vec![" custom ".to_string()].into());
+    let mut form = QuestionForm::new(TURN, request);
+    let QuestionResponse::Answered { answers } = form.response().unwrap() else {
+        panic!()
+    };
+    assert_eq!(answers[0].answer, Some(vec![" custom ".to_string()].into()));
+    assert!(form.set_other(0, false));
+    let Some(QuestionResponse::Answered { answers }) = form.advance(false) else {
+        panic!()
+    };
+    assert_eq!(
+        answers[0].answer,
+        Some(QuestionAnswerValue::Strings(Vec::new()))
+    );
+}
+#[test]
 fn question_text_single_other_multiselect_and_optional_skip_have_exact_wire_types() {
     let mut request = question(QuestionPromptKind::Text {
         min_length: Some(2),

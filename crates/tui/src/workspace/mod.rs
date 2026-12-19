@@ -1157,10 +1157,15 @@ impl SessionViews {
                     .workspace
                     .controls
                     .question()
-                    .map(|question| (question.turn_id(), question.request_id()));
+                    .map(|question| (question.turn_id(), question.request_id().clone()));
                 // Resolve correlation before capturing focus. A delayed
                 // question cannot reopen after its turn or steal management.
-                match route_question(event, active, |id| self.workspace.root.accepts_progress(id)) {
+                match route_question(
+                    &mut self.workspace.controls.question_requests,
+                    event,
+                    active.as_ref().map(|(turn, request)| (*turn, request)),
+                    |id| self.workspace.root.accepts_progress(id),
+                ) {
                     QuestionRoute::Open { turn_id, request } => self
                         .workspace
                         .controls

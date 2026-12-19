@@ -342,7 +342,7 @@ fn stale_questions_cannot_capture_a_new_turn_or_an_idle_pane() {
         turn_id: TEST_TURN_ID,
         request: question_request("before-start"),
     }));
-    assert!(!rendered_views_text(&mut views, 100, 28).contains("Scope · 1/2"));
+    assert!(!rendered_views_text(&mut views, 100, 28).contains("1/2 · 0 answered"));
     views.apply(SessionEvent::Turn(TurnEvent::Started {
         turn_id: TEST_TURN_ID,
         message: Message::user("work"),
@@ -354,7 +354,7 @@ fn stale_questions_cannot_capture_a_new_turn_or_an_idle_pane() {
         turn_id: TurnId::new(9876),
         request: question_request("foreign"),
     }));
-    assert!(!rendered_views_text(&mut views, 100, 28).contains("Scope · 1/2"));
+    assert!(!rendered_views_text(&mut views, 100, 28).contains("1/2 · 0 answered"));
     views.apply(SessionEvent::Turn(TurnEvent::Cancelled {
         turn_id: TEST_TURN_ID,
     }));
@@ -362,7 +362,7 @@ fn stale_questions_cannot_capture_a_new_turn_or_an_idle_pane() {
         turn_id: TEST_TURN_ID,
         request: question_request("after-finish"),
     }));
-    assert!(!rendered_views_text(&mut views, 100, 28).contains("Scope · 1/2"));
+    assert!(!rendered_views_text(&mut views, 100, 28).contains("1/2 · 0 answered"));
 }
 
 #[test]
@@ -610,6 +610,11 @@ fn question_owns_input_above_a_suspended_picker_and_draft() {
             )
         ))
     );
+    assert_eq!(views.handle_event(key(KeyCode::Enter)), None);
+    views.apply(SessionEvent::Question(QuestionEvent::Closed {
+        turn_id: TEST_TURN_ID,
+        request_id: zevria_foundation::QuestionRequestId::new("capturing"),
+    }));
     assert_eq!(
         views.handle_event(key(KeyCode::Enter)),
         Some(UiAction::ResumeSession {
