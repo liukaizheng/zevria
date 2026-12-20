@@ -1666,7 +1666,7 @@ fn bulk_fold_hides_only_the_current_streaming_snapshot() {
     let text = rendered_text(&mut app, 80, 24);
     assert!(!text.contains("provisional body"));
     assert!(
-        text.contains("⠏ Turn #1 ·") && text.contains(" elapsed"),
+        text.contains("◌ Turn #1 · 0s"),
         "the progress row stays visible"
     );
     app.reduce_without_effects(snapshot("fresh snapshot"));
@@ -2429,4 +2429,118 @@ fn folding_does_not_expose_normally_hidden_tool_output() {
             assert!(!laid_out_transcript_text(pane).contains("second secret"));
         }
     }
+}
+
+#[test]
+fn long_multiline_command_expands_on_enter_zo_za_unfold_all_and_collapses_with_zc() {
+    let script = "python3 -B - <<'PY'\nline1 = 1\nline2 = 2\nline3 = 3\nline4 = 4\nline5 = 5\nline6 = 6\nline7 = 7\nline8 = 8\nPY";
+    let mut app = App::new();
+    app.restore(vec![
+        TranscriptItem::Message(assistant_message(vec![tool_call(
+            "long-cmd",
+            None,
+            "command",
+            json!({"command": script}),
+        )])),
+        TranscriptItem::ToolResults {
+            message: tool_result_message("long-cmd", None, "command", "ok"),
+            metadata: vec![file_metadata(
+                "long-cmd",
+                None,
+                "command",
+                ToolCallOutcome::Success,
+                Vec::new(),
+            )],
+            skill_applications: vec![],
+        },
+    ]);
+
+    let initial = rendered_text(&mut app, 80, 24);
+    assert!(initial.contains("◆ python3 -B - <<'PY' · 8 lines ✓"));
+    assert!(initial.contains("  │ line4 = 4"));
+    assert!(!initial.contains("line5 = 5"));
+    assert!(initial.contains("  │ … 4 more lines"));
+
+    app.select_for_test(cursor(0, 0));
+    let selected_frame = rendered_text(&mut app, 100, 24);
+    assert!(selected_frame.contains("Enter expand"));
+
+    // Enter expands the default 4-line preview to all lines + closing delimiter.
+    assert_eq!(app.handle_event(key(KeyCode::Enter)), None);
+    let expanded = rendered_text(&mut app, 80, 24);
+    assert!(expanded.contains("  │ line5 = 5"));
+    assert!(expanded.contains("  │ line8 = 8"));
+    assert!(expanded.contains("  │ PY"));
+    assert!(!expanded.contains("more lines"));
+
+    // `za` toggles back to the default 4-line preview, then expands again.
+    chord(&mut app, 'a');
+    let preview_again = rendered_text(&mut app, 80, 24);
+    assert!(!preview_again.contains("line5 = 5"));
+    assert!(preview_again.contains("  │ … 4 more lines"));
+
+    chord(&mut app, 'a');
+    assert!(rendered_text(&mut app, 80, 24).contains("  │ line8 = 8"));
+
+    // `zc` collapses to the 1-line folded summary; `zo` opens all lines again.
+    chord(&mut app, 'c');
+    let folded_one_line = rendered_text(&mut app, 80, 24);
+    assert!(folded_one_line.contains("▸ ◆ python3 -B - <<'PY' · 8 lines"));
+    assert!(!folded_one_line.contains("line1 = 1"));
+
+    chord(&mut app, 'o');
+    let reopened = rendered_text(&mut app, 80, 24);
+    assert!(reopened.contains("  │ line8 = 8"));
+    assert!(reopened.contains("  │ PY"));
+
+    // `zR` unfolds everything including default-preview long commands.
+    chord(&mut app, 'a');
+    assert!(!rendered_text(&mut app, 80, 24).contains("line8 = 8"));
+    chord_with_modifiers(&mut app, 'R', KeyModifiers::SHIFT);
+    assert!(rendered_text(&mut app, 80, 24).contains("  │ line8 = 8"));
+
+    // Expanding while executing survives the matching tool result, and clearing
+    // history reconciles `expanded_defaults` cleanly.
+    let mut live = App::new();
+    apply_turn_event(
+        &mut live,
+        SessionEvent::Turn(TurnEvent::Intermediate {
+            turn_id: TEST_TURN_ID,
+            attempt_id: None,
+            message: assistant_message(vec![tool_call(
+                "live-long-cmd",
+                None,
+                "command",
+                json!({"command": script}),
+            )]),
+        }),
+    );
+    assert!(rendered_text(&mut live, 80, 24).contains("  │ … 4 more lines"));
+    live.select_for_test(cursor(0, 0));
+    assert_eq!(live.handle_event(key(KeyCode::Enter)), None);
+    assert!(rendered_text(&mut live, 80, 24).contains("  │ line8 = 8"));
+    let block_id = semantic_id(&live, 0, 0);
+    assert!(live.folds().is_default_expanded(FoldKey::Block {
+        history_index: 0,
+        id: block_id,
+    }));
+    apply_turn_event(
+        &mut live,
+        SessionEvent::Turn(TurnEvent::ToolResults {
+            turn_id: TEST_TURN_ID,
+            message: tool_result_message("live-long-cmd", None, "command", "ok"),
+            metadata: vec![file_metadata(
+                "live-long-cmd",
+                None,
+                "command",
+                ToolCallOutcome::Success,
+                Vec::new(),
+            )],
+        }),
+    );
+    let finished = rendered_text(&mut live, 80, 24);
+    assert!(finished.contains("◆ python3 -B - <<'PY' · 8 lines ✓"));
+    assert!(finished.contains("  │ line8 = 8"));
+    live.restore(Vec::new());
+    assert!(live.folds().is_empty());
 }

@@ -25,17 +25,17 @@ pub(crate) struct TranscriptInsets {
 
 #[derive(Clone, Copy, Default)]
 struct ComposerRows {
-    title: u16,
+    top_rule: u16,
     input: u16,
-    below_input: u16,
+    bottom_rule: u16,
     gap: u16,
 }
 
 impl ComposerRows {
     fn measure(main: Rect, budget: u16, input_rows: u16, insets: TranscriptInsets) -> Self {
-        // Keep the caret and at least one transcript row ahead of the title.
-        let title = u16::from(budget >= 3 && main.width >= 8);
-        let available = budget.saturating_sub(CONVERSATION_MIN_ROWS + title);
+        // Keep the caret and at least one transcript row ahead of the top rule.
+        let top_rule = u16::from(budget >= 3 && main.width >= 8);
+        let available = budget.saturating_sub(CONVERSATION_MIN_ROWS + top_rule);
         let input = input_rows
             .clamp(1, MAX_INPUT_ROWS)
             .min(available.max(1))
@@ -44,17 +44,18 @@ impl ComposerRows {
             .saturating_sub(input)
             .saturating_sub(insets.banner)
             .saturating_sub(insets.notices);
+        let bottom_rule = u16::from(top_rule > 0 && spare >= 1);
         Self {
-            title,
+            top_rule,
             input,
-            below_input: u16::from(spare > 0),
-            // On tall screens separate transcript, title, input, hints and status.
-            gap: u16::from(title > 0 && main.height >= SPACIOUS_MIN_ROWS && spare >= 4),
+            bottom_rule,
+            // On tall screens separate transcript from composer and hints from status.
+            gap: u16::from(top_rule > 0 && main.height >= SPACIOUS_MIN_ROWS && spare >= 3),
         }
     }
 
     fn height(self) -> u16 {
-        self.gap + self.title + self.gap + self.input + self.below_input
+        self.gap + self.top_rule + self.input + self.bottom_rule
     }
 }
 
@@ -67,11 +68,11 @@ pub(crate) struct EditorLayout {
 
 impl EditorLayout {
     fn new(area: Rect) -> Self {
-        let pad = u16::from(area.width >= 7);
+        let has_prefix = u16::from(area.width >= 6);
         let prefix = Rect::new(
-            area.x + pad,
+            area.x,
             area.y,
-            pad * PROMPT_PREFIX_WIDTH,
+            has_prefix * PROMPT_PREFIX_WIDTH,
             area.height.min(1),
         );
         let track = u16::from(area.width >= 4);
@@ -99,10 +100,11 @@ pub(crate) struct FrameLayout {
     pub(crate) conversation: Rect,
     pub(crate) conversation_content: Rect,
     pub(crate) conversation_scrollbar: Rect,
-    /// Entire lower surface, including the gap above Message. Popups end here.
+    /// Entire lower surface, including the gap above the top rule. Popups end here.
     pub(crate) prompt: Rect,
     pub(crate) message_header: Rect,
     pub(crate) editor: EditorLayout,
+    pub(crate) message_footer: Rect,
     pub(crate) hints: Rect,
     pub(crate) status: Rect,
     pub(crate) modal_body: Rect,
@@ -142,12 +144,9 @@ impl FrameLayout {
         let transcript_height = budget - lower_height - composer.gap;
         let transcript = rows(main, header_rule.bottom(), transcript_height);
         let prompt = rows(main, transcript.bottom(), lower_height);
-        let message_header = rows(main, prompt.y + composer.gap, composer.title);
-        let editor = EditorLayout::new(rows(
-            main,
-            message_header.bottom() + composer.gap,
-            composer.input,
-        ));
+        let message_header = rows(main, prompt.y + composer.gap, composer.top_rule);
+        let editor = EditorLayout::new(rows(main, message_header.bottom(), composer.input));
+        let message_footer = rows(main, editor.text.bottom(), composer.bottom_rule);
         let hints = rows(main, prompt.bottom(), hints_height);
         let status = rows(main, hints.bottom() + composer.gap, status_height);
 
@@ -188,6 +187,7 @@ impl FrameLayout {
             prompt,
             message_header,
             editor,
+            message_footer,
             hints,
             status,
             modal_body,
@@ -271,6 +271,7 @@ mod tests {
                         layout.editor.prefix,
                         layout.editor.text,
                         layout.editor.scrollbar,
+                        layout.message_footer,
                         layout.hints,
                         layout.status,
                         layout.modal_body,
@@ -300,8 +301,9 @@ mod tests {
                         assert_eq!(editor.text.width, FrameLayout::composer_width(frame));
                         assert_eq!(editor.prefix.right(), editor.text.x);
                         assert_eq!(editor.text.right(), editor.scrollbar.x);
-                        assert_eq!(editor.text.y, layout.message_header.bottom() + gap);
-                        assert!(editor.text.bottom() <= layout.prompt.bottom());
+                        assert_eq!(editor.text.y, layout.message_header.bottom());
+                        assert_eq!(layout.message_footer.y, editor.text.bottom());
+                        assert_eq!(layout.message_footer.bottom(), layout.prompt.bottom());
                     }
                 }
             }
@@ -318,11 +320,12 @@ mod tests {
         );
         assert_eq!(layout.header, Rect::new(2, 0, 116, 1));
         assert_eq!(layout.header_rule, Rect::new(2, 1, 116, 1));
-        assert_eq!(layout.conversation_content, Rect::new(4, 2, 114, 26));
-        assert_eq!(layout.prompt, Rect::new(2, 28, 116, 5));
-        assert_eq!(layout.message_header, Rect::new(2, 29, 116, 1));
-        assert_eq!(layout.editor.prefix, Rect::new(3, 31, 2, 1));
-        assert_eq!(layout.editor.text, Rect::new(5, 31, 112, 1));
+        assert_eq!(layout.conversation_content, Rect::new(4, 2, 114, 27));
+        assert_eq!(layout.prompt, Rect::new(2, 29, 116, 4));
+        assert_eq!(layout.message_header, Rect::new(2, 30, 116, 1));
+        assert_eq!(layout.editor.prefix, Rect::new(2, 31, 2, 1));
+        assert_eq!(layout.editor.text, Rect::new(4, 31, 113, 1));
+        assert_eq!(layout.message_footer, Rect::new(2, 32, 116, 1));
         assert_eq!(layout.hints.y, 33);
         assert_eq!(layout.status.y, 35);
         assert_eq!(layout.modal_body, layout.conversation);

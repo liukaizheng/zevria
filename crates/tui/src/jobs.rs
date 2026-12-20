@@ -2,7 +2,7 @@
 use crate::{
     hints::{Eligibility, hint_line},
     input::{Action, ChordState, KeyContext},
-    status_icon::{StatusIcon, running_frame},
+    status_icon::{StatusIcon, StatusIconColor, running_frame},
     text::{display_width, truncate_display_width},
     theme::theme,
 };
@@ -23,7 +23,7 @@ use zevria_tui_widgets::overlay::{ListAction, ListNav, modal};
 
 pub(crate) fn job_ink(icon: StatusIcon) -> Color {
     match icon {
-        StatusIcon::Running => theme().feedback.info,
+        StatusIcon::Running => icon.color(),
         StatusIcon::Done => theme().feedback.success,
         StatusIcon::Failed => theme().feedback.error,
         StatusIcon::Interrupted => theme().feedback.warning,

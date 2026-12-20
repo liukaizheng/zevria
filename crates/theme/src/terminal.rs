@@ -3,39 +3,46 @@
 
 use crate::{HexRgb as Rgb, ReferencePalette, ThemeSource, ZevriaTheme, theme_source};
 
-// Copper Signal's rendered inks, from the approved Stitch color study.
-const CANVAS: Rgb = Rgb(0x26, 0x29, 0x30);
-const INK: Rgb = Rgb(0xe6, 0xed, 0xf3);
-const SLATE: Rgb = Rgb(0x9c, 0xa3, 0xaf);
-const AZURE: Rgb = Rgb(0x38, 0xbd, 0xf8);
-const APRICOT: Rgb = Rgb(0xfd, 0xba, 0x74);
-const VIOLET: Rgb = Rgb(0xc0, 0x84, 0xfc);
-const GREEN: Rgb = Rgb(0x4a, 0xde, 0x80);
-const AMBER: Rgb = Rgb(0xfb, 0xbf, 0x24);
-// Keep error text readable on the lighter selected transcript (4.53:1).
-const CORAL: Rgb = Rgb(0xfa, 0x75, 0x75);
-const SILVER: Rgb = Rgb(0xae, 0xb4, 0xbe);
-const BORDER: Rgb = Rgb(0x7c, 0x84, 0x94);
-const RULE: Rgb = Rgb(0x36, 0x3b, 0x44);
-const SELECTED_BODY: Rgb = Rgb(0x32, 0x36, 0x3f);
-const FOCUSED_ROW: Rgb = Rgb(0x2f, 0x33, 0x3c);
-const REVIEW_GOLD: Rgb = Rgb(0xe5, 0xb5, 0x67);
+// Copper Signal unified around Ghostty's `#282C34` canvas in OKLCH.
+// Surfaces and neutrals share `#282C34`'s cool-slate hue axis (~264°);
+// accents and syntax stay in one balanced lightness/chroma family.
+const CANVAS: Rgb = Rgb(0x28, 0x2c, 0x34);
+const OVERLAY: Rgb = Rgb(0x2d, 0x32, 0x3a);
+const PANEL: Rgb = Rgb(0x30, 0x34, 0x3d);
+const FOCUSED_ROW: Rgb = Rgb(0x33, 0x37, 0x41);
+const SELECTED_BODY: Rgb = Rgb(0x35, 0x3a, 0x44);
+const RULE: Rgb = Rgb(0x3e, 0x43, 0x4e);
+const BORDER: Rgb = Rgb(0x7e, 0x86, 0x95);
+const SILVER: Rgb = Rgb(0xb2, 0xb9, 0xc6);
+const INK: Rgb = Rgb(0xe6, 0xec, 0xf5);
+const SECONDARY: Rgb = Rgb(0xbd, 0xc5, 0xd2);
+const MUTED: Rgb = Rgb(0x9c, 0xa5, 0xb3);
+const AZURE: Rgb = Rgb(0x59, 0xbf, 0xf8);
+const PLAN: Rgb = Rgb(0x86, 0xb2, 0xfa);
+const APRICOT: Rgb = Rgb(0xf6, 0xb6, 0x74);
+const REVIEW_GOLD: Rgb = Rgb(0xe5, 0xb7, 0x6e);
+const VIOLET: Rgb = Rgb(0xc6, 0x9e, 0xf7);
+const EXPLORE: Rgb = Rgb(0xd9, 0xcb, 0xfe);
+const GREEN: Rgb = Rgb(0x7c, 0xd7, 0x91);
+const AMBER: Rgb = Rgb(0xf0, 0xc2, 0x5f);
+// Keep error text readable on the lighter selected transcript (4.56:1).
+const CORAL: Rgb = Rgb(0xfc, 0x7d, 0x82);
 
 pub const TUI_DEFAULT: ZevriaTheme = {
     let mut theme = ReferencePalette {
         canvas: CANVAS,
-        panel: Rgb(0x2d, 0x31, 0x3a),
-        overlay: Rgb(0x2b, 0x2f, 0x37),
+        panel: PANEL,
+        overlay: OVERLAY,
         border: RULE,
         border_strong: BORDER,
         selection: SILVER,
         text_primary: INK,
-        text_secondary: SLATE,
-        text_muted: SLATE,
+        text_secondary: SECONDARY,
+        text_muted: MUTED,
         build: AZURE,
-        plan: Rgb(0x8a, 0xb7, 0xff),
+        plan: PLAN,
         review: REVIEW_GOLD,
-        explore: Rgb(0xde, 0xce, 0xff),
+        explore: EXPLORE,
         you: AZURE,
         assistant: APRICOT,
         system: REVIEW_GOLD,
@@ -44,21 +51,21 @@ pub const TUI_DEFAULT: ZevriaTheme = {
         warning: AMBER,
         error: CORAL,
         info: AZURE,
-        // The mockup's 12% diff tints flattened onto the sRGB canvas.
-        diff_addition_background: Rgb(0x2a, 0x3f, 0x3a),
-        diff_deletion_background: Rgb(0x3f, 0x32, 0x38),
-        syntax_keyword: Rgb(0xc8, 0xa5, 0xf0),
-        syntax_function: Rgb(0x7a, 0xca, 0xe9),
-        syntax_string: Rgb(0x95, 0xcf, 0x96),
-        syntax_constant: Rgb(0xe7, 0xb3, 0x69),
+        // 12% diff tints flattened onto the `#282C34` sRGB canvas.
+        diff_addition_background: Rgb(0x32, 0x41, 0x3f),
+        diff_deletion_background: Rgb(0x41, 0x36, 0x3d),
+        syntax_keyword: Rgb(0xc8, 0xa7, 0xf3),
+        syntax_function: Rgb(0x75, 0xcb, 0xeb),
+        syntax_string: Rgb(0x93, 0xd1, 0x9c),
+        syntax_constant: REVIEW_GOLD,
     }
     .tokens();
-    // Comments and invalid tokens also appear on the lighter addition fill.
+    // Comments and invalid tokens also appear on the lighter diff fills.
     // Keep them at 4.5:1 without changing muted text or errors on the canvas.
-    theme.content.diff_deletion = Rgb(0xff, 0x83, 0x88);
+    theme.content.diff_deletion = Rgb(0xff, 0x87, 0x8f);
     theme.syntax.invalid = theme.content.diff_deletion;
-    theme.syntax.comment = Rgb(0x9e, 0xa5, 0xb1);
-    theme.content.diff_hunk = SLATE;
+    theme.syntax.comment = Rgb(0xa1, 0xaa, 0xb7);
+    theme.content.diff_hunk = MUTED;
     theme.content.strong = INK;
     theme
 };
@@ -113,16 +120,16 @@ const DEFAULT_CHROME: TerminalChrome = TerminalChrome {
     list_focus_fill: FOCUSED_ROW,
     list_focus_marker: AZURE,
     rule: RULE,
-    task_done: SLATE,
+    task_done: MUTED,
     task_active: AMBER,
     task_pending: INK,
     running_summary: AMBER,
     footer: FooterTokens {
         model: INK,
-        metadata: SLATE,
+        metadata: MUTED,
         tier: GREEN,
         activity: AMBER,
-        hint: SLATE,
+        hint: MUTED,
     },
 };
 
@@ -137,7 +144,7 @@ fn named_chrome(theme: &ZevriaTheme) -> TerminalChrome {
         task_done: theme.text.muted,
         task_active: theme.feedback.warning,
         task_pending: theme.text.primary,
-        running_summary: theme.roles.assistant,
+        running_summary: theme.feedback.warning,
         footer: FooterTokens {
             model: theme.text.primary,
             metadata: theme.text.secondary,

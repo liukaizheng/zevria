@@ -287,7 +287,7 @@ fn streamed_tool_calls_are_hidden_until_finalized_intermediate() {
     assert_eq!(tool_status(&app, 0, 1), ToolCallStatus::Executing);
     let committed = rendered_text(&mut app, 500, 12);
     assert!(
-        committed.contains("◆ cargo test ⠏"),
+        committed.contains("◆ cargo test ◌"),
         "shell command and executing status should render"
     );
     assert!(!committed.contains("command("));
@@ -297,7 +297,7 @@ fn streamed_tool_calls_are_hidden_until_finalized_intermediate() {
         1,
         "only the committed message has a role header during tool execution"
     );
-    assert!(committed.contains("⠏ Turn #1 ·"));
+    assert!(committed.contains("◌ Turn #1 ·"));
 }
 
 #[test]
@@ -325,7 +325,7 @@ fn command_tool_renders_shell_grammar_without_argument_wrapper() {
     assert_eq!(lines.len(), 2);
     let row = &lines[1];
     let rendered: String = row.spans.iter().map(|span| span.content.as_ref()).collect();
-    assert_eq!(rendered, "◆ git log -1 --format=fuller ⠏");
+    assert_eq!(rendered, "◆ git log -1 --format=fuller ◌");
     assert!(row.spans.iter().any(|span| span.content == "git" && span.style.fg == Some(TUI_DEFAULT.syntax.function)));
     assert_eq!(
         row.spans.first().unwrap().style.fg,
@@ -333,7 +333,7 @@ fn command_tool_renders_shell_grammar_without_argument_wrapper() {
     );
     assert_eq!(
         row.spans.last().unwrap().style.fg,
-        Some(TUI_DEFAULT.feedback.info)
+        Some(crate::theme::chrome_colors().running_summary)
     );
     assert!(
         row.spans[1..row.spans.len() - 1]
@@ -358,7 +358,7 @@ fn command_display_elision_keeps_y_copy_payload_exact() {
     );
     app.select_for_test(cursor(0, 0));
     let rendered = rendered_text(&mut app, 120, 16);
-    assert!(rendered.contains("◆ git log -1 --format=fuller ⠏"));
+    assert!(rendered.contains("◆ git log -1 --format=fuller ◌"));
     assert!(!rendered.contains("rtk"));
     // Native tool copies are the exact original argument payload, not the row.
     assert_eq!(
@@ -370,7 +370,7 @@ fn command_display_elision_keeps_y_copy_payload_exact() {
 }
 
 #[test]
-fn reasoning_markdown_is_uniform_muted_italic_even_for_bold_titles() {
+fn reasoning_markdown_is_uniform_muted_plain_even_for_bold_titles() {
     let message = assistant_message(vec![AssistantContent::Reasoning(zevria_content::reasoning::summaries(vec![
         "**Preparing notes**\n\nBody with `code` and [link](https://example.com).\n\n# Heading\n\n```rust\nlet n = 42;\n```".into(),
     ]))]);
@@ -383,7 +383,8 @@ fn reasoning_markdown_is_uniform_muted_italic_even_for_bold_titles() {
         for span in &line.spans[1..] {
             let style = line.style.patch(span.style);
             assert_eq!(style.fg, Some(TUI_DEFAULT.text.muted), "{span:?}");
-            assert!(style.add_modifier.contains(Modifier::ITALIC), "{span:?}");
+            assert!(!style.add_modifier.contains(Modifier::ITALIC), "{span:?}");
+            assert!(!style.add_modifier.contains(Modifier::BOLD), "{span:?}");
         }
     }
     assert!(
@@ -391,7 +392,7 @@ fn reasoning_markdown_is_uniform_muted_italic_even_for_bold_titles() {
             .iter()
             .flat_map(|line| &line.spans)
             .any(|span| span.content == "Preparing notes"
-                && span.style.add_modifier.contains(Modifier::BOLD))
+                && span.style.add_modifier == Modifier::empty())
     );
 }
 
@@ -538,7 +539,7 @@ fn command_tool_render_handles_multiline_encoded_denied_and_invalid_calls() {
     let encoded_text: Vec<String> = encoded_lines.iter().map(line_text).collect();
     assert_eq!(
         encoded_text,
-        vec!["● Assistant", "◆ printf one", "printf two ⠏"]
+        vec!["● Assistant", "◆ printf one · 2 lines ◌", "  │ printf two"]
     );
 
     let denied_message = assistant_message(vec![tool_call(
@@ -606,6 +607,186 @@ fn command_tool_render_handles_multiline_encoded_denied_and_invalid_calls() {
         .map(|span| span.content.as_ref())
         .collect();
     assert_eq!(invalid_text, format!("◆ command({invalid_arguments}) ?"));
+}
+
+#[test]
+fn command_tool_wraps_single_line_headers_with_hanging_indent() {
+    let command = "cargo test --release -p zevria-tui -- --nocapture very_long_filter_name";
+    let message = assistant_message(vec![tool_call(
+        "wrap-cmd",
+        None,
+        "command",
+        json!({ "command": command }),
+    )]);
+    let states = vec![Some(crate::app::ToolCallState {
+        command_job: None,
+        web_search_activity: Vec::new(),
+        arguments: None,
+        status: ToolCallStatus::Finished,
+        result: None,
+        metadata: Some(file_metadata(
+            "wrap-cmd",
+            None,
+            "command",
+            ToolCallOutcome::Success,
+            Vec::new(),
+        )),
+        subtasks: Default::default(),
+    })];
+    let mut lines = Vec::new();
+    layout_native_message(&message, Some(&states), &mut lines, 36, None);
+    let command_rows: Vec<String> = lines.iter().skip(1).map(line_text).collect();
+    assert!(command_rows.len() >= 3, "{command_rows:?}");
+    assert!(command_rows[0].starts_with("◆ cargo"));
+    for continuation in &command_rows[1..] {
+        assert!(
+            continuation.starts_with("  ") && !continuation.starts_with("  │"),
+            "continuation should hang under command text: {continuation:?}"
+        );
+    }
+    assert!(command_rows.last().unwrap().ends_with(" ✓"));
+}
+
+#[test]
+fn command_tool_renders_heredoc_with_language_highlighting_rail_and_preview() {
+    let short_py = "python3 -B - <<'PY'\nimport math\ndef area(r):\n    return math.pi * r * r\nPY";
+    let short_msg = assistant_message(vec![tool_call(
+        "short-py",
+        None,
+        "command",
+        json!({ "command": short_py }),
+    )]);
+    let success_state = |id: &str| {
+        vec![Some(crate::app::ToolCallState {
+            command_job: None,
+            web_search_activity: Vec::new(),
+            arguments: None,
+            status: ToolCallStatus::Finished,
+            result: None,
+            metadata: Some(file_metadata(
+                id,
+                None,
+                "command",
+                ToolCallOutcome::Success,
+                Vec::new(),
+            )),
+            subtasks: Default::default(),
+        })]
+    };
+    let mut short_lines = Vec::new();
+    layout_native_message(
+        &short_msg,
+        Some(&success_state("short-py")),
+        &mut short_lines,
+        100,
+        None,
+    );
+    let short_text: Vec<String> = short_lines.iter().map(line_text).collect();
+    assert_eq!(
+        short_text,
+        vec![
+            "● Assistant",
+            "◆ python3 -B - <<'PY' · 3 lines ✓",
+            "  │ import math",
+            "  │ def area(r):",
+            "  │     return math.pi * r * r",
+            "  │ PY",
+        ]
+    );
+    let rule = crate::theme::chrome_colors().rule;
+    for row in &short_lines[2..] {
+        assert_eq!(row.spans[0].content, "  │ ");
+        assert_eq!(row.spans[0].style.fg, Some(rule));
+    }
+    assert!(
+        short_lines[2]
+            .spans
+            .iter()
+            .any(|s| s.content == "import" && s.style.fg == Some(TUI_DEFAULT.syntax.keyword)),
+        "python heredoc should highlight Python keywords instead of bash strings: {:?}",
+        short_lines[2]
+    );
+    assert_eq!(
+        short_lines.last().unwrap().spans.last().unwrap().style.fg,
+        Some(TUI_DEFAULT.text.muted)
+    );
+
+    // Long heredoc (> 5 body lines) defaults to a 4-line preview (with long lines
+    // capped at 2 wrapped rows) and keeps `y` copy exact.
+    let long_line = "x = ".to_string() + &"a_long_identifier + ".repeat(12) + "1";
+    let long_py = format!(
+        "python3 -B - <<'PY'\nimport sys\n{long_line}\nline3 = 3\nline4 = 4\nline5 = 5\nline6 = 6\nline7 = 7\nPY"
+    );
+    let long_args = json!({ "command": long_py });
+    let mut app = App::new();
+    apply_turn_event(
+        &mut app,
+        SessionEvent::Turn(TurnEvent::Intermediate {
+            attempt_id: None,
+            turn_id: TEST_TURN_ID,
+            message: assistant_message(vec![tool_call(
+                "long-py",
+                None,
+                "command",
+                long_args.clone(),
+            )]),
+        }),
+    );
+    apply_turn_event(
+        &mut app,
+        SessionEvent::Turn(TurnEvent::ToolResults {
+            turn_id: TEST_TURN_ID,
+            message: tool_result_message("long-py", None, "command", "ok"),
+            metadata: vec![file_metadata(
+                "long-py",
+                None,
+                "command",
+                ToolCallOutcome::Success,
+                Vec::new(),
+            )],
+        }),
+    );
+    let rendered = rendered_text(&mut app, 60, 24);
+    assert!(rendered.contains("◆ python3 -B - <<'PY' · 7 lines ✓"));
+    assert!(rendered.contains("  │ import sys"));
+    assert!(rendered.contains("…"));
+    assert!(rendered.contains("  │ line4 = 4"));
+    assert!(!rendered.contains("line5 = 5"));
+    assert!(!rendered.contains("  │ PY"));
+    assert!(rendered.contains("  │ … 3 more lines"));
+    app.select_for_test(cursor(0, 0));
+    assert_eq!(
+        app.handle_event(key(KeyCode::Char('y'))),
+        Some(UiAction::Copy {
+            text: long_args.to_string(),
+        })
+    );
+
+    // Herestrings (`<<<`) must not be parsed as heredocs.
+    let herestring = "cat <<< 'hello'\necho done";
+    let herestring_msg = assistant_message(vec![tool_call(
+        "herestring",
+        None,
+        "command",
+        json!({ "command": herestring }),
+    )]);
+    let mut herestring_lines = Vec::new();
+    layout_native_message(
+        &herestring_msg,
+        Some(&success_state("herestring")),
+        &mut herestring_lines,
+        100,
+        None,
+    );
+    let herestring_text: Vec<String> = herestring_lines.iter().map(line_text).collect();
+    assert_eq!(
+        herestring_text,
+        vec![
+            "● Assistant",
+            "◆ cat <<< 'hello' · 2 lines ✓",
+            "  │ echo done",
+        ]
+    );
 }
 
 #[test]
@@ -721,7 +902,7 @@ fn live_edit_result_matches_the_inline_diff_and_copy_is_metadata_free() {
 
     let executing = rendered_text(&mut app, 120, 12);
     assert!(executing.contains("◆ edit · src/parser.rs"));
-    assert!(executing.contains("⠏ running"));
+    assert!(executing.contains("◌ running"));
     assert!(!executing.contains("(+"));
     assert!(!executing.contains("secret argument old"));
     assert!(!executing.contains("old_string"));
@@ -1220,7 +1401,7 @@ fn compact_write_and_delete_keep_hidden_arguments_and_plain_results_copyable() {
         );
 
         let executing = rendered_text(&mut app, 100, 16);
-        assert!(executing.contains(&format!("{tool_name} copy.rs ⠏")));
+        assert!(executing.contains(&format!("{tool_name} copy.rs ◌")));
         assert!(!laid_out_transcript_text(&app).contains("hidden body"));
         assert_eq!(app.view_cache().entries()[0].height, 2);
 
@@ -3036,8 +3217,8 @@ fn question_status_icons_preserve_specialized_colors_and_dismissal() {
             ToolCallStatus::Executing,
             None,
             false,
-            "⠏",
-            TUI_DEFAULT.feedback.info,
+            "◌",
+            crate::theme::chrome_colors().running_summary,
         ),
         (
             ToolCallStatus::Interrupted,
@@ -3155,7 +3336,7 @@ fn task_history_renders_and_restores_a_compact_checklist() {
         }),
     );
     let executing = rendered_text(&mut live, 80, 20);
-    assert!(executing.contains("task · 1/3 completed ⠏"));
+    assert!(executing.contains("task · 1/3 completed ◌"));
 
     apply_turn_event(
         &mut live,
@@ -3181,7 +3362,7 @@ fn task_history_renders_and_restores_a_compact_checklist() {
         "task · 1/3 completed •",
         "Implementation is underway.",
         "✓ Inspect the workflow",
-        "/ Implement the task tool",
+        "◌ Implement the task tool",
         "○ Run workspace tests",
     ] {
         assert!(
@@ -3308,7 +3489,7 @@ fn launch_rows_render_compactly_with_lifecycle_without_leaking_private_details()
         }),
     );
     let rendered = rendered_text(&mut app, 100, 16);
-    assert!(rendered.contains("◇ explore · map config loading ⠏"));
+    assert!(rendered.contains("◇ explore · map config loading ◌"));
 
     apply_turn_event(
         &mut app,
@@ -3319,7 +3500,7 @@ fn launch_rows_render_compactly_with_lifecycle_without_leaking_private_details()
         }),
     );
     let rendered = rendered_text(&mut app, 100, 16);
-    assert!(rendered.contains("◇ explore · map config loading ⠏"));
+    assert!(rendered.contains("◇ explore · map config loading ◌"));
     assert_eq!(tool_status(&app, 1, 0), ToolCallStatus::Executing);
     assert!(app.has_executing_tool_calls());
 
@@ -3415,7 +3596,7 @@ fn partial_launch_notices_appear_only_after_execution_stops() {
             );
 
             let rendered = rendered_text(&mut app, 100, 20);
-            assert!(rendered.contains("◇ explore · first child ⠏"));
+            assert!(rendered.contains("◇ explore · first child ◌"));
             assert!(!rendered.contains("not launched"));
             assert!(!rendered.contains("subtasks ·"));
             assert!(!rendered.contains("subtask launch"));
@@ -3859,7 +4040,7 @@ fn launch_batch_notices_prefer_nonempty_metadata_counts_and_fall_back_to_argumen
             }
             assert_eq!(
                 line_text(lines.last().unwrap()),
-                "◇ explore · first child ⠏"
+                "◇ explore · first child ◌"
             );
         }
     }
@@ -4131,7 +4312,7 @@ fn concurrent_launch_rows_update_independently_before_the_result_batch() {
 
     let rendered = rendered_text(&mut app, 100, 20);
     assert!(rendered.contains("◇ explore · trace first path ✓"));
-    assert!(rendered.contains("◇ explore · trace second path ⠏"));
+    assert!(rendered.contains("◇ explore · trace second path ◌"));
     assert!(!rendered.contains("SECRET"));
     assert_eq!(tool_status(&app, 1, 0), ToolCallStatus::Executing);
     assert_eq!(tool_status(&app, 1, 2), ToolCallStatus::Executing);
@@ -4582,11 +4763,11 @@ fn explore_panes_inherit_profiles_and_override_nominal_build_turns() {
     views.handle_event(ctrl('i'));
     let rows = rendered_views_rows(&mut views, 160, 12);
     assert!(rows[0].contains("◂ Explore · inspect routing"));
-    assert!(rows[0].trim_end().ends_with("⠏ starting · inspect"));
+    assert!(rows[0].trim_end().ends_with("◌ starting · inspect"));
     assert!(
         rows[11]
             .trim_start()
-            .starts_with("● Explore · Compacting      runtime-explore/explore-v2"),
+            .starts_with("● Explore · Compacting   runtime-explore/explore-v2"),
         "{}",
         rows[11]
     );
@@ -4609,7 +4790,7 @@ fn explore_panes_inherit_profiles_and_override_nominal_build_turns() {
     assert!(
         rows[9]
             .trim_start()
-            .starts_with("● Explore · Normal      provider-explore/explore-model")
+            .starts_with("● Explore · Normal   provider-explore/explore-model")
     );
 }
 
@@ -5087,7 +5268,7 @@ fn skill_tool_calls_render_as_compact_rows_with_failures_surfaced() {
         }),
     );
     let rendered = rendered_text(&mut app, 100, 20);
-    assert!(rendered.contains("skill · commit ⠏"));
+    assert!(rendered.contains("skill · commit ◌"));
     assert!(
         rendered.matches("◆").count() == 1,
         "skill calls have exactly one logical header prefix"
@@ -5188,7 +5369,7 @@ fn reconcile_reports_renders_structured_rows_for_both_argument_encodings() {
         );
         assert_eq!(
             line_text(&lines[1]),
-            "◆ reconcile_reports · 4 disagreements · 4 decisions ⠏"
+            "◆ reconcile_reports · 4 disagreements · 4 decisions ◌"
         );
         assert_eq!(
             line_text(&lines[2]),
@@ -5260,8 +5441,8 @@ fn reconcile_reports_lifecycle_uses_semantic_labels_and_colors() {
             metadata: None,
             subtasks: Default::default(),
         },
-        "⠏",
-        TUI_DEFAULT.feedback.info,
+        "◌",
+        crate::theme::chrome_colors().running_summary,
     );
 
     let success_output =
@@ -5426,7 +5607,7 @@ fn reconcile_reports_count_labels_and_invalid_arguments_are_compact() {
     );
     assert_eq!(
         line_text(&empty_lines[1]),
-        "◆ reconcile_reports · 0 disagreements · 0 decisions ⠏"
+        "◆ reconcile_reports · 0 disagreements · 0 decisions ◌"
     );
     assert_eq!(empty_lines.len(), 2);
 
@@ -5465,7 +5646,7 @@ fn reconcile_reports_count_labels_and_invalid_arguments_are_compact() {
     );
     assert_eq!(
         line_text(&singular_lines[1]),
-        "◆ reconcile_reports · 1 disagreement · 1 decision ⠏"
+        "◆ reconcile_reports · 1 disagreement · 1 decision ◌"
     );
 
     let malformed_raw = "{\"disagreements\":[MALFORMED_SENTINEL";
@@ -5483,7 +5664,7 @@ fn reconcile_reports_count_labels_and_invalid_arguments_are_compact() {
     );
     assert_eq!(
         line_text(&malformed_lines[1]),
-        "◆ reconcile_reports · <invalid arguments> ⠏"
+        "◆ reconcile_reports · <invalid arguments> ◌"
     );
     assert_eq!(malformed_lines.len(), 2);
     assert!(!reconciliation_text(&malformed_lines).contains(malformed_raw));
@@ -5715,7 +5896,7 @@ fn submit_plan_tool_calls_render_compact_rows_for_both_argument_encodings() {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(rendered.contains("submit_plan ⠏"));
+        assert!(rendered.contains("submit_plan ◌"));
         assert!(!rendered.contains("submit_plan("));
         assert_eq!(rendered.matches("◆").count(), 1);
         assert!(!rendered.contains("## Implementation"));
@@ -5730,8 +5911,8 @@ fn submit_plan_tool_call_lifecycle_uses_semantic_labels_and_colors() {
         (
             ToolCallStatus::Executing,
             None,
-            "⠏",
-            TUI_DEFAULT.feedback.info,
+            "◌",
+            crate::theme::chrome_colors().running_summary,
         ),
         (
             ToolCallStatus::Finished,
@@ -7244,7 +7425,7 @@ fn acp_pane_title_tracks_safe_mode_status_usage_and_diagnostic_hint() {
     )));
     let rows = rendered_views_rows(&mut views, 160, 24);
     assert!(rows[0].contains("◂ ACP · Fake ACP"));
-    assert!(rows[0].contains("read-only · ⠏ running"));
+    assert!(rows[0].contains("read-only · ◌ running"));
     assert!(rows[22].contains("d diagnostics"));
     assert!(rows[23].contains("ACP · Normal"));
     assert!(rows[23].trim_end().ends_with("Ctx 1.2k/8k (15.0%)"));
@@ -7314,7 +7495,7 @@ fn acp_pane_transitions_from_resuming_to_running_without_losing_plan() {
     )));
     let rows = rendered_views_rows(&mut views, 160, 24);
     assert!(rows[0].contains("◂ ACP · Recovery ACP"));
-    assert!(rows[0].contains("plan · ⠏ resuming"));
+    assert!(rows[0].contains("plan · ◌ resuming"));
     for event in [
         AgentRunEvent::Plan {
             plan: AgentStructuredPlan {
@@ -7346,7 +7527,7 @@ fn acp_pane_transitions_from_resuming_to_running_without_losing_plan() {
     }
     let rows = rendered_views_rows(&mut views, 160, 24);
     assert!(rows[0].contains("◂ ACP · Recovery ACP"));
-    assert!(rows[0].contains("plan · ⠏ running"));
+    assert!(rows[0].contains("plan · ◌ running"));
     assert_eq!(rows.concat().matches("Retained recovery proof").count(), 1);
 }
 

@@ -39,26 +39,15 @@ pub fn paint_message_header(buffer: &mut Buffer, area: Rect, flags: &str) {
     if area.is_empty() {
         return;
     }
-    const TITLE: &str = "Message ";
     let width = usize::from(area.width);
-    let title = if width >= TITLE.len() && (flags.is_empty() || width >= TITLE.len() + 2 + 4) {
-        TITLE
-    } else {
-        ""
-    };
-    let reserve = if title.is_empty() { 0 } else { title.len() + 2 };
-    let flags = truncate_display_width(flags, width.saturating_sub(reserve));
+    let flags = truncate_display_width(flags, width);
     let right = area.right() - display_width(&flags) as u16;
-    let left = area.x + title.len() as u16;
     let rule_end = right.saturating_sub(u16::from(!flags.is_empty()));
     paint_rule(
         buffer,
-        Rect::new(left, area.y, rule_end.saturating_sub(left), 1),
+        Rect::new(area.x, area.y, rule_end.saturating_sub(area.x), 1),
         Style::new().fg(chrome_colors().rule),
     );
-    if !title.is_empty() {
-        buffer.set_string(area.x, area.y, title, dim_style());
-    }
     if !flags.is_empty() {
         buffer.set_string(right, area.y, flags, dim_style());
     }
@@ -107,19 +96,30 @@ mod tests {
     use ratatui::{buffer::Buffer, layout::Rect};
 
     #[test]
-    fn message_header_keeps_the_rule_between_caption_and_state_only() {
+    fn message_header_paints_a_clean_rule_with_right_aligned_state() {
         let area = Rect::new(2, 1, 18, 1);
-        for (flags, expected) in [
-            ("", "Message ──────────"),
-            ("busy", "Message ───── busy"),
-            ("e\u{301}cho flag", "Message ─ e\u{301}cho fl…"),
+        for (flags, expected, flag_x) in [
+            ("", "──────────────────", None),
+            ("busy", "───────────── busy", Some(16)),
+            ("e\u{301}cho flag", "──────── e\u{301}cho flag", Some(11)),
+            (
+                "e\u{301}cho flag very long",
+                "e\u{301}cho flag very lo…",
+                Some(2),
+            ),
         ] {
             let mut buffer = Buffer::empty(Rect::new(0, 0, 22, 3));
             paint_message_header(&mut buffer, area, flags);
             let row = (2..20).map(|x| buffer[(x, 1)].symbol()).collect::<String>();
             assert_eq!(row, expected);
-            assert_eq!(buffer[(2, 1)].fg, theme().text.muted);
-            assert_eq!(buffer[(10, 1)].fg, chrome_colors().rule);
+            if let Some(x) = flag_x {
+                assert_eq!(buffer[(x, 1)].fg, theme().text.muted);
+                if x > 2 {
+                    assert_eq!(buffer[(2, 1)].fg, chrome_colors().rule);
+                }
+            } else {
+                assert_eq!(buffer[(2, 1)].fg, chrome_colors().rule);
+            }
             for (x, y) in [(1, 1), (20, 1), (2, 0), (2, 2)] {
                 assert_eq!(buffer[(x, y)], ratatui::buffer::Cell::default());
             }
@@ -135,8 +135,10 @@ mod tests {
             for x in area.right()..30 {
                 assert_eq!(buffer[(x, 0)], ratatui::buffer::Cell::default());
             }
-            if (1..10).contains(&width) || (14..20).contains(&width) {
+            if (1..10).contains(&width) {
                 assert_eq!(buffer[(area.right() - 1, 0)].symbol(), "…");
+            } else if width >= 10 {
+                assert_eq!(buffer[(area.right() - 2, 0)].symbol(), "中");
             }
         }
     }

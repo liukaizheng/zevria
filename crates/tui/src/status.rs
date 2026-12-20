@@ -18,7 +18,7 @@ use crate::theme::{chrome_colors, theme};
 
 const SEPARATOR: &str = " · ";
 const GROUP_GAP: &str = "  ";
-const MODEL_GAP: &str = "      ";
+const MODEL_GAP: &str = "   ";
 const DOT: &str = "● ";
 const MIN_MODEL_CELLS: usize = 3;
 
@@ -208,7 +208,16 @@ impl<'a> ModelLabel<'a> {
                 .then(|| Label::new(format!("{}/", profile.provider))),
             name,
             reasoning: view.reasoning.map(|level| Label::new(level.as_str())),
-            tier: view.service_tier.map(|tier| Label::new(tier.as_str())),
+            tier: view
+                .service_tier
+                .filter(|tier| {
+                    !matches!(
+                        tier,
+                        zevria_foundation::ServiceTier::Auto
+                            | zevria_foundation::ServiceTier::Default
+                    )
+                })
+                .map(|tier| Label::new(tier.as_str())),
         })
     }
 
@@ -482,17 +491,18 @@ fn build_status(view: &StatusBarView, width: usize) -> Line<'_> {
             push_group_gap(&mut spans);
         }
         let model_style = Style::new().fg(colors.model);
+        let secondary_style = Style::new().fg(theme().text.secondary);
         if let Some(provider) = model.provider {
-            spans.push(provider.span(model_style));
+            spans.push(provider.span(metadata));
         }
         spans.push(model.name.span(model_style));
         if let Some(reasoning) = model.reasoning {
-            spans.push(Span::styled(SEPARATOR, model_style));
-            spans.push(reasoning.span(model_style));
+            spans.push(Span::styled(SEPARATOR, metadata));
+            spans.push(reasoning.span(secondary_style));
         }
         if let Some(tier) = model.tier {
-            spans.push(Span::styled(SEPARATOR, model_style));
-            spans.push(tier.span(Style::new().fg(colors.tier).add_modifier(Modifier::BOLD)));
+            spans.push(Span::styled(SEPARATOR, metadata));
+            spans.push(tier.span(Style::new().fg(colors.tier)));
         }
     }
     if !counts.is_empty() {
@@ -769,7 +779,7 @@ mod tests {
             let buffer = render(&view, width);
             let row = row_text(&buffer, buffer.area);
             assert!(
-                row.starts_with("● Build · Normal      test/model  1 job"),
+                row.starts_with("● Build · Normal   test/model  1 job"),
                 "{row}"
             );
             let telemetry = format!("Cache 82.9% (10.2k/12.3k) · {label}");
@@ -790,11 +800,14 @@ mod tests {
         view.reasoning = Some(ReasoningLevel::High);
         view.service_tier = Some(ServiceTier::Priority);
         for (width, gap, model) in [
-            (77, "  ", "model-wide · high · priority"),
-            (94, "      ", "model-wide · high · priority"),
-            (105, "  ", "model-wide · high · priority"),
-            (114, "  ", "provider/model-wide · high · priority"),
-            (150, "      ", "provider/model-wide · high · priority"),
+            (76, "  ", "model-wide · high · priority"),
+            (77, "   ", "model-wide · high · priority"),
+            (94, "   ", "model-wide · high · priority"),
+            (104, "  ", "model-wide · high · priority"),
+            (105, "   ", "model-wide · high · priority"),
+            (113, "  ", "provider/model-wide · high · priority"),
+            (114, "   ", "provider/model-wide · high · priority"),
+            (150, "   ", "provider/model-wide · high · priority"),
         ] {
             let buffer = render(&view, width);
             let row = row_text(&buffer, buffer.area);
@@ -807,14 +820,22 @@ mod tests {
                 &row,
                 "priority",
                 chrome_colors().footer.tier,
-                Modifier::BOLD,
+                Modifier::empty(),
             );
         }
-        view.service_tier = None;
-        let buffer = render(&view, 120);
-        let row = row_text(&buffer, buffer.area);
-        assert!(row.contains("provider/model-wide · high"), "{row}");
-        assert!(!row.contains("priority") && !row.contains("unset"));
+        for hidden_tier in [None, Some(ServiceTier::Auto), Some(ServiceTier::Default)] {
+            view.service_tier = hidden_tier;
+            let buffer = render(&view, 120);
+            let row = row_text(&buffer, buffer.area);
+            assert!(row.contains("provider/model-wide · high"), "{row}");
+            assert!(
+                !row.contains("priority")
+                    && !row.contains("auto")
+                    && !row.contains("default")
+                    && !row.contains("unset"),
+                "{hidden_tier:?}: {row}"
+            );
+        }
     }
 
     #[test]
@@ -843,8 +864,15 @@ mod tests {
             assert_style(
                 &buffer,
                 &row,
-                "… · high · ",
+                "…",
                 chrome_colors().footer.model,
+                Modifier::empty(),
+            );
+            assert_style(
+                &buffer,
+                &row,
+                "high",
+                theme().text.secondary,
                 Modifier::empty(),
             );
             assert_style(
@@ -852,7 +880,7 @@ mod tests {
                 &row,
                 "priority",
                 chrome_colors().footer.tier,
-                Modifier::BOLD,
+                Modifier::empty(),
             );
             if let Some(value) = expected_ctx {
                 assert_context_style(&buffer, &row, "Ctx ", value, false);
@@ -875,18 +903,18 @@ mod tests {
         view.service_tier = Some(ServiceTier::Priority);
         view.context.as_mut().unwrap().projected_input_tokens = Some(108_800);
 
-        for (width, model, gap) in [
-            (97, "ﾊﾟ/ｶﾞﾊﾟx", "  "),
-            (94, "ｶﾞﾊﾟx", "  "),
-            (93, "ｶﾞ…", "   "),
-            (92, "ｶﾞ…", "  "),
+        for (width, left_gap, model, gap) in [
+            (97, "  ", "ﾊﾟ/ｶﾞﾊﾟx", "  "),
+            (94, "  ", "ｶﾞﾊﾟx", "  "),
+            (93, "   ", "ｶﾞ…", "  "),
+            (92, "  ", "ｶﾞ…", "  "),
         ] {
             let buffer = render(&view, width);
             let row = row_text(&buffer, buffer.area);
             assert_eq!(
                 row,
                 format!(
-                    "● Build · Normal  {model} · high · priority{gap}Cache 82.9% (10.2k/12.3k) · Ctx 108.8k/128k (85.0%)"
+                    "● Build · Normal{left_gap}{model} · high · priority{gap}Cache 82.9% (10.2k/12.3k) · Ctx 108.8k/128k (85.0%)"
                 ),
                 "{width} cells"
             );
@@ -946,14 +974,15 @@ mod tests {
             &row,
             "fast",
             chrome_colors().footer.tier,
-            Modifier::BOLD,
+            Modifier::empty(),
         );
 
         let telemetry = "Cache 82.9% (10.2k/12.3k) · Ctx 11.7k/500k (2.3%)";
+        let roomy_left = "● Plan · Insert   gpt-6.3-astra · max · fast";
         let full_left = "● Plan · Insert  openai/gpt-6.3-astra · max · fast";
         for (width, height, cells, expected_left, gap) in [
             (98, 24, 94, left, "  "),
-            (98, 20, 96, left, "    "),
+            (98, 20, 96, roomy_left, "   "),
             (105, 24, 101, full_left, "  "),
         ] {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
@@ -1069,9 +1098,9 @@ mod tests {
                     chrome_colors().footer.metadata
                 );
                 let model_group = if width == 102 && state.starts_with("Reconnecting") {
-                    "  model"
+                    "   model"
                 } else {
-                    "      test/model"
+                    "   test/model"
                 };
                 assert!(
                     row.starts_with(&format!("● Build · {state}{model_group}  1 job  ")),
@@ -1173,7 +1202,7 @@ mod tests {
         let buffer = render(&view, 120);
         let row = row_text(&buffer, buffer.area);
         assert!(
-            row.starts_with("● Persistence degraded  Build · Normal      test/model  1 job"),
+            row.starts_with("● Persistence degraded  Build · Normal   test/model  1 job"),
             "{row}"
         );
         assert_style(
@@ -1230,9 +1259,10 @@ mod tests {
             subtasks: 1,
             ..build_view()
         };
-        let azure = Color::Rgb(0x38, 0xbd, 0xf8);
-        let amber = Color::Rgb(0xfb, 0xbf, 0x24);
-        let metadata = Color::Rgb(0x9c, 0xa3, 0xaf);
+        let azure = Color::Rgb(0x59, 0xbf, 0xf8);
+        let amber = Color::Rgb(0xf0, 0xc2, 0x5f);
+        let metadata = Color::Rgb(0x9c, 0xa5, 0xb3);
+        let secondary = Color::Rgb(0xbd, 0xc5, 0xd2);
         let model = "openai/gpt-6.2-astra · high · ";
         let counts = "1 job · 1 subtask";
         let telemetry = "Cache 82.9% (10.2k/12.3k) · Ctx 17.8k/128k (13.9%)";
@@ -1241,15 +1271,19 @@ mod tests {
             let state_label = format!(" · {state}");
             let buffer = render(&view, 140);
             let row = row_text(&buffer, buffer.area);
-            assert!(row.starts_with(&format!(
-                "● Build{state_label}      {model}priority  {counts}"
-            )));
+            assert!(row.starts_with(&format!("● Build{state_label}   {model}priority  {counts}")));
             assert!(row.ends_with(telemetry));
             for (label, color, modifier) in [
                 ("● Build", azure, Modifier::empty()),
                 (state_label.as_str(), metadata, Modifier::empty()),
-                (model, Color::Rgb(0xe6, 0xed, 0xf3), Modifier::empty()),
-                ("priority", Color::Rgb(0x4a, 0xde, 0x80), Modifier::BOLD),
+                ("openai/", metadata, Modifier::empty()),
+                (
+                    "gpt-6.2-astra",
+                    Color::Rgb(0xe6, 0xec, 0xf5),
+                    Modifier::empty(),
+                ),
+                ("high", secondary, Modifier::empty()),
+                ("priority", Color::Rgb(0x7c, 0xd7, 0x91), Modifier::empty()),
                 (counts, amber, Modifier::empty()),
                 (telemetry, metadata, Modifier::empty()),
             ] {

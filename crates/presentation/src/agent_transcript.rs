@@ -71,7 +71,7 @@ mod hosted_tests {
         };
         assert_eq!(group.members, [2, 3]);
         assert_eq!(group.status(), StatusIcon::Running);
-        assert_eq!(group.copy_text(), "Web actions · 2 · 1 ✓ · 1 ⠏");
+        assert_eq!(group.copy_text(), "Web actions · 2 · 1 ✓ · 1 ◌");
         assert_eq!(
             group
                 .actions

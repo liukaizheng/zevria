@@ -2137,7 +2137,7 @@ mod tests {
         assert_eq!(web.status(), crate::status_icon::StatusIcon::Running);
         assert_eq!(web.actions[0].kind, crate::blocks::WebActionKind::Search);
         assert_eq!(web.actions[0].queries, ["Rust"]);
-        assert_eq!(web.copy_text(), "Web search: Rust ⠏");
+        assert_eq!(web.copy_text(), "Web search: Rust ◌");
         let live_sources = sources_for(&conversation.history()[0]);
         assert_eq!(live_sources[0].url, "https://example.com/a");
         attempt.close(ResponseAttemptOutcome::Interrupted);

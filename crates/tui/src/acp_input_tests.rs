@@ -157,25 +157,25 @@ fn prompt_phase_badges_use_icons_and_keep_attempts_colors_and_copy() {
         (
             Some(PromptPhase::Dispatched),
             None,
-            " ⠏",
-            TUI_DEFAULT.feedback.info,
+            " ◌",
+            crate::theme::chrome_colors().running_summary,
         ),
         (
             Some(PromptPhase::Recovering),
             Some(3),
-            " ⠏ recovering 3",
+            " ◌ recovering 3",
             TUI_DEFAULT.feedback.warning,
         ),
         (
             Some(PromptPhase::Recovering),
             None,
-            " ⠏ recovering 0",
+            " ◌ recovering 0",
             TUI_DEFAULT.feedback.warning,
         ),
         (
             Some(PromptPhase::Cancelling),
             None,
-            " ⠏ cancelling",
+            " ◌ cancelling",
             TUI_DEFAULT.feedback.warning,
         ),
         (
@@ -213,6 +213,7 @@ fn prompt_phase_badges_use_icons_and_keep_attempts_colors_and_copy() {
                 separator_before: false,
                 item_gap_before: false,
                 folded: crate::fold::BlockFold::Expanded,
+                command_expanded: false,
                 appearance: TranscriptAppearance::Acp,
             },
         );
@@ -226,11 +227,11 @@ fn prompt_phase_badges_use_icons_and_keep_attempts_colors_and_copy() {
                 lines[0]
                     .spans
                     .iter()
-                    .find(|span| span.content == "⠏")
+                    .find(|span| span.content == "◌")
                     .unwrap()
                     .style
                     .fg,
-                Some(TUI_DEFAULT.feedback.info)
+                Some(crate::theme::chrome_colors().running_summary)
             );
         }
         assert_eq!(block.primary_copy(), "verbatim prompt");
@@ -1349,8 +1350,8 @@ fn native_status_spans_share_icons_and_colors_without_cards() {
             (
                 ToolCallStatus::Executing,
                 None,
-                "⠏",
-                TUI_DEFAULT.feedback.info,
+                "◌",
+                crate::theme::chrome_colors().running_summary,
             ),
             (
                 ToolCallStatus::Interrupted,
@@ -1419,7 +1420,10 @@ fn semantic_status_colors_cover_acp_and_native_without_changing_copy() {
     use crate::presentation::PresentedToolStatus as Status;
     for (status, color) in [
         (Status::Completed, TUI_DEFAULT.feedback.success),
-        (Status::Running, TUI_DEFAULT.feedback.info),
+        (
+            Status::Running,
+            crate::theme::chrome_colors().running_summary,
+        ),
         (Status::Failed, TUI_DEFAULT.feedback.error),
         (Status::Denied, TUI_DEFAULT.feedback.error),
         (Status::Interrupted, TUI_DEFAULT.feedback.warning),
@@ -1431,8 +1435,16 @@ fn semantic_status_colors_cover_acp_and_native_without_changing_copy() {
     for (status, glyph, color) in [
         ("completed", "✓", TUI_DEFAULT.feedback.success),
         ("finished", "✓", TUI_DEFAULT.feedback.success),
-        ("in_progress", "⠏", TUI_DEFAULT.feedback.info),
-        ("running", "⠏", TUI_DEFAULT.feedback.info),
+        (
+            "in_progress",
+            "◌",
+            crate::theme::chrome_colors().running_summary,
+        ),
+        (
+            "running",
+            "◌",
+            crate::theme::chrome_colors().running_summary,
+        ),
         ("failed", "✗", TUI_DEFAULT.feedback.error),
         ("error", "✗", TUI_DEFAULT.feedback.error),
         ("denied", "⊘", TUI_DEFAULT.feedback.error),

@@ -58,6 +58,7 @@ struct BlockFingerprint {
     appearance: TranscriptAppearance,
     inner_width: u16,
     prompt_group: Option<PresentationBlockId>,
+    command_expanded: bool,
 }
 
 /// Cached rendering of one semantic block. Role headers live with the first
@@ -100,6 +101,7 @@ impl PresentationBlockLayout {
                 item_gap_before: fingerprint.item_gap_before,
                 folded: fingerprint.folded,
                 appearance: fingerprint.appearance,
+                command_expanded: fingerprint.command_expanded,
             },
         );
         let visual = wrapped_rows(&lines, width);
@@ -948,6 +950,7 @@ fn conversation_fingerprints<'a>(
                 appearance,
                 inner_width: effective_width(block, appearance, width),
                 prompt_group: block.prompt_group,
+                command_expanded: entry_folds.is_block_default_expanded(block.id),
             };
             (index, block, fingerprint)
         })

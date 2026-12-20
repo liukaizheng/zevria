@@ -18,7 +18,7 @@ impl StatusIconColor for StatusIcon {
         let theme = crate::theme::theme();
         match self {
             Self::Pending | Self::Dismissed | Self::Updated | Self::Unknown => theme.text.muted,
-            Self::Running => theme.feedback.info,
+            Self::Running => crate::theme::chrome_colors().running_summary,
             Self::Done => theme.feedback.success,
             Self::Failed | Self::Denied => theme.feedback.error,
             Self::Interrupted => theme.feedback.warning,
@@ -48,12 +48,20 @@ mod tests {
                 assert_eq!(display_width(glyph), 1, "{status:?}");
             }
         }
-        for (frame, expected) in ["⠏", "⠹", "⠼", "⠧"].into_iter().enumerate() {
+        for (frame, expected) in ["◌", "○", "◎", "○"].into_iter().enumerate() {
             let glyph = StatusIcon::Running.glyph(frame);
             assert_eq!(glyph, expected);
             assert_eq!(display_width(glyph), 1, "running frame {frame}");
             assert_eq!(StatusIcon::Running.glyph(frame + 4), expected);
         }
-        assert_eq!(StatusIcon::Running.glyph(usize::MAX), "⠧");
+        assert_eq!(StatusIcon::Running.glyph(usize::MAX), "○");
+        assert_eq!(
+            super::StatusIconColor::color(StatusIcon::Running),
+            crate::theme::chrome_colors().running_summary
+        );
+        assert_eq!(
+            crate::jobs::job_ink(StatusIcon::Running),
+            super::StatusIconColor::color(StatusIcon::Running)
+        );
     }
 }

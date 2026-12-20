@@ -1103,21 +1103,25 @@ fn airy_composer_shares_the_canvas_and_keeps_live_actions_on_the_rule() {
     for (width, height) in [(160, 52), (120, 36), (80, 24), (36, 21)] {
         let frame = workspace_frame(&mut views, width, height);
         capture("Airy composer / waiting", &frame);
-        let title = height - 7;
+        let title = height - 6;
         let row = |y| buffer_row_text(&frame, y);
         assert_eq!(
             row(title),
-            format!("  Message {} busy  ", "─".repeat(usize::from(width - 17)))
+            format!("  {} busy  ", "─".repeat(usize::from(width - 9)))
         );
-        assert_eq!(frame[(2, title)].fg, theme().text.muted);
-        assert_eq!(frame[(10, title)].fg, chrome_colors().rule);
+        assert_eq!(frame[(2, title)].fg, chrome_colors().rule);
         assert_eq!(frame[(width - 3, title)].fg, theme().text.muted);
-        for y in [title - 1, title + 1, title + 3, title + 5] {
+        assert_eq!(
+            row(title + 2),
+            format!("  {}  ", "─".repeat(usize::from(width - 4)))
+        );
+        assert_eq!(frame[(2, title + 2)].fg, chrome_colors().rule);
+        for y in [title - 1, title + 4] {
             assert!(row(y).trim().is_empty(), "unexpected ink on row {y}");
         }
-        assert!(row(title + 2).starts_with("   › Press i to start typing"));
-        assert_eq!(frame[(3, title + 2)].fg, theme().roles.you);
-        let hints = row(title + 4);
+        assert!(row(title + 1).starts_with("  › Press i to start typing"));
+        assert_eq!(frame[(2, title + 1)].fg, theme().roles.you);
+        let hints = row(title + 3);
         assert!(hints.starts_with("  i input"));
         assert!(hints.ends_with("   ? help  "));
         assert!(!hints.contains('·'));
@@ -1130,9 +1134,10 @@ fn airy_composer_shares_the_canvas_and_keeps_live_actions_on_the_rule() {
     ));
     let frame = workspace_frame(&mut views, 120, 36);
     capture("Airy composer / typing", &frame);
-    assert!(buffer_row_text(&frame, 28).trim_end().ends_with(" busy"));
-    assert!(buffer_row_text(&frame, 30).starts_with("   › Also check tabs."));
-    assert!(buffer_row_text(&frame, 31).starts_with("     Keep the original fixture."));
+    assert!(buffer_row_text(&frame, 29).trim_end().ends_with(" busy"));
+    assert!(buffer_row_text(&frame, 30).starts_with("  › Also check tabs."));
+    assert!(buffer_row_text(&frame, 31).starts_with("    Keep the original fixture."));
+    assert!(buffer_row_text(&frame, 32).starts_with("  ──"));
     assert!(!buffer_row_text(&frame, 33).contains("? help"));
 }
 
@@ -1151,7 +1156,7 @@ fn normal_select_and_insert_share_the_same_transcript_at_four_sizes() {
             true,
         );
         let content = layout.conversation_content;
-        let canvas = Color::Rgb(0x26, 0x29, 0x30);
+        let canvas = Color::Rgb(0x28, 0x2c, 0x34);
         assert_eq!(before[(0, 0)].bg, canvas);
         for y in layout.prompt.y..layout.prompt.bottom() {
             for x in layout.prompt.x..layout.prompt.right() {
@@ -1164,8 +1169,15 @@ fn normal_select_and_insert_share_the_same_transcript_at_four_sizes() {
         assert!(
             buffer_row_text(&before, layout.message_header.y)
                 .trim_start()
-                .starts_with("Message ─")
+                .starts_with("──")
         );
+        if layout.message_footer.height > 0 {
+            assert!(
+                buffer_row_text(&before, layout.message_footer.y)
+                    .trim_start()
+                    .starts_with("──")
+            );
+        }
         if height == 52 {
             for required in [
                 "Provider unavailable",
@@ -1180,9 +1192,9 @@ fn normal_select_and_insert_share_the_same_transcript_at_four_sizes() {
                 assert!(contains(&before, required), "missing trace row: {required}");
             }
             for (label, ink) in [
-                ("› You", Color::Rgb(0x38, 0xbd, 0xf8)),
-                ("● Assistant", Color::Rgb(0xfd, 0xba, 0x74)),
-                ("◆ edit", Color::Rgb(0xc0, 0x84, 0xfc)),
+                ("› You", Color::Rgb(0x59, 0xbf, 0xf8)),
+                ("● Assistant", Color::Rgb(0xf6, 0xb6, 0x74)),
+                ("◆ edit", Color::Rgb(0xc6, 0x9e, 0xf7)),
             ] {
                 let y = (content.y..content.bottom())
                     .find(|&y| buffer_row_text(&before, y).trim_start().starts_with(label))
@@ -1206,15 +1218,22 @@ fn normal_select_and_insert_share_the_same_transcript_at_four_sizes() {
         }));
         if !layout.hints.is_empty() {
             let y = layout.hints.y;
+            let key_fg = Color::Rgb(0xbd, 0xc5, 0xd2);
+            let label_fg = Color::Rgb(0x9c, 0xa5, 0xb3);
             for (buffer, hint) in [(&before, "i input"), (&after, "y copy/params")] {
-                assert!(
-                    buffer_row_text(buffer, y).contains(hint),
-                    "{width}×{height}"
-                );
+                let text = buffer_row_text(buffer, y);
+                assert!(text.contains(hint), "{width}×{height}");
+                let hint_x = text.find(hint).unwrap() as u16;
+                assert_eq!(buffer[(hint_x, y)].fg, key_fg);
+                assert_eq!(buffer[(hint_x + 2, y)].fg, label_fg);
                 for x in layout.hints.x..layout.hints.right() {
                     let cell = &buffer[(x, y)];
                     if cell.symbol() != " " {
-                        assert_eq!(cell.fg, Color::Rgb(0x9c, 0xa3, 0xaf));
+                        assert!(
+                            cell.fg == key_fg || cell.fg == label_fg,
+                            "unexpected hint fg {:?} at ({x}, {y})",
+                            cell.fg
+                        );
                         assert_eq!(cell.bg, canvas);
                         assert_eq!(cell.modifier, Modifier::empty());
                     }

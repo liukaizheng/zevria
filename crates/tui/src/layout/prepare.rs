@@ -32,6 +32,7 @@ pub(crate) use roles::{
     native_assistant_header, presentation_role, render_compaction_divider, role_header,
 };
 pub(super) use roles::{render_pending_prompt, side_reference_lines};
+pub(crate) use tool::is_long_command_block;
 pub(super) use workflow::render_implementation_prompt_block;
 pub(crate) use workflow::{
     render_ensemble, render_job_notice, render_plan_artifact, render_plan_handoff,
@@ -52,6 +53,7 @@ pub(crate) struct ConversationBlockContext {
     pub(crate) item_gap_before: bool,
     pub(crate) folded: BlockFold,
     pub(crate) appearance: TranscriptAppearance,
+    pub(crate) command_expanded: bool,
 }
 
 fn status_span(icon: StatusIcon) -> Span<'static> {
@@ -64,7 +66,7 @@ fn checklist_style(icon: StatusIcon) -> Option<(&'static str, Style)> {
     let chrome = crate::theme::chrome_colors();
     let (glyph, ink) = match icon {
         StatusIcon::Done => ("✓", chrome.task_done),
-        StatusIcon::Running => ("/", chrome.task_active),
+        StatusIcon::Running => (StatusIcon::Running.glyph(0), chrome.task_active),
         StatusIcon::Pending => ("○", chrome.task_pending),
         _ => return None,
     };
@@ -278,6 +280,7 @@ pub(crate) fn render_conversation_block(
         item_gap_before,
         folded,
         appearance,
+        command_expanded,
     } = context;
     if folded == BlockFold::Merged {
         return RenderedBlockRows {
@@ -381,13 +384,14 @@ pub(crate) fn render_conversation_block(
             body.extend(text.split('\n').map(|line| Line::raw(line.to_owned())));
             fold_header = None;
         } else {
-            fold_header = render_presentation_block(block, &mut body, inner_width);
+            fold_header =
+                render_presentation_block(block, &mut body, inner_width, command_expanded);
         }
         for line in body {
             push_card_line(line, inner_width, inset, lines);
         }
     } else {
-        fold_header = render_presentation_block(block, lines, wrap_width);
+        fold_header = render_presentation_block(block, lines, wrap_width, command_expanded);
     }
     ensure_content_line(lines, content_start);
     if folded == BlockFold::Preview {

@@ -44,7 +44,7 @@ pub use workspace::SessionViews;
 use zevria_tui_input::SlashCommand;
 use zevria_tui_input::{command, completion, composer, question};
 #[cfg(test)]
-const SELECTION_BG: ratatui::style::Color = theme::rgb(0x32, 0x36, 0x3f);
+const SELECTION_BG: ratatui::style::Color = theme::rgb(0x35, 0x3a, 0x44);
 #[cfg(test)]
 use viewport::RowRange;
 #[cfg(test)]

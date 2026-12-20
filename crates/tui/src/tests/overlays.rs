@@ -2126,11 +2126,12 @@ fn bordered_popups_keep_controls_local_and_shared_hints_composer_only() {
     assert!(command_title.contains('┌'));
     assert!(rows.iter().any(|row| row.contains("Tab complete")));
     assert!(rows.iter().any(|row| row.contains("Esc cancel")));
-    assert!(rows[12].contains('└'));
-    assert!(rows[13].trim().is_empty());
-    assert!(rows[14].starts_with("  Message ─"));
-    assert!(rows[14].trim_end().ends_with(" command"));
-    assert!(rows[16].starts_with("   › /"));
+    assert!(rows[13].contains('└'));
+    assert!(rows[14].trim().is_empty());
+    assert!(rows[15].starts_with("  ─"));
+    assert!(rows[15].trim_end().ends_with(" command"));
+    assert!(rows[16].starts_with("  › /"));
+    assert!(rows[17].starts_with("  ─"));
     assert!(rows[18].contains("Ctrl+Enter send"));
     assert!(!rows[18].contains("↑/↓ select"));
     assert!(rows[19].trim().is_empty());

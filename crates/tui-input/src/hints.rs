@@ -10,7 +10,7 @@ use ratatui::{
 use zevria_tui_widgets::{
     chrome::{hint_description_style, hint_key_style},
     text::display_width,
-    theme::chrome_colors,
+    theme::{chrome_colors, theme},
 };
 
 const PANE_GAP: &str = "   ";
@@ -87,22 +87,33 @@ pub fn pane_hint_line(
     width: usize,
 ) -> Line<'static> {
     let (chosen, help) = fitted_bindings(context, eligibility, width);
-    let mut text = String::new();
+    let key_style = Style::new().fg(theme().text.secondary);
+    let label_style = Style::new().fg(chrome_colors().footer.hint);
+    let mut spans = Vec::new();
+    let mut used = 0;
     for binding in chosen {
-        if !text.is_empty() {
-            text.push_str(PANE_GAP);
+        if !spans.is_empty() {
+            spans.push(Span::raw(PANE_GAP));
+            used += PANE_GAP.len();
         }
-        text.push_str(&binding.hint_key_label());
-        text.push(' ');
-        text.push_str(eligibility.label(binding));
+        let key = binding.hint_key_label();
+        let label = eligibility.label(binding);
+        used += display_width(&key) + 1 + display_width(label);
+        spans.push(Span::styled(key, key_style));
+        spans.push(Span::styled(format!(" {label}"), label_style));
     }
     if let Some(help) = help {
-        let label = format!("{} {}", help.hint_key_label(), eligibility.label(help));
-        let gap = width.saturating_sub(display_width(&text) + display_width(&label));
-        text.extend(std::iter::repeat_n(' ', gap));
-        text.push_str(&label);
+        let key = help.hint_key_label();
+        let label = eligibility.label(help);
+        let help_width = display_width(&key) + 1 + display_width(label);
+        let gap = width.saturating_sub(used + help_width);
+        if gap > 0 {
+            spans.push(Span::raw(" ".repeat(gap)));
+        }
+        spans.push(Span::styled(key, key_style));
+        spans.push(Span::styled(format!(" {label}"), label_style));
     }
-    Line::styled(text, Style::new().fg(chrome_colors().footer.hint))
+    Line::from(spans)
 }
 
 pub fn hint_line(context: KeyContext, eligibility: &Eligibility, width: usize) -> Line<'static> {
@@ -207,5 +218,37 @@ mod tests {
         let text = hint_line(KeyContext::Composer, &eligibility, 200).to_string();
         assert!(!text.contains("send"));
         assert!(!text.contains("? help"));
+    }
+
+    #[test]
+    fn pane_hints_style_keys_brighter_than_descriptions_including_help() {
+        let line = pane_hint_line(KeyContext::OverlayList, &Eligibility::default(), 100);
+        let key_fg = Some(theme().text.secondary);
+        let label_fg = Some(chrome_colors().footer.hint);
+        assert_ne!(key_fg, label_fg);
+        let enter_key = line
+            .spans
+            .iter()
+            .find(|span| span.content == "Enter")
+            .expect("Enter key span");
+        let confirm_label = line
+            .spans
+            .iter()
+            .find(|span| span.content == " confirm")
+            .expect("confirm label span");
+        let help_key = line
+            .spans
+            .iter()
+            .find(|span| span.content == "?")
+            .expect("help key span");
+        let help_label = line
+            .spans
+            .iter()
+            .find(|span| span.content == " help")
+            .expect("help label span");
+        assert_eq!(enter_key.style.fg, key_fg);
+        assert_eq!(confirm_label.style.fg, label_fg);
+        assert_eq!(help_key.style.fg, key_fg);
+        assert_eq!(help_label.style.fg, label_fg);
     }
 }

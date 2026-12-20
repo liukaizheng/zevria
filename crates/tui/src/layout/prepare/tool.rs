@@ -13,20 +13,40 @@ use zevria_foundation::{
 
 use crate::app::{ToolCallState, ToolCallStatus};
 use crate::presentation::{
-    AcpToolPresentation, LaunchBatchNotice, ListMarker, image_facts_label, image_read_summary,
-    image_resized_label, launch_batch_notice, native_header_status, native_list, question_history,
-    sanitize_structured_list_field, tool_argument, tool_call_denied, tool_call_failed,
+    AcpToolPresentation, LaunchBatchNotice, ListMarker, PresentationBlock, PresentationBlockKind,
+    PresentedTool, image_facts_label, image_read_summary, image_resized_label, launch_batch_notice,
+    native_header_status, native_list, question_history, sanitize_structured_list_field,
+    tool_argument, tool_call_denied, tool_call_failed,
 };
 use crate::status_icon::{StatusIcon, StatusIconColor};
-use crate::theme::theme;
+use crate::theme::{chrome_colors, theme};
 
 use super::files::{FileToolKind, render_file_tool};
 use super::web::{render_web_activity, render_web_search};
-use super::{FoldHeader, push_plain_text, status_span, tool_prefix};
+use super::{FoldHeader, push_plain_text, status_span, tool_prefix, truncate_line_to_width};
 
 const MAX_SUBMIT_PLAN_TITLE_GRAPHEMES: usize = 80;
 const MAX_RECONCILIATION_LABEL_GRAPHEMES: usize = 96;
 const MAX_LAUNCH_DIAGNOSTIC_GRAPHEMES: usize = 240;
+const MULTILINE_COMMAND_MAX_UNFOLDED_LINES: usize = 5;
+const MULTILINE_COMMAND_PREVIEW_LINES: usize = 4;
+const MULTILINE_COMMAND_PREVIEW_LINE_MAX_ROWS: usize = 2;
+
+/// True when a native command block has enough body lines to start in a compact
+/// 4-line preview instead of dumping the full script inline.
+pub(crate) fn is_long_command_block(block: &PresentationBlock) -> bool {
+    let PresentationBlockKind::Tool(PresentedTool::Native { call, state }) = &block.kind else {
+        return false;
+    };
+    if call.function.name != COMMAND_TOOL_NAME {
+        return false;
+    }
+    let Some(command) = command_from_arguments(state) else {
+        return false;
+    };
+    let display = zevria_presentation::shell::display(&command);
+    multiline_command_body_count(&display.text) > MULTILINE_COMMAND_MAX_UNFOLDED_LINES
+}
 
 pub(super) fn render_acp_tool(
     tool: &AcpToolPresentation,
@@ -88,6 +108,7 @@ pub(super) fn render_tool_call(
     state: &ToolCallState,
     lines: &mut Vec<Line<'static>>,
     wrap_width: u16,
+    command_expanded: bool,
 ) -> Option<FoldHeader> {
     // Children remain separate blocks. Only information absent from those rows
     // warrants a batch notice; missing launches are a count, not an outcome.
@@ -222,58 +243,14 @@ pub(super) fn render_tool_call(
         if call.function.name == COMMAND_TOOL_NAME
             && let Some(command) = command_from_arguments(state)
         {
-            let display = zevria_presentation::shell::display(&command);
-            let mut command_lines = crate::syntax::highlighted_code_lines(
-                &display.text,
-                Some("bash"),
-                Style::default().fg(theme().roles.tools),
-            );
-            let live = state.command_job.as_ref();
-            let id = live.map(|job| &job.id).or_else(|| {
-                state
-                    .metadata
-                    .as_ref()?
-                    .detail
-                    .as_ref()?
-                    .command_job()
-                    .map(|job| &job.id)
-            });
-            let muted = Style::new().fg(theme().text.muted);
-            let mut badge = Vec::new();
-            if state.is_background_command()
-                && let Some(id) = id
-            {
-                badge.push(Span::styled(format!(" · background · {id}"), muted));
-                if let Some(job) = live {
-                    let ink = crate::jobs::job_ink(zevria_presentation::jobs::job_status_icon(
-                        &job.status,
-                    ));
-                    badge.push(Span::styled(" · ", muted));
-                    badge.push(Span::styled(job.status.to_string(), Style::new().fg(ink)));
-                }
-            }
-            if let Some(last) = command_lines.last_mut() {
-                last.spans.extend(badge.iter().cloned());
-            }
-            let mut label = command_lines.first().cloned().unwrap_or_default();
-            if command_lines.len() > 1 {
-                label.spans.extend(badge);
-            }
-            let header = FoldHeader {
-                label,
-                outcomes: vec![(status, None)],
-                counted: false,
-                edit_tail_width: 0,
-            };
-            if let Some(first) = command_lines.first_mut() {
-                first.spans.insert(0, tool_prefix());
-            }
-            if let Some(last) = command_lines.last_mut() {
-                last.spans.push(Span::raw(" "));
-                last.spans.push(status_span(status));
-            }
-            lines.extend(command_lines);
-            return Some(header);
+            return Some(render_command_tool(
+                &command,
+                state,
+                status,
+                lines,
+                wrap_width,
+                command_expanded,
+            ));
         }
         let header = FoldHeader::single(
             format!(
@@ -642,4 +619,466 @@ fn render_question_call(
         render_tool_diagnostic(state, lines);
     }
     header
+}
+
+struct ParsedHeredoc<'a> {
+    delimiter: &'a str,
+    body: &'a [&'a str],
+    closing: Option<&'a str>,
+    trailing: &'a [&'a str],
+}
+
+fn command_raw_lines(text: &str) -> Vec<&str> {
+    let trimmed = text.strip_suffix('\n').unwrap_or(text);
+    trimmed
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+        .collect()
+}
+
+fn multiline_command_body_count(text: &str) -> usize {
+    let raw = command_raw_lines(text);
+    if raw.len() <= 1 {
+        return 0;
+    }
+    if let Some(heredoc) = parse_heredoc(&raw) {
+        heredoc.body.len() + heredoc.trailing.len()
+    } else {
+        raw.len().saturating_sub(1)
+    }
+}
+
+fn render_command_tool(
+    command: &str,
+    state: &ToolCallState,
+    status: StatusIcon,
+    lines: &mut Vec<Line<'static>>,
+    wrap_width: u16,
+    command_expanded: bool,
+) -> FoldHeader {
+    let display = zevria_presentation::shell::display(command);
+    let raw = command_raw_lines(&display.text);
+    let muted = Style::new().fg(theme().text.muted);
+    let badge = command_job_badge(state, muted);
+
+    if raw.len() <= 1 {
+        let mut header_line = crate::syntax::highlighted_code_lines(
+            raw.first().copied().unwrap_or_default(),
+            Some("bash"),
+            Style::default().fg(theme().roles.tools),
+        )
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+        header_line.spans.extend(badge);
+        let header = FoldHeader {
+            label: header_line.clone(),
+            outcomes: vec![(status, None)],
+            counted: false,
+            edit_tail_width: 0,
+        };
+        header_line.spans.push(Span::raw(" "));
+        header_line.spans.push(status_span(status));
+        push_command_header(header_line, wrap_width, lines);
+        return header;
+    }
+
+    let heredoc = parse_heredoc(&raw);
+    let mut header_line = crate::syntax::highlighted_code_lines(
+        raw[0],
+        Some("bash"),
+        Style::default().fg(theme().roles.tools),
+    )
+    .into_iter()
+    .next()
+    .unwrap_or_default();
+    let count_for_label = heredoc
+        .as_ref()
+        .map_or(raw.len(), |doc| doc.body.len().max(1));
+    let line_word = if count_for_label == 1 {
+        "line"
+    } else {
+        "lines"
+    };
+    header_line.spans.push(Span::styled(
+        format!(" · {count_for_label} {line_word}"),
+        muted,
+    ));
+    header_line.spans.extend(badge);
+    let header = FoldHeader {
+        label: header_line.clone(),
+        outcomes: vec![(status, None)],
+        counted: false,
+        edit_tail_width: 0,
+    };
+    header_line.spans.push(Span::raw(" "));
+    header_line.spans.push(status_span(status));
+    push_command_header(header_line, wrap_width, lines);
+
+    let body_fallback = Style::default().fg(theme().text.primary);
+    let (content_body, closing_line, trailing_body) = if let Some(doc) = heredoc {
+        let lang = detect_heredoc_language(raw[0], doc.delimiter);
+        let body = if doc.body.is_empty() {
+            Vec::new()
+        } else {
+            crate::syntax::highlighted_code_lines(
+                &doc.body.join("\n"),
+                lang.as_deref(),
+                body_fallback,
+            )
+        };
+        let trailing = if doc.trailing.is_empty() {
+            Vec::new()
+        } else {
+            crate::syntax::highlighted_code_lines(
+                &doc.trailing.join("\n"),
+                Some("bash"),
+                body_fallback,
+            )
+        };
+        (body, doc.closing, trailing)
+    } else {
+        let mut all =
+            crate::syntax::highlighted_code_lines(&raw.join("\n"), Some("bash"), body_fallback);
+        let body = if all.len() > 1 {
+            all.split_off(1)
+        } else {
+            Vec::new()
+        };
+        (body, None, Vec::new())
+    };
+
+    let total_body_lines = content_body.len() + trailing_body.len();
+    let preview_truncated =
+        !command_expanded && total_body_lines > MULTILINE_COMMAND_MAX_UNFOLDED_LINES;
+    if preview_truncated {
+        let mut shown = 0;
+        for line in content_body
+            .into_iter()
+            .chain(trailing_body)
+            .take(MULTILINE_COMMAND_PREVIEW_LINES)
+        {
+            push_command_body_line(
+                line,
+                wrap_width,
+                Some(MULTILINE_COMMAND_PREVIEW_LINE_MAX_ROWS),
+                lines,
+            );
+            shown += 1;
+        }
+        let hidden = total_body_lines.saturating_sub(shown);
+        if hidden > 0 {
+            let word = if hidden == 1 { "line" } else { "lines" };
+            push_command_body_line(
+                Line::from(Span::styled(format!("… {hidden} more {word}"), muted)),
+                wrap_width,
+                None,
+                lines,
+            );
+        }
+    } else {
+        for line in content_body {
+            push_command_body_line(line, wrap_width, None, lines);
+        }
+        if let Some(delim) = closing_line {
+            push_command_body_line(
+                Line::from(Span::styled(delim.to_owned(), muted)),
+                wrap_width,
+                None,
+                lines,
+            );
+        }
+        for line in trailing_body {
+            push_command_body_line(line, wrap_width, None, lines);
+        }
+    }
+    header
+}
+
+fn command_job_badge(state: &ToolCallState, muted: Style) -> Vec<Span<'static>> {
+    let live = state.command_job.as_ref();
+    let id = live.map(|job| &job.id).or_else(|| {
+        state
+            .metadata
+            .as_ref()?
+            .detail
+            .as_ref()?
+            .command_job()
+            .map(|job| &job.id)
+    });
+    let mut badge = Vec::new();
+    if state.is_background_command()
+        && let Some(id) = id
+    {
+        badge.push(Span::styled(format!(" · background · {id}"), muted));
+        if let Some(job) = live {
+            let ink = crate::jobs::job_ink(zevria_presentation::jobs::job_status_icon(&job.status));
+            badge.push(Span::styled(" · ", muted));
+            badge.push(Span::styled(job.status.to_string(), Style::new().fg(ink)));
+        }
+    }
+    badge
+}
+
+/// Wrap a command title line so continuation rows hang under the command text
+/// (col +2) rather than colliding with the leading `◆ ` marker.
+fn push_command_header(mut line: Line<'static>, wrap_width: u16, lines: &mut Vec<Line<'static>>) {
+    if wrap_width < 4 {
+        line.spans.insert(0, tool_prefix());
+        lines.push(line);
+        return;
+    }
+    let wrapped = crate::text::wrap_lines(&[line], wrap_width - 2);
+    for (index, mut row) in wrapped.into_iter().enumerate() {
+        let prefix = if index == 0 {
+            tool_prefix()
+        } else {
+            Span::raw("  ")
+        };
+        row.spans.insert(0, prefix);
+        lines.push(row);
+    }
+}
+
+/// Emit one multiline command body line inside the calm `  │ ` rail, keeping
+/// every wrapped continuation row aligned inside the rail.
+fn push_command_body_line(
+    line: Line<'static>,
+    wrap_width: u16,
+    max_rows: Option<usize>,
+    lines: &mut Vec<Line<'static>>,
+) {
+    let rail_style = Style::new().fg(chrome_colors().rule);
+    if wrap_width < 4 {
+        lines.push(line);
+        return;
+    }
+    if wrap_width < 8 {
+        let wrapped = crate::text::wrap_lines(&[line], wrap_width - 2);
+        for mut row in wrapped {
+            row.spans.insert(0, Span::raw("  "));
+            lines.push(row);
+        }
+        return;
+    }
+    let body_width = wrap_width - 4;
+    let mut wrapped = crate::text::wrap_lines(&[line], body_width);
+    if wrapped.is_empty() {
+        wrapped.push(Line::default());
+    }
+    let truncated = max_rows.is_some_and(|limit| wrapped.len() > limit);
+    if let Some(limit) = max_rows
+        && truncated
+    {
+        wrapped.truncate(limit);
+        if let Some(last) = wrapped.last_mut() {
+            let mut spans = truncate_line_to_width(last, usize::from(body_width).saturating_sub(1));
+            spans.push(Span::styled("…", Style::new().fg(theme().text.muted)));
+            *last = Line::from(spans);
+        }
+    }
+    for mut row in wrapped {
+        row.spans.insert(0, Span::styled("  │ ", rail_style));
+        lines.push(row);
+    }
+}
+
+fn parse_heredoc<'a>(raw: &'a [&'a str]) -> Option<ParsedHeredoc<'a>> {
+    let first = raw.first().copied()?;
+    let (delimiter, strip_tabs) = extract_heredoc_delimiter(first)?;
+    let rest = &raw[1..];
+    let closing_pos = rest.iter().position(|line| {
+        let candidate = if strip_tabs {
+            line.trim_start_matches('\t')
+        } else {
+            *line
+        };
+        candidate == delimiter
+    });
+    match closing_pos {
+        Some(pos) => Some(ParsedHeredoc {
+            delimiter,
+            body: &rest[..pos],
+            closing: Some(rest[pos]),
+            trailing: &rest[pos + 1..],
+        }),
+        None => Some(ParsedHeredoc {
+            delimiter,
+            body: rest,
+            closing: None,
+            trailing: &[],
+        }),
+    }
+}
+
+fn extract_heredoc_delimiter(line: &str) -> Option<(&str, bool)> {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        if in_single {
+            if b == b'\'' {
+                in_single = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_double {
+            if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_double = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'\\' => escaped = true,
+            b'\'' => in_single = true,
+            b'"' => in_double = true,
+            b'<' if i + 1 < bytes.len() && bytes[i + 1] == b'<' => {
+                // Skip `<<<` herestrings.
+                if i + 2 < bytes.len() && bytes[i + 2] == b'<' {
+                    i += 3;
+                    continue;
+                }
+                let mut pos = i + 2;
+                let strip_tabs = pos < bytes.len() && bytes[pos] == b'-';
+                if strip_tabs {
+                    pos += 1;
+                }
+                while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t') {
+                    pos += 1;
+                }
+                if pos >= bytes.len() {
+                    return None;
+                }
+                let delim = match bytes[pos] {
+                    b'\'' | b'"' => {
+                        let quote = bytes[pos];
+                        let start = pos + 1;
+                        let end = line[start..].find(quote as char).map(|off| start + off)?;
+                        &line[start..end]
+                    }
+                    b'\\' => {
+                        let start = pos + 1;
+                        let end = line[start..]
+                            .find(|c: char| {
+                                c.is_whitespace() || matches!(c, ';' | '|' | '&' | '>' | '<' | ')')
+                            })
+                            .map_or(line.len(), |off| start + off);
+                        &line[start..end]
+                    }
+                    _ => {
+                        let start = pos;
+                        let end = line[start..]
+                            .find(|c: char| {
+                                c.is_whitespace()
+                                    || matches!(c, ';' | '|' | '&' | '>' | '<' | ')' | '#')
+                            })
+                            .map_or(line.len(), |off| start + off);
+                        &line[start..end]
+                    }
+                };
+                if !delim.is_empty() {
+                    return Some((delim, strip_tabs));
+                }
+                return None;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn detect_heredoc_language(first_line: &str, delimiter: &str) -> Option<String> {
+    let head = first_line.split("<<").next().unwrap_or(first_line);
+    // 1. Check interpreter tokens before `<<`.
+    for raw_token in head.split_whitespace() {
+        let token = raw_token.trim_matches(|c| matches!(c, '\'' | '"' | ';' | '(' | ')'));
+        if token.is_empty() || token.starts_with('-') || token.contains('=') {
+            continue;
+        }
+        let prog = token
+            .rsplit('/')
+            .next()
+            .unwrap_or(token)
+            .to_ascii_lowercase();
+        let lang = match prog.as_str() {
+            "python" | "python2" | "python3" | "pypy" | "pypy3" => Some("py"),
+            p if p.starts_with("python3.") || p.starts_with("python2.") => Some("py"),
+            "node" | "nodejs" | "bun" | "deno" => Some("js"),
+            "ruby" => Some("rb"),
+            "perl" => Some("pl"),
+            "php" => Some("php"),
+            "lua" | "luajit" => Some("lua"),
+            "bash" | "sh" | "zsh" | "dash" | "ksh" => Some("bash"),
+            "sqlite3" | "psql" | "mysql" | "mariadb" | "duckdb" => Some("sql"),
+            "rscript" => Some("r"),
+            _ => None,
+        };
+        if let Some(lang) = lang {
+            return Some(lang.to_owned());
+        }
+    }
+    // 2. Check target path extensions (e.g. `cat <<'EOF' > script.py` or `tee foo.rs`).
+    let mut expect_path = false;
+    for raw_token in first_line.split_whitespace() {
+        let token = raw_token.trim_matches(|c| matches!(c, '\'' | '"' | ';' | ')'));
+        if matches!(token, ">" | ">>" | "1>" | "1>>" | "tee") {
+            expect_path = true;
+            continue;
+        }
+        let candidate = if expect_path {
+            expect_path = false;
+            Some(token)
+        } else {
+            token
+                .strip_prefix(">>")
+                .or_else(|| token.strip_prefix('>'))
+                .filter(|s| !s.is_empty())
+        };
+        if let Some(path) = candidate
+            && let Some(ext) = std::path::Path::new(path)
+                .extension()
+                .and_then(|ext| ext.to_str())
+            && crate::syntax::grammar_for_token(ext).is_some()
+        {
+            return Some(ext.to_owned());
+        }
+    }
+    // 3. Fall back to delimiter hint (`PY`, `SQL`, `JSON`, etc.).
+    let delim_lower = delimiter.to_ascii_lowercase();
+    let from_delim = match delim_lower.as_str() {
+        "py" | "python" => Some("py"),
+        "js" | "mjs" | "cjs" | "javascript" => Some("js"),
+        "ts" | "typescript" => Some("ts"),
+        "sh" | "bash" | "zsh" => Some("bash"),
+        "sql" => Some("sql"),
+        "rb" | "ruby" => Some("rb"),
+        "rs" | "rust" => Some("rs"),
+        "c" => Some("c"),
+        "cpp" | "cxx" | "cc" => Some("cpp"),
+        "go" => Some("go"),
+        "json" => Some("json"),
+        "yaml" | "yml" => Some("yaml"),
+        "toml" => Some("toml"),
+        "html" | "xml" => Some("html"),
+        "md" | "markdown" => Some("md"),
+        "css" => Some("css"),
+        "pl" | "perl" => Some("pl"),
+        "php" => Some("php"),
+        "lua" => Some("lua"),
+        _ => None,
+    };
+    from_delim.map(str::to_owned)
 }

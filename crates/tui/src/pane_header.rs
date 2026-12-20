@@ -403,7 +403,7 @@ mod tests {
 
         for (status, suffix) in [
             (SideChatStatus::Idle, "abc123 · read-only"),
-            (SideChatStatus::Running, "abc123 · ⠏ running · read-only"),
+            (SideChatStatus::Running, "abc123 · ◌ running · read-only"),
             (SideChatStatus::Failed, "abc123 · ✗ failed · read-only"),
         ] {
             let chat = PaneHeaderView::from_identity(
@@ -447,7 +447,7 @@ mod tests {
         assert!(text.starts_with("◂ ACP · Claude Code"));
         assert!(
             text.ends_with(
-                "read-only · proposal r2 · 1 queued · baseline · disconnected · ⠏ running"
+                "read-only · proposal r2 · 1 queued · baseline · disconnected · ◌ running"
             ),
             "{text}"
         );
@@ -456,7 +456,7 @@ mod tests {
         assert_eq!(rendered[(warning_x as u16, 0)].fg, theme().feedback.warning);
         assert!(!live.has_badge("inspect"));
         let narrow = row_text(&render(&live, 56));
-        for kept in ["Claude Code", "baseline", "disconnected", "⠏ running"] {
+        for kept in ["Claude Code", "baseline", "disconnected", "◌ running"] {
             assert!(narrow.contains(kept), "{narrow}");
         }
         for dropped in ["read-only", "proposal", "queued"] {
@@ -566,7 +566,7 @@ mod tests {
             WorkerHeaderBadges::default(),
         );
         let prefix = "◂ Build · ";
-        let scope = "…/book-1 · ⠏ running";
+        let scope = "…/book-1 · ◌ running";
         let with_inspect = format!("{scope} · inspect");
         let preferred_left = display_width(prefix) + 32;
         let width = (preferred_left + 1 + display_width(&with_inspect)) as u16;
@@ -580,7 +580,7 @@ mod tests {
         assert!(row_text(&render(&view, width - 1)).ends_with(scope));
         let too_narrow_for_scope = (preferred_left + display_width(scope)) as u16;
         let narrow = row_text(&render(&view, too_narrow_for_scope));
-        assert!(narrow.ends_with("⠏ running"));
+        assert!(narrow.ends_with("◌ running"));
         assert!(!narrow.contains("book-1"));
     }
 
@@ -599,7 +599,7 @@ mod tests {
             false,
             WorkerHeaderBadges::default(),
         );
-        let source = "◂ Build · 用户 e\u{301} 🧑🏽‍💻 detailed title projects/e\u{301}/🧑🏽‍💻/用户 ⠏ running · historical · inspect … □";
+        let source = "◂ Build · 用户 e\u{301} 🧑🏽‍💻 detailed title projects/e\u{301}/🧑🏽‍💻/用户 ◌ running · historical · inspect … □";
         let graphemes = source.graphemes(true).collect::<Vec<_>>();
         let bounds = Rect::new(5, 7, 165, 3);
         let mut original = Buffer::empty(bounds);

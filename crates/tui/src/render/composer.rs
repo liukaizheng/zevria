@@ -39,6 +39,11 @@ pub(super) fn render_composer_surface(
         flags.push_str("pasting");
     }
     crate::chrome::paint_message_header(frame.buffer_mut(), layout.message_header, &flags);
+    paint_rule(
+        frame.buffer_mut(),
+        layout.message_footer,
+        Style::new().fg(chrome_colors().rule),
+    );
     let text_area = geometry.text;
     let viewport_rows = usize::from(text_area.height);
     let total_rows = composer_layout.rows().len();

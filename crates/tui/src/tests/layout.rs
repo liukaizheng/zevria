@@ -11,7 +11,7 @@ fn narrow_composer_wraps_words_without_mutating_separator_bytes() {
     app.set_input_for_test(input, 6);
 
     let rows = rendered_rows(&mut app, 16, 12);
-    assert_eq!(app.composer_width(), 10);
+    assert_eq!(app.composer_width(), 11);
     assert_eq!(app.input(), input);
     let hello_row = rows
         .iter()
@@ -23,14 +23,14 @@ fn narrow_composer_wraps_words_without_mutating_separator_bytes() {
         .expect("second wrapped composer row");
     assert_eq!(world_row, hello_row + 1);
     assert_eq!(
-        rows[world_row].chars().nth(4),
+        rows[world_row].chars().nth(3),
         Some('w'),
         "the hidden separator does not indent the wrapped word"
     );
     assert!(!rows[hello_row].contains("wo"));
     assert_eq!(
         cursor_position_after_render(&mut app, 16, 12),
-        Position::new(9, hello_row as u16),
+        Position::new(8, hello_row as u16),
         "an interior hidden-space caret aliases the visible end of hello"
     );
 }
@@ -42,13 +42,13 @@ fn focused_vertical_arrows_follow_soft_wraps_without_scrolling_the_transcript() 
     for ch in "abcdefghi".chars() {
         app.handle_event(key(KeyCode::Char(ch)));
     }
-    // Twelve columns leave six after insets, prompt prefix and scroll track.
+    // Twelve columns leave seven after insets, prompt prefix and scroll track.
     let _ = rendered_text(&mut app, 12, 12);
-    assert_eq!(app.composer_width(), 6);
+    assert_eq!(app.composer_width(), 7);
     app.set_view_for_test(7, false);
 
     assert_eq!(app.handle_event(key(KeyCode::Up)), None);
-    assert_eq!(app.input_cursor(), 3);
+    assert_eq!(app.input_cursor(), 2);
     assert_eq!(app.view_scroll(), 7, "Up is owned by the focused composer");
     assert_eq!(app.handle_event(key(KeyCode::Down)), None);
     assert_eq!(app.input_cursor(), app.input().len());
@@ -101,11 +101,11 @@ fn open_editor_keeps_the_caret_on_the_same_grapheme_across_layout_thresholds() {
     let draft = "one\n界abc";
     app.set_input_for_test(draft, "one\n界a".len());
     for (width, height, position) in [
-        (120, 36, Position::new(8, 31)),
-        (80, 21, Position::new(8, 16)),
-        (60, 20, Position::new(7, 16)),
-        (24, 8, Position::new(7, 6)),
-        (120, 36, Position::new(8, 31)),
+        (120, 36, Position::new(7, 31)),
+        (80, 21, Position::new(7, 16)),
+        (60, 20, Position::new(6, 16)),
+        (24, 8, Position::new(6, 6)),
+        (120, 36, Position::new(7, 31)),
     ] {
         app.handle_event(Event::Resize(width, height));
         assert_eq!(
@@ -286,13 +286,14 @@ fn compact_frames_reserve_the_same_gutter_in_normal_and_select() {
             buffer_row_text(&buffer, 1)
                 .starts_with(&format!("{}workspace fixture", " ".repeat(gutter + 2)))
         );
-        let title_y = height - if height >= 21 { 7 } else { 5 };
-        assert_eq!(buffer[(gutter as u16, title_y)].symbol(), "M");
+        let title_y = height - if height >= 21 { 6 } else { 5 };
+        assert_eq!(buffer[(gutter as u16, title_y)].symbol(), "─");
         assert!(
             buffer_row_text(&buffer, title_y)
                 .trim_start()
-                .starts_with("Message ─")
+                .starts_with("──")
         );
+        assert_eq!(buffer[(gutter as u16, title_y + 2)].symbol(), "─");
         assert!(
             !buffer
                 .content()
@@ -395,12 +396,13 @@ fn message_caption_prefix_flags_multiline_and_short_cursor_are_rendered() {
             toggle_mode_with_ack(&mut app);
         }
         let buffer = rendered_buffer(&mut app, 80, 20);
-        assert!(buffer_row_text(&buffer, 14).starts_with(" Message ─"));
-        assert_eq!(buffer[(2, 15)].symbol(), "›");
-        assert_eq!(buffer[(2, 15)].fg, TUI_DEFAULT.roles.you);
-        assert_eq!(buffer[(4, 15)].symbol(), "f");
-        assert_eq!(buffer[(4, 16)].symbol(), "s");
-        assert_eq!(buffer[(4, 16)].bg, TUI_DEFAULT.surfaces.canvas);
+        assert!(buffer_row_text(&buffer, 14).starts_with(" ──"));
+        assert_eq!(buffer[(1, 15)].symbol(), "›");
+        assert_eq!(buffer[(1, 15)].fg, TUI_DEFAULT.roles.you);
+        assert_eq!(buffer[(3, 15)].symbol(), "f");
+        assert_eq!(buffer[(3, 16)].symbol(), "s");
+        assert_eq!(buffer[(3, 16)].bg, TUI_DEFAULT.surfaces.canvas);
+        assert!(buffer_row_text(&buffer, 17).starts_with(" ──"));
     }
     let artifact = test_plan_artifact();
     app.restore_plan_state(PlanWorkflowState::Planning {
@@ -1259,7 +1261,7 @@ fn timer_only_tails_reuse_one_blank_history_gap_without_a_leading_gap() {
                         .sum();
                     let status_y = content.y + entries_total as u16;
                     assert_eq!(app.view_scroll(), 0);
-                    assert_eq!(buffer[(content.x, status_y)].symbol(), "⠏", "{event:?}");
+                    assert_eq!(buffer[(content.x, status_y)].symbol(), "◌", "{event:?}");
                     assert!(full_width_message_separator_rows(&buffer, false).is_empty());
                     assert!(
                         (content.y..content.bottom())
@@ -1367,7 +1369,7 @@ fn real_streamed_messages_keep_chat_separators_and_own_a_blank_status_boundary()
                     );
                 }
                 assert_blank_conversation_row(&buffer, gap_y);
-                assert!(buffer_row_text(&buffer, gap_y + 1).contains("⠏ Turn #1 ·"));
+                assert!(buffer_row_text(&buffer, gap_y + 1).contains("◌ Turn #1 ·"));
                 assert!(
                     !stream_lines
                         .iter()
@@ -1378,7 +1380,7 @@ fn real_streamed_messages_keep_chat_separators_and_own_a_blank_status_boundary()
                     crate::layout::prepare::wrapped_height(stream_lines, content.width)
                 );
                 let status_height = crate::layout::prepare::wrapped_height(
-                    &[ratatui::text::Line::raw("⠏ Turn #1 · 0s elapsed")],
+                    &[ratatui::text::Line::raw("◌ Turn #1 · 0s")],
                     content.width,
                 );
                 for y in gap_y + 1..gap_y + 1 + status_height as u16 {
@@ -1476,7 +1478,7 @@ fn wrapped_tail_boundaries_project_correctly_when_scrolled_or_bottom_followed() 
                 let status_text = status_text.split_whitespace().collect::<Vec<_>>().join(" ");
                 assert_eq!(
                     status_text,
-                    "⠏ ⚠ reconnecting (attempt 2) · next attempt in 4s · retrying up to 4m 44s · 0s request interrupted: **literal error** with enough words to wrap last error row"
+                    "◌ ⚠ reconnecting (attempt 2) · next attempt in 4s · retrying up to 4m 44s · 0s request interrupted: **literal error** with enough words to wrap last error row"
                 );
             }
             for height in [4, 8, 12, 20] {
@@ -1985,7 +1987,7 @@ fn busy_without_streaming_shows_roleless_running_status() {
         .map(|y| buffer_row_text(&buffer, y))
         .collect::<String>();
     assert!(!rendered.contains("Assistant"));
-    assert!(rendered.contains("⠏ Running · 0s elapsed"));
+    assert!(rendered.contains("◌ Running · 0s"));
     assert!(!rendered.contains("Turn #"));
     let content = conversation_content_area(&buffer, false);
     assert_eq!(buffer[(1, content.y)].symbol(), " ");
@@ -2155,7 +2157,8 @@ fn workspace_header_follows_idle_mode_with_composer_and_status() {
             .map(|x| buffer[(x, 1)].clone())
             .collect::<Vec<_>>();
         assert_workspace_header_rule(&rule);
-        assert!(buffer_row_text(buffer, 17).starts_with("  Message ─"));
+        assert!(buffer_row_text(buffer, 18).starts_with("  ──"));
+        assert!(buffer_row_text(buffer, 20).starts_with("  ──"));
         assert!(buffer_row_text(buffer, 23).contains(mode));
         assert_eq!(buffer[(2, 23)].fg, accent);
         assert_eq!(buffer[(2, 23)].modifier, Modifier::empty());

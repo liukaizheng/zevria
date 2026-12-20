@@ -166,7 +166,7 @@ fn hosted_header_stays_live_while_its_native_command_executes() {
             "● Assistant · #(1 - 1) · {}",
             crate::text::format_elapsed(Duration::from_secs(seconds))
         )));
-        assert!(text.contains("slow command ⠏"));
+        assert!(text.contains("slow command ◌"));
         assert!(!app.render_parts().pending_header);
         assert_eq!(app.view_cache().block_rebuilds, rebuilt);
     }
@@ -573,8 +573,8 @@ fn unknown_actions_split_and_refresh_only_changed_layouts() {
 #[test]
 fn web_action_icons_follow_terminal_evidence_instead_of_attempt_outcome() {
     for (status, confirmed, outcome, glyph) in [
-        (Status::InProgress, None, Outcome::InProgress, "⠏"),
-        (Status::Searching, None, Outcome::InProgress, "⠏"),
+        (Status::InProgress, None, Outcome::InProgress, "◌"),
+        (Status::Searching, None, Outcome::InProgress, "◌"),
         (
             Status::Completed,
             Some(Status::Completed),
@@ -619,8 +619,8 @@ fn web_action_icons_follow_terminal_evidence_instead_of_attempt_outcome() {
 fn metadata_free_acp_hosted_search_uses_the_shared_status_icons() {
     for (status, glyph) in [
         ("pending", "○"),
-        ("in_progress", "⠏"),
-        ("running", "⠏"),
+        ("in_progress", "◌"),
+        ("running", "◌"),
         ("completed", "✓"),
         ("finished", "✓"),
         ("failed", "✗"),

@@ -2212,7 +2212,7 @@ mod side_chat_tests {
         assert!(
             status
                 .trim_start()
-                .starts_with("● Plan · Normal      fixture/profile")
+                .starts_with("● Plan · Normal   fixture/profile")
         );
         assert!(!status.contains("side chat"));
 
@@ -2248,7 +2248,7 @@ mod side_chat_tests {
             ..SessionStreamBatch::default()
         });
         let (header, _, status) = chrome(&mut views);
-        assert!(header.contains("⠏ running · read-only"));
+        assert!(header.contains("◌ running · read-only"));
         assert!(status.contains("Plan · Streaming"));
         views.apply(SessionEvent::SideChat(SideChatEvent::Failed {
             id,

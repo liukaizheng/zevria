@@ -11,12 +11,12 @@ use crate::{
     app::UiAction,
     hints::{Eligibility, hint_line},
     input::{Action, ChordState, KeyContext},
-    status_icon::StatusIcon,
+    status_icon::{StatusIcon, StatusIconColor},
     text::truncate_display_width,
     viewport::render_scrollbar,
 };
 use ratatui::crossterm::event::KeyEvent;
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use zevria_tui_widgets::overlay::{ListNav, ListOutcome, modal};
 
 const CONTEXT: KeyContext = KeyContext::SideChatsList;
@@ -140,22 +140,31 @@ impl SideChatsOverlay {
         let range = self.nav.viewport.visible_range();
         let items: Vec<_> = (range.start()..range.end())
             .map(|index| {
-                let text = if index == 0 {
-                    "+ New side chat".to_owned()
+                let mut line = if index == 0 {
+                    Line::from(truncate_display_width("+ New side chat", text_width))
                 } else {
                     let row = &self.rows[index - 1];
-                    let status = match row.status {
-                        SideChatStatus::Running => StatusIcon::Running.glyph(0),
-                        SideChatStatus::Failed => "!",
-                        SideChatStatus::Idle => "○",
+                    let (status, status_color) = match row.status {
+                        SideChatStatus::Running => {
+                            (StatusIcon::Running.glyph(0), StatusIcon::Running.color())
+                        }
+                        SideChatStatus::Failed => ("!", StatusIcon::Failed.color()),
+                        SideChatStatus::Idle => ("○", StatusIcon::Pending.color()),
                     };
                     let title = sanitize_single_line(&row.title);
-                    format!(
-                        "{status}  {}  {title}  ({} turns)",
-                        row.short_id, row.turn_count
-                    )
+                    let rest = format!("  {}  {title}  ({} turns)", row.short_id, row.turn_count);
+                    if text_width <= 1 {
+                        Line::from(Span::styled(
+                            truncate_display_width(status, text_width),
+                            Style::new().fg(status_color),
+                        ))
+                    } else {
+                        Line::from(vec![
+                            Span::styled(status, Style::new().fg(status_color)),
+                            Span::raw(truncate_display_width(&rest, text_width - 1)),
+                        ])
+                    }
                 };
-                let mut line = Line::from(truncate_display_width(&text, text_width));
                 self.nav.style_line(index, &mut line);
                 ListItem::new(line)
             })
@@ -213,4 +222,60 @@ fn sanitize_single_line(text: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+    use zevria_foundation::{ModelProfileRef, ReasoningLevel, SessionMode, SideChatId};
+
+    fn descriptor(short_id: &str, title: &str, status: SideChatStatus) -> SideChatDescriptor {
+        SideChatDescriptor {
+            id: SideChatId::random(),
+            short_id: short_id.into(),
+            title: title.into(),
+            forked_mode: SessionMode::Build,
+            forked_profile: ModelProfileRef::new("openai", "gpt-test"),
+            forked_reasoning: ReasoningLevel::High,
+            forked_service_tier: None,
+            inherited_turn_count: 1,
+            turn_count: 2,
+            status,
+        }
+    }
+
+    #[test]
+    fn side_chats_overlay_colors_status_glyphs_semantically() {
+        let mut overlay = SideChatsOverlay::new(vec![
+            descriptor("run1", "Active thread", SideChatStatus::Running),
+            descriptor("bad1", "Failed thread", SideChatStatus::Failed),
+            descriptor("idl1", "Quiet thread", SideChatStatus::Idle),
+        ]);
+        let mut terminal = Terminal::new(TestBackend::new(80, 14)).unwrap();
+        terminal
+            .draw(|frame| overlay.render(frame, frame.area()))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        for (needle, glyph, expected_fg) in [
+            ("run1", "◌", StatusIcon::Running.color()),
+            ("bad1", "!", StatusIcon::Failed.color()),
+            ("idl1", "○", StatusIcon::Pending.color()),
+        ] {
+            let (x, y) = (0..buffer.area.height)
+                .find_map(|y| {
+                    let row: String = (0..buffer.area.width)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect();
+                    row.contains(needle).then(|| {
+                        let gx = (0..buffer.area.width)
+                            .find(|&x| buffer[(x, y)].symbol() == glyph)
+                            .unwrap_or_else(|| panic!("missing {glyph:?} in {row:?}"));
+                        (gx, y)
+                    })
+                })
+                .unwrap_or_else(|| panic!("missing row for {needle}"));
+            assert_eq!(buffer[(x, y)].fg, expected_fg, "{needle} glyph {glyph}");
+        }
+    }
 }

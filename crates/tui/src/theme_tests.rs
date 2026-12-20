@@ -41,7 +41,7 @@ fn assert_status_tokens_and_selection() {
     let t = *theme::theme();
     for (icon, expected) in [
         (StatusIcon::Pending, t.text.muted),
-        (StatusIcon::Running, t.feedback.info),
+        (StatusIcon::Running, theme::chrome_colors().running_summary),
         (StatusIcon::Done, t.feedback.success),
         (StatusIcon::Failed, t.feedback.error),
         (StatusIcon::Denied, t.feedback.error),
@@ -84,6 +84,7 @@ fn assert_status_tokens_and_selection() {
                             } else {
                                 crate::fold::BlockFold::Expanded
                             },
+                            command_expanded: false,
                             appearance: TranscriptAppearance::Native,
                         },
                     );

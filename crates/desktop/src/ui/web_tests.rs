@@ -185,7 +185,7 @@ fn web_actions_grow_in_place_then_auto_collapse_and_copy_exactly(cx: &mut TestAp
         row.hover("block-disclosure", cx);
         row.click("copy", cx);
         assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(),
-            Some("Web search: gpui text view links · gpui link safety ✓\nWeb search: gpui components ⠏"));
+            Some("Web search: gpui text view links · gpui link safety ✓\nWeb search: gpui components ◌"));
     }).unwrap();
 
     attempt.hosted_activity[1].status = HostedActivityStatus::Completed;

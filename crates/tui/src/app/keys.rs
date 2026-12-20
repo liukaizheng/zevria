@@ -602,7 +602,12 @@ impl App {
             Action::Confirm
                 if self
                     .selection_fold_key(selection, scope)
-                    .is_some_and(|key| self.folds.mode(key).is_folded()) =>
+                    .is_some_and(|key| {
+                        self.folds.mode(key).is_folded()
+                            || self
+                                .folds
+                                .is_default_preview_command(self.model.conversation.history(), key)
+                    }) =>
             {
                 let key = self.selection_fold_key(selection, scope).unwrap();
                 self.apply_fold(|folds, model, diagnostics| {
@@ -666,7 +671,12 @@ impl App {
         let conversation = &self.model.conversation;
         if self
             .selection_fold_key(selection, SelectionScope::Block)
-            .is_some_and(|key| self.folds.mode(key).is_folded())
+            .is_some_and(|key| {
+                self.folds.mode(key).is_folded()
+                    || self
+                        .folds
+                        .is_default_preview_command(conversation.history(), key)
+            })
         {
             "expand"
         } else if conversation.selected_subtask_id(selection).is_some()
@@ -823,13 +833,28 @@ impl App {
                     .active_selection()
                     .and_then(|active| self.selection_fold_key(active.selection, active.scope))
                 {
-                    self.apply_fold(|folds, model, diagnostics| match action {
-                        Action::FoldToggle if !folds.contains(key) => folds.fold(key),
-                        Action::FoldClose => folds.fold(key),
-                        Action::FoldToggle | Action::FoldOpen => {
-                            folds.open(model.conversation.history(), key, diagnostics)
+                    self.apply_fold(|folds, model, diagnostics| {
+                        let history = model.conversation.history();
+                        match action {
+                            Action::FoldToggle
+                                if folds.is_default_preview_command(history, key) =>
+                            {
+                                folds.open(history, key, diagnostics)
+                            }
+                            Action::FoldToggle
+                                if !folds.contains(key)
+                                    && folds.is_default_expanded(key)
+                                    && crate::fold::is_long_command_key(history, key) =>
+                            {
+                                folds.collapse_default(key)
+                            }
+                            Action::FoldToggle if !folds.contains(key) => folds.fold(key),
+                            Action::FoldClose => folds.fold(key),
+                            Action::FoldToggle | Action::FoldOpen => {
+                                folds.open(history, key, diagnostics)
+                            }
+                            _ => unreachable!(),
                         }
-                        _ => unreachable!(),
                     });
                 }
             }

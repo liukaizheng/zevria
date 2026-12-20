@@ -75,6 +75,7 @@ fn render(
             } else {
                 crate::fold::BlockFold::Expanded
             },
+            command_expanded: false,
             appearance: crate::presentation::TranscriptAppearance::Native,
         },
     );
@@ -86,7 +87,7 @@ fn assert_icon(lines: &[ratatui::text::Line<'_>], icon: StatusIcon) {
     let chrome = chrome_colors();
     let task = match icon {
         StatusIcon::Done => Some(("✓", chrome.task_done)),
-        StatusIcon::Running => Some(("/", chrome.task_active)),
+        StatusIcon::Running => Some(("◌", chrome.task_active)),
         StatusIcon::Pending => Some(("○", chrome.task_pending)),
         _ => None,
     };
@@ -242,7 +243,7 @@ fn checklist_status_ink_covers_the_marker_and_step_in_normal_and_select() {
             let buffer = rendered_buffer(&mut app, 80, 24);
             for (step, glyph, ink) in [
                 ("finished", "✓", chrome.task_done),
-                ("working", "/", chrome.task_active),
+                ("working", "◌", chrome.task_active),
                 (pending, "○", chrome.task_pending),
             ] {
                 let needle = format!("{glyph} {step}");
@@ -268,7 +269,7 @@ fn checklist_status_ink_covers_the_marker_and_step_in_normal_and_select() {
 #[test]
 fn lists_and_subtasks_share_icons_in_rendering_and_primary_copy() {
     let list = checklist();
-    let expected = "○ waiting\n⠏ working (high)\n✓ finished (low)\n? future status";
+    let expected = "○ waiting\n◌ working (high)\n✓ finished (low)\n? future status";
     assert_eq!(list.primary_copy(), expected);
     assert_eq!(list.readable_list_copy().as_deref(), Some(expected));
     let lines = render(&list, 80, false, false);
@@ -386,7 +387,7 @@ fn readable_native_lists_preserve_operation_evidence_full_source_and_raw_payload
                         readable
                             .contains(&format!("○ {}", args["tasks"][0]["step"].as_str().unwrap()))
                     );
-                    assert!(readable.contains("⠏ working\n✓ finished"));
+                    assert!(readable.contains("◌ working\n✓ finished"));
                     let rows = render(&block, 80, false, false);
                     assert_icon(&rows, StatusIcon::Pending);
                     assert_icon(&rows, StatusIcon::Running);
@@ -914,7 +915,7 @@ fn launch_notice_folds_keep_missing_counts_statusless_and_hidden_batches_hidden(
         assert_eq!(crate::layout::prepare::wrapped_height(&lines, width), 1);
         assert!(lines[0].width() <= usize::from(width));
         let summary = lines[0].to_string();
-        for icon in ["○", "⠏", "✓", "✗", "⊘", "◼", "–", "•"] {
+        for icon in ["○", "◌", "✓", "✗", "⊘", "◼", "–", "•"] {
             assert!(!summary.contains(icon));
         }
         if width >= 12 {

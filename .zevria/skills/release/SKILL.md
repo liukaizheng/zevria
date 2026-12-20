@@ -146,8 +146,8 @@ exists so the commit never needs to contain its own SHA.
   Cargo commands report any inconsistency; do not run Cargo locally to check it.
 - Read the final package identity from CI's locked metadata evidence. The tag
   must be exactly `v` plus the `zevria` package version, including any
-  prerelease/build suffix. Never reuse a published version or move/delete an
-  existing release tag.
+  prerelease/build suffix. Never reuse a published version or change its tag,
+  including a published prerelease.
 - Prefix shell commands with `rtk`. Inspect the current workflow and docs for
   required CI gates, targets, desktop exclusions, toolchain, profiles, and
   locking policy. Required coverage includes formatting, locked workspace and
@@ -194,8 +194,9 @@ exists so the commit never needs to contain its own SHA.
    rerunning an old run cannot test the amended commit.
 3. After explicit version-tag push authorization, create an annotated `v<VERSION>`
    tag at the reviewed commit and push only that tag to the confirmed remote.
-   Check both local and remote tag/release state first. Stop on conflicts; never
-   force-push a release tag. The tag run independently rebuilds its own source.
+   Check both local and remote tag/release state first. If the tag already
+   exists, stop the normal push and follow the recovery rules in §5.
+   The tag run independently rebuilds its own source.
 4. Wait for the entire tag workflow, all native targets, bundle assembly, and
    draft upload verification to succeed. An independent green `test.yml` run is
    not a substitute. Let the workflow create its draft; do not bypass it with a
@@ -315,15 +316,34 @@ validation to reproduce or check a fix.
 
 For a confirmed transient infrastructure failure with no source change, follow
 `docs/releases.md` and retry the original run within the authorized scope rather
-than manufacturing an amendment. A rerun retains its original source. After a
-release tag exists, a source/workflow fix needs a new reviewed, aligned
-version/tag; never amend a tagged release commit or move an existing release tag
-to repair it. All builds and verification of any fix still run in GitHub CI.
+than manufacturing an amendment. A rerun retains its original source. Never
+amend a tagged commit. All builds and verification of any fix still run in
+GitHub CI.
 
 A failed create/upload can leave an incomplete draft: never recommend publishing
 it. Preserve the source marker and maintainer edits so draft retries remain
 valid. Stop on published, unmarked, or conflicting releases rather than claiming
 or overwriting them.
+
+### 构建失败且从未发布的标签：唯一例外
+
+已打标签后如需修改源码或工作流，默认递增版本。只有维护者针对本次替换单独明确授权，
+才可按 `docs/releases.md` 的 “Replacing a failed, unpublished tag” 保留版本号。
+发布请求、修复授权和先前的打标签许可都不等于替换授权。
+
+1. 核对本地和远端标签、原始标签对象 ID、解析后的提交 SHA 及对应的标签推送记录。
+   最新尝试必须在创建草稿前以 `completed/failure` 结束，且没有排队、运行或重试中的任务。
+   使用能看到草稿的凭据分页查询全部发布记录并复核历史。曾发布过（含预发布）、存在草稿、
+   无法确认历史或发现冲突时停止。不得删除草稿或发布记录来满足条件。
+2. 保留原提交，在同一版本号下另行提交修复。新 SHA 必须重新通过分支 CI 和仅构建发布工作流。
+   向维护者列出仓库、标签、原标签对象 ID、旧/新提交 SHA、失败及通过的运行记录，说明已有克隆
+   可能仍保留旧标签，取得并记录仅针对这组信息的一次性批准。
+3. 推送前重查上述状态。仅在隔离的检出目录准备新注释标签，用 `--no-follow-tags` 和
+   `--force-with-lease=refs/tags/<tag>:<old-object-id>` 单次更新该标签。租约必须绑定原始远端
+   标签对象 ID，而不是注释标签指向的提交。不得先删后建、无条件强推或绕过保护；状态变化
+   或租约失败时停止并重新审查。
+4. 核实新对象和解析后的提交，记录新旧两次尝试。必须等待新 SHA 的标签推送触发全新运行，
+   按 §4 重新核验构建、上传字节和草稿来源，再交接人工发布。不得沿用旧产物或旧验证结论。
 
 ### Checkpoint and resume without duplicating actions
 
@@ -342,8 +362,8 @@ or overwriting them.
   pushes, dispatches, tag creation, or note edits.
 - Checkpoints are evidence, not authorization or a replacement for required
   gates. Stay within the user's authorized stages, preserve maintainer edits,
-  and retain the manual-publication boundary. Conflicting source/tag/release
-  state requires review and the recovery procedure, never a moved release tag.
+  and retain the manual-publication boundary. Stop on conflicting source, tag,
+  or release state; never infer replacement approval from a checkpoint.
 
 Finish with the version/tag, baseline and source SHA, notes file or draft location,
 files changed, GitHub CI results, workflow run IDs/attempts, release ID and fresh

@@ -98,7 +98,7 @@ pub(in crate::layout) fn render_pending_prompt(
     ));
     let mut lines = vec![fit_role_header(header, width)];
     for block in preview.blocks() {
-        render_presentation_block(block, &mut lines, width);
+        render_presentation_block(block, &mut lines, width, false);
     }
     for file in preview.file_selections.iter() {
         lines.push(Line::styled(

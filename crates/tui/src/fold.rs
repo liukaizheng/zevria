@@ -434,6 +434,29 @@ impl FoldState {
         }
     }
 
+    pub fn is_default_expanded(&self, key: FoldKey) -> bool {
+        self.expanded_defaults.contains(&key)
+    }
+
+    pub fn is_default_preview_command(&self, history: &[HistoryEntry], key: FoldKey) -> bool {
+        !self.contains(key) && !self.is_default_expanded(key) && is_long_command_key(history, key)
+    }
+
+    pub fn expand_default(&mut self, key: FoldKey) {
+        let changed = self.folded.remove(&key)
+            | self.bulk.remove(&key).is_some()
+            | self.expanded_defaults.insert(key);
+        if changed {
+            self.revision += 1;
+        }
+    }
+
+    pub fn collapse_default(&mut self, key: FoldKey) {
+        if self.expanded_defaults.remove(&key) {
+            self.revision += 1;
+        }
+    }
+
     #[cfg(test)]
     pub fn toggle(&mut self, key: FoldKey) {
         if self.contains(key) {
@@ -770,6 +793,9 @@ impl FoldState {
     pub fn open(&mut self, history: &[HistoryEntry], key: FoldKey, diagnostics_visible: bool) {
         for member in self.group(history, key, diagnostics_visible) {
             self.unfold(member);
+            if is_long_command_key(history, member) {
+                self.expand_default(member);
+            }
         }
     }
 
@@ -778,6 +804,15 @@ impl FoldState {
         for (history_index, entry) in history.iter().enumerate() {
             if entry.is_implementation_prompt() {
                 self.unfold(FoldKey::ImplementationPrompt { history_index });
+            } else if let HistoryEntry::Conversation(entry) = entry {
+                for block in &entry.blocks {
+                    if crate::layout::prepare::is_long_command_block(block) {
+                        self.expand_default(FoldKey::Block {
+                            history_index,
+                            id: block.id,
+                        });
+                    }
+                }
             }
         }
     }
@@ -859,11 +894,20 @@ impl FoldState {
                 })
                 .then_some(key),
         };
-        self.expanded_defaults.retain(|&key| {
-            let live = resolve(key).is_some();
-            changed |= !live;
-            live
+        let mut moved_expanded = Vec::new();
+        self.expanded_defaults.retain(|&old| match resolve(old) {
+            Some(key) if key == old => true,
+            Some(key) => {
+                changed = true;
+                moved_expanded.push(key);
+                false
+            }
+            None => {
+                changed = true;
+                false
+            }
         });
+        self.expanded_defaults.extend(moved_expanded);
         let mut moved = Vec::new();
         self.folded.retain(|&old| match resolve(old) {
             Some(key) if key == old => true,
@@ -982,6 +1026,15 @@ impl EntryFolds<'_> {
     pub fn message_mode(self) -> FoldMode {
         self.mode(FoldKey::Message {
             history_index: self.history_index,
+        })
+    }
+
+    pub fn is_block_default_expanded(self, id: PresentationBlockId) -> bool {
+        self.state.is_some_and(|state| {
+            state.is_default_expanded(FoldKey::Block {
+                history_index: self.history_index,
+                id,
+            })
         })
     }
 
@@ -1167,6 +1220,20 @@ pub fn preview_line(text: &str) -> String {
         }
     }
     result.trim().to_owned()
+}
+
+pub(crate) fn is_long_command_key(history: &[HistoryEntry], key: FoldKey) -> bool {
+    let FoldKey::Block { history_index, id } = key else {
+        return false;
+    };
+    let Some(HistoryEntry::Conversation(entry)) = history.get(history_index) else {
+        return false;
+    };
+    entry
+        .blocks
+        .iter()
+        .find(|block| block.id == id)
+        .is_some_and(crate::layout::prepare::is_long_command_block)
 }
 
 #[cfg(test)]

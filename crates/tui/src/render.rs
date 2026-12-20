@@ -554,10 +554,10 @@ fn operation_status_lines(
             let label =
                 turn.map_or_else(|| "Running".to_owned(), |turn| format!("Turn #{}", turn.0));
             return vec![Line::from(vec![
-                spinner(*elapsed, chrome_colors().running_summary),
+                spinner(*elapsed, StatusIcon::Running.color()),
                 Span::styled(
-                    format!(" {label} · {} elapsed", format_elapsed(*elapsed)),
-                    Style::new().fg(theme().text.secondary),
+                    format!(" {label} · {}", format_elapsed(*elapsed)),
+                    Style::new().fg(theme().text.muted),
                 ),
             ])];
         }

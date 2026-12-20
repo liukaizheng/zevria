@@ -97,7 +97,7 @@ fn call_durations_exclude_dispatch_delay_and_freeze_independently_after_tools() 
     );
     let text = rendered_text(&mut app, 120, 30);
     assert!(text.contains("● Assistant · #(1 - 1) · 0s"));
-    assert!(text.contains("⠏ Turn #1 · 12s elapsed"));
+    assert!(text.contains("◌ Turn #1 · 12s"));
     event_at(
         &mut app,
         SessionStreamState::new(TEST_TURN_ID, Message::assistant("first response").into()),
@@ -132,7 +132,7 @@ fn call_durations_exclude_dispatch_delay_and_freeze_independently_after_tools() 
     let text = rendered_text(&mut app, 120, 30);
     assert_eq!(text.matches("● Assistant").count(), 1);
     assert!(text.contains("● Assistant · #(1 - 1) · 58s"));
-    assert!(text.contains("⠏ Turn #1 · 1m 10s elapsed"));
+    assert!(text.contains("◌ Turn #1 · 1m 10s"));
     event_at(
         &mut app,
         SessionEvent::Turn(TurnEvent::ModelCallStarted {
@@ -157,7 +157,7 @@ fn call_durations_exclude_dispatch_delay_and_freeze_independently_after_tools() 
     let text = rendered_text(&mut app, 120, 30);
     assert!(text.contains("● Assistant · #(1 - 1) · 58s"));
     assert!(text.contains("● Assistant · #(1 - 2) · 1m 05s"));
-    assert!(!text.contains(" elapsed"));
+    assert!(!text.contains("Turn #1 ·"));
     assert_eq!(duration(&mut app, 1, 2), Some(Duration::from_secs(65)));
     app.select_for_test(cursor(1, 0));
     assert_eq!(
@@ -266,7 +266,7 @@ fn long_command_headers_tick_without_events_until_all_their_tools_finish() {
         app.observe_clock(now + Duration::from_secs(240));
         let text = rendered_text(&mut app, 120, 30);
         assert!(text.contains("● Assistant · #(1 - 1) · 3m 00s"));
-        assert!(text.contains("⠏ Turn #1 · 4m 00s elapsed"));
+        assert!(text.contains("◌ Turn #1 · 4m 00s"));
         assert_eq!(duration(&mut app, 1, 1), Some(Duration::from_secs(180)));
     }
 }
@@ -654,15 +654,15 @@ fn call_start_stream_tools_and_completion_share_headers_not_status_indices() {
     app.observe_clock(now + Duration::from_secs(12));
     let frame = rendered_buffer(&mut app, 160, 35);
     let y = (0..frame.area.height)
-        .find(|&y| buffer_row_text(&frame, y).trim() == "⠏ Turn #1 · 12s elapsed")
+        .find(|&y| buffer_row_text(&frame, y).trim() == "◌ Turn #1 · 12s")
         .expect("numbered running summary before the first model call");
     let body = conversation_content_area(&frame, false);
-    assert_eq!(frame[(body.x, y)].fg, crate::theme::rgb(0xfb, 0xbf, 0x24));
+    assert_eq!(frame[(body.x, y)].fg, crate::theme::rgb(0xf0, 0xc2, 0x5f));
     assert_eq!(
         frame[(body.x + 2, y)].fg,
-        crate::theme::rgb(0x9c, 0xa3, 0xaf)
+        crate::theme::rgb(0x9c, 0xa5, 0xb3)
     );
-    assert_eq!(frame[(body.x, y)].symbol(), "⠏");
+    assert_eq!(frame[(body.x, y)].symbol(), "◌");
     call(&mut app, TEST_TURN_ID, 1);
     assert!(rendered_text(&mut app, 160, 35).contains("● Assistant · #(1 - 1)"));
     assert_eq!(app.history().len(), 1, "pending header is render-only");
@@ -672,7 +672,7 @@ fn call_start_stream_tools_and_completion_share_headers_not_status_indices() {
     ));
     let text = rendered_text(&mut app, 160, 35);
     assert_eq!(text.matches("● Assistant · #(1 - 1)").count(), 1);
-    assert!(text.contains("⠏ Turn #1 · 12s elapsed"));
+    assert!(text.contains("◌ Turn #1 · 12s"));
     assert_eq!(app.status_for_test().primary, "Build · Streaming");
     app.reduce_without_effects(SessionEvent::Turn(TurnEvent::Intermediate {
         turn_id: TEST_TURN_ID,
@@ -742,7 +742,7 @@ fn call_start_stream_tools_and_completion_share_headers_not_status_indices() {
         Some("Build · Waiting")
     );
     let text = rendered_text(&mut app, 160, 35);
-    assert!(text.contains("⠏ Turn #1 · 12s elapsed"));
+    assert!(text.contains("◌ Turn #1 · 12s"));
     assert!(!text.contains("turn 1"));
     assert!(!text.contains("call 2"));
     complete(&mut app, 1, "done");

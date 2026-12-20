@@ -39,6 +39,7 @@ pub(super) fn render_presentation_block(
     block: &PresentationBlock,
     lines: &mut Vec<Line<'static>>,
     wrap_width: u16,
+    command_expanded: bool,
 ) -> Option<FoldHeader> {
     match &block.kind {
         PresentationBlockKind::Text { text, flavor, .. } => match flavor {
@@ -57,7 +58,7 @@ pub(super) fn render_presentation_block(
             return Some(render_web_activity(activity, lines));
         }
         PresentationBlockKind::Tool(PresentedTool::Native { call, state }) => {
-            return render_tool_call(call, state, lines, wrap_width);
+            return render_tool_call(call, state, lines, wrap_width, command_expanded);
         }
         PresentationBlockKind::Tool(PresentedTool::Acp(tool)) => {
             return Some(render_acp_tool(tool, lines, wrap_width));
@@ -129,13 +130,23 @@ pub(in crate::layout) struct SummaryText {
     card_inset: u16,
 }
 
+fn plain_reasoning_line(mut line: Line<'static>) -> Line<'static> {
+    line.style
+        .add_modifier
+        .remove(Modifier::BOLD | Modifier::ITALIC);
+    for span in &mut line.spans {
+        span.style
+            .add_modifier
+            .remove(Modifier::BOLD | Modifier::ITALIC);
+    }
+    line
+}
+
 impl SummaryText {
     pub(super) fn new(parts: &[String], width: u16, card_inset: u16) -> Self {
         let has_marker = width >= 4; // leave room for a wide grapheme
         let width = width.saturating_sub(2 * u16::from(has_marker)).max(1);
-        let ink = Style::default()
-            .fg(theme().text.muted)
-            .add_modifier(Modifier::ITALIC);
+        let ink = Style::default().fg(theme().text.muted);
         let mut lines = Vec::new();
         let mut item_starts = Vec::new();
         for part in parts
@@ -147,7 +158,8 @@ impl SummaryText {
             let item = crate::markdown::markdown_lines_toned(part, ink, usize::from(width));
             lines.extend(
                 item.into_iter()
-                    .filter(|row| row.spans.iter().any(|span| !span.content.trim().is_empty())),
+                    .filter(|row| row.spans.iter().any(|span| !span.content.trim().is_empty()))
+                    .map(plain_reasoning_line),
             );
             if lines.len() > start {
                 item_starts.push(start);

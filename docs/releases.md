@@ -259,8 +259,9 @@ that require a real terminal or clipboard.
    git push origin v0.0.1
    ```
 
-   Pushing the tag is the release mutation authorization. Do not move it to
-   repair a failure; see retry guidance below.
+   Pushing the tag authorizes the draft workflow, not publication or a later
+   tag replacement. See [Replacing a failed, unpublished tag](#replacing-a-failed-unpublished-tag)
+   for the only exception to tag immutability.
 
 ## What the workflow gates
 
@@ -387,8 +388,9 @@ creation needs a separately authorized version-tag push.
   Rerun the failed draft job after fixing the operational problem and while the
   bundle is retained. A full rerun may resolve a newer stable Rust version;
   record the new run summary. Exact Rust consistency is per run, not across runs.
-- A retry requires the existing release to be a draft, have the expected
-  prerelease flag, and contain exactly one matching source marker in its notes:
+- If a release already exists, a retry requires it to be a draft, have the
+  expected prerelease flag, and contain exactly one matching source marker in
+  its notes:
 
   ```text
   <!-- zevria-release-source: FULL_40_CHARACTER_SOURCE_SHA -->
@@ -402,17 +404,51 @@ creation needs a separately authorized version-tag push.
   flags, moved/deleted tags, duplicate tag releases, and API/authentication failures
   stop the job. Only a successful paginated release listing with no matching
   release permits creation; a failed lookup is never treated as absence.
+  An unmarked or conflicting draft requires maintainer investigation, not a
+  replacement tag.
 - Uploads are not atomic. `gh release upload --clobber` deletes an existing asset
   before uploading its replacement. A failed retry can therefore leave missing
   files. **Never publish while a run/retry is in progress or after a failed
   upload.** Wait for the final complete-asset verification and a successful job.
-- If source or workflow code must change, commit the fix and choose a new aligned
-  package version/tag. Do not move `v0.0.1` or another existing release tag to repair
-  a failure, or reuse a published version. Version selection, tagging, and
-  publication are separate maintainer decisions, not part of a workflow fix.
-  An unmarked/conflicting draft requires explicit maintainer investigation; the
-  workflow will not claim ownership or silently overwrite it. Manually dispatching
-  the tag is not a release-repair shortcut because dispatch cannot write releases.
+- If source or workflow code must change, commit the fix and use a new aligned
+  version and tag by default. Only the exception below permits keeping the same
+  version. A manual dispatch cannot create or repair a GitHub Release.
+
+### Replacing a failed, unpublished tag
+
+**Published versions and their tags are immutable**, including prereleases.
+Removing a release or changing its title does not free its version for reuse.
+A failed build, on the other hand, need not consume a version number. A
+maintainer may authorize a single replacement of that tag as follows:
+
+1. **Establish eligibility.** Record the repository, exact tag, remote tag object
+   ID and resolved commit. Verify that the latest `release.yml` tag-push attempt
+   for that source completed with `failure` before creating a draft. No run or
+   retry for the tag may be active. Check the complete, authenticated GitHub
+   release listing with draft visibility and the release history. Stop if the
+   version was ever published, a draft exists (even with no assets), or the
+   evidence is incomplete or conflicting. Never delete a draft to qualify.
+2. **Verify the fix.** Keep the original commit intact. Make a new commit with
+   the same package version, review its diff and notes, and require both branch
+   CI and a fresh build-only dispatch to succeed at that exact SHA.
+3. **Obtain separate approval.** Show the maintainer the failed run and attempt,
+   repository, tag, old object ID, old and new commit SHAs, and passing CI runs.
+   Explain that existing clones may retain the old tag. Record explicit approval
+   for this exact replacement. A general release request or approval to fix CI
+   is not enough.
+4. **Replace only the approved ref.** Prepare an annotated tag at the new SHA
+   in an isolated checkout. Immediately recheck the remote ref, release history,
+   drafts and runs. If unchanged, update only `refs/tags/<tag>` in one push with
+   `--no-follow-tags` and `--force-with-lease=refs/tags/<tag>:<old-object-id>`.
+   Use the reviewed remote ref value, **not** the peeled commit of an annotated
+   tag. Never delete then recreate the remote ref, use unconditional force, or
+   bypass protection. If the lease fails or state changes, stop and re-review.
+5. **Verify the new push.** Record the new tag object ID and resolved commit.
+   Require a new tag-push run for the corrected SHA, not a rerun of the old
+   source. Repeat the full matrix, bundle and uploaded-byte verification and
+   check the draft's source marker before the usual manual publication review.
+   Keep both attempts in the release record; never reuse old assets or receipts
+   as evidence for the new source.
 
 ## Review and manually publish
 
