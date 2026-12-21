@@ -1183,18 +1183,21 @@ fn normal_select_and_insert_share_the_same_transcript_at_four_sizes() {
                 "Provider unavailable",
                 "Reproduce the failure",
                 "capture.png",
-                "src/parser.rs",
-                "line.trim().is_empty()",
+                "▸ ◆ edit · src/parser.rs (+1 -1) ✓",
                 "Review parser cases",
                 "cargo test --release",
                 "Both regression tests",
             ] {
                 assert!(contains(&before, required), "missing trace row: {required}");
             }
+            assert!(
+                !contains(&before, "line.trim().is_empty()"),
+                "edit diff should start collapsed"
+            );
             for (label, ink) in [
                 ("› You", Color::Rgb(0x59, 0xbf, 0xf8)),
                 ("● Assistant", Color::Rgb(0xf6, 0xb6, 0x74)),
-                ("◆ edit", Color::Rgb(0xc6, 0x9e, 0xf7)),
+                ("◆ cargo test --release", Color::Rgb(0xc6, 0x9e, 0xf7)),
             ] {
                 let y = (content.y..content.bottom())
                     .find(|&y| buffer_row_text(&before, y).trim_start().starts_with(label))
@@ -1206,6 +1209,20 @@ fn normal_select_and_insert_share_the_same_transcript_at_four_sizes() {
                 assert_eq!(marker.fg, ink, "{label}");
                 assert_eq!(marker.bg, canvas, "{label}");
             }
+            let edit_y = (content.y..content.bottom())
+                .find(|&y| {
+                    buffer_row_text(&before, y)
+                        .trim_start()
+                        .starts_with("▸ ◆ edit · src/parser.rs")
+                })
+                .expect("missing collapsed edit row");
+            assert_eq!(before[(content.x, edit_y)].symbol(), "▸");
+            assert_eq!(before[(content.x, edit_y)].fg, theme().text.muted);
+            assert_eq!(before[(content.x + 2, edit_y)].symbol(), "◆");
+            assert_eq!(
+                before[(content.x + 2, edit_y)].fg,
+                Color::Rgb(0xc6, 0x9e, 0xf7)
+            );
         }
         views.handle_event(key(KeyCode::Char('v')));
         views.handle_event(key(KeyCode::Enter));

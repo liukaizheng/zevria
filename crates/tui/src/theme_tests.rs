@@ -84,7 +84,7 @@ fn assert_status_tokens_and_selection() {
                             } else {
                                 crate::fold::BlockFold::Expanded
                             },
-                            command_expanded: false,
+                            default_expanded: false,
                             appearance: TranscriptAppearance::Native,
                         },
                     );

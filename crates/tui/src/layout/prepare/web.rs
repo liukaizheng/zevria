@@ -34,7 +34,6 @@ pub(super) fn render_web_activity(
             .map(|&(icon, count)| (icon, counted.then_some(count)))
             .collect(),
         counted,
-        edit_tail_width: 0,
     };
     // Hosted detail preserves readable newlines. Split structured spans, not
     // copy text: one logical prefix, with outcomes on the final detail line.

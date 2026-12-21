@@ -39,7 +39,7 @@ pub(super) fn render_presentation_block(
     block: &PresentationBlock,
     lines: &mut Vec<Line<'static>>,
     wrap_width: u16,
-    command_expanded: bool,
+    default_expanded: bool,
 ) -> Option<FoldHeader> {
     match &block.kind {
         PresentationBlockKind::Text { text, flavor, .. } => match flavor {
@@ -58,7 +58,7 @@ pub(super) fn render_presentation_block(
             return Some(render_web_activity(activity, lines));
         }
         PresentationBlockKind::Tool(PresentedTool::Native { call, state }) => {
-            return render_tool_call(call, state, lines, wrap_width, command_expanded);
+            return render_tool_call(call, state, lines, wrap_width, default_expanded);
         }
         PresentationBlockKind::Tool(PresentedTool::Acp(tool)) => {
             return Some(render_acp_tool(tool, lines, wrap_width));

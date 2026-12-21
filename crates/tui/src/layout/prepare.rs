@@ -32,11 +32,14 @@ pub(crate) use roles::{
     native_assistant_header, presentation_role, render_compaction_divider, role_header,
 };
 pub(super) use roles::{render_pending_prompt, side_reference_lines};
-pub(crate) use tool::is_long_command_block;
 pub(super) use workflow::render_implementation_prompt_block;
 pub(crate) use workflow::{
     render_ensemble, render_job_notice, render_plan_artifact, render_plan_handoff,
 };
+
+pub(crate) fn is_default_collapsed_block(block: &PresentationBlock) -> bool {
+    tool::is_long_command_block(block) || files::is_collapsible_file_diff_block(block)
+}
 
 /// How many rows a block of lines occupies once wrapped to `width`.
 pub(crate) fn wrapped_height(lines: &[Line<'static>], width: u16) -> usize {
@@ -53,7 +56,7 @@ pub(crate) struct ConversationBlockContext {
     pub(crate) item_gap_before: bool,
     pub(crate) folded: BlockFold,
     pub(crate) appearance: TranscriptAppearance,
-    pub(crate) command_expanded: bool,
+    pub(crate) default_expanded: bool,
 }
 
 fn status_span(icon: StatusIcon) -> Span<'static> {
@@ -84,8 +87,6 @@ pub(crate) struct FoldHeader {
     label: Line<'static>,
     outcomes: Vec<(StatusIcon, Option<usize>)>,
     counted: bool,
-    /// Styled suffix when the edit title is shown. Padding is paint-only.
-    pub(super) edit_tail_width: usize,
 }
 
 impl FoldHeader {
@@ -97,7 +98,6 @@ impl FoldHeader {
             )),
             outcomes: vec![(status, None)],
             counted: false,
-            edit_tail_width: 0,
         }
     }
 
@@ -280,7 +280,7 @@ pub(crate) fn render_conversation_block(
         item_gap_before,
         folded,
         appearance,
-        command_expanded,
+        default_expanded,
     } = context;
     if folded == BlockFold::Merged {
         return RenderedBlockRows {
@@ -361,7 +361,7 @@ pub(crate) fn render_conversation_block(
         }
         _ => None,
     };
-    let mut fold_header;
+    let fold_header;
     if let BlockFold::Activity(digest) = folded {
         fold_header = None;
         push_fold_summary(
@@ -385,13 +385,13 @@ pub(crate) fn render_conversation_block(
             fold_header = None;
         } else {
             fold_header =
-                render_presentation_block(block, &mut body, inner_width, command_expanded);
+                render_presentation_block(block, &mut body, inner_width, default_expanded);
         }
         for line in body {
             push_card_line(line, inner_width, inset, lines);
         }
     } else {
-        fold_header = render_presentation_block(block, lines, wrap_width, command_expanded);
+        fold_header = render_presentation_block(block, lines, wrap_width, default_expanded);
     }
     ensure_content_line(lines, content_start);
     if folded == BlockFold::Preview {
@@ -405,13 +405,6 @@ pub(crate) fn render_conversation_block(
             fold_header.as_ref(),
             full,
         );
-        if (full > 1 || wrap_width == 0)
-            && let Some(header) = &mut fold_header
-        {
-            // A replacement preview has its own compact status; a one-row
-            // title that could not fold still paints like a normal title.
-            header.edit_tail_width = 0;
-        }
     }
     let start = wrapped_height(&lines[block_start..content_start], wrap_width);
     let height = wrapped_height(&lines[content_start..], wrap_width);

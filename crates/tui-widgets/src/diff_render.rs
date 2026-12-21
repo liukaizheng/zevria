@@ -21,6 +21,7 @@ use crate::{
 
 /// Maximum wrapped body rows rendered for bounded `edit` and legacy changes.
 pub const MAX_EDIT_RENDERED_DIFF_LINES: usize = 1000;
+const INLINE_DIFF_CONTEXT_LINES: usize = 3;
 fn add_style() -> Style {
     Style::new().fg(theme().content.diff_addition)
 }
@@ -200,17 +201,31 @@ pub fn render_file_change_summary(summary: &FileChangeSummary) -> Vec<Line<'stat
     ]
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiffContextMode {
+    Verbatim,
+    Compact { context_lines: usize },
+}
+
 pub fn render_file_change_body(
     change: &FileChangeOutput,
     width: u16,
     policy: DiffRenderPolicy,
     row_backgrounds: DiffRowBackgrounds,
 ) -> Vec<Line<'static>> {
-    render_body(change, width, 4, policy, row_backgrounds)
+    render_body(
+        change,
+        width,
+        4,
+        policy,
+        row_backgrounds,
+        DiffContextMode::Verbatim,
+    )
 }
 
-/// Compact native edit: use the same path-aware highlighting as other diffs,
-/// with a smaller inset and full-width backgrounds for changed rows.
+/// Compact native file-tool diff: use the same path-aware highlighting as other diffs,
+/// with a smaller inset, 3-line context compaction for full-context updates, and
+/// full-width backgrounds for changed rows.
 pub fn render_inline_edit_body(change: &FileChangeOutput, width: u16) -> Vec<Line<'static>> {
     render_body(
         change,
@@ -220,6 +235,9 @@ pub fn render_inline_edit_body(change: &FileChangeOutput, width: u16) -> Vec<Lin
             max_rows: MAX_EDIT_RENDERED_DIFF_LINES,
         },
         DiffRowBackgrounds::FullWidth,
+        DiffContextMode::Compact {
+            context_lines: INLINE_DIFF_CONTEXT_LINES,
+        },
     )
 }
 
@@ -229,6 +247,7 @@ fn render_body(
     indent: u16,
     policy: DiffRenderPolicy,
     row_backgrounds: DiffRowBackgrounds,
+    context_mode: DiffContextMode,
 ) -> Vec<Line<'static>> {
     let inset = indent.min(width.saturating_sub(2));
     let body_width = usize::from(width.saturating_sub(inset).max(1));
@@ -244,6 +263,7 @@ fn render_body(
         new_grammar,
         render_limit,
         row_backgrounds,
+        context_mode,
     );
     let truncated_after = match policy {
         DiffRenderPolicy::Complete => None,
@@ -340,6 +360,7 @@ fn render_change_body(
     new_grammar: Option<CodeGrammar>,
     limit: RenderLimit,
     row_backgrounds: DiffRowBackgrounds,
+    context_mode: DiffContextMode,
 ) -> Vec<Line<'static>> {
     match change {
         FileChange::Add { content } => render_whole_file(
@@ -365,6 +386,7 @@ fn render_change_body(
             width,
             limit,
             row_backgrounds,
+            context_mode,
         ),
         FileChange::Omitted { reason, bytes, .. } => wrap_styled(
             "⋮ ",
@@ -405,6 +427,120 @@ fn render_whole_file(
     lines
 }
 
+struct RenderedHunk<'a> {
+    old_start: usize,
+    old_len: usize,
+    new_start: usize,
+    new_len: usize,
+    header_ranges: Option<(String, String)>,
+    function_context: Option<&'a str>,
+    lines: &'a [diffy::Line<'a, str>],
+}
+
+impl<'a> RenderedHunk<'a> {
+    fn from_verbatim(hunk: &'a Hunk<'a, str>) -> Self {
+        Self {
+            old_start: hunk.old_range().start(),
+            old_len: hunk.old_range().len(),
+            new_start: hunk.new_range().start(),
+            new_len: hunk.new_range().len(),
+            header_ranges: Some((hunk.old_range().to_string(), hunk.new_range().to_string())),
+            function_context: hunk.function_context(),
+            lines: hunk.lines(),
+        }
+    }
+
+    fn format_header(&self) -> String {
+        let context = self
+            .function_context
+            .map(|context| format!(" {context}"))
+            .unwrap_or_default();
+        let (old_range, new_range) = self.header_ranges.clone().unwrap_or_else(|| {
+            (
+                format_hunk_range(self.old_start, self.old_len),
+                format_hunk_range(self.new_start, self.new_len),
+            )
+        });
+        format!("@@ -{old_range} +{new_range} @@{context}")
+    }
+
+    fn max_line_end(&self) -> usize {
+        self.old_start
+            .saturating_add(self.old_len)
+            .max(self.new_start.saturating_add(self.new_len))
+    }
+}
+
+fn format_hunk_range(start: usize, len: usize) -> String {
+    if len == 1 {
+        start.to_string()
+    } else {
+        format!("{start},{len}")
+    }
+}
+
+fn compact_hunk_slices<'a>(hunk: &'a Hunk<'a, str>, context_lines: usize) -> Vec<RenderedHunk<'a>> {
+    let hunk_lines = hunk.lines();
+    let mut windows: Vec<(usize, usize)> = Vec::new();
+    for (index, line) in hunk_lines.iter().enumerate() {
+        if matches!(line, diffy::Line::Context(_)) {
+            continue;
+        }
+        let start = index.saturating_sub(context_lines);
+        let end = (index + 1 + context_lines).min(hunk_lines.len());
+        if let Some(last) = windows.last_mut()
+            && start <= last.1
+        {
+            last.1 = last.1.max(end);
+        } else {
+            windows.push((start, end));
+        }
+    }
+    if windows.is_empty() || windows.as_slice() == [(0, hunk_lines.len())] {
+        return vec![RenderedHunk::from_verbatim(hunk)];
+    }
+
+    let mut old_line = hunk.old_range().start();
+    let mut new_line = hunk.new_range().start();
+    let mut positions = Vec::with_capacity(hunk_lines.len());
+    for line in hunk_lines {
+        positions.push((old_line, new_line));
+        match line {
+            diffy::Line::Context(_) => {
+                old_line += 1;
+                new_line += 1;
+            }
+            diffy::Line::Delete(_) => old_line += 1,
+            diffy::Line::Insert(_) => new_line += 1,
+        }
+    }
+
+    windows
+        .into_iter()
+        .map(|(start, end)| {
+            let slice = &hunk_lines[start..end];
+            let (old_start, new_start) = positions[start];
+            let (old_len, new_len) =
+                slice
+                    .iter()
+                    .fold((0usize, 0usize), |(old_len, new_len), line| match line {
+                        diffy::Line::Context(_) => (old_len + 1, new_len + 1),
+                        diffy::Line::Delete(_) => (old_len + 1, new_len),
+                        diffy::Line::Insert(_) => (old_len, new_len + 1),
+                    });
+            RenderedHunk {
+                old_start,
+                old_len,
+                new_start,
+                new_len,
+                header_ranges: None,
+                function_context: (start == 0).then(|| hunk.function_context()).flatten(),
+                lines: slice,
+            }
+        })
+        .collect()
+}
+
 fn render_unified_diff(
     unified_diff: &str,
     old_grammar: Option<CodeGrammar>,
@@ -412,6 +548,7 @@ fn render_unified_diff(
     width: usize,
     limit: RenderLimit,
     row_backgrounds: DiffRowBackgrounds,
+    context_mode: DiffContextMode,
 ) -> Vec<Line<'static>> {
     let Ok(patch) = Patch::from_str(unified_diff) else {
         return render_plain_diff(unified_diff, width, limit);
@@ -419,26 +556,33 @@ fn render_unified_diff(
     if patch.hunks().is_empty() && !unified_diff.is_empty() {
         return render_plain_diff(unified_diff, width, limit);
     }
-    let number_width = patch
-        .hunks()
+    let hunks: Vec<RenderedHunk<'_>> = match context_mode {
+        DiffContextMode::Verbatim => patch
+            .hunks()
+            .iter()
+            .map(RenderedHunk::from_verbatim)
+            .collect(),
+        DiffContextMode::Compact { context_lines } => patch
+            .hunks()
+            .iter()
+            .flat_map(|hunk| compact_hunk_slices(hunk, context_lines))
+            .collect(),
+    };
+    let number_width = hunks
         .iter()
-        .flat_map(|hunk| [hunk.old_range().end(), hunk.new_range().end()])
+        .map(RenderedHunk::max_line_end)
         .max()
         .unwrap_or(1)
         .to_string()
         .len();
     let mut lines = Vec::new();
-    for hunk in patch.hunks() {
+    for hunk in hunks {
         if limit.exhausted(lines.len()) {
             break;
         }
-        let context = hunk
-            .function_context()
-            .map(|context| format!(" {context}"))
-            .unwrap_or_default();
         lines.extend(wrap_styled(
             "",
-            &format!("@@ -{} +{} @@{context}", hunk.old_range(), hunk.new_range()),
+            &hunk.format_header(),
             hunk_style(),
             width,
             limit.remaining(lines.len()),
@@ -449,9 +593,9 @@ fn render_unified_diff(
 
         let mut old_highlighter = old_grammar.map(CodeHighlighter::new);
         let mut new_highlighter = new_grammar.map(CodeHighlighter::new);
-        let mut old_line = hunk.old_range().start();
-        let mut new_line = hunk.new_range().start();
-        for line in hunk.lines() {
+        let mut old_line = hunk.old_start;
+        let mut new_line = hunk.new_start;
+        for line in hunk.lines {
             if limit.exhausted(lines.len()) {
                 break;
             }
@@ -1428,6 +1572,115 @@ mod tests {
                 .filter(|line| line.contains("diff truncated after 1000 rendered lines"))
                 .count(),
             1
+        );
+    }
+
+    #[test]
+    fn inline_edit_compacts_full_context_overwrite_around_deep_change() {
+        let original = (1..=2_000)
+            .map(|line| format!("let row_{line:04} = {line};\n"))
+            .collect::<String>();
+        let updated = original.replacen("let row_1500 = 1500;", "let row_1500 = 9999;", 1);
+        let mut options = diffy::DiffOptions::new();
+        options.set_context_len(2_000);
+        let full_context = options.create_patch(&original, &updated).to_string();
+        let change = FileChangeOutput {
+            path: "deep.rs".into(),
+            change: FileChange::Update {
+                unified_diff: full_context,
+                move_path: None,
+            },
+        };
+
+        let rendered = text(render_inline_edit_body(&change, 100));
+        assert!(
+            rendered
+                .iter()
+                .any(|line| line.contains("@@ -1497,7 +1497,7 @@")),
+            "{rendered:?}"
+        );
+        assert!(
+            rendered
+                .iter()
+                .any(|line| line.contains("1497   let row_1497"))
+        );
+        assert!(
+            rendered
+                .iter()
+                .any(|line| line.contains("1500 - let row_1500 = 1500;"))
+        );
+        assert!(
+            rendered
+                .iter()
+                .any(|line| line.contains("1500 + let row_1500 = 9999;"))
+        );
+        assert!(
+            rendered
+                .iter()
+                .any(|line| line.contains("1503   let row_1503"))
+        );
+        assert!(!rendered.iter().any(|line| line.contains("row_0001")));
+        assert!(!rendered.iter().any(|line| line.contains("row_1496")));
+        assert!(!rendered.iter().any(|line| line.contains("row_1504")));
+        assert!(!rendered.iter().any(|line| line.contains("diff truncated")));
+    }
+
+    #[test]
+    fn inline_edit_splits_distant_changes_and_preserves_standard_edit_headers() {
+        let original = (1..=40)
+            .map(|line| format!("line {line:02}\n"))
+            .collect::<String>();
+        let updated = original.replacen("line 02\n", "changed 02\n", 1).replacen(
+            "line 35\n",
+            "changed 35\n",
+            1,
+        );
+        let mut options = diffy::DiffOptions::new();
+        options.set_context_len(40);
+        let full_context = options.create_patch(&original, &updated).to_string();
+        let split = text(render_inline_edit_body(
+            &FileChangeOutput {
+                path: "notes.txt".into(),
+                change: FileChange::Update {
+                    unified_diff: full_context,
+                    move_path: None,
+                },
+            },
+            80,
+        ));
+        assert!(
+            split.iter().any(|line| line.contains("@@ -1,5 +1,5 @@")),
+            "{split:?}"
+        );
+        assert!(
+            split.iter().any(|line| line.contains("@@ -32,7 +32,7 @@")),
+            "{split:?}"
+        );
+        assert!(split.iter().any(|line| line.contains(" 2 + changed 02")));
+        assert!(split.iter().any(|line| line.contains("35 + changed 35")));
+        assert!(!split.iter().any(|line| line.contains("line 20")));
+
+        let standard = FileChangeOutput {
+            path: "src/parser.rs".into(),
+            change: FileChange::Update {
+                unified_diff: concat!(
+                    "@@ -42,4 +42,4 @@ fn parse(input: &str)\n",
+                    "     let mut rows = Vec::new();\n",
+                    "-    if input.is_empty() {\n",
+                    "+    if input.trim().is_empty() {\n",
+                    "         return Ok(rows);\n",
+                    "     }\n",
+                )
+                .into(),
+                move_path: None,
+            },
+        };
+        let rendered = text(render_inline_edit_body(&standard, 100));
+        assert!(
+            rendered
+                .iter()
+                .any(|line| line.contains("@@ -42,4 +42,4 @@ fn parse(input: &str)")),
+            "{rendered:?}"
         );
     }
 }

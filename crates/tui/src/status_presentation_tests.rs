@@ -75,7 +75,7 @@ fn render(
             } else {
                 crate::fold::BlockFold::Expanded
             },
-            command_expanded: false,
+            default_expanded: false,
             appearance: crate::presentation::TranscriptAppearance::Native,
         },
     );

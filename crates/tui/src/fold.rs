@@ -438,8 +438,10 @@ impl FoldState {
         self.expanded_defaults.contains(&key)
     }
 
-    pub fn is_default_preview_command(&self, history: &[HistoryEntry], key: FoldKey) -> bool {
-        !self.contains(key) && !self.is_default_expanded(key) && is_long_command_key(history, key)
+    pub fn is_default_collapsed_block(&self, history: &[HistoryEntry], key: FoldKey) -> bool {
+        !self.contains(key)
+            && !self.is_default_expanded(key)
+            && is_default_collapsed_block_key(history, key)
     }
 
     pub fn expand_default(&mut self, key: FoldKey) {
@@ -791,9 +793,11 @@ impl FoldState {
     }
 
     pub fn open(&mut self, history: &[HistoryEntry], key: FoldKey, diagnostics_visible: bool) {
-        for member in self.group(history, key, diagnostics_visible) {
+        let group = self.group(history, key, diagnostics_visible);
+        let expand_nested_defaults = group.len() == 1 && self.mode(group[0]) != FoldMode::Summary;
+        for member in group {
             self.unfold(member);
-            if is_long_command_key(history, member) {
+            if expand_nested_defaults && is_default_collapsed_block_key(history, member) {
                 self.expand_default(member);
             }
         }
@@ -806,7 +810,7 @@ impl FoldState {
                 self.unfold(FoldKey::ImplementationPrompt { history_index });
             } else if let HistoryEntry::Conversation(entry) = entry {
                 for block in &entry.blocks {
-                    if crate::layout::prepare::is_long_command_block(block) {
+                    if crate::layout::prepare::is_default_collapsed_block(block) {
                         self.expand_default(FoldKey::Block {
                             history_index,
                             id: block.id,
@@ -1222,7 +1226,7 @@ pub fn preview_line(text: &str) -> String {
     result.trim().to_owned()
 }
 
-pub(crate) fn is_long_command_key(history: &[HistoryEntry], key: FoldKey) -> bool {
+pub(crate) fn is_default_collapsed_block_key(history: &[HistoryEntry], key: FoldKey) -> bool {
     let FoldKey::Block { history_index, id } = key else {
         return false;
     };
@@ -1233,7 +1237,7 @@ pub(crate) fn is_long_command_key(history: &[HistoryEntry], key: FoldKey) -> boo
         .blocks
         .iter()
         .find(|block| block.id == id)
-        .is_some_and(crate::layout::prepare::is_long_command_block)
+        .is_some_and(crate::layout::prepare::is_default_collapsed_block)
 }
 
 #[cfg(test)]

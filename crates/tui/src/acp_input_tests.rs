@@ -213,7 +213,7 @@ fn prompt_phase_badges_use_icons_and_keep_attempts_colors_and_copy() {
                 separator_before: false,
                 item_gap_before: false,
                 folded: crate::fold::BlockFold::Expanded,
-                command_expanded: false,
+                default_expanded: false,
                 appearance: TranscriptAppearance::Acp,
             },
         );

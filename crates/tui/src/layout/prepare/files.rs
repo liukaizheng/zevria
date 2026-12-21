@@ -1,22 +1,23 @@
-//! Typed file mutation reports and their diff presentation.
+//! Typed file mutation reports and their collapsible diff presentation.
 use ratatui::{
     style::Style,
     text::{Line, Span},
 };
 use rig_core::message::ToolCall;
 use zevria_foundation::{
-    DELETE_TOOL_NAME, EDIT_TOOL_NAME, FileChange, ToolCallOutcome, WRITE_TOOL_NAME,
+    DELETE_TOOL_NAME, EDIT_TOOL_NAME, FileChange, FileChangeOutput, ToolCallOutcome,
+    WRITE_TOOL_NAME,
 };
 
 use crate::app::{ToolCallState, ToolCallStatus};
 use crate::presentation::{
-    native_header_status, tool_argument, tool_call_denied, tool_call_failed, tool_result_plain_text,
+    PresentationBlock, PresentationBlockKind, PresentedTool, native_header_status, tool_argument,
+    tool_call_denied, tool_call_failed, tool_result_plain_text,
 };
-use crate::status_icon::{StatusIcon, StatusIconColor};
 use crate::theme::theme;
 
 use super::tool::render_tool_diagnostic;
-use super::{FoldHeader, push_plain_text, status_span, tool_prefix};
+use super::{FoldHeader, push_plain_text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FileToolKind {
@@ -34,6 +35,50 @@ impl FileToolKind {
             _ => None,
         }
     }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Edit => EDIT_TOOL_NAME,
+            Self::Write => WRITE_TOOL_NAME,
+            Self::Delete => DELETE_TOOL_NAME,
+        }
+    }
+}
+
+fn visible_file_changes(state: &ToolCallState) -> &[FileChangeOutput] {
+    if state.status != ToolCallStatus::Finished {
+        return &[];
+    }
+    state
+        .metadata
+        .as_ref()
+        .filter(|meta| {
+            matches!(
+                meta.outcome,
+                ToolCallOutcome::Success | ToolCallOutcome::Partial
+            )
+        })
+        .map_or(&[][..], |meta| meta.file_changes())
+}
+
+fn file_change_has_diff_body(change: &FileChange) -> bool {
+    match change {
+        FileChange::Add { content } | FileChange::Delete { content } => !content.is_empty(),
+        FileChange::Update { unified_diff, .. } => !unified_diff.is_empty(),
+        FileChange::Omitted { .. } => false,
+    }
+}
+
+/// True when a native `edit`, `write`, or `delete` block has captured diff
+/// content that starts collapsed and can be expanded inline.
+pub(crate) fn is_collapsible_file_diff_block(block: &PresentationBlock) -> bool {
+    let PresentationBlockKind::Tool(PresentedTool::Native { call, state }) = &block.kind else {
+        return false;
+    };
+    FileToolKind::from_name(&call.function.name).is_some()
+        && visible_file_changes(state)
+            .iter()
+            .any(|change| file_change_has_diff_body(&change.change))
 }
 
 pub(super) fn render_file_tool(
@@ -41,120 +86,27 @@ pub(super) fn render_file_tool(
     call: &ToolCall,
     state: &ToolCallState,
     lines: &mut Vec<Line<'static>>,
-    wrap_width: u16,
+    width: u16,
+    diff_expanded: bool,
 ) -> FoldHeader {
     let denied = tool_call_denied(state);
     let failed = !denied && tool_call_failed(state);
     let interrupted = state.status == ToolCallStatus::Interrupted;
-    let unsuccessful = denied || failed || interrupted;
+    let cancelled = state
+        .metadata
+        .as_ref()
+        .is_some_and(|meta| meta.outcome == ToolCallOutcome::Cancelled);
+    let unsuccessful = denied || failed || interrupted || cancelled;
     let status = native_header_status(call, state);
-    if file_tool_kind == FileToolKind::Edit {
-        return render_edit(state, lines, wrap_width, status, unsuccessful);
-    }
-    let compact_change =
-        if state.status == ToolCallStatus::Finished && !unsuccessful && state.result.is_some() {
-            state
-                .metadata
-                .as_ref()
-                .filter(|metadata| metadata.outcome.is_success())
-                .and_then(|metadata| match metadata.file_changes() {
-                    [change] => Some(change),
-                    _ => None,
-                })
-        } else {
-            None
-        };
-    let compact_summary = compact_change.map(crate::diff_render::summarize_file_change);
-    let target = file_tool_target(state).unwrap_or_else(|| "<invalid arguments>".to_string());
-    let header = FoldHeader::single(format!("{} {target}", call.function.name), status);
-    let mut line = header.expanded();
-    if let Some(summary) = &compact_summary {
-        line.spans.extend([
-            Span::raw(" ("),
-            Span::styled(
-                format!("+{}", summary.added),
-                Style::default().fg(theme().content.diff_addition),
-            ),
-            Span::raw(" "),
-            Span::styled(
-                format!("-{}", summary.removed),
-                Style::default().fg(theme().content.diff_deletion),
-            ),
-            Span::raw(")"),
-        ]);
-    }
-    lines.push(line);
-
-    if state.status != ToolCallStatus::Finished {
-        return header;
-    }
-    if unsuccessful {
-        render_tool_diagnostic(state, lines);
-        // A failed edit may have surviving mutations. Keep the diagnostic and
-        // the captured changes; failure is not evidence of a successful rollback.
-        if state.metadata.as_ref().is_none_or(|metadata| {
-            metadata.outcome != zevria_foundation::ToolCallOutcome::Partial
-                || metadata.file_changes().is_empty()
-        }) {
-            return header;
-        }
-    }
-    if let Some(change) = compact_change {
-        // Write/delete show only the summary, except for unavailable-content diagnostics.
-        if matches!(change.change, FileChange::Omitted { .. }) {
-            lines.extend(crate::diff_render::render_file_change_body(
-                change,
-                wrap_width,
-                crate::diff_render::DiffRenderPolicy::Complete,
-                crate::diff_render::DiffRowBackgrounds::Enabled,
-            ));
-        }
-        return header;
-    }
-    if !unsuccessful && let Some(result) = &state.result {
-        push_plain_text(
-            &tool_result_plain_text(result),
-            Style::default().fg(theme().text.muted),
-            lines,
-        );
-    }
-    if let Some(metadata) = &state.metadata {
-        for change in metadata.file_changes() {
-            let summary = crate::diff_render::summarize_file_change(change);
-            lines.extend(crate::diff_render::render_file_change_summary(&summary));
-            if matches!(change.change, FileChange::Omitted { .. }) {
-                lines.extend(crate::diff_render::render_file_change_body(
-                    change,
-                    wrap_width,
-                    crate::diff_render::DiffRenderPolicy::Complete,
-                    crate::diff_render::DiffRowBackgrounds::Enabled,
-                ));
-            }
-        }
-    }
-    header
-}
-
-fn render_edit(
-    state: &ToolCallState,
-    lines: &mut Vec<Line<'static>>,
-    width: u16,
-    status: StatusIcon,
-    unsuccessful: bool,
-) -> FoldHeader {
-    let partial = state
-        .metadata
-        .as_ref()
-        .is_some_and(|meta| meta.outcome == ToolCallOutcome::Partial);
-    let changes = state
-        .metadata
-        .as_ref()
-        .filter(|_| state.status == ToolCallStatus::Finished && (!unsuccessful || partial))
-        .map_or(&[][..], |meta| meta.file_changes());
+    let changes = visible_file_changes(state);
     let summaries: Vec<_> = changes
         .iter()
         .map(crate::diff_render::summarize_file_change)
         .collect();
+    let has_collapsible_diff = changes
+        .iter()
+        .any(|change| file_change_has_diff_body(&change.change));
+    let collapsed_diff = has_collapsible_diff && !diff_expanded;
     let target = match summaries.as_slice() {
         [] => file_tool_target(state).unwrap_or_else(|| "<invalid arguments>".into()),
         [summary] => {
@@ -175,7 +127,10 @@ fn render_edit(
     let muted = Style::new().fg(theme().text.muted);
     let secondary = Style::new().fg(theme().text.secondary);
     let mut label = Line::from(vec![
-        Span::styled("edit", Style::new().fg(theme().text.primary)),
+        Span::styled(
+            file_tool_kind.label(),
+            Style::new().fg(theme().text.primary),
+        ),
         Span::styled(format!(" · {}", inline_path(&target)), secondary),
     ]);
     if !summaries.is_empty() {
@@ -188,39 +143,46 @@ fn render_edit(
                         removed.saturating_add(summary.removed),
                     )
                 });
-        label
-            .spans
-            .push(Span::styled(format!(" (+{added} -{removed})"), muted));
+        label.spans.extend([
+            Span::styled(" (", muted),
+            Span::styled(
+                format!("+{added}"),
+                Style::new().fg(theme().content.diff_addition),
+            ),
+            Span::styled(" ", muted),
+            Span::styled(
+                format!("-{removed}"),
+                Style::new().fg(theme().content.diff_deletion),
+            ),
+            Span::styled(")", muted),
+        ]);
     }
-    let tail = edit_state(status, partial, width);
     let header = FoldHeader {
         label,
         outcomes: vec![(status, None)],
         counted: false,
-        edit_tail_width: tail.width(),
     };
-    let mut title = header.label.clone();
-    title.spans.insert(0, tool_prefix());
-    crate::text::truncate_line(
-        &mut title,
-        usize::from(width).saturating_sub(tail.width() + 1),
-    );
-    if !title.spans.is_empty() {
-        title.spans.push(Span::raw(" "));
+    let mut title = header.expanded();
+    if collapsed_diff {
+        title.spans.insert(0, Span::styled("▸ ", muted));
     }
-    title.spans.extend(tail.spans);
     lines.push(title);
+
     if unsuccessful {
         render_tool_diagnostic(state, lines);
     } else if state.status == ToolCallStatus::Finished
         && changes.is_empty()
         && let Some(result) = &state.result
     {
-        // An older result can lack typed evidence. Keep its readable reply,
-        // but don't display duplicate model-facing prose above a real diff.
+        // An older or metadata-less result lacks typed file changes. Keep its
+        // readable reply, without duplicating model-facing prose above a diff.
         push_plain_text(&tool_result_plain_text(result), muted, lines);
     }
     for (change, summary) in changes.iter().zip(summaries) {
+        // Unavailable-content diagnostics stay visible even while the diff is collapsed.
+        if collapsed_diff && !matches!(change.change, FileChange::Omitted { .. }) {
+            continue;
+        }
         if changes.len() > 1 {
             lines.push(Line::styled(
                 format!(
@@ -235,28 +197,6 @@ fn render_edit(
         lines.extend(crate::diff_render::render_inline_edit_body(change, width));
     }
     header
-}
-
-fn edit_state(status: StatusIcon, partial: bool, width: u16) -> Line<'static> {
-    let label = match status {
-        StatusIcon::Done => "done",
-        StatusIcon::Failed if partial => "partial",
-        StatusIcon::Failed => "failed",
-        StatusIcon::Denied => "denied",
-        StatusIcon::Interrupted => "interrupted",
-        StatusIcon::Running => "running",
-        StatusIcon::Pending => "pending",
-        StatusIcon::Dismissed => "dismissed",
-        StatusIcon::Updated => "updated",
-        StatusIcon::Unknown => "unconfirmed",
-    };
-    let mut spans = vec![status_span(status)];
-    let text = Span::styled(format!(" {label}"), Style::new().fg(status.color()));
-    if spans[0].width() + text.width() + crate::text::display_width("◆ edit ") <= usize::from(width)
-    {
-        spans.push(text);
-    }
-    Line::from(spans)
 }
 
 fn inline_path(path: &str) -> String {

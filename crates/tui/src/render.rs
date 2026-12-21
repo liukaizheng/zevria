@@ -413,13 +413,6 @@ fn render_conversation(
                 continue;
             }
             RowAdornment::Role => (layout.conversation, title),
-            RowAdornment::EditTitle { tail_width } => {
-                let body = layout.conversation_content;
-                // Keep the edit marker one column inside the role gutter.
-                let outdent = u16::from(body.x.saturating_sub(layout.conversation.x) >= 2);
-                let area = Rect::new(body.x - outdent, body.y, body.width + outdent, body.height);
-                (area, align_edit_tail(title, tail_width, area.width))
-            }
         };
         frame.render_widget(
             title,
@@ -458,22 +451,6 @@ fn render_conversation(
         }
     }
     render_scrollbar(frame, layout.conversation_scrollbar, &viewport);
-}
-
-fn align_edit_tail(mut title: Line<'static>, tail_width: usize, width: u16) -> Line<'static> {
-    let pad = usize::from(width).saturating_sub(title.width());
-    if pad > 0 {
-        // Character selection may split styled spans. Measure back across the
-        // complete status suffix instead of assuming the last span owns it.
-        let mut start = title.spans.len();
-        let mut remaining = tail_width;
-        while remaining > 0 && start > 0 {
-            start -= 1;
-            remaining = remaining.saturating_sub(title.spans[start].width());
-        }
-        title.spans.insert(start, Span::raw(" ".repeat(pad)));
-    }
-    title
 }
 
 /// Queue rows are render-only, outside cached history and selection geometry.

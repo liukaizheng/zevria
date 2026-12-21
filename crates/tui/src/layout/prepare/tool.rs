@@ -108,7 +108,7 @@ pub(super) fn render_tool_call(
     state: &ToolCallState,
     lines: &mut Vec<Line<'static>>,
     wrap_width: u16,
-    command_expanded: bool,
+    default_expanded: bool,
 ) -> Option<FoldHeader> {
     // Children remain separate blocks. Only information absent from those rows
     // warrants a batch notice; missing launches are a count, not an outcome.
@@ -134,7 +134,6 @@ pub(super) fn render_tool_call(
                 ),
                 outcomes: Vec::new(),
                 counted: false,
-                edit_tail_width: 0,
             },
         };
         let mut line = header.expanded();
@@ -249,7 +248,7 @@ pub(super) fn render_tool_call(
                 status,
                 lines,
                 wrap_width,
-                command_expanded,
+                default_expanded,
             ));
         }
         let header = FoldHeader::single(
@@ -272,6 +271,7 @@ pub(super) fn render_tool_call(
         state,
         lines,
         wrap_width,
+        default_expanded,
     ))
 }
 
@@ -675,7 +675,6 @@ fn render_command_tool(
             label: header_line.clone(),
             outcomes: vec![(status, None)],
             counted: false,
-            edit_tail_width: 0,
         };
         header_line.spans.push(Span::raw(" "));
         header_line.spans.push(status_span(status));
@@ -709,7 +708,6 @@ fn render_command_tool(
         label: header_line.clone(),
         outcomes: vec![(status, None)],
         counted: false,
-        edit_tail_width: 0,
     };
     header_line.spans.push(Span::raw(" "));
     header_line.spans.push(status_span(status));

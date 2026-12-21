@@ -58,7 +58,7 @@ struct BlockFingerprint {
     appearance: TranscriptAppearance,
     inner_width: u16,
     prompt_group: Option<PresentationBlockId>,
-    command_expanded: bool,
+    default_expanded: bool,
 }
 
 /// Cached rendering of one semantic block. Role headers live with the first
@@ -101,7 +101,7 @@ impl PresentationBlockLayout {
                 item_gap_before: fingerprint.item_gap_before,
                 folded: fingerprint.folded,
                 appearance: fingerprint.appearance,
-                command_expanded: fingerprint.command_expanded,
+                default_expanded: fingerprint.default_expanded,
             },
         );
         let visual = wrapped_rows(&lines, width);
@@ -139,19 +139,7 @@ impl PresentationBlockLayout {
             .separator_before
             .then_some((0, RowAdornment::MessageRule));
         let role = self.role_row().map(|row| (row, RowAdornment::Role));
-        let edit = self
-            .fold_header
-            .as_ref()
-            .filter(|header| header.edit_tail_width > 0)
-            .map(|header| {
-                (
-                    self.body_line_start,
-                    RowAdornment::EditTitle {
-                        tail_width: header.edit_tail_width,
-                    },
-                )
-            });
-        [separator, role, edit].into_iter().flatten()
+        [separator, role].into_iter().flatten()
     }
 
     fn header_is_current(&self, timings: &HeaderTimings) -> bool {
@@ -237,7 +225,6 @@ fn wrapped_rows(lines: &[Line<'static>], width: u16) -> Option<Vec<Line<'static>
 pub(crate) enum RowAdornment {
     MessageRule,
     Role,
-    EditTitle { tail_width: usize },
 }
 
 /// Cropped transcript rows and the paint-only treatment of particular rows.
@@ -950,7 +937,7 @@ fn conversation_fingerprints<'a>(
                 appearance,
                 inner_width: effective_width(block, appearance, width),
                 prompt_group: block.prompt_group,
-                command_expanded: entry_folds.is_block_default_expanded(block.id),
+                default_expanded: entry_folds.is_block_default_expanded(block.id),
             };
             (index, block, fingerprint)
         })

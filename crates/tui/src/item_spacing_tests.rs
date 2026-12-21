@@ -219,7 +219,7 @@ fn item_spacing_preserves_authored_whitespace_and_grouped_internals() {
                 separator_before: false,
                 item_gap_before: false,
                 folded: crate::fold::BlockFold::Expanded,
-                command_expanded: false,
+                default_expanded: false,
                 appearance: TranscriptAppearance::Native,
             },
         );

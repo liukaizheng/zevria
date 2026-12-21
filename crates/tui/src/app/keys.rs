@@ -606,7 +606,7 @@ impl App {
                         self.folds.mode(key).is_folded()
                             || self
                                 .folds
-                                .is_default_preview_command(self.model.conversation.history(), key)
+                                .is_default_collapsed_block(self.model.conversation.history(), key)
                     }) =>
             {
                 let key = self.selection_fold_key(selection, scope).unwrap();
@@ -675,7 +675,7 @@ impl App {
                 self.folds.mode(key).is_folded()
                     || self
                         .folds
-                        .is_default_preview_command(conversation.history(), key)
+                        .is_default_collapsed_block(conversation.history(), key)
             })
         {
             "expand"
@@ -837,14 +837,16 @@ impl App {
                         let history = model.conversation.history();
                         match action {
                             Action::FoldToggle
-                                if folds.is_default_preview_command(history, key) =>
+                                if folds.is_default_collapsed_block(history, key) =>
                             {
                                 folds.open(history, key, diagnostics)
                             }
                             Action::FoldToggle
                                 if !folds.contains(key)
                                     && folds.is_default_expanded(key)
-                                    && crate::fold::is_long_command_key(history, key) =>
+                                    && crate::fold::is_default_collapsed_block_key(
+                                        history, key,
+                                    ) =>
                             {
                                 folds.collapse_default(key)
                             }

@@ -1316,7 +1316,7 @@ fn folds_survive_tool_revision_bumps_and_diagnostics_toggle() {
     chord(&mut app, 'o');
     let expanded = rendered_text(&mut app, 80, 20);
     assert!(expanded.contains("row 3"));
-    assert!(expanded.contains("✗ failed"));
+    assert!(expanded.contains("◆ edit · src/main.rs ✗"));
 
     let (mut inspect, mut reducer) = acp_transcript_app();
     apply_agent_event(
@@ -2543,4 +2543,557 @@ fn long_multiline_command_expands_on_enter_zo_za_unfold_all_and_collapses_with_z
     assert!(finished.contains("  │ line8 = 8"));
     live.restore(Vec::new());
     assert!(live.folds().is_empty());
+}
+
+#[test]
+fn file_tools_default_collapse_diffs_and_expand_with_enter_zo_za_zc_and_z_r() {
+    let cases = [
+        (
+            "edit",
+            json!({"file_path": "src/lib.rs", "replacements": [], "move_to": null}),
+            FileChange::Update {
+                unified_diff: "@@ -1,1 +1,1 @@\n-let old_edit = 1;\n+let new_edit = 2;\n".into(),
+                move_path: None,
+            },
+            "▸ ◆ edit · src/lib.rs (+1 -1) ✓",
+            "◆ edit · src/lib.rs (+1 -1) ✓",
+            "new_edit = 2",
+        ),
+        (
+            "write",
+            json!({"file_path": "src/new.rs", "content": "fn created() {}\n"}),
+            FileChange::Add {
+                content: "fn created() {}\n".into(),
+            },
+            "▸ ◆ write · src/new.rs (+1 -0) ✓",
+            "◆ write · src/new.rs (+1 -0) ✓",
+            "fn created() {}",
+        ),
+        (
+            "write",
+            json!({"file_path": "src/overwrite.rs", "content": "let after = 2;\n"}),
+            FileChange::Update {
+                unified_diff: diffy::create_patch("let before = 1;\n", "let after = 2;\n")
+                    .to_string(),
+                move_path: None,
+            },
+            "▸ ◆ write · src/overwrite.rs (+1 -1) ✓",
+            "◆ write · src/overwrite.rs (+1 -1) ✓",
+            "let after = 2;",
+        ),
+        (
+            "delete",
+            json!({"file_path": "src/old.rs"}),
+            FileChange::Delete {
+                content: "fn removed() {}\n".into(),
+            },
+            "▸ ◆ delete · src/old.rs (+0 -1) ✓",
+            "◆ delete · src/old.rs (+0 -1) ✓",
+            "fn removed() {}",
+        ),
+    ];
+
+    for (tool_name, args, change, collapsed_header, expanded_header, diff_needle) in cases {
+        let mut app = App::new();
+        app.restore(vec![
+            TranscriptItem::Message(assistant_message(vec![tool_call(
+                "file-fold",
+                None,
+                tool_name,
+                args,
+            )])),
+            TranscriptItem::ToolResults {
+                message: tool_result_message("file-fold", None, tool_name, "ok"),
+                metadata: vec![file_metadata(
+                    "file-fold",
+                    None,
+                    tool_name,
+                    ToolCallOutcome::Success,
+                    vec![FileChangeOutput {
+                        path: "src/file.rs".into(),
+                        change,
+                    }],
+                )],
+                skill_applications: vec![],
+            },
+        ]);
+
+        let initial = rendered_text(&mut app, 100, 20);
+        assert!(initial.contains(collapsed_header), "{initial}");
+        assert!(!initial.contains(diff_needle), "{initial}");
+        assert!(!initial.contains("done"), "{initial}");
+
+        app.select_for_test(cursor(0, 0));
+        let selected = rendered_text(&mut app, 100, 20);
+        assert!(selected.contains("Enter expand"), "{selected}");
+
+        // Enter expands the diff inline; hints switch to text selection.
+        assert_eq!(app.handle_event(key(KeyCode::Enter)), None);
+        let expanded = rendered_text(&mut app, 100, 20);
+        assert!(expanded.contains(expanded_header), "{expanded}");
+        assert!(!expanded.contains(collapsed_header), "{expanded}");
+        assert!(expanded.contains(diff_needle), "{expanded}");
+        assert!(expanded.contains("Enter select text"), "{expanded}");
+
+        // A second Enter on an expanded diff enters Vim text selection.
+        assert_eq!(app.handle_event(key(KeyCode::Enter)), None);
+        assert_eq!(app.handle_event(key(KeyCode::Char('V'))), None);
+        assert_eq!(
+            app.handle_event(key(KeyCode::Char('y'))),
+            Some(UiAction::Copy {
+                text: expanded_header.into(),
+            })
+        );
+        assert_eq!(app.handle_event(key(KeyCode::Esc)), None);
+
+        // `za` toggles back to collapsed, then expands again.
+        chord(&mut app, 'a');
+        let toggled_closed = rendered_text(&mut app, 100, 20);
+        assert!(
+            toggled_closed.contains(collapsed_header),
+            "{toggled_closed}"
+        );
+        assert!(!toggled_closed.contains(diff_needle), "{toggled_closed}");
+        assert!(toggled_closed.contains("Enter expand"), "{toggled_closed}");
+
+        chord(&mut app, 'a');
+        assert!(rendered_text(&mut app, 100, 20).contains(diff_needle));
+
+        // `zc` collapses the diff; `zo` opens it again.
+        chord(&mut app, 'c');
+        let closed = rendered_text(&mut app, 100, 20);
+        assert!(closed.contains(collapsed_header), "{closed}");
+        assert!(!closed.contains(diff_needle), "{closed}");
+        assert!(!closed.contains("more rows"), "{closed}");
+
+        chord(&mut app, 'o');
+        assert!(rendered_text(&mut app, 100, 20).contains(diff_needle));
+
+        // `zR` unfolds everything including default-collapsed file diffs.
+        chord(&mut app, 'a');
+        assert!(!rendered_text(&mut app, 100, 20).contains(diff_needle));
+        chord_with_modifiers(&mut app, 'R', KeyModifiers::SHIFT);
+        assert!(rendered_text(&mut app, 100, 20).contains(diff_needle));
+    }
+}
+
+#[test]
+fn large_write_overwrite_and_large_add_delete_stay_bounded_and_readable_when_opened() {
+    // Full-context write overwrite of a 1,600-line file changing line 1,250.
+    let original = (1..=1_600)
+        .map(|i| format!("let value_{i:04} = {i};\n"))
+        .collect::<String>();
+    let updated = original.replacen("let value_1250 = 1250;", "let value_1250 = 4242;", 1);
+    let mut options = diffy::DiffOptions::new();
+    options.set_context_len(1_600);
+    let full_context = options.create_patch(&original, &updated).to_string();
+
+    let mut overwrite_app = App::new();
+    overwrite_app.restore(vec![
+        TranscriptItem::Message(assistant_message(vec![tool_call(
+            "big-overwrite",
+            None,
+            "write",
+            json!({"file_path": "src/big.rs", "content": updated}),
+        )])),
+        TranscriptItem::ToolResults {
+            message: tool_result_message("big-overwrite", None, "write", "wrote big.rs"),
+            metadata: vec![file_metadata(
+                "big-overwrite",
+                None,
+                "write",
+                ToolCallOutcome::Success,
+                vec![FileChangeOutput {
+                    path: "src/big.rs".into(),
+                    change: FileChange::Update {
+                        unified_diff: full_context,
+                        move_path: None,
+                    },
+                }],
+            )],
+            skill_applications: vec![],
+        },
+    ]);
+
+    let _ = rendered_text(&mut overwrite_app, 100, 24);
+    assert_eq!(overwrite_app.view_cache().entries()[0].height, 2);
+    overwrite_app.select_for_test(cursor(0, 0));
+    assert_eq!(overwrite_app.handle_event(key(KeyCode::Enter)), None);
+    let _ = rendered_text(&mut overwrite_app, 100, 24);
+    let opened = laid_out_transcript_text(&overwrite_app);
+    assert!(
+        opened.contains("◆ write · src/big.rs (+1 -1) ✓"),
+        "{opened}"
+    );
+    assert!(opened.contains("@@ -1247,7 +1247,7 @@"), "{opened}");
+    assert!(opened.contains("1250 - let value_1250 = 1250;"), "{opened}");
+    assert!(opened.contains("1250 + let value_1250 = 4242;"), "{opened}");
+    assert!(!opened.contains("value_0001"), "{opened}");
+    assert!(!opened.contains("diff truncated"), "{opened}");
+
+    // Large Add / Delete files (>1,000 lines) remain bounded when expanded.
+    let huge = (0..1_010)
+        .map(|i| format!("let huge_{i} = {i};\n"))
+        .collect::<String>();
+    for (tool_name, change) in [
+        (
+            "write",
+            FileChange::Add {
+                content: huge.clone(),
+            },
+        ),
+        ("delete", FileChange::Delete { content: huge }),
+    ] {
+        let args = if tool_name == "write" {
+            json!({"file_path": "src/huge.rs", "content": ""})
+        } else {
+            json!({"file_path": "src/huge.rs"})
+        };
+        let mut app = App::new();
+        app.restore(vec![
+            TranscriptItem::Message(assistant_message(vec![tool_call(
+                "huge-file",
+                None,
+                tool_name,
+                args,
+            )])),
+            TranscriptItem::ToolResults {
+                message: tool_result_message("huge-file", None, tool_name, "ok"),
+                metadata: vec![file_metadata(
+                    "huge-file",
+                    None,
+                    tool_name,
+                    ToolCallOutcome::Success,
+                    vec![FileChangeOutput {
+                        path: "src/huge.rs".into(),
+                        change,
+                    }],
+                )],
+                skill_applications: vec![],
+            },
+        ]);
+        let _ = rendered_text(&mut app, 100, 20);
+        assert_eq!(app.view_cache().entries()[0].height, 2);
+        app.select_for_test(cursor(0, 0));
+        assert_eq!(app.handle_event(key(KeyCode::Enter)), None);
+        let _ = rendered_text(&mut app, 100, 20);
+        let expanded = laid_out_transcript_text(&app);
+        assert!(expanded.contains("huge_0"), "{expanded}");
+        assert!(
+            expanded.contains("diff truncated after 1000 rendered lines"),
+            "{expanded}"
+        );
+        assert!(!expanded.contains("huge_1009"), "{expanded}");
+    }
+}
+
+#[test]
+fn partial_failed_edit_keeps_diagnostic_visible_while_diff_is_collapsible() {
+    let mut app = App::new();
+    app.restore(vec![
+        TranscriptItem::Message(assistant_message(vec![tool_call(
+            "partial-edit",
+            None,
+            "edit",
+            json!({"file_path": "src/partial.rs", "replacements": [], "move_to": null}),
+        )])),
+        TranscriptItem::ToolResults {
+            message: tool_result_message("partial-edit", None, "edit", "partial failure"),
+            metadata: vec![
+                file_metadata(
+                    "partial-edit",
+                    None,
+                    "edit",
+                    ToolCallOutcome::Partial,
+                    vec![FileChangeOutput {
+                        path: "src/partial.rs".into(),
+                        change: FileChange::Update {
+                            unified_diff: "@@ -1,1 +1,1 @@\n-old_surviving\n+new_surviving\n"
+                                .into(),
+                            move_path: None,
+                        },
+                    }],
+                )
+                .with_diagnostic("second hunk failed\nline 2 diagnostic"),
+            ],
+            skill_applications: vec![],
+        },
+    ]);
+
+    let initial = rendered_text(&mut app, 100, 20);
+    assert!(
+        initial.contains("▸ ◆ edit · src/partial.rs (+1 -1) ✗"),
+        "{initial}"
+    );
+    assert!(initial.contains("second hunk failed"), "{initial}");
+    assert!(!initial.contains("new_surviving"), "{initial}");
+
+    app.select_for_test(cursor(0, 0));
+    assert!(rendered_text(&mut app, 100, 20).contains("Enter expand"));
+
+    // Enter expands the surviving diff while keeping diagnostics visible.
+    assert_eq!(app.handle_event(key(KeyCode::Enter)), None);
+    let expanded = rendered_text(&mut app, 100, 20);
+    assert!(
+        expanded.contains("◆ edit · src/partial.rs (+1 -1) ✗"),
+        "{expanded}"
+    );
+    assert!(expanded.contains("second hunk failed"), "{expanded}");
+    assert!(expanded.contains("new_surviving"), "{expanded}");
+
+    // `za` collapses the diff back while keeping diagnostics visible.
+    chord(&mut app, 'a');
+    let diag_only = rendered_text(&mut app, 100, 20);
+    assert!(
+        diag_only.contains("▸ ◆ edit · src/partial.rs (+1 -1) ✗"),
+        "{diag_only}"
+    );
+    assert!(diag_only.contains("second hunk failed"), "{diag_only}");
+    assert!(!diag_only.contains("new_surviving"), "{diag_only}");
+
+    // `zc` folds the entire block (diagnostics + diff) to one preview line.
+    chord(&mut app, 'c');
+    let folded_one = rendered_text(&mut app, 100, 20);
+    assert!(
+        folded_one.contains("▸ ◆ edit · src/partial.rs (+1 -1) ✗ · 2 more rows"),
+        "{folded_one}"
+    );
+    assert!(!folded_one.contains("second hunk failed"), "{folded_one}");
+
+    // `zo` reopens both diagnostics and diff.
+    chord(&mut app, 'o');
+    let reopened = rendered_text(&mut app, 100, 20);
+    assert!(reopened.contains("second hunk failed"), "{reopened}");
+    assert!(reopened.contains("new_surviving"), "{reopened}");
+}
+
+#[test]
+fn non_expandable_file_changes_omit_disclosure_and_enter_text_selection_directly() {
+    for (tool_name, args, change, expected_header, expected_notice) in [
+        (
+            "write",
+            json!({"file_path": "empty.rs", "content": ""}),
+            FileChange::Add {
+                content: String::new(),
+            },
+            "◆ write · empty.rs (+0 -0) ✓",
+            None,
+        ),
+        (
+            "write",
+            json!({"file_path": "same.rs", "content": "same"}),
+            FileChange::Update {
+                unified_diff: String::new(),
+                move_path: None,
+            },
+            "◆ write · same.rs (+0 -0) ✓",
+            None,
+        ),
+        (
+            "delete",
+            json!({"file_path": "bin.dat"}),
+            FileChange::Omitted {
+                operation: FileChangeOperation::Delete,
+                reason: "deleted file content unavailable: invalid UTF-8".into(),
+                added: 0,
+                removed: 0,
+                bytes: 512,
+            },
+            "◆ delete · bin.dat (+0 -0) ✓",
+            Some("diff omitted (512 bytes): deleted file content unavailable: invalid UTF-8"),
+        ),
+    ] {
+        let mut app = App::new();
+        app.restore(vec![
+            TranscriptItem::Message(assistant_message(vec![tool_call(
+                "non-expandable",
+                None,
+                tool_name,
+                args,
+            )])),
+            TranscriptItem::ToolResults {
+                message: tool_result_message("non-expandable", None, tool_name, "ok"),
+                metadata: vec![file_metadata(
+                    "non-expandable",
+                    None,
+                    tool_name,
+                    ToolCallOutcome::Success,
+                    vec![FileChangeOutput {
+                        path: "file".into(),
+                        change,
+                    }],
+                )],
+                skill_applications: vec![],
+            },
+        ]);
+        app.select_for_test(cursor(0, 0));
+        let rendered = rendered_text(&mut app, 100, 20);
+        assert!(rendered.contains(expected_header), "{rendered}");
+        assert!(!rendered.contains("▸ ◆"), "{rendered}");
+        assert!(rendered.contains("Enter select text"), "{rendered}");
+        if let Some(notice) = expected_notice {
+            assert!(rendered.contains(notice), "{rendered}");
+        }
+    }
+}
+
+#[test]
+fn opening_turn_fold_summary_preserves_default_collapsed_and_user_expanded_file_diffs() {
+    let mut app = App::new();
+    start_span_turn(&mut app, 1, "edit two files");
+    span_call(
+        &mut app,
+        1,
+        1,
+        assistant_message(vec![
+            tool_call(
+                "edit-1",
+                None,
+                "edit",
+                json!({"file_path": "src/one.rs", "replacements": [], "move_to": null}),
+            ),
+            tool_call(
+                "write-2",
+                None,
+                "write",
+                json!({"file_path": "src/two.rs", "content": "fn two() {}\n"}),
+            ),
+        ]),
+        false,
+    );
+    app.reduce_without_effects(SessionEvent::Turn(TurnEvent::ToolResults {
+        turn_id: TurnId::new(1),
+        message: Message::User {
+            content: vec![
+                UserContent::tool_result(
+                    rig_core::message::CallId::from_wire("edit-1"),
+                    rig_core::message::ToolName::new("edit").unwrap(),
+                    vec![ToolResultContent::text("ok")],
+                ),
+                UserContent::tool_result(
+                    rig_core::message::CallId::from_wire("write-2"),
+                    rig_core::message::ToolName::new("write").unwrap(),
+                    vec![ToolResultContent::text("ok")],
+                ),
+            ],
+        },
+        metadata: vec![
+            file_metadata(
+                "edit-1",
+                None,
+                "edit",
+                ToolCallOutcome::Success,
+                vec![FileChangeOutput {
+                    path: "src/one.rs".into(),
+                    change: FileChange::Update {
+                        unified_diff: "@@ -1,1 +1,1 @@\n-one_old\n+one_new\n".into(),
+                        move_path: None,
+                    },
+                }],
+            ),
+            file_metadata(
+                "write-2",
+                None,
+                "write",
+                ToolCallOutcome::Success,
+                vec![FileChangeOutput {
+                    path: "src/two.rs".into(),
+                    change: FileChange::Add {
+                        content: "fn two() {}\n".into(),
+                    },
+                }],
+            ),
+        ],
+    }));
+    span_call(&mut app, 1, 2, Message::assistant("All done."), true);
+
+    // Manually expand only the first edit before running `zm`.
+    app.select_for_test(cursor(1, 0));
+    assert_eq!(app.handle_event(key(KeyCode::Enter)), None);
+    let pre = rendered_text(&mut app, 100, 30);
+    assert!(pre.contains("one_new"), "{pre}");
+    assert!(!pre.contains("fn two()"), "{pre}");
+
+    // `zm` folds the intermediate tool entry into a span summary.
+    chord(&mut app, 'm');
+    let folded_turn = rendered_text(&mut app, 100, 30);
+    assert!(folded_turn.contains("2 tool calls"), "{folded_turn}");
+    assert!(!folded_turn.contains("one_new"), "{folded_turn}");
+    assert!(!folded_turn.contains("fn two()"), "{folded_turn}");
+
+    // Opening the folded span reveals the previously expanded edit expanded,
+    // while keeping the never-expanded write diff collapsed.
+    app.select_message_for_test(cursor(1, 0));
+    chord(&mut app, 'o');
+    let opened_span = rendered_text(&mut app, 100, 30);
+    assert!(
+        opened_span.contains("◆ edit · src/one.rs (+1 -1) ✓"),
+        "{opened_span}"
+    );
+    assert!(opened_span.contains("one_new"), "{opened_span}");
+    assert!(
+        opened_span.contains("▸ ◆ write · src/two.rs (+1 -0) ✓"),
+        "{opened_span}"
+    );
+    assert!(!opened_span.contains("fn two()"), "{opened_span}");
+
+    // `zR` expands everything including the remaining default-collapsed write diff.
+    chord_with_modifiers(&mut app, 'R', KeyModifiers::SHIFT);
+    let unfolded_all = rendered_text(&mut app, 100, 30);
+    assert!(unfolded_all.contains("one_new"), "{unfolded_all}");
+    assert!(unfolded_all.contains("fn two()"), "{unfolded_all}");
+}
+
+#[test]
+fn non_native_file_tools_update_plan_and_acp_keep_existing_expanded_diffs() {
+    // ACP tool with file_changes stays expanded by default (out of native edit/write/delete scope).
+    let (mut acp, mut reducer) = acp_transcript_app();
+    apply_agent_event(
+        &mut acp,
+        &mut reducer,
+        AgentRunEvent::ToolCall {
+            id: "acp-edit".into(),
+            title: "src/acp.rs".into(),
+            kind: "edit".into(),
+            status: "completed".into(),
+            content: Vec::new(),
+            locations: Vec::new(),
+            raw_input: None,
+            raw_output: Some(json!({
+                "type": "file_changes",
+                "data": [{
+                    "path": "src/acp.rs",
+                    "change": {
+                        "type": "update",
+                        "unified_diff": "@@ -1,1 +1,1 @@\n-acp_old\n+acp_new\n",
+                        "move_path": null
+                    }
+                }]
+            })),
+        },
+    );
+    let _ = rendered_text(&mut acp, 100, 20);
+    // Attach typed metadata directly onto the ACP presentation block to match runtime projection.
+    if let Some(HistoryEntry::Conversation(entry)) = acp.conversation.entry_mut(0)
+        && let Some(block) = entry.blocks.first_mut()
+        && let PresentationBlockKind::Tool(PresentedTool::Acp(tool)) = &mut block.kind
+    {
+        tool.metadata = Some(file_metadata(
+            "acp-edit",
+            None,
+            "edit",
+            ToolCallOutcome::Success,
+            vec![FileChangeOutput {
+                path: "src/acp.rs".into(),
+                change: FileChange::Update {
+                    unified_diff: "@@ -1,1 +1,1 @@\n-acp_old\n+acp_new\n".into(),
+                    move_path: None,
+                },
+            }],
+        ));
+        block.revision += 1;
+    }
+    let acp_text = rendered_text(&mut acp, 100, 20);
+    assert!(acp_text.contains("acp_new"), "{acp_text}");
+    assert!(!acp_text.contains("▸ ◆"), "{acp_text}");
 }

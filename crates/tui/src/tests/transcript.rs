@@ -901,8 +901,8 @@ fn live_edit_result_matches_the_inline_diff_and_copy_is_metadata_free() {
     );
 
     let executing = rendered_text(&mut app, 120, 12);
-    assert!(executing.contains("◆ edit · src/parser.rs"));
-    assert!(executing.contains("◌ running"));
+    assert!(executing.contains("◆ edit · src/parser.rs ◌"));
+    assert!(!executing.contains("running"));
     assert!(!executing.contains("(+"));
     assert!(!executing.contains("secret argument old"));
     assert!(!executing.contains("old_string"));
@@ -936,16 +936,37 @@ fn live_edit_result_matches_the_inline_diff_and_copy_is_metadata_free() {
         }),
     );
 
+    let collapsed = rendered_buffer(&mut app, 120, 24);
+    let content = conversation_content_area(&collapsed, false);
+    let title = content.y + 1;
+    let role_x = content.x - 2;
+    assert_eq!(collapsed[(role_x, title - 1)].symbol(), "●");
+    assert_eq!(collapsed[(content.x, title)].symbol(), "▸");
+    assert_eq!(collapsed[(content.x + 2, title)].symbol(), "◆");
+    assert!(buffer_row_text(&collapsed, title).contains("▸ ◆ edit · src/parser.rs (+1 -1) ✓"));
+    let collapsed_text = (0..collapsed.area.height)
+        .map(|y| buffer_row_text(&collapsed, y))
+        .collect::<String>();
+    for hidden in ["@@", "if input.is_empty()", "Ignore whitespace", "✓ done"] {
+        assert!(!collapsed_text.contains(hidden), "unexpected {hidden:?}");
+    }
+
+    // Select the collapsed edit block and expand it inline with Enter.
+    app.select_for_test(cursor(0, 0));
+    assert!(rendered_text(&mut app, 120, 24).contains("Enter expand"));
+    assert_eq!(app.handle_event(key(KeyCode::Enter)), None);
+    let selected = rendered_buffer(&mut app, 120, 24);
+    super::stitch_frames::capture("Edit / selected inline diff", &selected);
+    app.select_for_test(None);
     let buffer = rendered_buffer(&mut app, 120, 24);
     let content = conversation_content_area(&buffer, false);
     let title = content.y + 1;
     let role_x = content.x - 2;
     let right = content.right();
     assert_eq!(buffer[(role_x, title - 1)].symbol(), "●");
-    assert_eq!(buffer[(role_x + 1, title)].symbol(), "◆");
-    assert!(buffer_row_text(&buffer, title).contains("◆ edit · src/parser.rs (+1 -1)"));
-    assert_eq!(buffer[(right - 6, title)].symbol(), "✓");
-    assert_eq!(buffer[(right - 1, title)].symbol(), "e");
+    assert_eq!(buffer[(content.x, title)].symbol(), "◆");
+    assert!(buffer_row_text(&buffer, title).contains("◆ edit · src/parser.rs (+1 -1) ✓"));
+    assert!(!buffer_row_text(&buffer, title).contains("done"));
     assert!(
         buffer_row_text(&buffer, title + 1).contains("@@ -42,4 +42,4 @@ fn parse(input: &str)")
     );
@@ -960,9 +981,6 @@ fn live_edit_result_matches_the_inline_diff_and_copy_is_metadata_free() {
     super::stitch_frames::capture("Edit / inline diff", &buffer);
     app.select_for_test(cursor(0, 0));
     let selected = rendered_buffer(&mut app, 120, 24);
-    super::stitch_frames::capture("Edit / selected inline diff", &selected);
-    // Include the outdented edit marker, status padding, code indentation,
-    // and every cell through the closing brace's right inset.
     for y in content.y..content.bottom() {
         for x in 0..buffer.area.width {
             let mut expected = buffer[(x, y)].clone();
@@ -1006,9 +1024,8 @@ fn live_edit_result_matches_the_inline_diff_and_copy_is_metadata_free() {
         buffer[(right - 1, title + 2)].bg,
         TUI_DEFAULT.surfaces.canvas
     );
-    let compact = rendered_buffer(&mut app, 29, 30);
-    let area = conversation_content_area(&compact, false);
-    assert_eq!(compact[(area.right() - 6, area.y + 1)].symbol(), "✓");
+    let compact = rendered_text(&mut app, 29, 30);
+    assert!(compact.contains("✓"));
     rendered_buffer(&mut app, 120, 24);
     assert_eq!(
         app.handle_event(key(KeyCode::Char('y'))),
@@ -1026,7 +1043,7 @@ fn live_edit_result_matches_the_inline_diff_and_copy_is_metadata_free() {
     app.handle_event(key(KeyCode::Enter));
     app.handle_event(key(KeyCode::Char('V')));
     let text_selection = rendered_buffer(&mut app, 120, 24);
-    assert_eq!(text_selection[(right - 6, title)].symbol(), "✓");
+    assert!(buffer_row_text(&text_selection, title).contains("◆ edit · src/parser.rs (+1 -1) ✓"));
     assert_eq!(
         text_selection[(role_x, title)].bg,
         TUI_DEFAULT.surfaces.canvas
@@ -1043,9 +1060,9 @@ fn live_edit_result_matches_the_inline_diff_and_copy_is_metadata_free() {
     assert_eq!(
         app.handle_event(key(KeyCode::Char('y'))),
         Some(UiAction::Copy {
-            text: "◆ edit · src/parser.rs (+1 -1) ✓ done".into(),
+            text: "◆ edit · src/parser.rs (+1 -1) ✓".into(),
         }),
-        "alignment spaces do not enter transcript text selection"
+        "expanded title copies cleanly in transcript text selection"
     );
 }
 
@@ -1211,7 +1228,7 @@ fn successful_write_and_delete_render_only_one_compact_summary_row() {
             FileChange::Add {
                 content: "alpha\nomega\n".to_string(),
             },
-            "◆ write argument.rs ✓ (+2 -0)",
+            "▸ ◆ write · argument.rs (+2 -0) ✓",
         ),
         (
             "write",
@@ -1223,28 +1240,28 @@ fn successful_write_and_delete_render_only_one_compact_summary_row() {
                 .to_string(),
                 move_path: None,
             },
-            "◆ write argument.rs ✓ (+2 -1)",
+            "▸ ◆ write · argument.rs (+2 -1) ✓",
         ),
         (
             "delete",
             FileChange::Delete {
                 content: "alpha\nomega\n".to_string(),
             },
-            "◆ delete argument.rs ✓ (+0 -2)",
+            "▸ ◆ delete · argument.rs (+0 -2) ✓",
         ),
         (
             "write",
             FileChange::Add {
                 content: String::new(),
             },
-            "◆ write argument.rs ✓ (+0 -0)",
+            "◆ write · argument.rs (+0 -0) ✓",
         ),
         (
             "delete",
             FileChange::Delete {
                 content: String::new(),
             },
-            "◆ delete argument.rs ✓ (+0 -0)",
+            "◆ delete · argument.rs (+0 -0) ✓",
         ),
         (
             "write",
@@ -1252,7 +1269,7 @@ fn successful_write_and_delete_render_only_one_compact_summary_row() {
                 unified_diff: diffy::create_patch("previous contents\n", "").to_string(),
                 move_path: None,
             },
-            "◆ write argument.rs ✓ (+0 -1)",
+            "▸ ◆ write · argument.rs (+0 -1) ✓",
         ),
     ] {
         let arguments = if tool_name == "write" {
@@ -1364,7 +1381,7 @@ fn no_op_write_renders_only_the_zero_count_header() {
     layout_native_message(&message, Some(&states), &mut lines, 120, None);
 
     assert_eq!(lines.len(), 2);
-    assert_eq!(line_text(&lines[1]), "◆ write same.rs ✓ (+0 -0)");
+    assert_eq!(line_text(&lines[1]), "◆ write · same.rs (+0 -0) ✓");
 }
 
 #[test]
@@ -1401,7 +1418,7 @@ fn compact_write_and_delete_keep_hidden_arguments_and_plain_results_copyable() {
         );
 
         let executing = rendered_text(&mut app, 100, 16);
-        assert!(executing.contains(&format!("{tool_name} copy.rs ◌")));
+        assert!(executing.contains(&format!("◆ {tool_name} · copy.rs ◌")));
         assert!(!laid_out_transcript_text(&app).contains("hidden body"));
         assert_eq!(app.view_cache().entries()[0].height, 2);
 
@@ -1430,7 +1447,7 @@ fn compact_write_and_delete_keep_hidden_arguments_and_plain_results_copyable() {
         } else {
             "+0 -1"
         };
-        assert!(rendered.contains(&format!("{tool_name} copy.rs ✓ ({counts})")));
+        assert!(rendered.contains(&format!("▸ ◆ {tool_name} · copy.rs ({counts}) ✓")));
         for hidden in [&output, "hidden body", "file_path", "diff"] {
             assert!(!rendered.contains(hidden), "unexpected {hidden:?}");
         }
@@ -1513,24 +1530,22 @@ fn defensive_multi_change_write_and_delete_render_only_summaries_and_omission_no
         layout_native_message(&message, Some(&states), &mut lines, 120, None);
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-        assert_eq!(rendered[1], format!("◆ {tool_name} argument.rs ✓"));
+        assert_eq!(rendered[1], format!("▸ ◆ {tool_name} · 4 files (+2 -2) ✓"));
         assert_eq!(
             rendered[2..],
             [
-                output,
-                "• Added 1 file (+1 -0)",
-                "  one.rs (+1 -0)",
-                "• Deleted 1 file (+0 -1)",
-                "  two.rs (+0 -1)",
-                "• Edited 1 file (+1 -1)",
-                "  three.rs (+1 -1)",
-                "• Deleted 1 file (+0 -0)",
                 "  binary.dat (+0 -0)",
-                "    ⋮ diff omitted (2048 bytes): deleted file content unavailable: invalid UTF-8",
+                "  ⋮ diff omitted (2048 bytes): deleted file content unavailable: invalid UTF-8",
             ]
         );
         let text = rendered.join("\n");
-        for hidden in ["hidden argument", "captured body", "@@", "diff truncated"] {
+        for hidden in [
+            output,
+            "hidden argument",
+            "captured body",
+            "@@",
+            "diff truncated",
+        ] {
             assert!(!text.contains(hidden), "unexpected {hidden:?}");
         }
     }
@@ -1585,11 +1600,11 @@ fn compact_write_and_delete_preserve_omission_reason_bytes_and_counts() {
         );
         assert_eq!(
             rendered[1],
-            format!("◆ {tool_name} argument.dat ✓ (+{added} -{removed})")
+            format!("◆ {tool_name} · argument.dat (+{added} -{removed}) ✓")
         );
         assert_eq!(
             rendered[2],
-            "    ⋮ diff omitted (4096 bytes): file content unavailable: invalid UTF-8"
+            "  ⋮ diff omitted (4096 bytes): file content unavailable: invalid UTF-8"
         );
         let text = rendered.join("\n");
         for hidden in [
@@ -1647,7 +1662,7 @@ fn denied_file_result_is_labeled_denied_and_keeps_copyable_output() {
 
     let _ = rendered_text(&mut app, 100, 16);
     let rendered = laid_out_transcript_text(&app);
-    assert!(rendered.contains("write src/lib.rs ⊘"));
+    assert!(rendered.contains("◆ write · src/lib.rs ⊘"));
     assert!(rendered.contains("the tool `write` is unavailable in Plan mode"));
     assert!(!rendered.contains("status: denied"));
     for hidden in [
@@ -1706,7 +1721,7 @@ fn failed_file_result_is_labeled_and_rendered_as_an_error() {
 
     let _ = rendered_text(&mut app, 100, 16);
     let rendered = laid_out_transcript_text(&app);
-    assert!(rendered.contains("delete missing.txt ✗"));
+    assert!(rendered.contains("◆ delete · missing.txt ✗"));
     assert!(rendered.contains("file missing.txt does not exist"));
     assert!(!rendered.contains("status: error"));
     assert!(!rendered.contains("(+"));
@@ -1800,9 +1815,9 @@ fn restored_compound_file_results_keep_summaries_metadata_and_legacy_fallback() 
     assert_eq!(app.history().len(), 1);
     assert_eq!(app.view_cache().entries()[0].height, 7);
     for expected in [
-        "write new.rs ✓ (+1 -0)",
-        "delete obsolete.rs ✓ (+0 -1)",
-        "edit · legacy.rs ? unconfirmed",
+        "▸ ◆ write · new.rs (+1 -0) ✓",
+        "▸ ◆ delete · obsolete.rs (+0 -1) ✓",
+        "◆ edit · legacy.rs ?",
         "legacy plain output",
     ] {
         assert_eq!(
@@ -1921,7 +1936,7 @@ fn restored_write_overwrite_and_delete_keep_complete_metadata_but_constant_heigh
             let _ = rendered_text(&mut app, 100, 12);
             assert_eq!(app.handle_event(key(KeyCode::End)), None);
             let visible = rendered_text(&mut app, 100, 12);
-            let header = format!("{tool_name} restored.txt ✓ (+{added} -{removed})");
+            let header = format!("▸ ◆ {tool_name} · restored.txt (+{added} -{removed}) ✓");
             assert!(visible.contains(&header));
             let rendered = laid_out_transcript_text(&app);
             assert_eq!(app.view_cache().entries()[0].height, 2);
@@ -2117,7 +2132,7 @@ fn missing_empty_or_mismatched_metadata_keeps_plain_write_and_delete_results() {
                 let _ = rendered_text(&mut app, 100, 14);
                 let rendered = laid_out_transcript_text(&app);
                 let status = if scenario == "empty" { "✓" } else { "?" };
-                assert!(rendered.ends_with(&format!("{tool_name} file.rs {status}\n{output}")));
+                assert!(rendered.ends_with(&format!("◆ {tool_name} · file.rs {status}\n{output}")));
                 assert_eq!(
                     app.view_cache().entries()[0].height,
                     2 + output.lines().count()
@@ -2188,7 +2203,7 @@ fn write_and_delete_selection_styles_only_the_summary_and_scrolling_never_reveal
         } else {
             "+0 -1010"
         };
-        let header = format!("◆ {tool_name} large.rs ✓ ({counts})");
+        let header = format!("▸ ◆ {tool_name} · large.rs ({counts}) ✓");
         for width in [60, 100] {
             app.select_for_test(None);
             let _ = rendered_text(&mut app, width, 12);
@@ -2291,6 +2306,8 @@ fn selected_edit_keeps_the_1000_wrapped_row_limit_and_notice() {
         }),
     );
     app.select_for_test(cursor(0, 0));
+    assert!(rendered_text(&mut app, 100, 20).contains("▸ ◆ edit · large.rs (+1010 -0) ✓"));
+    assert_eq!(app.handle_event(key(KeyCode::Enter)), None);
 
     let mut terminal = Terminal::new(TestBackend::new(100, 1020)).expect("terminal");
     terminal.draw(|frame| app.render(frame)).expect("render");
@@ -2308,8 +2325,8 @@ fn selected_edit_keeps_the_1000_wrapped_row_limit_and_notice() {
             row
         })
         .collect::<String>();
-    assert!(rendered.contains("edit · large.rs (+1010 -0)"));
-    assert!(rendered.contains("✓ done"));
+    assert!(rendered.contains("◆ edit · large.rs (+1010 -0) ✓"));
+    assert!(!rendered.contains("✓ done"));
     assert!(!rendered.contains("applied edits (1 file changed)"));
     assert!(!rendered.contains("Edited 1 file"));
     assert_eq!(truncation_rows, 1);
