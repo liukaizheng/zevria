@@ -212,7 +212,7 @@ struct TerminalTitleGuard {
 
 impl TerminalTitleGuard {
     fn set(workspace: &Path) -> Self {
-        let title = zevria_presentation::paths::window_title(Some(workspace));
+        let title = zevria_presentation::paths::terminal_title(workspace);
         match crossterm::execute!(
             io::stdout(),
             PushTerminalTitle,
@@ -610,14 +610,13 @@ mod tests {
         let mut enter = String::new();
         crossterm::Command::write_ansi(&PushTerminalTitle, &mut enter)
             .expect("title push should serialize");
-        let title = zevria_presentation::paths::window_title(Some(Path::new(
-            "/work/demo\x1b]0;spoof\x07repo",
-        )));
+        let title =
+            zevria_presentation::paths::terminal_title(Path::new("/work/demo\x1b]0;spoof\x07repo"));
         crossterm::Command::write_ansi(&crossterm::terminal::SetTitle(&title), &mut enter)
             .expect("title set should serialize");
         assert_eq!(
             enter.as_bytes(),
-            "\x1b[22;0t\x1b]0;Zevria — demo]0;spoofrepo\x07".as_bytes()
+            "\x1b[22;0t\x1b]0;Z:demo]0;spoofrepo\x07".as_bytes()
         );
 
         let mut restore = String::new();

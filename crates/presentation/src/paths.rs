@@ -41,10 +41,18 @@ pub fn workspace_name(path: &Path) -> Option<String> {
     (!sanitized.is_empty()).then_some(sanitized)
 }
 
-/// Format the OS window or terminal tab title for an optional workspace.
+/// Format the Desktop OS window title for an optional workspace.
 pub fn window_title(workspace: Option<&Path>) -> String {
     match workspace.and_then(workspace_name) {
         Some(name) => format!("{APP_TITLE} — {name}"),
+        None => APP_TITLE.to_owned(),
+    }
+}
+
+/// Format the compact TUI terminal window/tab title (`Z:<workspace>`) for a workspace.
+pub fn terminal_title(workspace: &Path) -> String {
+    match workspace_name(workspace) {
+        Some(name) => format!("Z:{name}"),
         None => APP_TITLE.to_owned(),
     }
 }
@@ -179,6 +187,29 @@ mod tests {
         );
     }
 
+    #[test]
+    fn terminal_title_formats_compact_workspace_leaf_and_fallbacks() {
+        let root = Path::new(if cfg!(windows) { r"C:\" } else { "/" });
+        let workspace = root.join("codes").join("My workspace 雪");
+        assert_eq!(terminal_title(&workspace), "Z:My workspace 雪");
+        assert_eq!(terminal_title(Path::new("/codes/rust/zevria/")), "Z:zevria");
+        assert_eq!(terminal_title(root), format!("Z:{}", root.display()));
+        assert_eq!(terminal_title(Path::new("")), "Zevria");
+    }
+
+    #[test]
+    fn terminal_title_sanitizes_control_characters() {
+        assert_eq!(
+            terminal_title(Path::new("/work/bad\x1b]0;pwn\x07dir")),
+            "Z:bad]0;pwndir"
+        );
+        assert_eq!(
+            terminal_title(Path::new("/work/line1\nline2\t\r")),
+            "Z:line1 line2"
+        );
+        assert_eq!(terminal_title(Path::new("/work/\x1b\x07  \n")), "Zevria");
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_verbatim_paths_produce_clean_window_titles() {
@@ -194,6 +225,19 @@ mod tests {
         assert_eq!(
             window_title(Some(Path::new(r"\\?\UNC\server\share"))),
             r"Zevria — \\server\share"
+        );
+        assert_eq!(
+            terminal_title(Path::new(r"\\?\D:\codes\rust\zevria")),
+            "Z:zevria"
+        );
+        assert_eq!(terminal_title(Path::new(r"\\?\C:\")), r"Z:C:\");
+        assert_eq!(
+            terminal_title(Path::new(r"\\?\UNC\server\share\repo")),
+            "Z:repo"
+        );
+        assert_eq!(
+            terminal_title(Path::new(r"\\?\UNC\server\share")),
+            r"Z:\\server\share"
         );
     }
 }
