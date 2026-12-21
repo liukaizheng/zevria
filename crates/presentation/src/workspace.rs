@@ -843,6 +843,30 @@ impl WorkspaceModel {
         self.route_prompt(&UserPrompt::from_text(input), orchestrate)
     }
 
+    pub fn admit_queued_work(
+        &mut self,
+        work: &crate::queue::QueuedWork,
+        mode: SessionMode,
+    ) -> Option<SessionCommand> {
+        let mut command = match work {
+            crate::queue::QueuedWork::Message { text, behavior } => {
+                self.root.submit_in_mode(text.clone(), *behavior, mode)?
+            }
+            crate::queue::QueuedWork::Skill { name, args } => {
+                self.root
+                    .invoke_skill_in_mode(name.clone(), args.clone(), mode)?
+            }
+        };
+        if let zevria_session_api::TurnCommand::Submit {
+            text, references, ..
+        } = &mut command
+        {
+            *references = crate::side_chats::extract_side_chat_references(text, &self.side_chats);
+            self.root.set_pending_prompt_references(references);
+        }
+        Some(SessionCommand::Turn(command))
+    }
+
     pub fn route_prompt(&mut self, prompt: &UserPrompt, orchestrate: bool) -> InputRoute {
         let classified = self.controls.registry.classify_prompt(prompt);
         match classified {

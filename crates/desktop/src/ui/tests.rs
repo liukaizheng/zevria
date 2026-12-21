@@ -13,6 +13,8 @@ mod jobs;
 mod models;
 #[path = "prompt_preview_tests.rs"]
 mod prompt_preview;
+#[path = "queue_tests.rs"]
+mod queue;
 #[path = "quick_open_tests.rs"]
 mod quick_open;
 #[path = "session_switch_tests.rs"]
@@ -2410,6 +2412,7 @@ fn running_composer_keeps_the_review_layout_and_grows_with_the_draft(cx: &mut Te
             let attach = window.find("attach-image").bounds();
             let orchestrate = window.find("orchestrate").bounds();
             let stop = window.find("stop");
+            let queue = window.find("send");
             assert_eq!(panel.size.height, px(89.));
             assert_eq!(
                 panel.bottom() + px(16.),
@@ -2431,11 +2434,15 @@ fn running_composer_keeps_the_review_layout_and_grows_with_the_draft(cx: &mut Te
                 size(px(67.), px(24.))
             );
             assert_eq!(orchestrate.left(), modes.right() + px(8.));
-            assert_eq!(stop.bounds().right(), footer.right());
+            assert_eq!(queue.bounds().right(), footer.right());
+            assert_eq!(stop.bounds().right() + px(8.), queue.bounds().left());
             assert_eq!(stop.bounds().size.height, px(30.));
+            assert_eq!(queue.bounds().size.height, px(30.));
             // Let the native/fallback font size the label above the design minimum.
             assert!(stop.bounds().size.width >= px(75.));
             assert_eq!(stop.label(), Some("Stop turn"));
+            assert_eq!(queue.label(), Some("Queue"));
+            assert_eq!(queue.disabled(), Some(true));
         });
     }
     const DRAFT: &str = "A first line\nA second line";
@@ -2449,6 +2456,8 @@ fn running_composer_keeps_the_review_layout_and_grows_with_the_draft(cx: &mut Te
             window.find("composer-actions").bounds().size.height,
             px(30.)
         );
+        assert_eq!(window.find("send").label(), Some("Queue"));
+        assert_ne!(window.find("send").disabled(), Some(true));
         assert_eq!(
             panel.bottom() + px(16.),
             window.find("status-bar").bounds().top()

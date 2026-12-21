@@ -1014,7 +1014,7 @@ impl DesktopWindow {
                 .model()
                 .side_chats
                 .iter()
-                .filter(|pane| pane.is_running())
+                .filter(|pane| pane.is_running() || pane.queue.is_running_nonempty())
                 .count();
             let label = format!("Side Chat {}", controller.model().side_chats.len());
             chips = chips.child(

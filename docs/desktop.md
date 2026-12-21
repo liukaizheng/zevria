@@ -557,8 +557,12 @@ close in its 46 px header. **Read-only** applies to the workspace, not the
 follow-up field. Tabs distinguish a neutral selected fill from running (static
 dot), idle (hollow circle) and failed states. The fork and any quote appear
 above the branch transcript, not as messages. Each branch has its own scroll
-position, draft and live activity; while working, its field and attachment
-button are disabled. Its **Stop** cancels the branch's turn only. Use
+position, draft, follow-up queue (up to 20 messages) and live activity. While a
+branch is running, its composer, image attachments, and file quotes remain
+available: pressing `Enter` or clicking **Queue** appends a follow-up to that
+branch's queue, and pressing `↑` in an empty composer recalls the newest queued
+item for editing. Its **Stop** cancels the branch's turn only and pauses its
+queue until you send a follow-up or choose **Send next**. Use
 `Shift+Cmd+S` (`Ctrl+Shift+L` on Windows) to toggle Side Chat, or drag the
 leading divider to resize it. Narrow and expanded overlays occupy the same
 right-hand slot as the other panels, never beside one another.
@@ -936,8 +940,10 @@ menus. Quit is in the Zevria menu on both platforms.
 | Collapse / expand thinking | ⌥⇧⌘← / ⌥⇧⌘→ | `Ctrl+Shift+H` / `Ctrl+Shift+E` |
 | Collapse details / expand details | ⇧⌘R / ⌥⌘R | `Ctrl+Shift+R` / `Ctrl+Shift+A` |
 
-Enter sends a draft, Shift+Enter adds a line, and Shift+Tab remains reverse focus
-traversal. Confirm performs the current question action or implements the open Plan;
+Enter sends a draft (or queues it when a turn is running or a follow-up queue is
+active, or sends the next queued item when the composer is empty), Shift+Enter
+adds a line, `↑` in an empty root or Side Chat composer restores the newest
+queued follow-up for editing, and Shift+Tab remains reverse focus traversal. Confirm performs the current question action or implements the open Plan;
 it does not send an ordinary composer draft. Standard text editing still works
 in inputs. Esc dismisses the quit confirmation if open, then follows the usual
 priority for the shortcuts sheet, model picker, dismissible question, completion,
@@ -950,8 +956,17 @@ Supported shared grammar: ordinary text, `/orchestrate <prompt>`, `$skill [args]
 `/fix-implementation`, `/plan`,
 `/build`, `/new`, `/resume`, `/model`, `/model-session`, `/jobs`, `/mcp`,
 `/subtasks`, and `/shortcuts`. Skill-management, worker-review, and `/ensemble-*` commands retain
-the draft and show an explicit not-yet-available notice. Input while busy is not
-queued as another turn.
+the draft and show an explicit not-yet-available notice. While a turn is running
+(or a deferred model change is waiting to settle), ordinary prompts,
+`/orchestrate <prompt>`, and `$skill [args]` queue up to 20 follow-ups in FIFO
+order and auto-dispatch after the engine reaches idle; frontend-local commands
+(`/jobs`, `/mcp`, `/subtasks`, `/shortcuts`, `/new`, `/resume`, `/model`,
+`/model-session`, `/side`, `/open`, `/diff`, `/graph`) continue to run
+immediately without queueing. Stopping, failure, rejection, a Ready Plan, or a
+mode mismatch pauses the queue until you click **Send next**, press `Enter` on
+an empty composer, or send a fresh prompt directly. Sessions with queued root or
+Side Chat follow-ups stay retained in **Active sessions** when you switch away
+and prompt for confirmation before quitting.
 
 Run `/review-implementation` without arguments from an idle linked Build session,
 even if Build did not finish. The first review of the implementation sends

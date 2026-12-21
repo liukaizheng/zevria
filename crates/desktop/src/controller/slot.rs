@@ -12,8 +12,16 @@ use zevria_presentation::{
     conversation::HistoryEntry,
     draft::DraftSlot,
     edit::EditState,
+    queue::FollowUpQueue,
 };
 use zevria_session_api::{ControlCommand, SessionCommand, SideChatCommand};
+use zevria_workflow::PlanWorkflowState;
+
+#[derive(Debug)]
+pub struct QueuedComposerDraft {
+    pub draft: DraftContent,
+    pub orchestrate: bool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SlotId(pub(crate) u64);
@@ -48,6 +56,10 @@ pub(super) struct SidebarFingerprint {
     has_active_work: bool,
     root_actively_working: bool,
     mode: SessionMode,
+    queue_len: usize,
+    queue_paused: bool,
+    side_queue_len: usize,
+    side_queue_paused: bool,
 }
 
 pub struct SessionSlot {
@@ -69,6 +81,8 @@ pub struct SessionSlot {
     pub(super) pending_empty_side_create: Option<String>,
     pub(super) discard_empty_side_creates: HashSet<String>,
     pub draft_slot: DraftSlot<DraftContent>,
+    pub queue: FollowUpQueue<QueuedComposerDraft>,
+    pub(super) pending_queued_dispatch: bool,
     pub(super) running: Option<RunningSession>,
     pub(super) command: Option<tokio::sync::mpsc::UnboundedSender<SessionCommand>>,
     pub(super) pump: Option<Task<()>>,
@@ -105,6 +119,8 @@ impl SessionSlot {
             pending_empty_side_create: None,
             discard_empty_side_creates: HashSet::new(),
             draft_slot: DraftSlot::default(),
+            queue: FollowUpQueue::default(),
+            pending_queued_dispatch: false,
             running: None,
             command: None,
             pump: None,
@@ -128,6 +144,7 @@ impl SessionSlot {
                     || self.model.root.is_busy()
                     || self.draft_slot.has_pending()
                     || self.edit.is_awaiting_acceptance()
+                    || self.queue.is_running_nonempty()
                     || self.side_chat_running()
                     || self.pending_side_chat_draft.is_some()
                     || !self.pending_side_creates.is_empty()
@@ -138,8 +155,68 @@ impl SessionSlot {
         }
     }
 
+    pub fn has_queued_messages(&self) -> bool {
+        self.phase == Phase::Live
+            && (!self.queue.is_empty()
+                || self
+                    .model
+                    .side_chats
+                    .iter()
+                    .any(|pane| !pane.queue.is_empty()))
+    }
+
+    pub fn is_queue_mode(&self) -> bool {
+        self.phase == Phase::Live
+            && self.model.controls.selected_child.is_none()
+            && !self.edit.is_active()
+            && self.model.controls.question.is_none()
+            && !self.model.controls.models.is_open()
+            && self.model.root.workflow.dialog().is_none()
+            && !matches!(
+                self.model.root.workflow.snapshot(),
+                PlanWorkflowState::Ready { .. }
+            )
+            && (self.model.root.session.has_turn_work()
+                || self.model.root.session.has_deferred_model_picker()
+                || self.queue.is_running_nonempty())
+    }
+
+    pub fn queue_admits_dispatch(&self) -> bool {
+        self.phase == Phase::Live
+            && !self.starts_with_work
+            && !self.model.root.is_busy()
+            && !matches!(
+                self.model.root.workflow.snapshot(),
+                PlanWorkflowState::Ready { .. }
+            )
+            && self.model.root.workflow.dialog().is_none()
+            && self.model.controls.question.is_none()
+            && self.model.controls.models.is_settled()
+            && self.edit.is_none()
+            && !self.draft_slot.has_pending()
+    }
+
+    pub fn can_send_queued_now(&self) -> bool {
+        self.model.controls.selected_child.is_none()
+            && !self.queue.is_empty()
+            && self.queue_admits_dispatch()
+    }
+
+    pub fn can_edit_queued(&self) -> bool {
+        self.phase == Phase::Live
+            && self.model.controls.selected_child.is_none()
+            && !self.queue.is_empty()
+            && self.edit.is_none()
+            && self.draft_is_empty()
+            && self.model.controls.question.is_none()
+            && !self.model.controls.models.is_open()
+            && self.model.root.workflow.dialog().is_none()
+    }
+
     pub(super) fn should_retain_in_background(&self) -> bool {
-        self.has_active_work() || self.attention != SessionAttention::None
+        self.has_active_work()
+            || self.has_queued_messages()
+            || self.attention != SessionAttention::None
     }
 
     pub fn title(&self) -> String {
@@ -198,6 +275,10 @@ impl SessionSlot {
             has_active_work: self.has_active_work(),
             root_actively_working: self.root_actively_working(),
             mode: self.model.root.next_mode(),
+            queue_len: self.queue.len(),
+            queue_paused: self.queue.is_paused(),
+            side_queue_len: self.model.side_chats.iter().map(|p| p.queue.len()).sum(),
+            side_queue_paused: self.model.side_chats.iter().any(|p| p.queue.is_paused()),
         }
     }
 
@@ -223,7 +304,10 @@ impl SessionSlot {
     }
 
     pub(super) fn side_chat_running(&self) -> bool {
-        self.model.side_chats.iter().any(|pane| pane.is_running())
+        self.model
+            .side_chats
+            .iter()
+            .any(|pane| pane.is_running() || pane.queue.is_running_nonempty())
     }
 
     pub(crate) fn clock_required(&self) -> bool {
@@ -242,6 +326,13 @@ impl SessionSlot {
         self.pending_side_creates.clear();
         self.pending_empty_side_create = None;
         self.discard_empty_side_creates.clear();
+        self.queue.clear();
+        self.pending_queued_dispatch = false;
+        for pane in &mut self.model.side_chats {
+            pane.queue.clear();
+            pane.draft_slot.accept();
+            pane.cancelling = false;
+        }
         // Intentional shutdown must not recover the submitted draft.
         self.draft_slot.accept();
         if self.model.root.pending_prompt().is_some() || self.edit.is_awaiting_acceptance() {

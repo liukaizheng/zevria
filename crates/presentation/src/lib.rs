@@ -64,6 +64,7 @@ mod notice_tests {
 }
 
 pub mod question;
+pub mod queue;
 pub mod side_chats;
 pub mod workspace;
 

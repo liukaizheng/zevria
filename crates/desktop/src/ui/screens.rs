@@ -164,17 +164,23 @@ impl DesktopWindow {
     }
     pub(super) fn confirm_quit(&self, cx: &mut Context<Self>) -> AnyElement {
         let work = self.controller.read(cx).active_work_summary();
-        let summary = match work.active_sessions {
-            0 => "All sessions have finished. Zevria can now quit safely.".into(),
-            1 => "Quitting stops active work in 1 session.".into(),
-            n => format!("Quitting stops active work in {n} sessions."),
+        let summary = match (work.active_sessions, work.queued_sessions) {
+            (0, 0) => "All sessions have finished. Zevria can now quit safely.".into(),
+            (0, 1) => "1 session has unsent queued follow-ups.".into(),
+            (0, n) => format!("{n} sessions have unsent queued follow-ups."),
+            (1, _) => "Quitting stops active work in 1 session.".into(),
+            (n, _) => format!("Quitting stops active work in {n} sessions."),
         };
-        let details = match (work.side_chats_running, work.background_jobs_running) {
-            (true, true) => Some("Running Side Chats and background jobs will also stop."),
-            (true, false) => Some("Running Side Chats will also stop."),
-            (false, true) => Some("Running background jobs will also stop."),
-            (false, false) => None,
-        };
+        let mut details = Vec::new();
+        match (work.side_chats_running, work.background_jobs_running) {
+            (true, true) => details.push("Running Side Chats and background jobs will also stop."),
+            (true, false) => details.push("Running Side Chats will also stop."),
+            (false, true) => details.push("Running background jobs will also stop."),
+            (false, false) => {}
+        }
+        if work.queued_sessions > 0 {
+            details.push("Unsent queued follow-ups will be discarded.");
+        }
         style::scrim(cx)
             .id("confirm-quit")
             .test_support()
@@ -193,7 +199,7 @@ impl DesktopWindow {
                             .apply(div())
                             .text_color(palette(cx).text.secondary)
                             .child(style::observed_text(summary))
-                            .children(details.map(|text| div().mt(px(4.)).child(text))),
+                            .children(details.into_iter().map(|text| div().mt(px(4.)).child(text))),
                     )
                     .child(
                         div()

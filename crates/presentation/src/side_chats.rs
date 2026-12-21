@@ -3,6 +3,8 @@ use crate::{
     PaneScope, SessionModel,
     blocks::{PresentationBlockKind, PresentationRole},
     conversation::HistoryEntry,
+    draft::DraftSlot,
+    queue::{FollowUpQueue, QueuePause},
 };
 use zevria_content::{PromptImage, UserPrompt};
 use zevria_foundation::{
@@ -13,6 +15,23 @@ use zevria_foundation::{
 use zevria_session_api::{SessionEvent, SideChatCommand, SideChatEvent, TurnEvent};
 use zevria_transcript::TranscriptItem;
 
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SideChatDraft {
+    pub text: String,
+    pub images: Vec<PromptImage>,
+    pub file_selections: zevria_foundation::FileSelections,
+}
+
+impl SideChatDraft {
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.images.is_empty() && self.file_selections.is_empty()
+    }
+
+    pub fn is_blank(&self) -> bool {
+        self.text.trim().is_empty() && self.images.is_empty() && self.file_selections.is_empty()
+    }
+}
+
 pub struct SideChatPane {
     pub descriptor: SideChatDescriptor,
     pub model: SessionModel,
@@ -20,6 +39,10 @@ pub struct SideChatPane {
     pub draft: String,
     pub draft_images: Vec<PromptImage>,
     pub file_selections: zevria_foundation::FileSelections,
+    pub draft_generation: u64,
+    pub draft_slot: DraftSlot<SideChatDraft>,
+    pub queue: FollowUpQueue<SideChatDraft>,
+    pub cancelling: bool,
     pub awaiting_initial_turn: bool,
     pub error: Option<String>,
 }
@@ -58,6 +81,10 @@ impl SideChatPane {
             draft: String::new(),
             draft_images: Vec::new(),
             file_selections: Default::default(),
+            draft_generation: 0,
+            draft_slot: DraftSlot::default(),
+            queue: FollowUpQueue::default(),
+            cancelling: false,
             awaiting_initial_turn: false,
             error: None,
         }
@@ -83,6 +110,58 @@ impl SideChatPane {
             || self.model.is_busy()
     }
 
+    pub fn draft_content(&self) -> SideChatDraft {
+        SideChatDraft {
+            text: self.draft.clone(),
+            images: self.draft_images.clone(),
+            file_selections: self.file_selections.clone(),
+        }
+    }
+
+    pub fn draft_is_empty(&self) -> bool {
+        self.draft.is_empty() && self.draft_images.is_empty() && self.file_selections.is_empty()
+    }
+
+    pub fn replace_draft(&mut self, draft: SideChatDraft) {
+        self.draft = draft.text;
+        self.draft_images = draft.images;
+        self.file_selections = draft.file_selections;
+        self.draft_generation += 1;
+    }
+
+    pub fn clear_draft(&mut self) {
+        self.replace_draft(SideChatDraft::default());
+    }
+
+    pub fn is_queue_mode(&self) -> bool {
+        self.is_running() || self.queue.is_running_nonempty()
+    }
+
+    pub fn queue_admits_dispatch(&self) -> bool {
+        !self.is_running() && !self.draft_slot.has_pending()
+    }
+
+    pub fn can_send_queued_now(&self) -> bool {
+        !self.queue.is_empty() && self.queue_admits_dispatch()
+    }
+
+    pub fn can_edit_queued(&self) -> bool {
+        !self.queue.is_empty() && self.draft_is_empty()
+    }
+
+    pub fn restore_or_retain_staged_draft(&mut self) {
+        if let Some(submitted) = self.draft_slot.take()
+            && let Some(draft) = self.draft_slot.restore_or_retain(
+                submitted.draft,
+                submitted.generation,
+                self.draft_generation,
+                self.draft_is_empty(),
+            )
+        {
+            self.replace_draft(draft);
+        }
+    }
+
     /// Whether this Side Chat has no turns, history, error, or unsent draft and
     /// can be discarded when the user leaves it.
     pub fn is_unused_empty(&self) -> bool {
@@ -95,43 +174,62 @@ impl SideChatPane {
             && self.draft.trim().is_empty()
             && self.draft_images.is_empty()
             && self.file_selections.is_empty()
+            && self.queue.is_empty()
+            && !self.draft_slot.has_pending()
     }
 
     pub fn apply(&mut self, event: SessionEvent) {
+        let mut pause_reason = None;
         match &event {
             SessionEvent::Turn(TurnEvent::Started { .. }) => {
                 self.awaiting_initial_turn = false;
-                if self.model.pending_prompt().is_some() {
-                    self.draft.clear();
-                    self.draft_images.clear();
-                    self.file_selections = Default::default();
-                }
+                self.cancelling = false;
+                self.draft_slot.accept();
                 self.descriptor.turn_count += 1;
                 self.descriptor.status = SideChatStatus::Running;
                 self.error = None;
             }
-            SessionEvent::Turn(
-                TurnEvent::Rejected { error, .. } | TurnEvent::Failed { error, .. },
-            ) => {
+            SessionEvent::Turn(TurnEvent::Rejected { error, .. }) => {
                 self.awaiting_initial_turn = false;
+                self.cancelling = false;
                 self.descriptor.status = SideChatStatus::Failed;
                 self.error = Some(error.clone());
+                pause_reason = Some(QueuePause::Rejected);
+            }
+            SessionEvent::Turn(TurnEvent::Failed { error, .. }) => {
+                self.awaiting_initial_turn = false;
+                self.cancelling = false;
+                self.descriptor.status = SideChatStatus::Failed;
+                self.error = Some(error.clone());
+                pause_reason = Some(QueuePause::Failed);
             }
             SessionEvent::Turn(TurnEvent::Completed { .. } | TurnEvent::Cancelled { .. }) => {
                 self.awaiting_initial_turn = false;
+                self.cancelling = false;
+                self.draft_slot.accept();
                 self.descriptor.status = SideChatStatus::Idle;
             }
             _ => {}
         }
         self.model.retain_unsaved_partial(&event);
-        self.model.reduce(event);
+        let reduction = self.model.reduce(event);
+        if let Some(reason) = pause_reason {
+            self.queue.pause(reason);
+        }
+        if let Some((_, settlement)) = reduction.settled
+            && settlement.restores_unaccepted_on_error()
+        {
+            self.restore_or_retain_staged_draft();
+        }
     }
 
     pub fn stopped(&mut self, error: String) {
         self.awaiting_initial_turn = false;
+        self.cancelling = false;
         self.descriptor.status = SideChatStatus::Failed;
         self.error = Some(error);
         self.model.stop_side_turn();
+        self.model.session.observe_engine_idle();
     }
 }
 
@@ -161,13 +259,22 @@ pub fn apply_side_chat_event(panes: &mut Vec<SideChatPane>, event: SideChatEvent
     match event {
         SideChatEvent::Session { event, .. } => pane.apply(*event),
         SideChatEvent::Status { status, .. } => pane.descriptor.status = status,
-        SideChatEvent::Failed { error, .. } => pane.stopped(error),
+        SideChatEvent::Failed { error, .. } => {
+            pane.queue.pause(QueuePause::Failed);
+            pane.restore_or_retain_staged_draft();
+            pane.stopped(error);
+        }
         SideChatEvent::SubmitRejected { error, .. } => {
             if pane.descriptor.status != SideChatStatus::Running {
+                pane.queue.pause(QueuePause::Rejected);
+                pane.restore_or_retain_staged_draft();
                 pane.stopped(error);
             }
         }
-        SideChatEvent::Unloaded { .. } => pane.descriptor.status = SideChatStatus::Idle,
+        SideChatEvent::Unloaded { .. } => {
+            pane.descriptor.status = SideChatStatus::Idle;
+            pane.model.session.observe_engine_idle();
+        }
         _ => unreachable!(),
     }
 }
@@ -615,5 +722,137 @@ mod tests {
             .conversation
             .push_error("conversation notice".into());
         assert!(!pane.is_unused_empty());
+    }
+
+    #[test]
+    fn side_chat_draft_slot_and_queue_preserve_in_progress_drafts() {
+        use crate::queue::{QueuedFollowUp, QueuedWork};
+        use rig_core::message::Message;
+        use zevria_foundation::TurnId;
+
+        let id = SideChatId::random();
+        let mut pane = SideChatPane::new(
+            SideChatDescriptor {
+                id,
+                short_id: id.short(),
+                title: "Queue pane".into(),
+                forked_mode: SessionMode::Build,
+                forked_profile: ModelProfileRef::new("test", "root"),
+                forked_reasoning: zevria_foundation::ReasoningLevel::Medium,
+                forked_service_tier: None,
+                inherited_turn_count: 1,
+                turn_count: 0,
+                status: SideChatStatus::Idle,
+            },
+            None,
+        );
+
+        // Enqueued items prevent discarding the empty pane.
+        pane.queue
+            .push(QueuedFollowUp::new(
+                SideChatDraft {
+                    text: "queued follow-up".into(),
+                    ..Default::default()
+                },
+                QueuedWork::Message {
+                    text: "queued follow-up".into(),
+                    behavior: RequestBehavior::SideChat,
+                },
+                SessionMode::Build,
+            ))
+            .unwrap();
+        assert!(!pane.is_unused_empty());
+        pane.queue.clear();
+        assert!(pane.is_unused_empty());
+
+        // Submit stages the draft; typing a newer draft before TurnEvent::Started
+        // is NOT wiped out when the turn starts.
+        pane.replace_draft(SideChatDraft {
+            text: "first question".into(),
+            ..Default::default()
+        });
+        assert!(
+            pane.model
+                .submit_in_mode(
+                    "first question".into(),
+                    RequestBehavior::SideChat,
+                    SessionMode::Build
+                )
+                .is_some()
+        );
+        let staged = pane.draft_content();
+        pane.clear_draft();
+        pane.draft_slot.stage(staged, pane.draft_generation);
+        assert!(!pane.is_unused_empty());
+
+        pane.replace_draft(SideChatDraft {
+            text: "typing second while pending".into(),
+            ..Default::default()
+        });
+        pane.apply(SessionEvent::Turn(TurnEvent::Started {
+            turn_id: TurnId::new(1),
+            message: Message::user("first question"),
+            mode: SessionMode::Build,
+            file_selections: Default::default(),
+            references: Vec::new(),
+        }));
+        assert!(!pane.draft_slot.has_pending());
+        assert_eq!(pane.draft, "typing second while pending");
+
+        // Complete turn and verify EngineIdle restores quiescence.
+        pane.apply(SessionEvent::Turn(TurnEvent::Completed {
+            turn_id: TurnId::new(1),
+            message: Message::assistant("answer"),
+            attempt_id: None,
+        }));
+        assert!(!pane.model.session.is_quiescent());
+        pane.apply(SessionEvent::EngineIdle);
+        assert!(pane.model.session.is_quiescent());
+
+        // SubmitRejected pauses the queue and retains the staged draft in recovery
+        // when the user already typed a newer draft.
+        pane.queue
+            .push(QueuedFollowUp::new(
+                SideChatDraft {
+                    text: "queued third".into(),
+                    ..Default::default()
+                },
+                QueuedWork::Message {
+                    text: "queued third".into(),
+                    behavior: RequestBehavior::SideChat,
+                },
+                SessionMode::Build,
+            ))
+            .unwrap();
+        assert!(
+            pane.model
+                .submit_in_mode(
+                    "second question".into(),
+                    RequestBehavior::SideChat,
+                    SessionMode::Build
+                )
+                .is_some()
+        );
+        pane.draft_slot.stage(
+            SideChatDraft {
+                text: "second question".into(),
+                ..Default::default()
+            },
+            pane.draft_generation,
+        );
+        let mut panes = vec![pane];
+        apply_side_chat_event(
+            &mut panes,
+            SideChatEvent::SubmitRejected {
+                id,
+                error: "All Side Chat slots are busy.".into(),
+            },
+        );
+        let pane = &panes[0];
+        assert_eq!(pane.queue.paused(), Some(QueuePause::Rejected));
+        assert_eq!(pane.draft, "typing second while pending");
+        assert_eq!(pane.draft_slot.recovery().len(), 1);
+        assert_eq!(pane.draft_slot.recovery()[0].text, "second question");
+        assert!(pane.model.session.is_quiescent());
     }
 }

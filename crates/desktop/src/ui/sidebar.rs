@@ -364,6 +364,40 @@ fn background_row(
     } else {
         format!("\n{}", slot.model.session_id)
     };
+    let root_queued = slot.queue.len();
+    let side_queued: usize = slot
+        .model
+        .side_chats
+        .iter()
+        .map(|pane| pane.queue.len())
+        .sum();
+    let mut queue_parts = Vec::new();
+    if root_queued > 0 {
+        let paused = if slot.queue.is_paused() {
+            " (paused)"
+        } else {
+            ""
+        };
+        queue_parts.push(format!("{root_queued} queued{paused}"));
+    }
+    if side_queued > 0 {
+        let paused = if slot
+            .model
+            .side_chats
+            .iter()
+            .any(|pane| pane.queue.is_paused())
+        {
+            " (paused)"
+        } else {
+            ""
+        };
+        queue_parts.push(format!("{side_queued} Side Chat queued{paused}"));
+    }
+    let queue_line = if queue_parts.is_empty() {
+        String::new()
+    } else {
+        format!("\n{}", queue_parts.join(" · "))
+    };
     div()
         .flex()
         .items_center()
@@ -379,7 +413,7 @@ fn background_row(
                 .justify_start()
                 .track_focus(focus)
                 .disabled(disabled)
-                .tooltip(format!("{title} — {status}\n{path}{identity}"))
+                .tooltip(format!("{title} — {status}{queue_line}\n{path}{identity}"))
                 .accessibility_label(format!(
                     "{title}, {status}{}",
                     subtitle

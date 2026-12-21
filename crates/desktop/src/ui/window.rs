@@ -46,6 +46,8 @@ pub struct DesktopWindow {
     last_active_slot: Option<SlotId>,
     last_switch_generation: u64,
     last_recall_generation: u64,
+    last_queue_edit_generation: u64,
+    pub(super) queue_expanded: bool,
     last_synced_draft: String,
     last_main_draft_focus: u64,
     last_rejected_edit_generation: u64,
@@ -188,6 +190,8 @@ impl DesktopWindow {
             last_active_slot: None,
             last_switch_generation: 0,
             last_recall_generation: 0,
+            last_queue_edit_generation: 0,
+            queue_expanded: false,
             last_synced_draft: String::new(),
             last_main_draft_focus: 0,
             last_rejected_edit_generation: 0,
@@ -250,6 +254,7 @@ impl DesktopWindow {
             self.selection.cancel_pending();
             self.completion_dismissed = None;
             self.completion_selected = 0;
+            self.queue_expanded = false;
             self.plan = None;
             self.plan_copy_feedback.clear();
             self.mcp_ui.reset_editors();
@@ -262,6 +267,15 @@ impl DesktopWindow {
         let controller = self.controller.read(cx);
         let recall_changed = self.last_recall_generation != controller.recall_generation;
         self.last_recall_generation = controller.recall_generation;
+        let queue_edit_changed =
+            self.last_queue_edit_generation != controller.queue_edit_generation;
+        self.last_queue_edit_generation = controller.queue_edit_generation;
+        if controller
+            .active()
+            .is_none_or(|slot| slot.queue.len() <= zevria_presentation::queue::VISIBLE_ROWS)
+        {
+            self.queue_expanded = false;
+        }
         let rejected_edit_generation = controller
             .active()
             .map_or(0, |slot| slot.rejected_edit_generation);
@@ -325,11 +339,20 @@ impl DesktopWindow {
                 )
             });
         }
-        self.sync_composer_draft_for(slot_changed, recall_changed, window, cx);
+        self.sync_composer_draft_for(
+            slot_changed,
+            recall_changed || queue_edit_changed,
+            window,
+            cx,
+        );
         if !self.shortcuts_open() && !self.git_diff_open() {
             if live
                 && !inspecting
-                && (slot_changed || !self.was_live || recall_changed || edit_rejected)
+                && (slot_changed
+                    || !self.was_live
+                    || recall_changed
+                    || queue_edit_changed
+                    || edit_rejected)
             {
                 self.composer
                     .update(cx, |input, cx| input.focus(window, cx));
@@ -1585,7 +1608,7 @@ impl Render for DesktopWindow {
             body = body.child(center);
             if let Some(file) = self.file_panel(window, cx) {
                 body = body.child(file);
-            } else if let Some(side) = self.side_chat_panel(cx) {
+            } else if let Some(side) = self.side_chat_panel(window, cx) {
                 body = body.child(side);
             } else if let Some(plan) = self.plan_panel(cx) {
                 body = body.child(plan);

@@ -862,7 +862,8 @@ fn side_live_activity_stays_above_its_composer_until_the_turn_finishes(cx: &mut 
             let panel = window.find("side-composer-panel").bounds();
             let editor = window.find("side-composer-editor").bounds();
             let attach = window.find("side-attach-image");
-            let stop = window.find("side-send");
+            let stop = window.find("side-stop");
+            let queue = window.find("side-send");
             assert_eq!(bounds.bottom() + px(8.), panel.top());
             assert_eq!(panel.size.height, px(81.));
             assert_eq!(
@@ -873,12 +874,16 @@ fn side_live_activity_stays_above_its_composer_until_the_turn_finishes(cx: &mut 
             assert_eq!(editor.top(), panel.top() + px(9.));
             assert_eq!(stop.bounds().top(), editor.bottom() + px(4.));
             assert_eq!(stop.bounds().size.height, px(30.));
+            assert_eq!(queue.bounds().size.height, px(30.));
             assert!(stop.bounds().size.width >= px(75.));
-            assert_eq!(stop.bounds().right(), panel.right() - px(11.));
+            assert_eq!(stop.bounds().right() + px(6.), queue.bounds().left());
+            assert_eq!(queue.bounds().right(), panel.right() - px(11.));
             assert_eq!(stop.label(), Some("Stop Side Chat turn"));
+            assert_eq!(queue.label(), Some("Queue"));
+            assert_eq!(queue.disabled(), Some(true));
             assert!(window.try_find("turn-live-activity").is_none());
             assert_eq!(attach.bounds().left(), panel.left() + px(11.));
-            assert_eq!(attach.disabled(), Some(true));
+            assert_ne!(attach.disabled(), Some(true));
             assert!(
                 window
                     .within("status-side-chat")

@@ -654,6 +654,7 @@ fn build_engine(
     };
     Ok(builder
         .with_read_only_side_chat(config)
+        .with_idle_notifications()
         .with_compaction_policy(zevria_model::CompactionPolicy::default().with_role(role, context)?)
         .build()?)
 }

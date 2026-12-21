@@ -1,6 +1,9 @@
 //! The Side Chat rail reuses native transcript cards and keeps a separate draft.
 use super::{
-    composer::{ACTIVITY_GAP, action_button, attachments, stop_turn_button},
+    composer::{
+        ACTIVITY_GAP, QueueTrayItem, SIDE_QUEUE_TRAY_IDS, action_button, attachments,
+        render_queue_tray, stop_turn_button,
+    },
     images,
     selection::SelectionPane,
     style,
@@ -8,7 +11,10 @@ use super::{
     transcript::TranscriptView,
     window::{DesktopWindow, textarea_is_composing},
 };
-use crate::controller::{Phase, SlotId};
+use crate::{
+    actions::{self, Shortcut},
+    controller::{Phase, SlotId},
+};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{ElementExt as _, GlobalState, InteractiveElementExt as _};
 use gpui_kit::component::{
@@ -21,6 +27,7 @@ use gpui_kit::{prelude::*, *};
 use zevria_foundation::{
     SIDE_CHAT_EXCERPT_BYTES, SideChatId, SideChatStatus, bound_side_chat_text,
 };
+use zevria_presentation::queue::VISIBLE_ROWS;
 
 const SIDE_CHAT_MIN_WIDTH: f32 = 360.;
 const SIDE_CHAT_DEFAULT_RATIO: f32 = 0.40;
@@ -144,6 +151,8 @@ pub(super) struct SideChatPanelView {
     selected: Option<(SlotId, SideChatId)>,
     pub(super) input: Option<Entity<TextareaState>>,
     last_synced_draft: String,
+    last_queue_edit_generation: u64,
+    pub(super) queue_expanded: bool,
     focus: Option<FocusHandle>,
     transcripts: std::collections::HashMap<(SlotId, SideChatId), Entity<TranscriptView>>,
     input_subscription: Option<Subscription>,
@@ -172,6 +181,9 @@ impl DesktopWindow {
         self.side_ui
             .transcripts
             .retain(|&(slot, id), _| controller.has_side_chat(slot, id));
+        let queue_edit_changed =
+            self.side_ui.last_queue_edit_generation != controller.side_queue_edit_generation;
+        self.side_ui.last_queue_edit_generation = controller.side_queue_edit_generation;
         if selected == self.side_ui.selected {
             if let (Some((_, id)), Some(input)) = (selected, self.side_ui.input.as_ref())
                 && let Some(pane) = controller
@@ -180,22 +192,38 @@ impl DesktopWindow {
                     .iter()
                     .find(|pane| pane.descriptor.id == id)
             {
-                if input.read(cx).value().as_ref() == pane.draft {
-                    self.side_ui.last_synced_draft.clone_from(&pane.draft);
-                    return;
+                if pane.queue.len() <= VISIBLE_ROWS {
+                    self.side_ui.queue_expanded = false;
                 }
                 let draft = pane.draft.clone();
-                if self.side_ui.last_synced_draft == draft
-                    && textarea_is_composing(input, window, cx)
-                {
-                    return;
+                if queue_edit_changed || input.read(cx).value().as_ref() != draft {
+                    if !queue_edit_changed
+                        && self.side_ui.last_synced_draft == draft
+                        && textarea_is_composing(input, window, cx)
+                    {
+                        return;
+                    }
+                    let end = draft.len();
+                    self.side_ui.last_synced_draft.clone_from(&draft);
+                    let focus_input =
+                        queue_edit_changed && !self.shortcuts_open() && !self.git_diff_open();
+                    input.update(cx, |input, cx| {
+                        input.set_value(draft, window, cx);
+                        if queue_edit_changed {
+                            input.set_selected_range(end..end, cx);
+                            if focus_input {
+                                input.focus(window, cx);
+                            }
+                        }
+                    });
+                } else {
+                    self.side_ui.last_synced_draft.clone_from(&draft);
                 }
-                self.side_ui.last_synced_draft.clone_from(&draft);
-                input.update(cx, |input, cx| input.set_value(draft, window, cx));
             }
             return;
         }
         self.side_ui.selected = selected;
+        self.side_ui.queue_expanded = false;
         let Some((slot, id)) = selected else {
             let focused = self
                 .side_ui
@@ -302,8 +330,36 @@ impl DesktopWindow {
             }
             return;
         }
-        self.controller
-            .update(cx, |c, cx| c.submit_side_chat(id, cx));
+        let prev_queue_len = self
+            .controller
+            .read(cx)
+            .model()
+            .side_chats
+            .iter()
+            .find(|pane| pane.descriptor.id == id)
+            .map_or(0, |pane| pane.queue.len());
+        self.controller.update(cx, |c, cx| {
+            if c.model()
+                .side_chats
+                .iter()
+                .any(|pane| pane.descriptor.id == id && pane.draft != draft)
+            {
+                c.update_side_draft(id, draft, cx);
+            }
+            c.submit_side_chat(id, cx);
+        });
+        self.sync_side_chat(window, cx);
+        let enqueued = self
+            .controller
+            .read(cx)
+            .model()
+            .side_chats
+            .iter()
+            .find(|pane| pane.descriptor.id == id)
+            .is_some_and(|pane| pane.queue.len() > prev_queue_len);
+        if enqueued && let Some(input) = self.side_ui.input.as_ref() {
+            input.update(cx, |input, cx| input.focus(window, cx));
+        }
     }
 
     pub(super) fn active_transcript_selection(
@@ -438,7 +494,11 @@ impl DesktopWindow {
         }
     }
 
-    pub(super) fn side_chat_panel(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn side_chat_panel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let t = palette(cx);
         let tone = tones(cx);
         let controller = self.controller.read(cx);
@@ -454,15 +514,26 @@ impl DesktopWindow {
             .iter()
             .rev()
             .map(|pane| {
+                let status = if pane.is_running() || pane.queue.is_running_nonempty() {
+                    SideChatStatus::Running
+                } else {
+                    pane.descriptor.status
+                };
+                let mut tooltip =
+                    format!("{} ({})", pane.descriptor.title, pane.descriptor.short_id);
+                if !pane.queue.is_empty() {
+                    let paused = if pane.queue.is_paused() {
+                        " (paused)"
+                    } else {
+                        ""
+                    };
+                    tooltip.push_str(&format!(" · {} queued{paused}", pane.queue.len()));
+                }
                 (
                     pane.descriptor.id,
-                    if pane.is_running() {
-                        SideChatStatus::Running
-                    } else {
-                        pane.descriptor.status
-                    },
+                    status,
                     bound_side_chat_text(&pane.descriptor.title, 36).to_owned(),
-                    format!("{} ({})", pane.descriptor.title, pane.descriptor.short_id),
+                    tooltip,
                 )
             })
             .collect::<Vec<_>>();
@@ -471,9 +542,29 @@ impl DesktopWindow {
             .iter()
             .find(|pane| Some(pane.descriptor.id) == selected);
         let running = current.is_some_and(|pane| pane.is_running());
-        let editable = !running && !capturing;
+        let cancelling = current.is_some_and(|pane| pane.cancelling);
+        let queue_mode = current.is_some_and(|pane| pane.is_queue_mode());
+        let can_send_queued = current.is_some_and(|pane| pane.can_send_queued_now());
+        let can_edit_queued = current.is_some_and(|pane| pane.can_edit_queued());
+        let recovery = current.is_some_and(|pane| !pane.draft_slot.recovery().is_empty());
+        let draft_empty = current.is_none_or(|pane| pane.draft_is_empty());
+        let editable = current.is_some() && !capturing;
         let empty =
             current.is_none_or(|pane| pane.draft.trim().is_empty() && pane.draft_images.is_empty());
+        let queue_paused = current.and_then(|pane| pane.queue.paused());
+        let queue_items: Vec<QueueTrayItem> = current
+            .map(|pane| {
+                pane.queue
+                    .items()
+                    .iter()
+                    .map(|item| QueueTrayItem {
+                        mode: item.mode,
+                        preview: item.preview.clone(),
+                        file_quote_count: item.draft.file_selections.len(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let draft_images = current
             .map(|pane| pane.draft_images.clone())
             .unwrap_or_default();
@@ -484,7 +575,7 @@ impl DesktopWindow {
         let error = current.and_then(|pane| pane.error.clone());
         let live_activity = current
             .filter(|pane| pane.model.session.has_turn_work())
-            .map(|pane| super::status::working_activity(&pane.model, false));
+            .map(|pane| super::status::working_activity(&pane.model, cancelling));
         let layout = self.side_ui.layout;
         let expanded = self.side_ui.expanded;
         let can_expand = layout.can_expand(expanded);
@@ -715,27 +806,103 @@ impl DesktopWindow {
                     .child(error),
             );
         }
-        if let (Some(id), Some(input)) = (selected, self.side_ui.input.as_ref()) {
-            let send = if running {
-                stop_turn_button("side-send", true, false, cx).tooltip("Stop Side Chat turn")
+        if let (Some(id), Some(input)) = (selected, self.side_ui.input.clone()) {
+            let queue_tray = (!queue_items.is_empty()).then(|| {
+                render_queue_tray(
+                    SIDE_QUEUE_TRAY_IDS,
+                    &queue_items,
+                    queue_paused,
+                    self.side_ui.queue_expanded,
+                    false,
+                    can_send_queued,
+                    can_edit_queued,
+                    capturing,
+                    move |this, _, cx| {
+                        this.controller.update(cx, |c, cx| {
+                            c.send_side_queued_now(id, cx);
+                        });
+                    },
+                    move |this, _, cx| {
+                        this.side_ui.queue_expanded = false;
+                        this.controller.update(cx, |c, cx| {
+                            c.clear_side_queue(id, cx);
+                        });
+                    },
+                    move |this, index, _, cx| {
+                        this.controller.update(cx, |c, cx| {
+                            c.edit_side_queued(id, index, cx);
+                        });
+                    },
+                    move |this, index, _, cx| {
+                        this.controller.update(cx, |c, cx| {
+                            c.remove_side_queued(id, index, cx);
+                        });
+                    },
+                    |this, _, cx| {
+                        this.side_ui.queue_expanded = !this.side_ui.queue_expanded;
+                        cx.notify();
+                    },
+                    cx,
+                )
+            });
+            if let Some(tray) = queue_tray {
+                panel = panel.child(div().mx(px(12.)).mb(px(6.)).flex_shrink_0().child(tray));
+            }
+            let send_label = if empty && can_send_queued {
+                "Send queued"
+            } else if queue_mode {
+                "Queue"
             } else {
-                action_button("side-send")
-                    .outline()
-                    .bg(t.surfaces.overlay)
-                    .label("Send")
+                "Send"
             };
-            let send = send
-                .disabled(capturing || (!running && empty))
+            let send_disabled = capturing || (empty && !can_send_queued);
+            let send = action_button("side-send")
+                .outline()
+                .bg(t.surfaces.overlay)
+                .label(send_label)
+                .tooltip(format!(
+                    "{send_label} {}\nNew line {}",
+                    Shortcut::ENTER.label(),
+                    Shortcut::SHIFT_ENTER.label()
+                ))
+                .disabled(send_disabled)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    if running {
-                        this.controller
-                            .update(cx, |c, cx| c.cancel_side_chat(id, cx));
-                    } else {
-                        this.send_side_draft(id, window, cx);
-                    }
+                    this.send_side_draft(id, window, cx);
                 }));
+            let mut trailing = div().flex().items_center().gap(px(6.));
+            if recovery {
+                trailing = trailing.child(
+                    Button::new("side-recover-draft")
+                        .ghost()
+                        .small()
+                        .label("Recover draft")
+                        .disabled(!editable || !draft_empty)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.controller.update(cx, |c, cx| {
+                                c.recover_side_draft(id, cx);
+                            });
+                        })),
+                );
+            }
+            if running {
+                trailing = trailing.child(
+                    stop_turn_button("side-stop", true, cancelling, cx)
+                        .tooltip("Stop Side Chat turn")
+                        .disabled(capturing || cancelling)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.controller
+                                .update(cx, |c, cx| c.cancel_side_chat(id, cx));
+                        })),
+                );
+            }
+            trailing = trailing.child(send);
+            let can_recall_queued = can_edit_queued
+                && editable
+                && !self.shortcuts_open()
+                && !textarea_is_composing(&input, window, cx);
             let drop_target = self.controller.clone();
             let paste_target = self.controller.clone();
+            let recall_input = input.clone();
             panel = panel.child(
                 div()
                     .id("side-composer-panel")
@@ -775,9 +942,20 @@ impl DesktopWindow {
                             .test_support()
                             .min_h(px(29.))
                             .py(px(3.))
+                            .when(can_recall_queued, |d| {
+                                d.key_context("ZevriaQueueRecall").on_action(cx.listener(
+                                    move |this, _: &actions::EditQueued, window, cx| {
+                                        if !textarea_is_composing(&recall_input, window, cx) {
+                                            this.controller.update(cx, |c, cx| {
+                                                c.edit_newest_side_queued(id, cx);
+                                            });
+                                        }
+                                    },
+                                ))
+                            })
                             .child(
                                 style::LABEL
-                                    .apply(Textarea::new(input).xsmall().appearance(false))
+                                    .apply(Textarea::new(&input).xsmall().appearance(false))
                                     .disabled(!editable)
                                     .aria_label("Side Chat message")
                                     .on_paste(move |clip, _, cx| {
@@ -798,7 +976,7 @@ impl DesktopWindow {
                                     }),
                                 ),
                             )
-                            .child(send),
+                            .child(trailing),
                     ),
             );
         }

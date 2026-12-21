@@ -3,7 +3,7 @@ mod event_pump;
 mod runtime_lifecycle;
 mod slot;
 
-pub use slot::{SessionActivityBadge, SessionAttention, SessionSlot, SlotId};
+pub use slot::{QueuedComposerDraft, SessionActivityBadge, SessionAttention, SessionSlot, SlotId};
 
 use crate::{
     engine::{EngineRuntime, LOG_FILE, LogGuard},
@@ -22,7 +22,13 @@ use zevria_host::{
     Config, SessionStart,
     sessions::{self, SessionSummary},
 };
-use zevria_presentation::{blocks::PresentationBlockId, edit::RecallEdit, models::ModelPicker};
+use zevria_presentation::{
+    blocks::PresentationBlockId,
+    command::{ClassifiedInput, SlashCommand},
+    edit::RecallEdit,
+    models::ModelPicker,
+    queue::{MAX_QUEUED_FOLLOW_UPS, QueuePause, QueuedFollowUp, QueuedWork},
+};
 use zevria_session_api::{ControlCommand, SessionCommand, SideChatCommand};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +94,7 @@ pub struct ActiveWorkSummary {
     pub active_sessions: usize,
     pub side_chats_running: bool,
     pub background_jobs_running: bool,
+    pub queued_sessions: usize,
 }
 
 struct RetiringSession {
@@ -128,6 +135,8 @@ pub struct SessionController {
     pub(crate) shortcuts_reveal_generation: u64,
     pub(crate) active_switch_generation: u64,
     pub(crate) main_draft_focus_generation: u64,
+    pub(crate) queue_edit_generation: u64,
+    pub(crate) side_queue_edit_generation: u64,
     pub recall_generation: u64,
     capturing_dialog: bool,
     pending_quit: bool,
@@ -177,6 +186,8 @@ impl SessionController {
             shortcuts_reveal_generation: 0,
             active_switch_generation: 0,
             main_draft_focus_generation: 0,
+            queue_edit_generation: 0,
+            side_queue_edit_generation: 0,
             recall_generation: 0,
             capturing_dialog: false,
             pending_quit: false,
@@ -253,16 +264,25 @@ impl SessionController {
     pub fn has_any_active_work(&self) -> bool {
         self.slots.iter().any(SessionSlot::has_active_work)
     }
+    pub fn has_any_queued_messages(&self) -> bool {
+        self.slots.iter().any(SessionSlot::has_queued_messages)
+    }
     pub fn active_work_summary(&self) -> ActiveWorkSummary {
         let mut summary = ActiveWorkSummary {
             active_sessions: 0,
             side_chats_running: false,
             background_jobs_running: false,
+            queued_sessions: 0,
         };
-        for slot in self.slots.iter().filter(|slot| slot.has_active_work()) {
-            summary.active_sessions += 1;
-            summary.side_chats_running |= slot.side_chat_running();
-            summary.background_jobs_running |= slot.has_running_jobs();
+        for slot in &self.slots {
+            if slot.has_active_work() {
+                summary.active_sessions += 1;
+                summary.side_chats_running |= slot.side_chat_running();
+                summary.background_jobs_running |= slot.has_running_jobs();
+            }
+            if slot.has_queued_messages() {
+                summary.queued_sessions += 1;
+            }
         }
         summary
     }
@@ -281,6 +301,9 @@ impl SessionController {
     pub(crate) fn set_capturing_dialog(&mut self, value: bool, cx: &mut Context<Self>) {
         if self.capturing_dialog != value {
             self.capturing_dialog = value;
+            if !value {
+                self.dispatch_active_queues_or_jobs(cx);
+            }
             cx.notify();
         }
     }
@@ -313,6 +336,7 @@ impl SessionController {
                     && !slot.cancelling
                     && !slot.draft_slot.has_pending()
                     && !slot.edit.is_awaiting_acceptance()
+                    && !slot.queue.is_running_nonempty()
                     && slot.model.can_edit_transcript()
             })
     }
@@ -380,7 +404,7 @@ impl SessionController {
         slot.orchestrate = recall.saved_input.orchestrate;
         slot.recalled_origin = None;
         self.recall_generation += 1;
-        self.dispatch_active_job_continuation(cx);
+        self.dispatch_active_queues_or_jobs(cx);
         cx.notify();
         true
     }
@@ -414,6 +438,7 @@ impl SessionController {
                 .find(|p| p.descriptor.id == id)
                 .ok_or("Side Chat closed")?;
             change(&mut pane.file_selections)?;
+            pane.draft_generation += 1;
         } else {
             change(&mut slot.file_selections)?;
             slot.draft_generation += 1;
@@ -447,7 +472,7 @@ impl SessionController {
                 slot.model
                     .side_chats
                     .iter()
-                    .any(|pane| pane.descriptor.id == id && !pane.is_running())
+                    .any(|pane| pane.descriptor.id == id)
             })
     }
 
@@ -498,14 +523,17 @@ impl SessionController {
 
     fn attach_images(slot: &mut SessionSlot, side: Option<SideChatId>, images: Vec<PromptImage>) {
         use zevria_content::prompt::{MAX_PROMPT_IMAGE_BYTES, MAX_PROMPT_IMAGES};
-        let (target, side_error) = if let Some(id) = side {
+        let (target, side_update) = if let Some(id) = side {
             let pane = slot
                 .model
                 .side_chats
                 .iter_mut()
                 .find(|pane| pane.descriptor.id == id)
                 .expect("attachment target was checked");
-            (&mut pane.draft_images, Some(&mut pane.error))
+            (
+                &mut pane.draft_images,
+                Some((&mut pane.error, &mut pane.draft_generation)),
+            )
         } else {
             (&mut slot.draft_images, None)
         };
@@ -532,8 +560,9 @@ impl SessionController {
             return;
         }
         target.extend(images);
-        if let Some(error) = side_error {
+        if let Some((error, generation)) = side_update {
             *error = None;
+            *generation += 1;
         } else {
             slot.draft_generation += 1;
         }
@@ -573,10 +602,11 @@ impl SessionController {
             .model
             .side_chats
             .iter_mut()
-            .find(|pane| pane.descriptor.id == id && !pane.is_running())
+            .find(|pane| pane.descriptor.id == id)
             && index < pane.draft_images.len()
         {
             pane.draft_images.remove(index);
+            pane.draft_generation += 1;
             cx.notify();
         }
     }
@@ -797,8 +827,8 @@ impl SessionController {
         slot.model.finish_model_picker_if_settled();
         self.flush_model_commands(cx);
         if settled_locally {
-            // No engine acknowledgement will arrive to recheck the offer.
-            self.dispatch_active_job_continuation(cx);
+            // No engine acknowledgement will arrive to recheck queued work or offers.
+            self.dispatch_active_queues_or_jobs(cx);
         }
     }
     pub fn flush_job_commands(&mut self, cx: &mut Context<Self>) {
@@ -867,6 +897,7 @@ impl SessionController {
             .run_prompt(mode, slot.model.root.is_busy())
             && slot.model.root.begin_mcp_prompt(mode)
         {
+            slot.queue.resume();
             self.send(SessionCommand::Turn(command), cx);
         }
         cx.notify();
@@ -1202,6 +1233,7 @@ impl SessionController {
             .find(|pane| pane.descriptor.id == id)
         {
             pane.draft = draft;
+            pane.draft_generation += 1;
             cx.notify();
         }
     }
@@ -1224,14 +1256,25 @@ impl SessionController {
         else {
             return;
         };
-        if pane.is_running() {
+        let draft = pane.draft_content();
+        let has_content = !draft.text.trim().is_empty() || !draft.images.is_empty();
+        if !has_content {
+            if !draft.file_selections.is_empty() {
+                pane.error = Some("Add a question or image to send your quotes.".into());
+                cx.notify();
+                return;
+            }
+            if pane.can_send_queued_now() {
+                self.send_side_queued_now(id, cx);
+            }
             return;
         }
         let Ok(text) = zevria_content::UserPrompt::new(
-            std::iter::once(zevria_content::PromptBlock::Text(pane.draft.clone()))
-                .filter(|_| !pane.draft.trim().is_empty())
+            std::iter::once(zevria_content::PromptBlock::Text(draft.text.clone()))
+                .filter(|_| !draft.text.trim().is_empty())
                 .chain(
-                    pane.draft_images
+                    draft
+                        .images
                         .iter()
                         .cloned()
                         .map(zevria_content::PromptBlock::Image),
@@ -1240,9 +1283,26 @@ impl SessionController {
         ) else {
             return;
         };
-        let text = text.with_file_selections(pane.file_selections.clone());
-        if text.is_blank() && !pane.file_selections.is_empty() {
-            pane.error = Some("Add a question or image to send your quotes.".into());
+        let text = text.with_file_selections(draft.file_selections.clone());
+        if pane.is_queue_mode() {
+            let item = QueuedFollowUp::new(
+                draft,
+                QueuedWork::Message {
+                    text,
+                    behavior: zevria_foundation::RequestBehavior::SideChat,
+                },
+                pane.descriptor.forked_mode,
+            );
+            if pane.queue.push(item).is_err() {
+                pane.error = Some(format!(
+                    "Follow-up queue is full (maximum {MAX_QUEUED_FOLLOW_UPS}). Edit or clear queued items first."
+                ));
+                cx.notify();
+                return;
+            }
+            pane.clear_draft();
+            pane.error = None;
+            self.ensure_tick(cx);
             cx.notify();
             return;
         }
@@ -1257,22 +1317,306 @@ impl SessionController {
         {
             return;
         }
+        pane.clear_draft();
+        pane.draft_slot.stage(draft, pane.draft_generation);
+        pane.queue.resume();
+        pane.error = None;
         self.send(
             SessionCommand::Control(zevria_session_api::ControlCommand::SideChat(
                 zevria_session_api::SideChatCommand::Submit { id, text },
             )),
             cx,
         );
-        cx.notify();
     }
 
     pub fn cancel_side_chat(&mut self, id: zevria_foundation::SideChatId, cx: &mut Context<Self>) {
+        if self.capturing_dialog() {
+            return;
+        }
+        let Some(slot) = self.active_mut().filter(|slot| slot.phase == Phase::Live) else {
+            return;
+        };
+        let Some(pane) = slot
+            .model
+            .side_chats
+            .iter_mut()
+            .find(|pane| pane.descriptor.id == id)
+        else {
+            return;
+        };
+        if !pane.is_running() || pane.cancelling {
+            return;
+        }
+        pane.queue.pause(QueuePause::Cancelled);
+        pane.cancelling = true;
         self.send(
             SessionCommand::Control(zevria_session_api::ControlCommand::SideChat(
                 zevria_session_api::SideChatCommand::Cancel { id },
             )),
             cx,
         );
+    }
+
+    pub fn send_side_queued_now(&mut self, id: SideChatId, cx: &mut Context<Self>) -> bool {
+        if self.capturing_dialog() {
+            return false;
+        }
+        let Some(slot_id) = self.active_slot else {
+            return false;
+        };
+        let Some(slot) = self
+            .slot_mut(slot_id)
+            .filter(|slot| slot.phase == Phase::Live)
+        else {
+            return false;
+        };
+        let Some(pane_index) = slot
+            .model
+            .side_chats
+            .iter()
+            .position(|pane| pane.descriptor.id == id && pane.can_send_queued_now())
+        else {
+            return false;
+        };
+        slot.model.side_chats[pane_index].queue.resume();
+        match slot.dispatch_side_chat_head(pane_index, false) {
+            event_pump::QueueDispatchOutcome::Dispatched => {
+                self.ensure_tick(cx);
+                cx.notify();
+                true
+            }
+            event_pump::QueueDispatchOutcome::Disconnected => {
+                self.runtime_disconnected(
+                    slot_id,
+                    "The session engine is no longer available.".into(),
+                    cx,
+                );
+                false
+            }
+            event_pump::QueueDispatchOutcome::None => false,
+        }
+    }
+
+    pub fn edit_side_queued(
+        &mut self,
+        id: SideChatId,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.capturing_dialog() {
+            return false;
+        }
+        let Some(slot) = self.active_mut().filter(|slot| slot.phase == Phase::Live) else {
+            return false;
+        };
+        let Some(pane) = slot
+            .model
+            .side_chats
+            .iter_mut()
+            .find(|pane| pane.descriptor.id == id && pane.can_edit_queued())
+        else {
+            return false;
+        };
+        let Some(item) = pane.queue.remove(index) else {
+            return false;
+        };
+        pane.replace_draft(item.draft);
+        pane.error = None;
+        self.side_queue_edit_generation = self.side_queue_edit_generation.wrapping_add(1);
+        self.dispatch_active_queues_or_jobs(cx);
+        self.ensure_tick(cx);
+        cx.notify();
+        true
+    }
+
+    pub fn edit_newest_side_queued(&mut self, id: SideChatId, cx: &mut Context<Self>) -> bool {
+        let Some(last) = self
+            .active()
+            .filter(|slot| slot.phase == Phase::Live)
+            .and_then(|slot| {
+                slot.model
+                    .side_chats
+                    .iter()
+                    .find(|pane| pane.descriptor.id == id && pane.can_edit_queued())
+            })
+            .and_then(|pane| pane.queue.len().checked_sub(1))
+        else {
+            return false;
+        };
+        self.edit_side_queued(id, last, cx)
+    }
+
+    pub fn remove_side_queued(
+        &mut self,
+        id: SideChatId,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.capturing_dialog() {
+            return false;
+        }
+        let Some(slot) = self.active_mut().filter(|slot| slot.phase == Phase::Live) else {
+            return false;
+        };
+        let Some(pane) = slot
+            .model
+            .side_chats
+            .iter_mut()
+            .find(|pane| pane.descriptor.id == id)
+        else {
+            return false;
+        };
+        if pane.queue.remove(index).is_none() {
+            return false;
+        }
+        self.dispatch_active_queues_or_jobs(cx);
+        self.ensure_tick(cx);
+        cx.notify();
+        true
+    }
+
+    pub fn clear_side_queue(&mut self, id: SideChatId, cx: &mut Context<Self>) -> usize {
+        if self.capturing_dialog() {
+            return 0;
+        }
+        let Some(slot) = self.active_mut().filter(|slot| slot.phase == Phase::Live) else {
+            return 0;
+        };
+        let Some(pane) = slot
+            .model
+            .side_chats
+            .iter_mut()
+            .find(|pane| pane.descriptor.id == id)
+        else {
+            return 0;
+        };
+        let removed = pane.queue.clear();
+        if removed > 0 {
+            self.dispatch_active_queues_or_jobs(cx);
+            self.ensure_tick(cx);
+            cx.notify();
+        }
+        removed
+    }
+
+    pub fn recover_side_draft(&mut self, id: SideChatId, cx: &mut Context<Self>) -> bool {
+        if self.capturing_dialog() {
+            return false;
+        }
+        let Some(slot) = self.active_mut().filter(|slot| slot.phase == Phase::Live) else {
+            return false;
+        };
+        let Some(pane) = slot
+            .model
+            .side_chats
+            .iter_mut()
+            .find(|pane| pane.descriptor.id == id)
+        else {
+            return false;
+        };
+        if pane.draft_is_empty()
+            && let Some(draft) = pane.draft_slot.recover()
+        {
+            pane.replace_draft(draft);
+            self.side_queue_edit_generation = self.side_queue_edit_generation.wrapping_add(1);
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    pub fn send_queued_now(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.capturing_dialog() {
+            return false;
+        }
+        let Some(slot_id) = self.active_slot else {
+            return false;
+        };
+        let Some(slot) = self
+            .slot_mut(slot_id)
+            .filter(|slot| slot.can_send_queued_now())
+        else {
+            return false;
+        };
+        slot.queue.resume();
+        match slot.dispatch_queue_head(false) {
+            event_pump::QueueDispatchOutcome::Dispatched => {
+                self.ensure_tick(cx);
+                cx.notify();
+                true
+            }
+            event_pump::QueueDispatchOutcome::Disconnected => {
+                self.runtime_disconnected(
+                    slot_id,
+                    "The session engine is no longer available.".into(),
+                    cx,
+                );
+                false
+            }
+            event_pump::QueueDispatchOutcome::None => false,
+        }
+    }
+
+    pub fn edit_queued(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
+        if self.capturing_dialog() {
+            return false;
+        }
+        let Some(slot) = self.active_mut().filter(|slot| slot.can_edit_queued()) else {
+            return false;
+        };
+        let Some(item) = slot.queue.remove(index) else {
+            return false;
+        };
+        slot.replace_draft(item.draft.draft);
+        slot.orchestrate = item.draft.orchestrate;
+        self.queue_edit_generation = self.queue_edit_generation.wrapping_add(1);
+        self.dispatch_active_queues_or_jobs(cx);
+        self.ensure_tick(cx);
+        cx.notify();
+        true
+    }
+
+    pub fn edit_newest_queued(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(last) = self
+            .active()
+            .filter(|slot| slot.can_edit_queued())
+            .and_then(|slot| slot.queue.len().checked_sub(1))
+        else {
+            return false;
+        };
+        self.edit_queued(last, cx)
+    }
+
+    pub fn remove_queued(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
+        if self.capturing_dialog() {
+            return false;
+        }
+        let Some(slot) = self.active_mut().filter(|slot| slot.phase == Phase::Live) else {
+            return false;
+        };
+        if slot.queue.remove(index).is_none() {
+            return false;
+        }
+        self.dispatch_active_queues_or_jobs(cx);
+        self.ensure_tick(cx);
+        cx.notify();
+        true
+    }
+
+    pub fn clear_queue(&mut self, cx: &mut Context<Self>) -> usize {
+        if self.capturing_dialog() {
+            return 0;
+        }
+        let Some(slot) = self.active_mut().filter(|slot| slot.phase == Phase::Live) else {
+            return 0;
+        };
+        let removed = slot.queue.clear();
+        if removed > 0 {
+            self.dispatch_active_queues_or_jobs(cx);
+            self.ensure_tick(cx);
+            cx.notify();
+        }
+        removed
     }
 
     pub fn submit(&mut self, cx: &mut Context<Self>) {
@@ -1300,15 +1644,118 @@ impl SessionController {
             cx.notify();
             return;
         }
-        let route = if let Some((target, target_index)) = slot.edit.recalled_target() {
-            slot.model.route_edit_input(&prompt, target, target_index)
-        } else {
-            slot.model.route_prompt(&prompt, slot.orchestrate)
+        if !slot.edit.is_active() && prompt.is_blank() {
+            if slot.can_send_queued_now() {
+                self.send_queued_now(cx);
+            }
+            return;
+        }
+        if let Some((target, target_index)) = slot.edit.recalled_target() {
+            let route = slot.model.route_edit_input(&prompt, target, target_index);
+            self.finish_submit_route(draft, route, cx);
+            return;
+        }
+        let classified = slot.model.controls.registry.classify_prompt(&prompt);
+        let local_route = match &classified {
+            Ok(ClassifiedInput::SideChat(prompt)) => Some(InputRoute::SideChat(prompt.clone())),
+            Ok(ClassifiedInput::Builtin(SlashCommand::Jobs)) => Some(InputRoute::Jobs),
+            Ok(ClassifiedInput::Builtin(SlashCommand::Mcp)) => Some(InputRoute::Mcp),
+            Ok(ClassifiedInput::Builtin(SlashCommand::Subtasks)) => Some(InputRoute::Subtasks),
+            Ok(ClassifiedInput::Builtin(SlashCommand::Shortcuts)) => Some(InputRoute::Shortcuts),
+            Ok(ClassifiedInput::Builtin(SlashCommand::New)) => Some(InputRoute::New),
+            Ok(ClassifiedInput::Builtin(SlashCommand::Resume)) => Some(InputRoute::Resume),
+            Ok(ClassifiedInput::Builtin(
+                command @ (SlashCommand::Model | SlashCommand::ModelSession),
+            )) => {
+                use zevria_model::models::ModelSelectionScope;
+                Some(InputRoute::Models(if *command == SlashCommand::Model {
+                    ModelSelectionScope::SessionAndDefault
+                } else {
+                    ModelSelectionScope::SessionOnly
+                }))
+            }
+            _ => None,
+        };
+        if let Some(route) = local_route {
+            self.finish_submit_route(draft, route, cx);
+            return;
+        }
+        if slot.is_queue_mode() {
+            let mode = slot.model.root.next_mode();
+            let classified = match classified {
+                Ok(value) => value,
+                Err(error) => {
+                    slot.model.root.conversation.push_error(error.to_string());
+                    cx.notify();
+                    return;
+                }
+            };
+            let work = match classified {
+                ClassifiedInput::Message(text) => {
+                    let behavior =
+                        if slot.orchestrate && mode == zevria_foundation::SessionMode::Build {
+                            zevria_foundation::RequestBehavior::Orchestrate
+                        } else {
+                            zevria_foundation::RequestBehavior::Standard
+                        };
+                    QueuedWork::Message { text, behavior }
+                }
+                ClassifiedInput::Orchestrate(_)
+                    if mode != zevria_foundation::SessionMode::Build =>
+                {
+                    slot.model.root.conversation.push_error(
+                        "Orchestration is available only in Build mode; the draft was retained."
+                            .into(),
+                    );
+                    cx.notify();
+                    return;
+                }
+                ClassifiedInput::Orchestrate(text) => QueuedWork::Message {
+                    text,
+                    behavior: zevria_foundation::RequestBehavior::Orchestrate,
+                },
+                ClassifiedInput::Skill { name, args } => QueuedWork::Skill { name, args },
+                _ => return,
+            };
+            let item = QueuedFollowUp::new(
+                QueuedComposerDraft {
+                    draft,
+                    orchestrate: slot.orchestrate,
+                },
+                work,
+                mode,
+            );
+            if slot.queue.push(item).is_err() {
+                slot.model.root.conversation.push_error(format!(
+                    "Follow-up queue is full (maximum {MAX_QUEUED_FOLLOW_UPS}). Edit or clear queued items first."
+                ));
+                cx.notify();
+                return;
+            }
+            slot.clear_draft();
+            slot.orchestrate = false;
+            self.ensure_tick(cx);
+            cx.notify();
+            return;
+        }
+        let route = slot.model.route_prompt(&prompt, slot.orchestrate);
+        self.finish_submit_route(draft, route, cx);
+    }
+
+    fn finish_submit_route(
+        &mut self,
+        draft: DraftContent,
+        route: InputRoute,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(slot) = self.active_mut() else {
+            return;
         };
         match route {
             InputRoute::Prompt(command) => {
                 slot.clear_draft();
                 slot.draft_slot.stage(draft, slot.draft_generation);
+                slot.queue.resume();
                 self.send(*command, cx);
             }
             InputRoute::Control(command) => {
@@ -1400,6 +1847,78 @@ impl SessionController {
         }
     }
 
+    fn dispatch_slot_queues_or_jobs(
+        &mut self,
+        id: SlotId,
+        background: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.is_quitting() || self.pending_quit || (!background && self.capturing_dialog) {
+            return false;
+        }
+        let Some(slot) = self.slot_mut(id).filter(|slot| slot.phase == Phase::Live) else {
+            return false;
+        };
+        let mut dispatched = false;
+        match slot.dispatch_side_chat_queues(background) {
+            event_pump::QueueDispatchOutcome::Dispatched => dispatched = true,
+            event_pump::QueueDispatchOutcome::None => {}
+            event_pump::QueueDispatchOutcome::Disconnected => {
+                self.runtime_disconnected(
+                    id,
+                    "The session engine is no longer available.".into(),
+                    cx,
+                );
+                return false;
+            }
+        }
+        match slot.dispatch_next_queued(background) {
+            event_pump::QueueDispatchOutcome::Dispatched => dispatched = true,
+            event_pump::QueueDispatchOutcome::None => {
+                if slot.dispatch_job_continuation() {
+                    dispatched = true;
+                }
+            }
+            event_pump::QueueDispatchOutcome::Disconnected => {
+                self.runtime_disconnected(
+                    id,
+                    "The session engine is no longer available.".into(),
+                    cx,
+                );
+                return false;
+            }
+        }
+        dispatched
+    }
+
+    pub(super) fn dispatch_active_queues_or_jobs(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.active_slot else {
+            return;
+        };
+        if self.dispatch_slot_queues_or_jobs(id, false, cx) {
+            self.ensure_tick(cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn dispatch_all_queues(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<SlotId> = self
+            .slots
+            .iter()
+            .filter(|slot| slot.phase == Phase::Live)
+            .map(|slot| slot.id)
+            .collect();
+        let mut dispatched = false;
+        for id in ids {
+            let background = self.active_slot != Some(id);
+            dispatched |= self.dispatch_slot_queues_or_jobs(id, background, cx);
+        }
+        if dispatched {
+            self.ensure_tick(cx);
+            cx.notify();
+        }
+    }
+
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
         if self.pending_quit {
             self.cancel_quit(cx);
@@ -1419,6 +1938,7 @@ impl SessionController {
             return;
         }
         if let Some(command) = slot.model.root.cancel() {
+            slot.queue.pause(QueuePause::Cancelled);
             slot.cancelling = true;
             self.send(SessionCommand::Control(command), cx);
         }

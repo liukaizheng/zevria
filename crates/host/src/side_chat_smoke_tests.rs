@@ -119,6 +119,30 @@ async fn side_completed(events: &mut zevria_session_api::SessionEventReceiver, t
     })
     .await;
 }
+async fn side_settled_idle(
+    events: &mut zevria_session_api::SessionEventReceiver,
+    thread: SideChatId,
+) {
+    side_completed(events, thread).await;
+    side_event(events, |event| {
+        matches!(
+            event,
+            SideChatEvent::Status {
+                id,
+                status: zevria_foundation::SideChatStatus::Idle
+            } if *id == thread
+        )
+    })
+    .await;
+    side_event(events, |event| {
+        matches!(
+            event,
+            SideChatEvent::Session { id, event }
+                if *id == thread && matches!(**event, SessionEvent::EngineIdle)
+        )
+    })
+    .await;
+}
 
 #[tokio::test]
 async fn side_chat_busy_fork_keeps_the_responses_prefix_and_restores_without_the_parent_tail() {
@@ -271,7 +295,7 @@ async fn side_chat_busy_fork_keeps_the_responses_prefix_and_restores_without_the
         .reply
         .send(vec![answer("msg_side", "Side Chat conclusion.")])
         .unwrap();
-    side_completed(&mut events, id).await;
+    side_settled_idle(&mut events, id).await;
     parent
         .reply
         .send(vec![answer("msg_root", "Main turn finished.")])

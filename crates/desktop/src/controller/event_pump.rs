@@ -6,12 +6,22 @@ use super::{
 };
 use zevria_foundation::{CommandJobStatus, SideChatStatus};
 use zevria_presentation::{
-    Reduction, Settlement, session::OperationKind, workspace::WorkspaceReduction,
+    Reduction, Settlement,
+    queue::{QueuePause, QueuedWork},
+    session::OperationKind,
+    workspace::WorkspaceReduction,
 };
 use zevria_session_api::{
-    JobEvent, ModeSelectionResult, SessionCommand, SessionEvent, SessionUpdate, SideChatEvent,
-    TurnEvent,
+    ControlCommand, JobEvent, ModeSelectionResult, SessionCommand, SessionEvent, SessionUpdate,
+    SideChatCommand, SideChatEvent, TurnEvent,
 };
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum QueueDispatchOutcome {
+    None,
+    Dispatched,
+    Disconnected,
+}
 
 fn is_prompt_submission(kind: OperationKind) -> bool {
     // Plan feedback uses the same Submit or Skill operation as a fresh turn.
@@ -95,6 +105,8 @@ impl SessionController {
         cx: &mut Context<Self>,
     ) -> bool {
         let background = self.active_slot != Some(id);
+        let suppress_auto_dispatch =
+            self.is_quitting() || self.pending_quit || (!background && self.capturing_dialog);
         let Some(slot) = self.slot_mut(id).filter(|slot| slot.phase == Phase::Live) else {
             return false;
         };
@@ -103,6 +115,7 @@ impl SessionController {
         let mut review_request = None;
         let mut fix_request = None;
         let mut launch_failed = None;
+        let mut disconnected = false;
         for update in batch {
             match &update {
                 SessionUpdate::Lifecycle(SessionEvent::Plan(
@@ -119,10 +132,19 @@ impl SessionController {
                 }
                 _ => {}
             }
-            let reduction = slot.apply(update, background);
+            let (reduction, slot_disconnected) =
+                slot.apply(update, background, suppress_auto_dispatch);
+            disconnected |= slot_disconnected;
             fresh = reduction.fresh.or(fresh);
             review_request = reduction.review_request.or(review_request);
             fix_request = reduction.fix_request.or(fix_request);
+            if disconnected {
+                break;
+            }
+        }
+        if disconnected {
+            self.runtime_disconnected(id, "The session engine is no longer available.".into(), cx);
+            return false;
         }
         if let Some(source) = launch_failed {
             let weak = cx.weak_entity();
@@ -182,7 +204,12 @@ impl SessionController {
 }
 
 impl SessionSlot {
-    fn apply(&mut self, update: SessionUpdate, background: bool) -> WorkspaceReduction {
+    fn apply(
+        &mut self,
+        update: SessionUpdate,
+        background: bool,
+        suppress_auto_dispatch: bool,
+    ) -> (WorkspaceReduction, bool) {
         let was_working = background && self.has_active_work();
         let mut attention = SessionAttention::None;
         enum OpeningTerminal {
@@ -261,7 +288,7 @@ impl SessionSlot {
         };
         self.settle_side_chat_draft(&update);
         if self.intercept_discarded_side_chat(&update) {
-            return WorkspaceReduction::default();
+            return (WorkspaceReduction::default(), false);
         }
         self.model.observe_clock(Instant::now());
         let mut reduction = self.model.apply(update);
@@ -322,17 +349,38 @@ impl SessionSlot {
         self.flush_skill_commands();
         if !self.model.root.is_busy() {
             self.cancelling = false;
+            self.pending_queued_dispatch = false;
             // A transition without a settlement drops orphaned submissions
             // and unlocks an edit without touching the live composer.
             self.reject_pending_edit();
             self.draft_slot.accept();
         }
-        if reduction.fresh.is_none()
+        let mut disconnected = false;
+        if !suppress_auto_dispatch
+            && matches!(
+                self.dispatch_side_chat_queues(background),
+                QueueDispatchOutcome::Disconnected
+            )
+        {
+            disconnected = true;
+        }
+        if !disconnected
+            && reduction.fresh.is_none()
             && reduction.review_request.is_none()
             && reduction.fix_request.is_none()
         {
-            self.dispatch_job_continuation();
-            if background && self.attention != SessionAttention::Failed {
+            if !suppress_auto_dispatch {
+                match self.dispatch_next_queued(background) {
+                    QueueDispatchOutcome::Dispatched => {}
+                    QueueDispatchOutcome::None => {
+                        self.dispatch_job_continuation();
+                    }
+                    QueueDispatchOutcome::Disconnected => {
+                        disconnected = true;
+                    }
+                }
+            }
+            if !disconnected && background && self.attention != SessionAttention::Failed {
                 if attention == SessionAttention::Failed
                     || self.model.root.session.persistence_error().is_some()
                 {
@@ -344,7 +392,7 @@ impl SessionSlot {
                 }
             }
         }
-        reduction
+        (reduction, disconnected)
     }
     fn settle_side_chat_draft(&mut self, update: &SessionUpdate) {
         let SessionUpdate::Lifecycle(SessionEvent::SideChat(event)) = update else {
@@ -397,8 +445,119 @@ impl SessionSlot {
         false
     }
 
+    pub(super) fn dispatch_next_queued(&mut self, background: bool) -> QueueDispatchOutcome {
+        if self.queue.is_empty()
+            || self.queue.is_paused()
+            || !self.queue_admits_dispatch()
+            || !self.model.root.session.is_quiescent()
+        {
+            return QueueDispatchOutcome::None;
+        }
+        if self
+            .queue
+            .front()
+            .is_some_and(|item| item.mode != self.model.root.next_mode())
+        {
+            self.queue.pause(QueuePause::ModeChanged);
+            return QueueDispatchOutcome::None;
+        }
+        self.dispatch_queue_head(background)
+    }
+
+    pub(super) fn dispatch_queue_head(&mut self, background: bool) -> QueueDispatchOutcome {
+        let Some(item) = self.queue.pop_front() else {
+            return QueueDispatchOutcome::None;
+        };
+        let Some(command) = self.model.admit_queued_work(&item.work, item.mode) else {
+            self.queue.push_front(item);
+            return QueueDispatchOutcome::None;
+        };
+        self.pending_queued_dispatch = true;
+        self.draft_slot
+            .stage(item.draft.draft, self.draft_generation);
+        if !self.send_command(command) {
+            self.pending_queued_dispatch = false;
+            return QueueDispatchOutcome::Disconnected;
+        }
+        if background && self.attention == SessionAttention::Completed {
+            self.attention = SessionAttention::None;
+        }
+        QueueDispatchOutcome::Dispatched
+    }
+
+    pub(super) fn dispatch_side_chat_queues(&mut self, background: bool) -> QueueDispatchOutcome {
+        if self.phase != Phase::Live || self.starts_with_work {
+            return QueueDispatchOutcome::None;
+        }
+        let mut dispatched = false;
+        let len = self.model.side_chats.len();
+        for index in 0..len {
+            let ready = {
+                let pane = &self.model.side_chats[index];
+                !pane.queue.is_empty()
+                    && !pane.queue.is_paused()
+                    && pane.queue_admits_dispatch()
+                    && pane.model.session.is_quiescent()
+            };
+            if !ready {
+                continue;
+            }
+            match self.dispatch_side_chat_head(index, background) {
+                QueueDispatchOutcome::Dispatched => dispatched = true,
+                QueueDispatchOutcome::None => {}
+                QueueDispatchOutcome::Disconnected => return QueueDispatchOutcome::Disconnected,
+            }
+        }
+        if dispatched {
+            QueueDispatchOutcome::Dispatched
+        } else {
+            QueueDispatchOutcome::None
+        }
+    }
+
+    pub(super) fn dispatch_side_chat_head(
+        &mut self,
+        pane_index: usize,
+        background: bool,
+    ) -> QueueDispatchOutcome {
+        let Some(pane) = self.model.side_chats.get_mut(pane_index) else {
+            return QueueDispatchOutcome::None;
+        };
+        let Some(item) = pane.queue.pop_front() else {
+            return QueueDispatchOutcome::None;
+        };
+        let QueuedWork::Message { text, behavior } = item.work.clone() else {
+            pane.queue.push_front(item);
+            return QueueDispatchOutcome::None;
+        };
+        let id = pane.descriptor.id;
+        let mode = pane.descriptor.forked_mode;
+        if pane
+            .model
+            .submit_in_mode(text.clone(), behavior, mode)
+            .is_none()
+        {
+            pane.queue.push_front(item);
+            return QueueDispatchOutcome::None;
+        }
+        pane.error = None;
+        pane.draft_slot.stage(item.draft, pane.draft_generation);
+        let command = SessionCommand::Control(ControlCommand::SideChat(SideChatCommand::Submit {
+            id,
+            text,
+        }));
+        if !self.send_command(command) {
+            return QueueDispatchOutcome::Disconnected;
+        }
+        if background && self.attention == SessionAttention::Completed {
+            self.attention = SessionAttention::None;
+        }
+        QueueDispatchOutcome::Dispatched
+    }
+
     pub(super) fn dispatch_job_continuation(&mut self) -> bool {
         if self.phase == Phase::Live
+            && self.queue.is_empty()
             && self.edit.is_none()
             && self.draft_is_empty()
             && !self.draft_slot.has_pending()
@@ -419,7 +578,10 @@ impl SessionSlot {
 
     pub(super) fn apply_reduction(&mut self, reduction: Reduction) {
         if let Some(kind) = reduction.accepted {
-            if matches!(kind, OperationKind::Submit | OperationKind::TranscriptEdit) {
+            let queued_dispatch = std::mem::take(&mut self.pending_queued_dispatch);
+            if !queued_dispatch
+                && matches!(kind, OperationKind::Submit | OperationKind::TranscriptEdit)
+            {
                 self.orchestrate = false;
             }
             if kind.is_transcript_edit() {
@@ -430,27 +592,44 @@ impl SessionSlot {
                 self.draft_slot.accept();
             }
         }
-        if let Some((kind, settlement)) = reduction.settled
-            && !matches!(
+        if let Some((kind, settlement)) = reduction.settled {
+            match &settlement {
+                Settlement::Failed(_) => self.queue.pause(QueuePause::Failed),
+                Settlement::Rejected(_)
+                    if !matches!(
+                        kind,
+                        OperationKind::JobContinuation
+                            | OperationKind::AuthoritativeJobContinuation
+                    ) =>
+                {
+                    self.queue.pause(QueuePause::Rejected);
+                }
+                _ => {}
+            }
+            self.pending_queued_dispatch = false;
+            if !matches!(
                 kind,
                 OperationKind::JobContinuation | OperationKind::AuthoritativeJobContinuation
-            )
-        {
-            self.cancelling = false;
-            if kind.is_transcript_edit() {
-                self.reject_pending_edit();
-            } else if is_prompt_submission(kind)
-                && let Some(submitted) = self.draft_slot.take()
-                && settlement.restores_unaccepted_on_error()
-                && let Some(draft) = self.draft_slot.restore_or_retain(
-                    submitted.draft,
-                    submitted.generation,
-                    self.draft_generation,
-                    self.draft_is_empty(),
-                )
-            {
-                self.replace_draft(draft);
+            ) {
+                self.cancelling = false;
+                if kind.is_transcript_edit() {
+                    self.reject_pending_edit();
+                } else if is_prompt_submission(kind)
+                    && let Some(submitted) = self.draft_slot.take()
+                    && settlement.restores_unaccepted_on_error()
+                    && let Some(draft) = self.draft_slot.restore_or_retain(
+                        submitted.draft,
+                        submitted.generation,
+                        self.draft_generation,
+                        self.draft_is_empty(),
+                    )
+                {
+                    self.replace_draft(draft);
+                }
             }
+        }
+        if reduction.plan_ready {
+            self.queue.pause(QueuePause::PlanDecision);
         }
         if let Some(mode) = reduction.mode_selection
             && matches!(

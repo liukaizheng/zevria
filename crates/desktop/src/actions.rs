@@ -26,6 +26,7 @@ gpui_kit::actions!(
         Cancel,
         Stop,
         Submit,
+        EditQueued,
         Complete,
         CompletionUp,
         CompletionDown,
@@ -231,6 +232,7 @@ fn bindings() -> impl IntoIterator<Item = (Shortcut, KeyBinding)> {
     let shortcuts = Some("ZevriaShortcuts");
     let shortcuts_input = Some("ZevriaShortcuts > Input");
     let completion = Some("ZevriaCompletion > Input");
+    let queue_recall = Some("ZevriaQueueRecall > Input");
     let viewer = Some("ZevriaFileViewer");
     let viewer_input = Some("ZevriaFileViewer > Input");
     let find_input = Some("ZevriaFindInFile > Input");
@@ -310,6 +312,7 @@ fn bindings() -> impl IntoIterator<Item = (Shortcut, KeyBinding)> {
         Shortcut::TAB.bind(ModelFocusNext, models_input),
         Shortcut::SHIFT_TAB.bind(ModelFocusPrevious, models_input),
         Shortcut::ESCAPE.bind(Cancel, desktop),
+        Shortcut::UP.bind(EditQueued, queue_recall),
         Shortcut::TAB.bind(Complete, completion),
         Shortcut::UP.bind(CompletionUp, completion),
         Shortcut::DOWN.bind(CompletionDown, completion),
@@ -581,9 +584,15 @@ pub(crate) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
         entries: &[
             ShortcutEntry::new(
                 "Send message",
-                "Submit the prompt or run the selected built-in command",
+                "Submit or queue a prompt, send the next queued item, or run the selected built-in command",
                 &[Shortcut::ENTER],
-                "composer input return",
+                "composer input return queue follow-up",
+            ),
+            ShortcutEntry::new(
+                "Edit latest queued message",
+                "Restore the newest queued follow-up into an empty composer",
+                &[Shortcut::UP],
+                "queue follow-up recall edit pop arrow up",
             ),
             ShortcutEntry::new(
                 "Insert newline",
@@ -752,7 +761,7 @@ mod tests {
             .iter()
             .flat_map(|group| group.entries)
             .collect::<Vec<_>>();
-        assert_eq!(entries.len(), 47);
+        assert_eq!(entries.len(), 48);
         for entry in entries {
             assert!(!entry.shortcuts.is_empty(), "{}", entry.title);
             for &shortcut in entry.shortcuts {

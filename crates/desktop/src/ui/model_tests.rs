@@ -1747,7 +1747,9 @@ fn native_picker_hides_during_a_turn_and_recovers_a_paused_change(cx: &mut TestA
     interact(window, cx, |window, cx| window.click("model-close", cx));
     interact(window, cx, |window, _| {
         assert!(window.try_find("stop").is_none());
-        assert_eq!(window.find("send").disabled(), Some(true));
+        let send = window.find("send");
+        assert_eq!(send.label(), Some("Queue"));
+        assert_ne!(send.disabled(), Some(true));
     });
     while let Ok(command) = receiver.try_recv() {
         // Restoring composer focus refreshes its skill completion catalog.
@@ -1772,7 +1774,9 @@ fn native_picker_hides_during_a_turn_and_recovers_a_paused_change(cx: &mut TestA
     event(&controller, reply(Result::ContinuedWithCurrent), cx);
     interact(window, cx, |window, _| {
         assert!(window.try_find("status-next-model").is_none());
-        assert_ne!(window.find("send").disabled(), Some(true));
+        let send = window.find("send");
+        assert_eq!(send.label(), Some("Send"));
+        assert_ne!(send.disabled(), Some(true));
     });
     assert_composer(&view, "é draft\nkept across selection", cx);
 }

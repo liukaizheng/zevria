@@ -806,7 +806,7 @@ impl SessionController {
         if self.is_quitting() || self.pending_quit {
             return;
         }
-        if self.has_any_active_work() {
+        if self.has_any_active_work() || self.has_any_queued_messages() {
             self.pending_quit = true;
             cx.notify();
         } else {
@@ -816,6 +816,7 @@ impl SessionController {
 
     pub fn cancel_quit(&mut self, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.pending_quit) {
+            self.dispatch_all_queues(cx);
             cx.notify();
         }
     }

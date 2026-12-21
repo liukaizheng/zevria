@@ -3,14 +3,19 @@ use super::{
     theme::{palette, tones},
     window::{DesktopWindow, textarea_is_composing},
 };
-use crate::{actions::Shortcut, controller::Phase};
+use crate::{
+    actions::{self, Shortcut},
+    controller::Phase,
+};
 use gpui_kit::component::{
     Disableable, Icon, Sizable, ThemeStyled,
     button::{Button, ButtonVariants, Toggle, ToggleGroup},
     input::Textarea,
+    tooltip::Tooltip,
 };
 use gpui_kit::{assets::IconName as Lucide, prelude::*, *};
 use zevria_foundation::SessionMode;
+use zevria_presentation::queue::{QueuePause, VISIBLE_ROWS};
 
 const COMPOSER_INSET: f32 = 12.;
 // GPUI's xsmall Textarea has 4 px of editor padding horizontally and none
@@ -27,6 +32,295 @@ pub(super) fn action_button(id: &'static str) -> Button {
         .px(px(12.))
         .rounded(px(style::RADIUS_M))
         .flex_shrink_0()
+}
+
+pub(super) struct QueueTrayItem {
+    pub mode: SessionMode,
+    pub preview: String,
+    pub file_quote_count: usize,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct QueueTrayIds {
+    pub container: &'static str,
+    pub send_next: &'static str,
+    pub clear: &'static str,
+    pub row: &'static str,
+    pub edit: &'static str,
+    pub remove: &'static str,
+    pub toggle_expand: &'static str,
+}
+
+pub(super) const ROOT_QUEUE_TRAY_IDS: QueueTrayIds = QueueTrayIds {
+    container: "follow-up-queue",
+    send_next: "queue-send-next",
+    clear: "queue-clear",
+    row: "queue-row",
+    edit: "queue-edit",
+    remove: "queue-remove",
+    toggle_expand: "queue-toggle-expand",
+};
+
+pub(super) const SIDE_QUEUE_TRAY_IDS: QueueTrayIds = QueueTrayIds {
+    container: "side-follow-up-queue",
+    send_next: "side-queue-send-next",
+    clear: "side-queue-clear",
+    row: "side-queue-row",
+    edit: "side-queue-edit",
+    remove: "side-queue-remove",
+    toggle_expand: "side-queue-toggle-expand",
+};
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_queue_tray(
+    ids: QueueTrayIds,
+    items: &[QueueTrayItem],
+    paused: Option<QueuePause>,
+    expanded: bool,
+    show_mode: bool,
+    can_send_next: bool,
+    can_edit: bool,
+    disabled: bool,
+    on_send_next: impl Fn(&mut DesktopWindow, &mut Window, &mut Context<DesktopWindow>) + 'static,
+    on_clear: impl Fn(&mut DesktopWindow, &mut Window, &mut Context<DesktopWindow>) + 'static,
+    on_edit: impl Fn(&mut DesktopWindow, usize, &mut Window, &mut Context<DesktopWindow>)
+    + Copy
+    + 'static,
+    on_remove: impl Fn(&mut DesktopWindow, usize, &mut Window, &mut Context<DesktopWindow>)
+    + Copy
+    + 'static,
+    on_toggle_expand: impl Fn(&mut DesktopWindow, &mut Window, &mut Context<DesktopWindow>) + 'static,
+    cx: &mut Context<DesktopWindow>,
+) -> AnyElement {
+    let t = palette(cx);
+    let tone = tones(cx);
+    let total = items.len();
+    let hidden = total.saturating_sub(VISIBLE_ROWS);
+    let visible = if expanded {
+        total
+    } else {
+        total.min(VISIBLE_ROWS)
+    };
+    let mut header = div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .px(px(10.))
+        .py(px(5.))
+        .border_b_1()
+        .border_color(tone.hairline);
+    if let Some(reason) = paused {
+        header = header
+            .child(
+                Icon::new(Lucide::TriangleAlert)
+                    .size(px(13.))
+                    .text_color(t.feedback.warning),
+            )
+            .child(
+                style::meta()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.feedback.warning)
+                    .truncate()
+                    .child(style::observed_text(format!(
+                        "Queue paused · {}",
+                        reason.label()
+                    ))),
+            )
+            .child(
+                style::meta()
+                    .flex_shrink_0()
+                    .text_color(t.text.muted)
+                    .child(style::observed_text(format!("· {total} queued"))),
+            );
+    } else {
+        header = header
+            .child(
+                Icon::new(Lucide::Clock)
+                    .size(px(13.))
+                    .text_color(t.text.muted),
+            )
+            .child(
+                style::meta()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.text.secondary)
+                    .child(style::observed_text(format!("{total} queued"))),
+            );
+    }
+    header = header.child(div().flex_1().min_w_0());
+    if can_send_next {
+        header = header.child(
+            Button::new(ids.send_next)
+                .ghost()
+                .xsmall()
+                .label("Send next")
+                .tooltip("Send the next queued message now")
+                .disabled(disabled)
+                .on_click(cx.listener(move |this, _, window, cx| on_send_next(this, window, cx))),
+        );
+    }
+    header = header.child(
+        Button::new(ids.clear)
+            .ghost()
+            .xsmall()
+            .label("Clear")
+            .tooltip("Clear all queued messages")
+            .disabled(disabled)
+            .on_click(cx.listener(move |this, _, window, cx| on_clear(this, window, cx))),
+    );
+
+    let mut rows = div().flex().flex_col();
+    for (index, item) in items.iter().take(visible).enumerate() {
+        let dot_color = if show_mode {
+            match item.mode {
+                SessionMode::Build => t.workflow.build,
+                SessionMode::Plan => t.workflow.plan,
+            }
+        } else {
+            tone.thread
+        };
+        let preview = item.preview.clone();
+        let tooltip_preview = preview.clone();
+        let edit_tooltip = if can_edit {
+            "Edit queued message"
+        } else {
+            "Clear draft to edit queued message"
+        };
+        let mut row = div()
+            .id((ids.row, index))
+            .test_support()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(10.))
+            .py(px(3.))
+            .when(index > 0, |d| d.border_t_1().border_color(tone.hairline))
+            .child(
+                div()
+                    .size(px(6.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(dot_color),
+            );
+        if show_mode {
+            row = row.child(style::meta().flex_shrink_0().text_color(dot_color).child(
+                if item.mode == SessionMode::Build {
+                    "Build"
+                } else {
+                    "Plan"
+                },
+            ));
+        }
+        row = row.child(
+            style::SECONDARY
+                .apply(div())
+                .id((ids.row, index + 1000))
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(t.text.primary)
+                .tooltip(move |window, cx| Tooltip::new(tooltip_preview.clone()).build(window, cx))
+                .child(style::observed_text(preview)),
+        );
+        if item.file_quote_count > 0 {
+            let badge = if item.file_quote_count == 1 {
+                "1 quote".to_string()
+            } else {
+                format!("{} quotes", item.file_quote_count)
+            };
+            row = row.child(
+                style::meta()
+                    .flex_shrink_0()
+                    .px(px(4.))
+                    .rounded(px(style::RADIUS_S))
+                    .bg(t.surfaces.overlay)
+                    .text_color(t.text.muted)
+                    .child(badge),
+            );
+        }
+        row = row
+            .child(
+                style::icon_button((ids.edit, index), Lucide::Pencil, edit_tooltip)
+                    .disabled(disabled || !can_edit)
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| on_edit(this, index, window, cx)),
+                    ),
+            )
+            .child(
+                style::icon_button((ids.remove, index), Lucide::X, "Remove queued message")
+                    .disabled(disabled)
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| on_remove(this, index, window, cx)),
+                    ),
+            );
+        rows = rows.child(row);
+    }
+
+    let rows_container = if expanded && hidden > 0 {
+        div()
+            .id((ElementId::from(ids.container), "scroll"))
+            .max_h(px(180.))
+            .overflow_y_scroll()
+            .child(rows)
+            .into_any_element()
+    } else {
+        rows.into_any_element()
+    };
+
+    let mut tray = div()
+        .id(ids.container)
+        .test_support()
+        .role(Role::Region)
+        .aria_label(if let Some(reason) = paused {
+            format!(
+                "Queued follow-ups, paused: {}, {total} items",
+                reason.label()
+            )
+        } else {
+            format!("Queued follow-ups, {total} items")
+        })
+        .flex()
+        .flex_col()
+        .rounded(px(style::RADIUS_M))
+        .bg(t.surfaces.panel)
+        .border_1()
+        .border_color(if paused.is_some() {
+            t.feedback.warning.opacity(0.45)
+        } else {
+            t.surfaces.border
+        })
+        .child(header)
+        .child(rows_container);
+
+    if hidden > 0 {
+        let (icon, label) = if expanded {
+            (Lucide::ChevronUp, "Show fewer".to_string())
+        } else {
+            (Lucide::ChevronDown, format!("+{hidden} more queued"))
+        };
+        tray = tray.child(
+            div()
+                .flex()
+                .items_center()
+                .px(px(6.))
+                .py(px(2.))
+                .border_t_1()
+                .border_color(tone.hairline)
+                .child(
+                    Button::new(ids.toggle_expand)
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(icon).size(px(12.)))
+                        .label(label)
+                        .disabled(disabled)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            on_toggle_expand(this, window, cx)
+                        })),
+                ),
+        );
+    }
+
+    tray.into_any_element()
 }
 
 pub(super) fn stop_turn_button(
@@ -111,6 +405,11 @@ impl DesktopWindow {
             self.sync_composer_draft(false, window, cx);
             return;
         }
+        let prev_queue_len = self
+            .controller
+            .read(cx)
+            .active()
+            .map_or(0, |slot| slot.queue.len());
         self.controller.update(cx, |this, cx| {
             if this.active().is_some_and(|slot| slot.draft != draft) {
                 this.edit_draft(draft, cx);
@@ -119,16 +418,24 @@ impl DesktopWindow {
         });
         // Reflect admission before handling any subsequent native editor input.
         self.sync_composer_draft(false, window, cx);
-        if self
-            .controller
-            .read(cx)
-            .active()
-            .is_some_and(|slot| slot.edit.is_awaiting_acceptance())
-        {
+        let (awaiting_edit, enqueued) =
+            self.controller
+                .read(cx)
+                .active()
+                .map_or((false, false), |slot| {
+                    (
+                        slot.edit.is_awaiting_acceptance(),
+                        slot.queue.len() > prev_queue_len,
+                    )
+                });
+        if awaiting_edit {
             self.transcript
                 .update(cx, |view, cx| view.jump_to_latest(cx));
             // Resend disappears while the edit is pending. Keep the focus
             // in the composer so Escape can still stop the operation.
+            self.composer
+                .update(cx, |input, cx| input.focus(window, cx));
+        } else if enqueued {
             self.composer
                 .update(cx, |input, cx| input.focus(window, cx));
         }
@@ -304,6 +611,7 @@ impl DesktopWindow {
         };
         let busy = slot.model.root.is_busy();
         let turn_in_progress = slot.model.root.session.has_turn_work();
+        let queue_mode = slot.is_queue_mode();
         let mode = controller.model().root.next_mode();
         let recalling = slot.edit.is_recalling();
         let applying_edit = slot.edit.is_awaiting_acceptance();
@@ -322,7 +630,78 @@ impl DesktopWindow {
             .then(|| attachments(&self.controller, None, &slot.draft_images, editable, cx));
         let empty = slot.draft.is_empty() && !has_images && slot.file_selections.is_empty();
         let empty_send = !recalling && slot.draft.trim().is_empty() && !has_images;
-        let send_label = if recalling { "Resend" } else { "Send" };
+        let can_send_queued = !recalling && slot.can_send_queued_now();
+        let can_edit_queued = slot.can_edit_queued();
+        let queue_paused = slot.queue.paused();
+        let queue_items: Vec<QueueTrayItem> = slot
+            .queue
+            .items()
+            .iter()
+            .map(|item| QueueTrayItem {
+                mode: item.mode,
+                preview: item.preview.clone(),
+                file_quote_count: item.draft.draft.file_selections.len(),
+            })
+            .collect();
+        let send_label = if recalling {
+            "Resend"
+        } else if empty_send && can_send_queued {
+            "Send queued"
+        } else if queue_mode {
+            "Queue"
+        } else {
+            "Send"
+        };
+        let send_disabled = !editable
+            || if recalling {
+                busy
+            } else if empty_send && can_send_queued {
+                false
+            } else if queue_mode {
+                empty_send
+            } else {
+                busy || empty_send
+            };
+        let primary_send_style = !empty_send || can_send_queued;
+        let queue_tray = (!queue_items.is_empty()).then(|| {
+            render_queue_tray(
+                ROOT_QUEUE_TRAY_IDS,
+                &queue_items,
+                queue_paused,
+                self.queue_expanded,
+                true,
+                can_send_queued,
+                can_edit_queued,
+                !editable,
+                |this, _, cx| {
+                    this.controller.update(cx, |c, cx| {
+                        c.send_queued_now(cx);
+                    });
+                },
+                |this, _, cx| {
+                    this.queue_expanded = false;
+                    this.controller.update(cx, |c, cx| {
+                        c.clear_queue(cx);
+                    });
+                },
+                |this, index, _, cx| {
+                    this.controller.update(cx, |c, cx| {
+                        c.edit_queued(index, cx);
+                    });
+                },
+                |this, index, _, cx| {
+                    this.controller.update(cx, |c, cx| {
+                        c.remove_queued(index, cx);
+                    });
+                },
+                |this, _, cx| {
+                    this.queue_expanded = !this.queue_expanded;
+                    cx.notify();
+                },
+                cx,
+            )
+        });
+        let can_recall_queued = can_edit_queued && editable && !self.shortcuts_open();
         let mut completions = div()
             .id("completions")
             .role(Role::ListBox)
@@ -340,6 +719,9 @@ impl DesktopWindow {
             .flex()
             .flex_col();
         let matches = self.active_completions(window, cx);
+        let can_recall_queued = can_recall_queued
+            && matches.is_empty()
+            && !textarea_is_composing(&self.composer, window, cx);
         let selected = self
             .completion_selected
             .min(matches.len().saturating_sub(1));
@@ -432,18 +814,32 @@ impl DesktopWindow {
             .children(self.draft_quotes(None, editable, cx))
             .children(attachment_strip.map(|strip| div().mx(px(EDITOR_INSET)).child(strip)))
             .child(
-                div().id("composer").test_support().child(
-                    style::READING.apply(
-                        Textarea::new(&self.composer)
-                            .xsmall()
-                            .appearance(false)
-                            .disabled(!editable)
-                            .aria_label("Message to Zevria")
-                            .on_paste(move |clip, _, cx| {
-                                editable && images::paste(&picture_target, None, clip, cx)
-                            }),
+                div()
+                    .id("composer")
+                    .test_support()
+                    .when(can_recall_queued, |d| {
+                        d.key_context("ZevriaQueueRecall").on_action(cx.listener(
+                            |this, _: &actions::EditQueued, window, cx| {
+                                if !textarea_is_composing(&this.composer, window, cx) {
+                                    this.controller.update(cx, |c, cx| {
+                                        c.edit_newest_queued(cx);
+                                    });
+                                }
+                            },
+                        ))
+                    })
+                    .child(
+                        style::READING.apply(
+                            Textarea::new(&self.composer)
+                                .xsmall()
+                                .appearance(false)
+                                .disabled(!editable)
+                                .aria_label("Message to Zevria")
+                                .on_paste(move |clip, _, cx| {
+                                    editable && images::paste(&picture_target, None, clip, cx)
+                                }),
+                        ),
                     ),
-                ),
             );
         if !matches.is_empty() {
             field = field.child(completions);
@@ -589,27 +985,26 @@ impl DesktopWindow {
                         this.controller.update(cx, |this, cx| this.cancel(cx))
                     })),
             );
-        } else {
-            footer = footer.child(
-                action_button("send")
-                    .map(|button| {
-                        if empty_send {
-                            button.outline()
-                        } else {
-                            button.custom(style::mode_button(mode, cx))
-                        }
-                    })
-                    .label(send_label)
-                    .tooltip(format!(
-                        "{send_label} {}\nNew line {}",
-                        Shortcut::ENTER.label(),
-                        Shortcut::SHIFT_ENTER.label()
-                    ))
-                    .disabled(!editable || busy || empty_send)
-                    .when(!editable, |b| b.opacity(0.5))
-                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-            );
         }
+        footer = footer.child(
+            action_button("send")
+                .map(|button| {
+                    if !primary_send_style {
+                        button.outline()
+                    } else {
+                        button.custom(style::mode_button(mode, cx))
+                    }
+                })
+                .label(send_label)
+                .tooltip(format!(
+                    "{send_label} {}\nNew line {}",
+                    Shortcut::ENTER.label(),
+                    Shortcut::SHIFT_ENTER.label()
+                ))
+                .disabled(send_disabled)
+                .when(!editable, |b| b.opacity(0.5))
+                .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+        );
         field = field
             .child(div().mx(px(EDITOR_INSET)).child(footer))
             .children(stacked_hints.map(|hints| hints.mx(px(EDITOR_INSET))));
@@ -624,6 +1019,7 @@ impl DesktopWindow {
                 style::Measure::column()
                     .id("composer-column")
                     .test_support()
+                    .children(queue_tray.map(|tray| div().mb(px(6.)).child(tray)))
                     .child(field),
             )
             .into_any_element()
