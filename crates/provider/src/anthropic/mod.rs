@@ -4,7 +4,7 @@ use crate::{
     AnthropicAuth, AnthropicEndpoint, AnthropicModelConfig, ProfileProtocol, ResolvedModelProfile,
     connection::{resolve_input_token_count_url_with_suffix, session_routing_headers},
     credential::{
-        ApiKeyLease, CredentialRefresh, authenticated, http_unauthorized, rejected_after_refresh,
+        ApiKeyLease, CredentialRefresh, authenticated, rejected_after_refresh,
         response_unauthorized,
     },
     http::{bounded_http_error_body, retry_hint},
@@ -22,6 +22,7 @@ use std::{sync::Arc, time::Duration};
 use zevria_model::RetryCategory;
 
 mod history;
+mod keepalive;
 pub(crate) use history::HistoryCache;
 use zevria_anthropic::{
     body::{self, PreparedRequest, RequestOptions},
@@ -144,6 +145,7 @@ impl AnthropicProvider {
             &RequestOptions {
                 target: &self.profile,
                 max_tokens: self.model.max_output_tokens,
+                prompt_cache_ttl: self.endpoint.prompt_cache_ttl,
                 effort: self.reasoning_level,
                 display: self.model.thinking_display,
                 fallback: self.model.refusal_fallback,
@@ -177,11 +179,12 @@ impl AnthropicProvider {
     ) -> Result<(FinishedMessage, Option<String>), (ApiError, Option<String>)> {
         let mut telemetry = crate::telemetry::RequestTelemetry::new();
         progress.status(NetworkStatus::Connecting).await;
-        let response = refresh
+        let (response, sent_at) = refresh
             .exchange(
                 &self.endpoint.api_key,
                 &self.profile.provider,
                 |lease| async move {
+                    let sent_at = tokio::time::Instant::now();
                     progress
                     .request_start(
                         &self.recovery,
@@ -212,8 +215,14 @@ impl AnthropicProvider {
                             None,
                         )
                     })
+                    .map(|response| (response, sent_at))
                 },
-                http_unauthorized,
+                |result| {
+                    result
+                        .as_ref()
+                        .ok()
+                        .and_then(|(response, _)| response_unauthorized(response))
+                },
             )
             .await
             .map_err(|error| {
@@ -267,7 +276,12 @@ impl AnthropicProvider {
         let mut accumulator = MessageAccumulator::default();
         let mut clock = ProgressClock::new(&self.recovery, progress);
         let mut cadence = crate::streaming::StreamCadence::default();
-        let stream_result = async {
+        let (mut signal, ready) = self
+            .endpoint
+            .prompt_cache_keepalive
+            .then(tokio::sync::oneshot::channel)
+            .unzip();
+        let stream = async {
             loop {
                 let event = cadence
                     .next(clock.next(events.next()), || {
@@ -315,6 +329,11 @@ impl AnthropicProvider {
                     .push(&event.data)
                     .map_err(|e| (e, request_id.clone()))?;
                 if advanced {
+                    // The first accepted message_start, not HTTP headers, pings or a
+                    // nonzero usage count, makes the prefix available for reuse.
+                    if let Some(signal) = signal.take() {
+                        let _ = signal.send(accumulator.usage);
+                    }
                     clock.advanced(tokio::time::Instant::now()).await;
                     cadence.mark_dirty();
                     if cadence.take_due(accumulator.is_stopped())
@@ -328,8 +347,20 @@ impl AnthropicProvider {
                 }
             }
             Ok::<(), (ApiError, Option<String>)>(())
-        }
-        .await;
+        };
+        let mut keepalive_count = 0;
+        let stream_result = if let Some(ready) = ready {
+            // Poll the same SSE future across all refreshes. No spawned task can
+            // outlive this attempt, even on a dropped or retried completion.
+            tokio::pin!(stream);
+            tokio::select! {
+                biased;
+                result = &mut stream => result,
+                () = self.keep_cache_warm(prepared, sent_at, ready, progress.attempt, &mut keepalive_count) => stream.await,
+            }
+        } else {
+            stream.await
+        };
         if cadence.take_due(true)
             && let Some(message) = accumulator.preview()
         {
@@ -351,7 +382,8 @@ impl AnthropicProvider {
                 upstream_request_id=?request_id, input_tokens=accumulator.usage.input_tokens,
                 cache_creation=accumulator.usage.cache_creation_input_tokens, cache_read=accumulator.usage.cache_read_input_tokens,
                 output_tokens=accumulator.usage.output_tokens, stripped_thinking_turns=prepared.stripped_thinking_turns,
-                replay_source=prepared.replay_source, "Anthropic terminal response");
+                replay_source=prepared.replay_source, cache_ttl_seconds=self.endpoint.prompt_cache_ttl.duration().as_secs(),
+                keepalive_count, "Anthropic terminal response");
         }
         accumulator
             .finish(self.profile.clone(), Some(prepared.prefix_binding.clone()))
@@ -600,7 +632,7 @@ impl RecoveryDriver for MessagesRecovery<'_> {
             prepared.prefix_binding = zevria_anthropic::project::strip_thinking(&mut prepared.body);
             body::place_cache_breakpoints(
                 &mut prepared.body,
-                self.provider.endpoint.compatibility.prompt_caching,
+                self.provider.endpoint.prompt_cache_ttl,
             );
             zevria_anthropic::project::validate_messages(
                 prepared.body["messages"]

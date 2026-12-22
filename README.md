@@ -196,6 +196,11 @@ Important configuration details:
 
 - `protocol` is `openai.responses` (the default when omitted) or
   `anthropic.messages`. Schemas and compatibility flags are protocol-specific.
+- Only `anthropic.messages` accepts `prompt_cache_ttl` (`"5m"` by default or
+  `"1h"`) and `prompt_cache_keepalive` (`false` by default) alongside `models`.
+  Keepalive resends the prompt during long streams and can incur charges.
+  Remove the old `compatibility.prompt_caching` flag. See
+  [Anthropic prompt caching](docs/anthropic-messages.md#prompt-caching).
 - `base_url` is the **full endpoint**, such as `/v1/responses` or `/v1/messages`,
   not a host root.
 - A model's object key is its exact upstream model ID, not a local alias.

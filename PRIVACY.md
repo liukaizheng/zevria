@@ -65,6 +65,16 @@ In addition to ordinary model requests, Zevria can make these requests:
   during user/tool pauses; `network.websocket_keepalive_seconds = 0` disables
   those pings. Keepalive alone never opens a connection early.
 
+- **Anthropic prompt cache keepalive:** disabled by default. Setting
+  `prompt_cache_keepalive: true` on an `anthropic.messages` provider allows
+  extra authenticated requests to that provider during a long active response.
+  Each refresh resends the **full original prompt**, including instructions,
+  tools, history and attachments, with a zero output budget. It can invoke the
+  credential helper and incur cache read or write charges. Refreshes stop with
+  the active request; no timer runs while the session is idle. Refresh usage
+  is logged separately, not added to the transcript. `prompt_cache_ttl` requests
+  a cache lifetime of five minutes (default) or one hour, subject to endpoint policy.
+
 - **Exact input-token counting:** enabled by default and used conditionally, such
   as for image-bearing or capacity-sensitive requests. Counting can send the
   prepared instructions and full input to an endpoint derived from the Responses
@@ -126,7 +136,8 @@ can read local files or contact external services, and are not sandboxed. Their
 stdout supplies the authentication key; stdout/stderr and runtime are bounded,
 and timeout/cancellation kills the process tree. Zevria holds generated keys only
 in memory, sharing a timed cache within the session and refreshing once on HTTP
-401. It never writes those keys or helper stdout to transcripts or logs. Errors
+401 (except for best-effort Anthropic cache keepalives, which do not retry).
+It never writes those keys or helper stdout to transcripts or logs. Errors
 can include a bounded, URL-scrubbed stderr excerpt, so helpers must not print
 secrets to stderr. Arguments are omitted from Debug output and errors but remain
 part of the helper configuration on disk. See

@@ -229,6 +229,8 @@ pub(crate) const DEFAULT_MODELS: &str = r#"// Zevria model configuration. JSON w
   //     "base_url": "https://api.anthropic.com/v1/messages",
   //     "api_key": "replace-with-api-key",
   //     // "auth": "bearer", // optional gateway/OAuth alternative to x-api-key
+  //     "prompt_cache_ttl": "5m", // or "1h" (higher cache write price)
+  //     "prompt_cache_keepalive": false, // paid zero-output refreshes during long streams
   //     // "compatibility": { "strict_thinking_binding": true },
   //     "models": {
   //       "claude-opus-5-5": {

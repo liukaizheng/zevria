@@ -33,6 +33,79 @@ fn mixed_catalog_defaults_and_tagged_round_trip() {
         serde_json::to_value(&config.providers["claude"]).unwrap()
     );
 }
+
+#[test]
+fn prompt_cache_settings_belong_to_each_anthropic_provider() {
+    let mut models = native_models();
+    models["providers"]["other"] = models["providers"]["claude"].clone();
+    let claude = &mut models["providers"]["claude"];
+    claude["models"]["sonnet"] = claude["models"]["opus"].clone();
+    claude["prompt_cache_ttl"] = json!("1h");
+    claude["prompt_cache_keepalive"] = json!(true);
+    let config = parse_value(&models).unwrap();
+    let mut checked = 0;
+    for profile in config.routing().catalog() {
+        let zevria_provider::ProfileProtocol::Anthropic { endpoint, .. } = &profile.protocol else {
+            continue;
+        };
+        let extended = profile.profile.provider == "claude";
+        assert_eq!(endpoint.prompt_cache_keepalive, extended);
+        assert_eq!(
+            endpoint.prompt_cache_ttl.duration().as_secs(),
+            if extended { 3600 } else { 300 }
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, 3);
+    let wire = serde_json::to_value(&config.providers["claude"]).unwrap();
+    assert_eq!(wire["prompt_cache_ttl"], "1h");
+    assert_eq!(wire["prompt_cache_keepalive"], true);
+    assert!(wire["compatibility"].get("prompt_caching").is_none());
+    let round: ProviderConfig = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(round).unwrap(), wire);
+    models["providers"]["claude"]["prompt_cache_ttl"] = json!("5m");
+    parse_value(&models).unwrap();
+}
+
+#[test]
+fn prompt_cache_configuration_is_strict() {
+    for (field, value) in [
+        ("prompt_cache_ttl", json!("10m")),
+        ("prompt_cache_ttl", json!("60m")),
+        ("prompt_cache_ttl", json!(300)),
+        ("prompt_cache_keepalive", json!("true")),
+        ("prompt_cache_keepalive", json!(null)),
+    ] {
+        let mut models = native_models();
+        models["providers"]["claude"][field] = value;
+        assert!(parse_value(&models).is_err(), "{field}");
+    }
+    for (field, value) in [
+        ("prompt_cache_ttl", json!("1h")),
+        ("prompt_cache_keepalive", json!(true)),
+    ] {
+        for path in [
+            "/providers/claude/models/opus",
+            "/providers/claude/compatibility",
+            "/providers/claude/additional_params",
+            "/providers/openai",
+            "/providers/openai/additional_params",
+        ] {
+            let mut models = native_models();
+            let (prefix, key) = path.rsplit_once('/').unwrap();
+            models.pointer_mut(prefix).unwrap()[key][field] = value.clone();
+            assert!(parse_value(&models).is_err(), "{path}/{field}");
+            if path == "/providers/openai" {
+                models["providers"]["openai"]["protocol"] = json!("openai.responses");
+                assert!(parse_value(&models).is_err(), "{field}");
+            }
+        }
+    }
+    let mut models = native_models();
+    models["providers"]["claude"]["compatibility"]["prompt_caching"] = json!(false);
+    assert!(format!("{:#}", parse_value(&models).unwrap_err()).contains("prompt_caching"));
+}
+
 #[test]
 fn protocol_specific_strict_schemas_and_missing_max_output() {
     for (key, value) in [

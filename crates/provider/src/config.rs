@@ -653,7 +653,7 @@ impl InputTokenCountConfig {
     }
 }
 
-pub(crate) const RESERVED_ADDITIONAL_PARAM_KEYS: [&str; 12] = [
+pub(crate) const RESERVED_ADDITIONAL_PARAM_KEYS: [&str; 14] = [
     "model",
     "input",
     "instructions",
@@ -666,6 +666,8 @@ pub(crate) const RESERVED_ADDITIONAL_PARAM_KEYS: [&str; 12] = [
     "reasoning",
     "service_tier",
     "prompt_cache_key",
+    "prompt_cache_ttl",
+    "prompt_cache_keepalive",
 ];
 
 pub(crate) fn validate_additional_params(

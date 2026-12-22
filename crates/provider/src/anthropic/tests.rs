@@ -4,6 +4,8 @@ use zevria_session_api::TurnEvent;
 mod command_credentials;
 #[path = "integration_tests.rs"]
 mod integration;
+#[path = "keepalive_tests.rs"]
+mod keepalive;
 #[path = "outage_tests.rs"]
 mod outages;
 use crate::tests::receive_http_request;
@@ -339,7 +341,12 @@ async fn binding_mismatch_retries_once_with_thinking_removed_and_new_binding() {
         }
         captured
     });
-    let mut provider = runtime(&profile(url));
+    let mut profile = profile(url);
+    let ProfileProtocol::Anthropic { endpoint, .. } = &mut profile.protocol else {
+        unreachable!()
+    };
+    std::sync::Arc::make_mut(endpoint).prompt_cache_ttl = zevria_anthropic::PromptCacheTtl::OneHour;
+    let mut provider = runtime(&profile);
     let user = Message::user("first");
     let next = Message::user("next");
     let first = provider
@@ -372,6 +379,18 @@ async fn binding_mismatch_retries_once_with_thinking_removed_and_new_binding() {
         captured[2].body["messages"][1]["content"][0]["type"],
         "text"
     );
+    for capture in &captured[1..] {
+        assert_eq!(capture.body["system"][0]["cache_control"]["ttl"], "1h");
+        assert_eq!(
+            capture.body["messages"][2]["content"][0]["cache_control"]["ttl"],
+            "1h"
+        );
+        assert!(
+            capture.body["messages"][1]["content"][0]
+                .get("cache_control")
+                .is_none()
+        );
+    }
     let body = &captured[2].body;
     assert_eq!(
         last.record()

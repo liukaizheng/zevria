@@ -453,6 +453,7 @@ fn declared_tools_cache_movement_and_golden_body() {
     let params = Default::default();
     let target = target();
     let options = body::RequestOptions {
+        prompt_cache_ttl: Default::default(),
         target: &target,
         max_tokens: 64000,
         effort: ReasoningLevel::High,

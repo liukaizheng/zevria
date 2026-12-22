@@ -23,10 +23,27 @@ pub enum RefusalFallback {
     Default,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PromptCacheTtl {
+    #[default]
+    #[serde(rename = "5m")]
+    FiveMinutes,
+    #[serde(rename = "1h")]
+    OneHour,
+}
+
+impl PromptCacheTtl {
+    pub fn duration(self) -> std::time::Duration {
+        std::time::Duration::from_secs(match self {
+            Self::FiveMinutes => 300,
+            Self::OneHour => 3600,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Compatibility {
-    pub prompt_caching: bool,
     pub system_messages: bool,
     /// Inline tool additions require mid-conversation system messages too.
     pub inline_tools: bool,
@@ -36,7 +53,6 @@ pub struct Compatibility {
 impl Default for Compatibility {
     fn default() -> Self {
         Self {
-            prompt_caching: true,
             system_messages: true,
             inline_tools: true,
             eager_tool_input_streaming: true,

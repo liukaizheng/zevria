@@ -88,6 +88,7 @@ fn inline_additions_merge_with_directives_in_order_and_fold_only_when_ineffectiv
             ..Default::default()
         };
         let options = body::RequestOptions {
+            prompt_cache_ttl: Default::default(),
             target: &target,
             max_tokens: 64000,
             effort: ReasoningLevel::High,
@@ -175,6 +176,7 @@ fn summary_extension_keeps_tools_properties_and_historical_thinking_binding() {
     let compatibility = Compatibility::default();
     let params = Default::default();
     let options = body::RequestOptions {
+        prompt_cache_ttl: Default::default(),
         target: &target,
         max_tokens: 64000,
         effort: ReasoningLevel::High,

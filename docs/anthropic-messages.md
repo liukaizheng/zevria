@@ -20,8 +20,9 @@ ACP, with its own installation and authentication. See [ensemble.md](ensemble.md
       "api_key": "replace-with-api-key",
       // "auth": "bearer", // default: "x-api-key"; gateways/OAuth tokens
       // "session_id_header": "X-Conversation-ID",
+      "prompt_cache_ttl": "5m",
+      "prompt_cache_keepalive": false,
       "compatibility": {
-        "prompt_caching": true,
         "system_messages": true,
         "inline_tools": true,
         "eager_tool_input_streaming": true,
@@ -84,7 +85,8 @@ terminal failures stop immediately, and both surface and log the redacted diagno
 Gateway-specific `additional_params` are allowed except Zevria-owned fields:
 `model`, `messages`, `system`, `tools`, `tool_choice`, `stream`, `max_tokens`,
 `thinking`, `output_config`, `cache_control`, `fallbacks`, `temperature`, `top_p`,
-`top_k`, and `context_management`. Beta entries must be nonempty HTTP tokens.
+`top_k`, `context_management`, `prompt_cache_ttl`, and `prompt_cache_keepalive`.
+Beta entries must be nonempty HTTP tokens.
 
 ## Wire contract and gateways
 
@@ -122,7 +124,9 @@ signature; it must not be discarded or trimmed.
 
 ## Prompt caching
 
-By default there are exactly two explicit `{ "type": "ephemeral" }` breakpoints:
+Zevria always marks the following cache breakpoints. Remove the obsolete
+`compatibility.prompt_caching` key from older catalogs; either value is now a
+configuration error.
 
 1. The single system text block containing `ModelRequest.instructions`. Tools
    render before it and share this stable cached prefix.
@@ -132,14 +136,41 @@ By default there are exactly two explicit `{ "type": "ephemeral" }` breakpoints:
 Top-level tools retain the window's persisted Initial order, not a new allow-list
 filter on each request. Changes append inline additions at their recorded history
 positions. Routing IDs, retry data, and other per-request metadata never enter
-system/tools/messages. Set
-`compatibility.prompt_caching: false` to omit both markers for a gateway without
-explicit cache control. Cache eligibility still depends on the endpoint's
+system/tools/messages. Cache eligibility still depends on the endpoint's
 minimum-length, model, and lifetime rules; a short prompt need not yield a hit.
+
+The following optional settings apply to **every model of one provider**. Put
+both next to `models`, not inside a model, `compatibility`, or `additional_params`.
+They require an explicit `"protocol": "anthropic.messages"`.
+
+- `prompt_cache_ttl`: `"5m"` (default) sends the original
+  `"cache_control": {"type":"ephemeral"}`. `"1h"` adds `"ttl":"1h"` to both
+  markers. The longer lifetime can increase cache write prices. Neither setting
+  is sent as a top-level API parameter.
+- `prompt_cache_keepalive`: `false` (default) makes no extra requests. Set to
+  `true` only if the endpoint supports concurrent, [zero-output Messages
+  requests](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#pre-warming-the-cache).
+  This is independent of WebSocket prewarm and ping settings.
+
+While a completion is streaming, Zevria schedules a refresh 40 seconds before
+expiry: after 260 seconds for `5m` or 3,560 seconds for `1h`, measured from
+request dispatch, not from the end of generation. A valid `message_start` must
+arrive first. The same prepared prompt is sent to the same endpoint with
+`max_tokens: 0`, `stream: false`, and `Accept: application/json`. A hit can cost
+a cache read, and a miss can cause a **full cache write**. A successful refresh
+starts the next interval at its own dispatch time.
+
+A missed deadline, HTTP or credential failure, 20-second timeout, unexpected
+response, or insufficient cache hit stops refreshes for this attempt without
+retrying the refresh or interrupting the main stream. Completion, cancellation
+or retry drops the old timer and any pending refresh. No refresh runs between
+calls, during tools, while awaiting user input, or for token counting.
+Refresh usage is logged separately rather than counted in the main response.
 
 Each terminal SSE response logs an INFO record with `input_tokens`,
 `cache_creation`, `cache_read`, `output_tokens`, `served_model`, `stop_reason`,
-`upstream_request_id`, and `stripped_thinking_turns`. Verify growing cache reads
+`upstream_request_id`, `stripped_thinking_turns`, `cache_ttl_seconds`, and
+`keepalive_count`. Verify growing cache reads
 on repeated, sufficiently long prompts. Canonical usage counts total input as
 ordinary input + cache creation + cache read, with cached tokens = cache read.
 Cache creation is also logged separately, not confused with cache reads.

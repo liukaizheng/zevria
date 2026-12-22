@@ -96,6 +96,7 @@ fn request_body_and_counting_cache_breakpoints() {
     let params = Default::default();
     let compat = Compatibility::default();
     let options = body::RequestOptions {
+        prompt_cache_ttl: PromptCacheTtl::FiveMinutes,
         target: &target,
         max_tokens: 64000,
         effort: ReasoningLevel::High,
@@ -127,9 +128,22 @@ fn request_body_and_counting_cache_breakpoints() {
             .get("max_tokens")
             .is_none()
     );
-    let mut disabled = built.body.clone();
-    body::place_cache_breakpoints(&mut disabled, false);
-    assert!(!disabled.to_string().contains("cache_control"));
+    let extended = body::build(
+        &request,
+        &body::RequestOptions {
+            prompt_cache_ttl: PromptCacheTtl::OneHour,
+            ..options
+        },
+    )
+    .unwrap();
+    let mut expected = built.body;
+    expected["system"][0]["cache_control"]["ttl"] = json!("1h");
+    expected["messages"][0]["content"][0]["cache_control"]["ttl"] = json!("1h");
+    assert_eq!(extended.body, expected);
+    assert_eq!(extended.prefix_binding, built.prefix_binding);
+    let count = serde_json::to_value(body::count_tokens_body(&extended.body)).unwrap();
+    assert_eq!(count["system"], expected["system"]);
+    assert_eq!(count["messages"], expected["messages"]);
 }
 
 #[test]

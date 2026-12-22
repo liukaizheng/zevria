@@ -1,5 +1,5 @@
 use super::*;
-use zevria_anthropic::{Compatibility, RefusalFallback, ThinkingDisplay};
+use zevria_anthropic::{Compatibility, PromptCacheTtl, RefusalFallback, ThinkingDisplay};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -22,6 +22,10 @@ pub struct AnthropicProviderConfig {
     #[serde(default)]
     pub session_id_header: Option<String>,
     pub models: BTreeMap<String, AnthropicModelConfig>,
+    #[serde(default)]
+    pub prompt_cache_ttl: PromptCacheTtl,
+    #[serde(default)]
+    pub prompt_cache_keepalive: bool,
     #[serde(default)]
     pub compatibility: Compatibility,
     #[serde(default)]
@@ -98,6 +102,8 @@ pub struct AnthropicEndpoint {
     pub auth: AnthropicAuth,
     pub network: NetworkConfig,
     pub session_id_header: Option<String>,
+    pub prompt_cache_ttl: PromptCacheTtl,
+    pub prompt_cache_keepalive: bool,
     pub compatibility: Compatibility,
     pub additional_params: BTreeMap<String, serde_json::Value>,
     pub input_token_count: InputTokenCountConfig,
@@ -136,6 +142,8 @@ impl fmt::Debug for AnthropicEndpoint {
             .field("auth", &self.auth)
             .field("network", &self.network)
             .field("session_id_header", &self.session_id_header)
+            .field("prompt_cache_ttl", &self.prompt_cache_ttl)
+            .field("prompt_cache_keepalive", &self.prompt_cache_keepalive)
             .field("compatibility", &self.compatibility)
             .field("additional_params", &self.additional_params)
             .field("input_token_count", &self.input_token_count)
@@ -161,6 +169,8 @@ pub(crate) fn validate_additional_params(
                     | "thinking"
                     | "output_config"
                     | "cache_control"
+                    | "prompt_cache_ttl"
+                    | "prompt_cache_keepalive"
                     | "fallbacks"
                     | "temperature"
                     | "top_p"
@@ -180,6 +190,8 @@ impl AnthropicProviderConfig {
             auth: self.auth,
             network: self.network.clone(),
             session_id_header: self.session_id_header.clone(),
+            prompt_cache_ttl: self.prompt_cache_ttl,
+            prompt_cache_keepalive: self.prompt_cache_keepalive,
             compatibility: self.compatibility.clone(),
             additional_params: self.additional_params.clone(),
             input_token_count: self.input_token_count.clone(),

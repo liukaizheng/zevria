@@ -133,6 +133,7 @@ builder = { provider = "primary", model = "your-model-id", reasoning_level = "hi
 重要配置说明：
 
 - `protocol` 可以是 `openai.responses`（省略时的默认值）或 `anthropic.messages`；配置结构和兼容性标志按协议严格验证。
+- 仅 `anthropic.messages` 支持在 `models` 同级设置 `prompt_cache_ttl`（默认 `"5m"`，可选 `"1h"`）和 `prompt_cache_keepalive`（默认 `false`）。保活会在长时间推理期间重新发送提示词，可能产生额外费用。旧配置请删除 `compatibility.prompt_caching`。详见 [Anthropic 提示词缓存](docs/anthropic-messages.md#prompt-caching)。
 - `base_url` 必须是**完整的端点**（如 `/v1/responses` 或 `/v1/messages`），而不是主机根地址。
 - 模型对象的键必须是上游的确切模型 ID，不是本地别名。
 - OpenAI Provider 可在 `models.jsonc` 的 `models` 同级声明 `"service_tiers": ["auto", "default", "flex", "scale", "priority"]`。在 `config.toml` 的任意角色或 `[web_search]` 中加入 `service_tier = "priority"` 即可选择列表内的档位；省略则使用上游项目默认策略。不支持的兼容网关应省略列表，Anthropic 不接受该字段。旧配置的迁移方式见[服务档位](docs/responses-compatible.md#service-tiers)。

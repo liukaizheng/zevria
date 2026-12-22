@@ -1,5 +1,5 @@
 //! Deterministic request bodies and explicit cache breakpoints.
-use crate::{Compatibility, RefusalFallback, ThinkingDisplay, project};
+use crate::{Compatibility, PromptCacheTtl, RefusalFallback, ThinkingDisplay, project};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use zevria_foundation::{ModelProfileRef, ReasoningLevel};
@@ -8,6 +8,7 @@ use zevria_model::{ModelRequest, ModelRequestItem, ToolDeclaration, ToolDeclarat
 pub struct RequestOptions<'a> {
     pub target: &'a ModelProfileRef,
     pub max_tokens: u64,
+    pub prompt_cache_ttl: PromptCacheTtl,
     pub effort: ReasoningLevel,
     pub display: ThinkingDisplay,
     pub fallback: Option<RefusalFallback>,
@@ -126,7 +127,7 @@ pub fn build_with_history(
     if request.forbid_tool_calls {
         body["tool_choice"] = json!({"type":"none"});
     }
-    place_cache_breakpoints(&mut body, options.compatibility.prompt_caching);
+    place_cache_breakpoints(&mut body, options.prompt_cache_ttl);
     Ok(PreparedRequest {
         body,
         prefix_binding: projected.prefix_binding,
@@ -135,7 +136,7 @@ pub fn build_with_history(
     })
 }
 
-pub fn place_cache_breakpoints(body: &mut Value, enabled: bool) {
+pub fn place_cache_breakpoints(body: &mut Value, ttl: PromptCacheTtl) {
     // Clear only markers owned by this adapter, including a previous final
     // breakpoint when the binding retry removes its containing block.
     if let Some(system) = body["system"].as_array_mut() {
@@ -156,10 +157,12 @@ pub fn place_cache_breakpoints(body: &mut Value, enabled: bool) {
             }
         }
     }
-    if !enabled {
-        return;
-    }
-    body["system"][0]["cache_control"] = json!({"type":"ephemeral"});
+    // Omit the default TTL to preserve the wire format used by existing gateways.
+    let marker = match ttl {
+        PromptCacheTtl::FiveMinutes => json!({"type":"ephemeral"}),
+        PromptCacheTtl::OneHour => json!({"type":"ephemeral", "ttl":ttl}),
+    };
+    body["system"][0]["cache_control"] = marker.clone();
     if let Some(last) = body["messages"]
         .as_array_mut()
         .and_then(|messages| messages.last_mut())
@@ -167,7 +170,33 @@ pub fn place_cache_breakpoints(body: &mut Value, enabled: bool) {
             .as_array_mut()
             .and_then(|blocks| blocks.iter_mut().rev().find(|b| !project::is_thinking(b)))
     {
-        block["cache_control"] = json!({"type":"ephemeral"});
+        block["cache_control"] = marker;
+    }
+}
+
+/// Serialize the exact attempt (including any binding repair) without cloning
+/// the history or projecting it again. Only the output settings differ.
+struct KeepaliveBody<'a>(&'a Value);
+
+impl serde::Serialize for KeepaliveBody<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap as _;
+        let fields = self.0.as_object().expect("prepared Messages request");
+        let mut map = serializer.serialize_map(Some(fields.len()))?;
+        for (key, value) in fields {
+            match key.as_str() {
+                "max_tokens" => map.serialize_entry(key, &0)?,
+                "stream" => map.serialize_entry(key, &false)?,
+                _ => map.serialize_entry(key, value)?,
+            }
+        }
+        map.end()
+    }
+}
+
+impl PreparedRequest {
+    pub fn keepalive_body(&self) -> impl serde::Serialize + '_ {
+        KeepaliveBody(&self.body)
     }
 }
 
