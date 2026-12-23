@@ -297,61 +297,160 @@ pub fn find_heading_by_anchor<'a>(
     })
 }
 
+/// One-based, inclusive source coordinates, independent of editor selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceLines {
+    pub start: usize,
+    pub end: usize,
+}
+
+impl SourceLines {
+    pub fn single(line: usize) -> Self {
+        Self {
+            start: line,
+            end: line,
+        }
+    }
+
+    fn parse(fragment: &str) -> Option<Self> {
+        let digits = fragment.strip_prefix('L')?;
+        let (start, end) = digits.split_once("-L").unwrap_or((digits, digits));
+        if ![start, end]
+            .iter()
+            .all(|s| s.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return None;
+        }
+        let (start, end) = (start.parse().ok()?, end.parse().ok()?);
+        (start > 0 && start <= end).then_some(Self { start, end })
+    }
+}
+
+impl std::fmt::Display for SourceLines {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "L{}", self.start)?;
+        if self.start != self.end {
+            write!(f, "-L{}", self.end)?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MarkdownLinkTarget {
     Anchor(String),
     WorkspaceFile {
         path: String,
-        line: Option<usize>,
+        lines: Option<SourceLines>,
         anchor: Option<String>,
     },
     External(String),
     Blocked,
 }
 
+impl MarkdownLinkTarget {
+    pub fn tooltip(self) -> String {
+        match self {
+            Self::Blocked => "Link blocked".into(),
+            Self::Anchor(anchor) => format!("#{anchor}"),
+            Self::External(url) => url,
+            Self::WorkspaceFile {
+                mut path,
+                lines,
+                anchor,
+            } => {
+                if let Some(lines) = lines {
+                    path.push_str(&format!("#{lines}"));
+                }
+                if let Some(anchor) = anchor {
+                    path.push('#');
+                    path.push_str(&anchor);
+                }
+                path
+            }
+        }
+    }
+}
+
+pub fn resolve_chat_link(href: &str) -> MarkdownLinkTarget {
+    resolve_link(None, href).unwrap_or(MarkdownLinkTarget::Blocked)
+}
+
 pub fn resolve_markdown_link(current_doc_path: &str, href: &str) -> MarkdownLinkTarget {
+    resolve_link(Some(current_doc_path), href).unwrap_or(MarkdownLinkTarget::Blocked)
+}
+
+fn resolve_link(current: Option<&str>, href: &str) -> Option<MarkdownLinkTarget> {
     use MarkdownLinkTarget::*;
-    fn resolve(current: &str, href: &str) -> Option<MarkdownLinkTarget> {
-        if href.chars().any(char::is_control) {
+    if href.chars().any(char::is_control) {
+        return None;
+    }
+    let href = href.trim();
+    if has_scheme(href, "http") || has_scheme(href, "https") {
+        let (_, rest) = href.split_once(':')?;
+        let authority = rest.strip_prefix("//")?.split(['/', '?', '#']).next()?;
+        if authority.is_empty() || authority.contains('\\') {
             return None;
         }
-        let href = href.trim();
-        if let Some(fragment) = href.strip_prefix('#') {
-            return Some(Anchor(percent_decode(fragment)?));
-        }
-        if has_scheme(href, "http") || has_scheme(href, "https") {
-            let (_, rest) = href.split_once(':')?;
-            let authority = rest.strip_prefix("//")?.split(['/', '?', '#']).next()?;
-            if authority.is_empty() || authority.contains('\\') {
+        return zevria_content::citations::safe_http_url(href).map(External);
+    }
+    if has_scheme(href, "mailto") {
+        let (_, address) = href.split_once(':')?;
+        let decoded = percent_decode(address)?;
+        return (!decoded.is_empty()
+            && !address.starts_with("//")
+            && !decoded.contains('\\')
+            && !address.contains(char::is_whitespace))
+        .then(|| External(href.to_owned()));
+    }
+    if ["javascript", "vbscript", "data", "file"]
+        .iter()
+        .any(|s| has_scheme(href, s))
+        || matches!(href.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())
+    {
+        return None;
+    }
+    let (path, anchor) = match href.split_once('#') {
+        Some((path, fragment)) => (path, Some(percent_decode(fragment)?)),
+        None => (href, None),
+    };
+    let (name, line) = split_line(path.split('?').next()?).ok()?;
+    // A numeric suffix is ambiguous with an unknown URI scheme. Only
+    // accept filename-like prefixes, never a bare host:port or scheme:123.
+    if line.is_some() && !name.contains(['/', '.']) {
+        return None;
+    }
+    let (lines, anchor) = match anchor {
+        Some(a)
+            if a.strip_prefix('L').is_some_and(|s| {
+                s.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '+')
+            }) =>
+        {
+            if line.is_some() {
                 return None;
             }
-            return zevria_content::citations::safe_http_url(href).map(External);
+            (Some(SourceLines::parse(&a)?), None)
         }
-        if has_scheme(href, "mailto") {
-            let (_, address) = href.split_once(':')?;
-            let decoded = percent_decode(address)?;
-            return (!decoded.is_empty()
-                && !address.starts_with("//")
-                && !decoded.contains('\\')
-                && !address.contains(char::is_whitespace))
-            .then(|| External(href.to_owned()));
+        other => (line.map(SourceLines::single), other),
+    };
+    if path.is_empty() {
+        if let Some(anchor) = anchor {
+            return Some(Anchor(anchor));
         }
-        if ["javascript", "vbscript", "data", "file"]
-            .iter()
-            .any(|s| has_scheme(href, s))
-            || matches!(href.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())
-        {
-            return None;
-        }
-        let (path, anchor) = match href.split_once('#') {
-            Some((path, fragment)) => (path, Some(percent_decode(fragment)?)),
-            None => (href, None),
-        };
-        let (path, line) = split_line(path.split('?').next()?).ok()?;
-        let path = normalize_relative(current, &percent_decode(path)?)?;
-        Some(WorkspaceFile { path, line, anchor })
+        let doc = current?;
+        validate_selection_path(doc).ok()?;
+        return Some(WorkspaceFile {
+            path: doc.into(),
+            lines,
+            anchor: None,
+        });
     }
-    resolve(current_doc_path, href).unwrap_or(Blocked)
+    let path = normalize_relative(current, &percent_decode(name)?)?;
+    Some(WorkspaceFile {
+        path,
+        lines,
+        anchor,
+    })
 }
 
 fn has_scheme(url: &str, scheme: &str) -> bool {
@@ -375,15 +474,18 @@ fn percent_decode(input: &str) -> Option<String> {
     (!text.chars().any(char::is_control)).then_some(text)
 }
 
-fn normalize_relative(current: &str, target: &str) -> Option<String> {
+fn normalize_relative(current: Option<&str>, target: &str) -> Option<String> {
     // URL paths are portable: neither encoded separators nor backslashes may
     // turn a relative link into a rooted path, drive, or NTFS stream.
     if target.is_empty() || target.starts_with('/') || target.contains(['\\', ':']) {
         return None;
     }
-    validate_selection_path(current).ok()?;
-    let mut parts: Vec<_> = current.split('/').collect();
-    parts.pop();
+    let mut parts = Vec::new();
+    if let Some(current) = current {
+        validate_selection_path(current).ok()?;
+        parts.extend(current.split('/'));
+        parts.pop();
+    }
     for part in target.split('/') {
         match part {
             "." => {}
@@ -422,7 +524,7 @@ pub fn classify_image_url(current_doc_path: &str, raw_url: &str) -> MarkdownImag
     url.split(['?', '#'])
         .next()
         .and_then(percent_decode)
-        .and_then(|p| normalize_relative(current_doc_path, &p))
+        .and_then(|p| normalize_relative(Some(current_doc_path), &p))
         .map(WorkspaceRelative)
         .unwrap_or(Unsupported)
 }

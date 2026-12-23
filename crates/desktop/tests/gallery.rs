@@ -66,6 +66,8 @@ mod native {
         Jobs,
         Subtasks,
         SideChat,
+        Source,
+        SideSource,
         Fieldnote(PanelScene),
         ThinkingLive,
         ThinkingRestored,
@@ -106,6 +108,8 @@ mod native {
                 Self::Jobs => "jobs",
                 Self::Subtasks => "subtasks",
                 Self::SideChat => "side-chat",
+                Self::Source => "source-main",
+                Self::SideSource => "source-side",
                 Self::Fieldnote(scene) => scene.name(),
                 Self::ThinkingLive => "thinking-live",
                 Self::ThinkingRestored => "thinking-restored",
@@ -248,6 +252,22 @@ mod native {
                     }
                 }
             }
+            return Ok(());
+        }
+        for scene in [Scene::Source, Scene::SideSource] {
+            for (width, height) in [(720., 520.), (1240., 840.), (1920., 1080.)] {
+                for (suffix, tokens) in [("", zevria_theme::ZEVRIA_GRAPHITE), ("-light", light)] {
+                    capture(
+                        scene,
+                        width,
+                        height,
+                        tokens,
+                        &directory.join(format!("{}{suffix}-{width}x{height}.png", scene.name())),
+                    )?;
+                }
+            }
+        }
+        if std::env::var_os("ZEVRIA_DESKTOP_GALLERY_SOURCES_ONLY").is_some() {
             return Ok(());
         }
         capture_panels(&directory)?;
@@ -598,6 +618,31 @@ mod native {
             if matches!(scene,Scene::Working | Scene::Question | Scene::Confirm) { working(&controller,cx); }
             if scene == Scene::Jobs { jobs_scene(&controller, &mut receiver, cx)?; }
             if scene == Scene::Subtasks { subtasks_scene(&controller, cx); }
+            if matches!(scene, Scene::SideSource | Scene::Source) {
+                use zevria_foundation::{SideChatDescriptor, SideChatId, SideChatStatus};
+                use zevria_session_api::SideChatEvent;
+                controller.update(cx, |c,cx| {
+                    c.active_mut().unwrap().workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+                    let side = (scene == Scene::SideSource).then(SideChatId::random);
+                    if let Some(id) = side {
+                        c.fixture_event(E::SideChat(SideChatEvent::Created {request_id:"gallery-reader".into(), descriptor: Box::new(SideChatDescriptor {
+                            id, short_id:id.short(), title:"Reading source links".into(),forked_mode:SessionMode::Build,
+                            forked_profile: ModelProfileRef::new("fixture","model"), forked_reasoning:zevria_foundation::ReasoningLevel::Medium,
+                            forked_service_tier:None, inherited_turn_count:0,turn_count:0,status:SideChatStatus::Idle,
+                        }),quoted_excerpt:None,awaiting_initial_turn:false}),cx);
+                    }
+                    let turn_id=TurnId::new(1);
+                    for turn in [TurnEvent::Started {turn_id,mode:SessionMode::Build,message:Message::user("Where does the viewer keep my reading position?"),file_selections:Default::default(),references:vec![]},
+                        TurnEvent::ModelCallStarted {turn_id,call:1},
+                        TurnEvent::Completed {turn_id,attempt_id:None,message:Message::assistant("[`HistoryEntry`](src/ui/quick_open/viewer.rs#L75-L92) keeps the file location and view settings together. Going back restores your place without changing the original link.\n\nUse **Reload** to see the current version on disk.")}
+                    ] {
+                        let mut event=E::Turn(turn);
+                        if let Some(id)=side {event=E::SideChat(SideChatEvent::Session{id,event:Box::new(event)});}
+                        c.fixture_event(event,cx);
+                    }
+                    cx.notify();
+                });
+            }
             if scene == Scene::SideChat {
                 use zevria_foundation::{SideChatDescriptor, SideChatId, SideChatStatus};
                 use zevria_session_api::SideChatEvent;
@@ -737,6 +782,15 @@ references: Vec::new(), }), cx);
             Ok((window, controller, fieldnote_jobs))
         })?;
         settle(&mut cx, window)?;
+        if matches!(scene, Scene::Source | Scene::SideSource) {
+            cx.update_window(window, |_, w, cx| {
+                w.click_at("answer", gpui_kit::point(px(16.), px(10.)), cx)
+            })?;
+            settle(&mut cx, window)?;
+            cx.update_window(window, |_, w, _| {
+                assert!(w.find("workspace-file-editor").visible())
+            })?;
+        }
         if let Scene::Fieldnote(panel) = scene {
             prepare_panels(
                 panel,
@@ -846,7 +900,10 @@ references: Vec::new(), }), cx);
             })?;
             settle(&mut cx, window)?;
         }
-        if !matches!(scene, Scene::Fieldnote(_)) {
+        if !matches!(
+            scene,
+            Scene::Fieldnote(_) | Scene::Source | Scene::SideSource
+        ) {
             cx.update_window(window, |_, window, cx| {
                 window.blur(cx);
                 window.render_frame(cx);

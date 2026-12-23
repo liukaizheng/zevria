@@ -401,8 +401,28 @@ Use **File → Quick Open**, `Cmd+P` (`Ctrl+P` on Windows), or `/open`. Filter
 by name or directory; use the arrows and Enter, or click a result. Append a
 positive line number to jump, e.g. `/open src/retry.rs:12`. Escape cancels the
 picker. The read-only viewer accepts regular UTF-8 text files up to 2 MiB
-inside the workspace. Drag the divider to resize, or expand and restore the
-viewer. It overlays the conversation when there isn't room for both panes.
+inside the workspace. Quick Open follows focus anywhere in the conversation,
+not just its input field. From the viewer it keeps the same destination.
+
+Click a workspace link in an answer (including a code-formatted label), or a
+standalone `src/retry.rs#L12-L28`, `src/retry.rs#L12` or `src/retry.rs:12` in
+prose or inline code. Chat paths start at the workspace root. Hover to check
+the destination. Files are read only on click, from the current disk version.
+Line numbers start at one and include both ends. The viewer marks the range
+without selecting it. Clicking the source keeps the highlight. Dragging to
+select text clears the highlight and leaves your selection ready to copy or
+quote. Click once anywhere in the source, including inside the selection,
+to deselect it without restoring the jump highlight. A missing file or
+out-of-range line leaves the error in the viewer, where you can retry or go
+**Back** to the previous reading position.
+
+The conversation that opened the file stays visible. From the main chat the
+file appears on the right, temporarily replacing Side Chat or a read-only
+inspector. From Side Chat it appears on the left. Closing the file restores
+the previous panes if still available. The session list hides temporarily if
+needed to keep both panes at least 360 px wide. Drag the divider to resize,
+double-click to reset, or expand to read one pane. Escape dismisses one layer
+at a time: picker or Find, expansion, then the viewer before session actions.
 
 **Reload** reopens the resolved file at the requested line. On Unix, if `x:12`
 is an existing filename, opening it and then reloading it will never switch to
@@ -411,8 +431,8 @@ on systems where their filenames cannot be opened.
 
 Select text and choose **Quote selection** in the toolbar or context menu,
 or press `Cmd+L` (`Ctrl+L` on Windows) with the viewer focused. Repeat to add
-another selection. Open from the Side Chat follow-up field to target that
-branch, then return to the branch to send. Opening a file, highlighting code,
+another selection. Open from Side Chat to target that branch and send the
+follow-up directly beside the file. Opening a file, highlighting code,
 closing the viewer and typing an `@file` path do **not** attach code. Neither
 does Send itself.
 
@@ -453,8 +473,8 @@ references, the viewer automatically falls back to **Source** with a warning;
 fixing the file and clicking **Reload** retries **Preview**. Pressing `Cmd+F`
 (`Ctrl+F`) while previewing an SVG switches to **Source** and opens Find.
 
-Split needs at least 640 logical pixels of workspace width and expands the
-viewer if needed. **Sync scroll** locks the panes together; turn it off to
+Split needs 640 logical pixels inside the file pane. Widen or expand the
+viewer first; narrowing it below this limit returns to one view. **Sync scroll** locks the panes together; turn it off to
 inspect them independently. **Outline** jumps to headings in any mode. **Find**
 highlights matches; Enter and Shift+Enter revisit them, **Aa** switches case
 sensitivity, and Escape closes the find bar before it closes the viewer.
@@ -478,8 +498,10 @@ images are not rendered. Image inputs are limited to 8 MiB each and 64 per
 document, with a 32 MiB decoded-byte limit per document. Animated images show a
 still frame. Nothing in preview modifies your files; use **Reload** after edits.
 
-Heading links jump within the preview. Relative file links open in the same
-viewer, keep Preview or Split for Markdown targets, and add a **Back** button.
+Heading links jump within the preview. Relative paths start at the current
+document’s directory. Links open in the same viewer and add a **Back**
+button. Markdown targets retain Preview or Split, except that explicit line
+links always jump to Source (also for SVG).
 `http(s)` and `mailto:` links open externally when clicked. Selecting rendered
 text and choosing **Quote selection** quotes its original Markdown bytes and
 line numbers; the context menu also offers **Copy** for rendered text and
@@ -566,8 +588,9 @@ branch's queue, and pressing `↑` in an empty composer recalls the newest queue
 item for editing. Its **Stop** cancels the branch's turn only and pauses its
 queue until you send a follow-up or choose **Send next**. Use
 `Shift+Cmd+S` (`Ctrl+Shift+L` on Windows) to toggle Side Chat, or drag the
-leading divider to resize it. Narrow and expanded overlays occupy the same
-right-hand slot as the other panels, never beside one another.
+leading divider to resize it. If a main-chat file has temporarily replaced
+Side Chat, toggling Side Chat brings it straight back. Changing or closing the
+branch that opened a file ends that viewer instead of redirecting its quotes.
 
 ### Jobs: inspect and control shell commands
 
@@ -701,6 +724,10 @@ The model picker and conversion-warning scenes also have dark/light minimum-size
 captures. To capture just model controls at 720×520, 1240×840 and 1920×1080 under
 Graphite, Graphite Light and a generated configured theme, set
 `ZEVRIA_DESKTOP_GALLERY_MODELS_ONLY=1` on the same gallery command.
+
+Set `ZEVRIA_DESKTOP_GALLERY_SOURCES_ONLY=1` to click a real Markdown source
+link in each conversation and capture the two reading layouts at 720×520,
+1240×840 and 1920×1080 in both Graphite palettes.
 
 Set `ZEVRIA_DESKTOP_GALLERY_PANELS_ONLY=1` to capture just the native
 panel handoff comparison (`.stitch/desktop-panels.md` in the design workspace). Its `fieldnote-*`

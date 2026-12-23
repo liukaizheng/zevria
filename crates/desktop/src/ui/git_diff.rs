@@ -93,7 +93,7 @@ pub(super) struct GitDiffView {
     pub(super) tab: GitWorkspaceTab,
     pub(super) changes_sidebar_override: Option<bool>,
     previous_sidebar_override: Option<Option<bool>>,
-    return_focus: Option<WeakFocusHandle>,
+    return_focus: Option<super::layout::ReturnFocus>,
     workspace: Option<PathBuf>,
     scope: GitDiffScope,
     mode: DiffMode,
@@ -323,7 +323,7 @@ impl DesktopWindow {
         let was_open = self.git_diff.open;
         let tab_changed = !was_open || self.git_diff.tab != GitWorkspaceTab::Changes;
         if !was_open {
-            self.git_diff.return_focus = window.focused(cx).map(|f| f.downgrade());
+            self.git_diff.return_focus = self.remember_focus(window, cx);
             self.git_diff.previous_sidebar_override = Some(self.sidebar_override);
             TextSelection::clear(window, cx);
             self.selection.cancel_pending();
@@ -368,7 +368,7 @@ impl DesktopWindow {
         let was_open = self.git_diff.open;
         let tab_changed = !was_open || self.git_diff.tab != GitWorkspaceTab::Graph;
         if !was_open {
-            self.git_diff.return_focus = window.focused(cx).map(|f| f.downgrade());
+            self.git_diff.return_focus = self.remember_focus(window, cx);
             self.git_diff.previous_sidebar_override = Some(self.sidebar_override);
             TextSelection::clear(window, cx);
             self.selection.cancel_pending();
@@ -412,21 +412,28 @@ impl DesktopWindow {
             .git_diff
             .return_focus
             .take()
-            .and_then(|focus| focus.upgrade())
-            .filter(|focus| self.window_focus.contains(focus, window))
-            .filter(|focus| !live_root || focus != &self.window_focus)
+            .and_then(|focus| focus.resolve(self, cx))
         {
             window.focus(&focus, cx);
         } else if live_root {
             if controller.model().controls.question.is_some() {
                 window.focus(&self.question_focus, cx);
-            } else {
+            } else if self.panels(cx).active(super::layout::Pane::Main) {
                 self.composer
                     .update(cx, |input, cx| input.focus(window, cx));
+            } else if self.panels(cx).active(super::layout::Pane::Side)
+                && let Some(input) = &self.side_ui.input
+            {
+                input.update(cx, |input, cx| input.focus(window, cx));
+            } else if self.panels(cx).active(super::layout::Pane::File)
+                && let Some(v) = &self.files.viewer
+            {
+                window.focus(&v.focus, cx);
             }
         } else {
             window.focus(&self.window_focus, cx);
         }
+        self.sync_pane_selection(window, cx);
         cx.notify();
     }
 

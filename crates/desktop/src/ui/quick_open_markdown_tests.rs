@@ -191,7 +191,7 @@ fn split_scrolls_both_ways_and_can_be_unlocked(cx: &mut TestAppContext) {
             v.files.viewer.as_ref().unwrap().view_mode(),
             FileViewMode::Split
         );
-        assert!(v.side_ui.layout.width >= 640.);
+        assert!(v.geometry(w, cx).file - 1. >= 640.);
     });
     let (editor, preview) = view.read_with(cx, |v, _| {
         (

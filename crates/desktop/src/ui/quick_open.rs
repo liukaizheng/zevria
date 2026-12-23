@@ -2,6 +2,7 @@
 //! until `quote_file_selection` is invoked by an explicit user action.
 mod viewer;
 use super::{
+    layout::{self, Layer, Pane},
     style,
     theme::{palette, tones},
     window::DesktopWindow,
@@ -24,7 +25,6 @@ use std::sync::{
 };
 #[cfg(test)]
 pub(super) use viewer::FileViewMode;
-pub(super) use viewer::MIN_SPLIT_WIDTH;
 use viewer::{FileLocation, Viewer};
 use zevria_foundation::{FileSelectionReference, SideChatId};
 use zevria_presentation::{file_view::split_line, workspace_files::Index};
@@ -33,7 +33,13 @@ use zevria_presentation::{file_view::split_line, workspace_files::Index};
 pub(super) struct Files {
     pub picker: Option<Picker>,
     pub viewer: Option<Viewer>,
-    expanded: Vec<(Option<SideChatId>, FileSelectionReference)>,
+    pub expanded: bool,
+    pub side_only: bool,
+    pub custom_width: Option<f32>,
+    drag_offset: Pixels,
+    previous: Option<layout::ReturnFocus>,
+    parked: Option<Pane>,
+    expanded_quotes: Vec<(Option<SideChatId>, FileSelectionReference)>,
 }
 
 impl Files {
@@ -43,33 +49,31 @@ impl Files {
             return;
         };
         let m = &slot.model;
-        if controller.is_quitting()
-            || m.root.workflow.dialog().is_some()
+        let available = layout::files_available(controller);
+        if !available
             || m.controls.models.is_open()
             || m.controls.question.is_some()
-            || m.jobs_panel_visible()
-            || m.subtasks_panel_visible()
-            || m.controls.mcp.open
-            || m.controls.selected_child.is_some()
-        {
-            self.picker = None;
-            self.viewer = None;
-        }
-        if self
-            .picker
-            .as_ref()
-            .is_some_and(|p| !p.owner.current(controller))
+            || self
+                .picker
+                .as_ref()
+                .is_some_and(|p| !p.owner.current(controller))
         {
             self.picker = None;
         }
-        if self
-            .viewer
-            .as_ref()
-            .is_some_and(|v| !v.owner.current(controller))
+        let inspector = layout::inspector(controller);
+        if !available
+            || self
+                .viewer
+                .as_ref()
+                .is_some_and(|v| !v.owner.current(controller))
+            || (inspector.is_some() && inspector != self.parked)
         {
             self.viewer = None;
+            self.expanded = false;
+            self.side_only = false;
+            self.previous = None;
         }
-        self.expanded.retain(|(side, x)| match side {
+        self.expanded_quotes.retain(|(side, x)| match side {
             None => slot.file_selections.contains(x),
             Some(id) => m
                 .side_chats
@@ -97,6 +101,19 @@ impl Drop for Picker {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
         self.query_cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct ChatLink {
+    pub target: FileQuoteTarget,
+    pub location: zevria_presentation::markdown_doc::MarkdownLinkTarget,
+}
+impl EventEmitter<ChatLink> for SessionController {}
+
+pub(super) fn open_external(url: &str, cx: &mut App) {
+    if url::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https" | "mailto")) {
+        cx.open_url(url);
     }
 }
 
@@ -191,7 +208,7 @@ impl DesktopWindow {
         for (index, item) in files.iter().enumerate() {
             let open = self
                 .files
-                .expanded
+                .expanded_quotes
                 .iter()
                 .any(|(s, x)| *s == side && x == item);
             let saved = item.clone();
@@ -215,10 +232,10 @@ impl DesktopWindow {
                             )))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if !open {
-                                    this.files.expanded.push((side, saved.clone()));
+                                    this.files.expanded_quotes.push((side, saved.clone()));
                                 } else {
                                     this.files
-                                        .expanded
+                                        .expanded_quotes
                                         .retain(|(s, x)| *s != side || x != &saved);
                                 }
                                 cx.notify();
@@ -245,7 +262,7 @@ impl DesktopWindow {
                                     )
                                 });
                                 this.files
-                                    .expanded
+                                    .expanded_quotes
                                     .retain(|(s, x)| *s != side || x != &check);
                             })),
                     ),
@@ -268,12 +285,9 @@ impl DesktopWindow {
     }
     fn file_owner(&self, side: Option<SideChatId>, cx: &App) -> Option<FileQuoteTarget> {
         let controller = self.controller.read(cx);
-        let slot = controller.active()?;
-        if self.shortcuts_open()
-            || controller.is_quitting()
-            || slot.model.jobs_panel_visible()
-            || slot.model.subtasks_panel_visible()
-            || slot.model.controls.mcp.open
+        if self.panels(cx).top != Layer::Body
+            || self.git_diff_open()
+            || !layout::files_available(controller)
         {
             return None;
         }
@@ -281,34 +295,48 @@ impl DesktopWindow {
         controller.file_quote_target(side)
     }
     pub(super) fn quick_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // The panel owns focus before its first frame and after a failed load;
-        // the editor and toolbar are descendants once rendered. Never turn a
-        // stale viewer target into a new main-chat request.
-        if let Some(viewer) = self
-            .files
-            .viewer
-            .as_ref()
-            .filter(|v| v.focus.is_focused(window) || v.focus.contains_focused(window, cx))
-        {
-            if self.file_owner(viewer.owner.side, cx).as_ref() == Some(&viewer.owner) {
-                self.open_file_picker(viewer.owner.clone(), window, cx);
-            }
-            return;
-        }
-        let side = if self
-            .side_ui
-            .input
-            .as_ref()
-            .is_some_and(|input| input.focus_handle(cx).contains_focused(window, cx))
-        {
-            let Some(id) = self.controller.read(cx).model().controls.selected_side_chat else {
+        let side = match self.focused_pane(window, cx) {
+            Some(Pane::File) => {
+                if let Some(v) = &self.files.viewer
+                    && self.file_owner(v.owner.side, cx).as_ref() == Some(&v.owner)
+                {
+                    self.open_file_picker(v.owner.clone(), window, cx);
+                }
                 return;
-            };
-            Some(id)
-        } else {
-            None
+            }
+            Some(Pane::Side) => {
+                let Some(side) = self.controller.read(cx).model().controls.selected_side_chat
+                else {
+                    return;
+                };
+                Some(side)
+            }
+            Some(Pane::Main) => None,
+            _ => return,
         };
         self.open_workspace_file(side, None, window, cx);
+    }
+
+    fn source_visible(&self, side: Option<SideChatId>, cx: &App) -> bool {
+        self.panels(cx).active(if side.is_some() {
+            Pane::Side
+        } else {
+            Pane::Main
+        })
+    }
+
+    pub(super) fn open_chat_link(
+        &mut self,
+        request: &ChatLink,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.source_visible(request.target.side, cx)
+            || self.file_owner(request.target.side, cx).as_ref() != Some(&request.target)
+        {
+            return;
+        }
+        self.follow_workspace_link(request.target.clone(), &request.location, false, window, cx);
     }
     pub(super) fn open_workspace_file(
         &mut self,
@@ -320,7 +348,7 @@ impl DesktopWindow {
         let Some(owner) = self.file_owner(side, cx) else {
             return false;
         };
-        if self.files.picker.is_some() {
+        if !self.source_visible(side, cx) {
             return false;
         }
         if let Some(path) = path {
@@ -475,13 +503,33 @@ impl DesktopWindow {
         let owner = p.owner.clone();
         let location = FileLocation::Exact {
             path,
-            line: p.line.unwrap_or(1),
-            explicit_line: p.line.is_some(),
+            lines: p
+                .line
+                .map(zevria_presentation::markdown_doc::SourceLines::single),
         };
+        if self.panels(cx).top != Layer::Picker {
+            return;
+        }
+        let previous = p.previous.clone();
         self.files.picker = None;
+        if self.file_owner(owner.side, cx).as_ref() != Some(&owner) {
+            return;
+        }
+        if let Some(focus) = previous.and_then(|h| h.upgrade()) {
+            window.focus(&focus, cx);
+        }
         self.load_file(owner, location, None, window, cx);
     }
-    fn cancel_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn cancel_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panels(cx).top != Layer::Picker
+            || self
+                .files
+                .picker
+                .as_ref()
+                .is_some_and(|p| super::window::textarea_is_composing(&p.search, window, cx))
+        {
+            return;
+        }
         if let Some(p) = self.files.picker.take() {
             if let Some(focus) = p.previous.as_ref().and_then(|h| h.upgrade()) {
                 window.focus(&focus, cx);
@@ -601,7 +649,7 @@ impl DesktopWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.files.picker.is_some()
+        if !self.source_visible(request.target.side, cx)
             || self.file_owner(request.target.side, cx).as_ref() != Some(&request.target)
         {
             return;
@@ -610,8 +658,7 @@ impl DesktopWindow {
             request.target.clone(),
             FileLocation::Exact {
                 path: request.reference.path.clone(),
-                line: 1,
-                explicit_line: false,
+                lines: None,
             },
             Some(request.reference.clone()),
             window,

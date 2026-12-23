@@ -76,6 +76,57 @@ fn reload_preserves_the_requested_line_not_the_old_byte_offset(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+fn source_jump_highlight_survives_click_but_yields_to_drag_selection(cx: &mut TestAppContext) {
+    use gpui_kit::point;
+    let (window, view, controller, _rx) = setup(cx);
+    let dir = workspace(&controller, cx);
+    std::fs::write(
+        dir.path().join("first.rs"),
+        "let value = calculate_total();\nsecond line\n",
+    )
+    .unwrap();
+    open(window, &view, "first.rs:1", cx);
+    let source = "workspace-file-editor";
+    let start = point(px(75.), px(10.));
+    let editor = view.read_with(cx, |v, _| v.file_editor().unwrap());
+    interact(window, cx, |w, cx| w.click_at(source, start, cx));
+    interact(window, cx, |_, cx| {
+        let v = view.read(cx);
+        assert!(v.files.viewer.as_ref().unwrap().marked_range().is_some());
+        assert!(editor.read(cx).selected_range().is_empty());
+    });
+    // A plain click inside the selection or on another line clears only the
+    // manual selection. It must not bring the original jump highlight back.
+    for offset in [point(px(110.), px(10.)), point(px(85.), px(28.))] {
+        interact(window, cx, |w, cx| {
+            let origin = w.find(source).bounds().origin;
+            w.drag(origin + start, origin + point(px(156.), px(10.)), cx);
+        });
+        interact(window, cx, |w, cx| {
+            let v = view.read(cx);
+            assert!(!editor.read(cx).selected_range().is_empty());
+            assert!(v.files.viewer.as_ref().unwrap().marked_range().is_none());
+            assert_ne!(w.find("quote-file").disabled(), Some(true));
+            w.click_at(source, offset, cx);
+        });
+        interact(window, cx, |w, cx| {
+            let v = view.read(cx);
+            assert!(editor.read(cx).selected_range().is_empty());
+            assert!(v.files.viewer.as_ref().unwrap().marked_range().is_none());
+            assert_eq!(w.find("quote-file").disabled(), Some(true));
+            assert!(
+                controller
+                    .read(cx)
+                    .active()
+                    .unwrap()
+                    .file_selections
+                    .is_empty()
+            );
+        });
+    }
+}
+
+#[gpui_kit::test]
 fn closed_and_replaced_viewers_release_editor(cx: &mut TestAppContext) {
     let (window, view, controller, _rx) = setup(cx);
     let _dir = workspace(&controller, cx);
@@ -183,7 +234,8 @@ fn assert_side_chat_reopen(cx: &mut TestAppContext, during_load: bool) {
         interact(window, cx, |w, cx| w.press("enter", cx));
         interact(window, cx, |w, cx| {
             assert!(view.read(cx).file_editor().is_none());
-            assert!(w.find("return-side").visible());
+            assert!(w.find("side-chat-panel").visible());
+            assert!(w.try_find("return-side").is_none());
             w.click("file-reload", cx);
         });
         interact(window, cx, |w, cx| {
@@ -310,4 +362,340 @@ fn composer_refocus_wins_over_inflight_file_load(cx: &mut TestAppContext) {
         w.input("Still typing", cx);
     });
     assert_composer(&view, "Still typing", cx);
+}
+
+const REFERENCES: [(&str, &str, usize, usize); 3] = [
+    (
+        "[`ScreenIndex` 的构造函数](src/screen-index.ts#L44-L122)",
+        "src/screen-index.ts",
+        44,
+        122,
+    ),
+    (
+        "[`PaintSession.project()`](src/paint-session.ts#L30-L35)",
+        "src/paint-session.ts",
+        30,
+        35,
+    ),
+    (
+        "[`PIXEL = 1024`](src/planar.ts#L63-L68)",
+        "src/planar.ts",
+        63,
+        68,
+    ),
+];
+
+fn source_answer(
+    controller: &Entity<SessionController>,
+    side: Option<zevria_foundation::SideChatId>,
+    markdown: &str,
+    cx: &mut TestAppContext,
+) {
+    use zevria_session_api::SideChatEvent;
+    let turn_id = TurnId::new(1);
+    for turn in [
+        TurnEvent::Started {
+            turn_id,
+            message: Message::user("Where is the implementation?"),
+            mode: SessionMode::Build,
+            file_selections: Default::default(),
+            references: vec![],
+        },
+        TurnEvent::ModelCallStarted { turn_id, call: 1 },
+        TurnEvent::Completed {
+            turn_id,
+            message: Message::assistant(markdown.to_owned()),
+            attempt_id: None,
+        },
+    ] {
+        let mut e = E::Turn(turn);
+        if let Some(id) = side {
+            e = E::SideChat(SideChatEvent::Session {
+                id,
+                event: Box::new(e),
+            });
+        }
+        event(controller, e, cx);
+    }
+}
+
+#[gpui_kit::test]
+fn painter_links_navigate_from_both_conversations_without_selecting(cx: &mut TestAppContext) {
+    use gpui_kit::point;
+    for in_side in [false, true] {
+        for (markdown, path, first, last) in REFERENCES {
+            let (window, view, controller, _rx) = setup_at_size(cx, 1240., 840.);
+            let dir = workspace(&controller, cx);
+            std::fs::create_dir(dir.path().join("src")).unwrap();
+            let line = "// 源码 😀\r\n";
+            let source = line.repeat(149) + "// final";
+            std::fs::write(dir.path().join(path), source).unwrap();
+            let side = in_side.then(zevria_foundation::SideChatId::random);
+            if let Some(id) = side {
+                event(
+                    &controller,
+                    side_chats::created(id, "side".into(), true),
+                    cx,
+                );
+            }
+            source_answer(&controller, side, markdown, cx);
+            interact(window, cx, |w, cx| w.input("Keep this draft", cx));
+            interact(window, cx, |w, cx| {
+                w.click_at("answer", point(px(14.), px(10.)), cx)
+            });
+            interact(window, cx, |w, cx| {
+                let v = view.read(cx);
+                let viewer = v.files.viewer.as_ref().expect("inline code is clickable");
+                assert_eq!(viewer.owner.side, side);
+                assert_eq!(viewer.path(), path);
+                let editor = v.file_editor().unwrap();
+                let e = editor.read(cx);
+                assert!(e.selected_range().is_empty());
+                let rows = e.visible_row_range().unwrap();
+                assert!(rows.contains(&(first - 1)), "{path}: {rows:?}");
+                assert_eq!(
+                    viewer.marked_range(),
+                    Some((first - 1) * line.len()..last * line.len())
+                );
+                let slot = controller.read(cx).active().unwrap();
+                assert!(slot.file_selections.is_empty());
+                if in_side {
+                    assert!(slot.model.side_chats[0].file_selections.is_empty());
+                    assert_eq!(
+                        w.find("file-viewer").bounds().right(),
+                        w.find("side-chat-panel").bounds().left()
+                    );
+                    assert!(w.try_find("composer-column").is_none());
+                } else {
+                    assert!(w.find("composer-column").visible());
+                }
+                w.press("escape", cx);
+            });
+            interact(window, cx, |_, cx| {
+                let v = view.read(cx);
+                assert!(v.files.viewer.is_none());
+                let input = if in_side {
+                    v.side_ui.input.as_ref().unwrap()
+                } else {
+                    &v.composer
+                };
+                assert_eq!(input.read(cx).value(), "Keep this draft");
+            });
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn display_only_links_support_drag_reference_definitions_and_retry(cx: &mut TestAppContext) {
+    use gpui_kit::point;
+    for label in [
+        "first.rs:2",
+        "`first.rs#L2`",
+        "[the `symbol`][src]\n\n[src]: first.rs#L2",
+    ] {
+        let (window, view, controller, _rx) = setup_at_size(cx, 720., 520.);
+        let dir = workspace(&controller, cx);
+        source_answer(&controller, None, label, cx);
+        interact(window, cx, |w, cx| {
+            let origin = w.find("answer").bounds().origin;
+            w.drag(
+                origin + point(px(3.), px(8.)),
+                origin + point(px(45.), px(8.)),
+                cx,
+            );
+        });
+        interact(window, cx, |w, cx| {
+            assert!(view.read(cx).files.viewer.is_none());
+            gpui_kit::base::TextSelection::clear(w, cx);
+            w.click_at("answer", point(px(14.), px(10.)), cx);
+        });
+        interact(window, cx, |w, cx| {
+            assert_eq!(
+                view.read(cx).files.viewer.as_ref().map(|v| v.path()),
+                Some("first.rs"),
+                "{label}"
+            );
+            assert_eq!(w.find("file-viewer").bounds().size.width, px(360.));
+            assert_eq!(w.find("status-bar").bounds().size.width, px(360.));
+            w.click("expand-file", cx);
+        });
+        interact(window, cx, |w, cx| {
+            assert!(w.try_find("composer-column").is_none());
+            w.press("escape", cx);
+        });
+        interact(window, cx, |w, cx| {
+            assert!(w.find("composer-column").visible());
+            std::fs::write(dir.path().join("first.rs"), "one").unwrap();
+            w.click("file-reload", cx);
+        });
+        interact(window, cx, |w, cx| {
+            assert!(view.read(cx).file_editor().is_none());
+            std::fs::write(dir.path().join("first.rs"), "one\r\n二").unwrap();
+            w.click("file-reload", cx);
+        });
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.files.viewer.as_ref().unwrap().marked_range(), Some(5..8))
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn main_files_park_a_branch_and_keep_its_input_and_width(cx: &mut TestAppContext) {
+    let (window, view, controller, _rx) = setup_at_size(cx, 1240., 840.);
+    let _dir = workspace(&controller, cx);
+    let side = zevria_foundation::SideChatId::random();
+    event(
+        &controller,
+        side_chats::created(side, "side".into(), false),
+        cx,
+    );
+    interact(window, cx, |w, cx| w.input("branch draft", cx));
+    let input = view.read_with(cx, |v, _| v.side_ui.input.clone().unwrap());
+    open(window, &view, "first.rs", cx);
+    interact(window, cx, |w, cx| {
+        assert!(w.try_find("side-chat-panel").is_none());
+        assert_eq!(w.find("file-viewer").bounds().size.width, px(564.));
+        let origin = w.find("file-resize").bounds().center();
+        w.drag(origin, origin + gpui_kit::point(px(80.), px(0.)), cx);
+    });
+    interact(window, cx, |w, cx| {
+        assert!(w.find("file-viewer").bounds().size.width < px(564.));
+        w.double_click("file-resize", cx);
+        assert_eq!(w.find("file-viewer").bounds().size.width, px(564.));
+        w.click("open-side-chat", cx);
+    });
+    interact(window, cx, |w, cx| {
+        assert!(view.read(cx).files.viewer.is_none());
+        assert_eq!(w.find("side-chat-panel").bounds().size.width, px(420.));
+        assert_eq!(view.read(cx).side_ui.input.as_ref(), Some(&input));
+        assert_eq!(input.read(cx).value(), "branch draft");
+    });
+}
+
+#[gpui_kit::test]
+fn switching_branch_invalidates_a_pending_file_and_old_quick_open(cx: &mut TestAppContext) {
+    let (window, view, controller, _rx) = setup_at_size(cx, 1240., 840.);
+    let _dir = workspace(&controller, cx);
+    let a = zevria_foundation::SideChatId::random();
+    let b = zevria_foundation::SideChatId::random();
+    event(
+        &controller,
+        side_chats::created(a, "side".into(), false),
+        cx,
+    );
+    interact(window, cx, |w, cx| {
+        view.update(cx, |v, cx| {
+            assert!(v.open_workspace_file(Some(a), Some("first.rs".into()), w, cx));
+            v.quick_open(w, cx);
+        })
+    });
+    event(
+        &controller,
+        side_chats::created(b, "second side".into(), false),
+        cx,
+    );
+    interact(window, cx, |_, cx| {
+        let v = view.read(cx);
+        assert!(v.files.viewer.is_none() && v.files.picker.is_none());
+        assert_eq!(
+            controller.read(cx).model().controls.selected_side_chat,
+            Some(b)
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn branch_transcript_quick_open_and_git_keep_the_source(cx: &mut TestAppContext) {
+    let (window, view, controller, _rx) = setup_at_size(cx, 1240., 840.);
+    let _dir = workspace(&controller, cx);
+    let id = zevria_foundation::SideChatId::random();
+    event(
+        &controller,
+        side_chats::created(id, "side".into(), true),
+        cx,
+    );
+    source_answer(&controller, Some(id), "Check the implementation.", cx);
+    interact(window, cx, |w, cx| {
+        w.focus(&view.read(cx).composer.focus_handle(cx), cx);
+        w.click_at("answer", gpui_kit::point(px(14.), px(10.)), cx);
+    });
+    interact(window, cx, |w, cx| w.press(Shortcut::QUICK_OPEN.key(), cx));
+    interact(window, cx, |w, cx| w.input("first.rs", cx));
+    interact(window, cx, |w, cx| w.press("enter", cx));
+    interact(window, cx, |w, cx| {
+        assert_eq!(
+            view.read(cx).files.viewer.as_ref().unwrap().owner.side,
+            Some(id)
+        );
+        w.press(Shortcut::TOGGLE_GIT_DIFF.key(), cx);
+    });
+    interact(window, cx, |w, cx| {
+        assert!(w.try_find("file-viewer").is_none());
+        w.press(Shortcut::QUICK_OPEN.key(), cx);
+        assert!(view.read(cx).files.picker.is_none());
+        w.press("escape", cx);
+    });
+    interact(window, cx, |w, cx| {
+        let v = view.read(cx);
+        assert_eq!(v.files.viewer.as_ref().unwrap().owner.side, Some(id));
+        assert!(v.file_editor().unwrap().focus_handle(cx).is_focused(w));
+        assert!(w.try_find("side-chat-panel").is_some());
+    });
+}
+
+#[gpui_kit::test]
+fn newer_load_wins_and_back_restores_the_prior_reading_position(cx: &mut TestAppContext) {
+    let (window, view, controller, _rx) = setup_at_size(cx, 1240., 840.);
+    let dir = workspace(&controller, cx);
+    std::fs::write(dir.path().join("first.rs"), "one\n".repeat(180)).unwrap();
+    open(window, &view, "first.rs:15", cx);
+    interact(window, cx, |w, cx| {
+        w.scroll(
+            "workspace-file-editor",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-720.))),
+            cx,
+        )
+    });
+    let top = view.read_with(cx, |v, cx| {
+        v.file_editor()
+            .unwrap()
+            .read(cx)
+            .visible_row_range()
+            .unwrap()
+            .start
+    });
+    assert!(top > 15);
+    open(window, &view, "second.rs", cx);
+    interact(window, cx, |w, cx| w.click("file-back", cx));
+    interact(window, cx, |_, cx| {
+        let v = view.read(cx);
+        assert_eq!(
+            v.file_editor()
+                .unwrap()
+                .read(cx)
+                .visible_row_range()
+                .unwrap()
+                .start,
+            top
+        );
+        assert_eq!(
+            v.files.viewer.as_ref().unwrap().marked_range(),
+            Some(56..60)
+        );
+    });
+    interact(window, cx, |w, cx| {
+        view.update(cx, |v, cx| {
+            for name in ["first.rs:8", "second.rs:2"] {
+                assert!(v.open_workspace_file(None, Some(name.into()), w, cx));
+            }
+        })
+    });
+    interact(window, cx, |w, cx| {
+        view.update(cx, |v, cx| {
+            assert_eq!(v.files.viewer.as_ref().unwrap().path(), "second.rs");
+            assert!(v.open_workspace_file(None, Some("first.rs".into()), w, cx));
+            v.close_file(w, cx);
+        })
+    });
+    view.read_with(cx, |v, _| assert!(v.files.viewer.is_none()));
 }

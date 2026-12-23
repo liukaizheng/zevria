@@ -3,15 +3,18 @@ mod panel;
 mod search;
 
 use super::super::{
+    layout::{self, Pane},
     markdown_preview::{
         MarkdownPreviewState,
         diagram_rasters::{MAX_SVG_BYTES, Raster, RasterRequest, SvgKey},
     },
     selection::SelectionPane,
     svg_preview::SvgRasterStatus,
+    theme::palette,
     window::DesktopWindow,
 };
 use crate::controller::FileQuoteTarget;
+use gpui_kit::base::input::{GutterDecoration, RangeDecoration, RangeDecorationStyle};
 use gpui_kit::{base::TextSelection, component::input::EditorState, prelude::*, *};
 use search::FindState;
 use std::{ops::Range, sync::Arc, time::Duration};
@@ -19,7 +22,7 @@ use zevria_foundation::FileSelectionReference;
 use zevria_presentation::{
     file_view::{FileView, is_svg_path},
     markdown_doc::{
-        BlockLineSpan, MarkdownHeading, MarkdownLinkTarget, extract_headings,
+        BlockLineSpan, MarkdownHeading, MarkdownLinkTarget, SourceLines, extract_headings,
         find_heading_by_anchor, is_markdown_path, resolve_markdown_link,
     },
 };
@@ -34,12 +37,17 @@ pub(super) enum FileLocation {
     Query(String),
     Exact {
         path: String,
-        line: usize,
-        explicit_line: bool,
+        lines: Option<SourceLines>,
     },
 }
 
 impl FileLocation {
+    fn lines(&self) -> Option<SourceLines> {
+        match self {
+            Self::Exact { lines, .. } => *lines,
+            Self::Query(_) => None,
+        }
+    }
     fn path(&self) -> &str {
         match self {
             Self::Query(input) => input,
@@ -78,6 +86,7 @@ struct ViewOptions {
     before_split: FileViewMode,
     explicit_mode: bool,
     anchor: Option<String>,
+    resume_line: Option<usize>,
     outline_open: bool,
     sync_scroll: bool,
 }
@@ -89,6 +98,7 @@ impl Default for ViewOptions {
             before_split: FileViewMode::Source,
             explicit_mode: false,
             anchor: None,
+            resume_line: None,
             outline_open: false,
             sync_scroll: true,
         }
@@ -117,8 +127,8 @@ impl SvgFilePreview {
 }
 
 pub(in crate::ui) struct Viewer {
-    pub(super) focus: FocusHandle,
-    pub(super) owner: FileQuoteTarget,
+    pub(in crate::ui) focus: FocusHandle,
+    pub(in crate::ui) owner: FileQuoteTarget,
     location: FileLocation,
     snapshot: Option<FileSelectionReference>,
     loaded: Option<Loaded>,
@@ -137,7 +147,36 @@ struct Loaded {
     preview: Option<MarkdownPreviewState>,
     svg_preview: Option<SvgFilePreview>,
     initial_jump: Range<usize>,
+    scroll_line: Option<usize>,
+    mark: Option<SourceMark>,
     _watch: Subscription,
+}
+
+// Independent collections keep search, selection and navigation separate.
+struct SourceMark {
+    range: Range<usize>,
+    selection_on_press: Option<Range<usize>>,
+    ink: Hsla,
+    gutter: gpui_kit::base::input::GutterDecorationCollection,
+    fill: gpui_kit::base::input::RangeDecorationCollection,
+}
+
+impl SourceMark {
+    fn paint(&mut self, ink: Hsla, cx: &mut App) {
+        self.ink = ink;
+        self.gutter.set(
+            vec![GutterDecoration::new(self.range.clone()).with_color(ink)],
+            cx,
+        );
+        self.fill.set(
+            vec![
+                RangeDecoration::new(self.range.clone())
+                    .with_style(RangeDecorationStyle::Fill)
+                    .with_color(ink.opacity(0.15)),
+            ],
+            cx,
+        );
+    }
 }
 
 impl Loaded {
@@ -210,6 +249,11 @@ impl Viewer {
     }
 
     #[cfg(test)]
+    pub(in crate::ui) fn marked_range(&self) -> Option<Range<usize>> {
+        Some(self.loaded.as_ref()?.mark.as_ref()?.range.clone())
+    }
+
+    #[cfg(test)]
     pub(in crate::ui) fn path(&self) -> &str {
         self.location.path()
     }
@@ -244,7 +288,7 @@ impl Viewer {
 
     fn history_entry(&self, cx: &App) -> HistoryEntry {
         let mut options = self.options.clone();
-        let mut location = self.location.clone();
+        let location = self.location.clone();
         if let Some(l) = &self.loaded {
             let preview_line = self
                 .options
@@ -264,11 +308,7 @@ impl Viewer {
             let line = preview_line
                 .or_else(|| l.editor.read(cx).visible_row_range().map(|r| r.start + 1))
                 .unwrap_or(l.file.initial_line);
-            location = FileLocation::Exact {
-                path: l.file.path.clone(),
-                line: line.clamp(1, l.file.line_count()),
-                explicit_line: false,
-            };
+            options.resume_line = Some(line.clamp(1, l.file.line_count()));
             // Back returns to the viewed position, not an older fragment.
             options.anchor = None;
             options.explicit_mode = true;
@@ -297,7 +337,7 @@ impl DesktopWindow {
                 snapshot,
                 options: ViewOptions::default(),
             },
-            Vec::new(),
+            None,
             window,
             cx,
         );
@@ -307,13 +347,29 @@ impl DesktopWindow {
         &mut self,
         owner: FileQuoteTarget,
         entry: HistoryEntry,
-        history: Vec<HistoryEntry>,
+        history: Option<Vec<HistoryEntry>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !owner.current(self.controller.read(cx)) {
+        if self.file_owner(owner.side, cx).as_ref() != Some(&owner) {
             return;
         }
+        let previous = self.files.viewer.as_ref().filter(|v| v.owner == owner);
+        let history = history.unwrap_or_else(|| {
+            let Some(v) = previous else { return Vec::new() };
+            let mut history = v.history.clone();
+            if history.len() == MAX_HISTORY {
+                history.remove(0);
+            }
+            history.push(v.history_entry(cx));
+            history
+        });
+        if previous.is_none() {
+            self.files.previous = self.remember_focus(window, cx);
+            self.files.parked = layout::inspector(self.controller.read(cx));
+            self.files.expanded = false;
+        }
+        self.files.side_only = false;
         self.clear_file_preview_selection(window, cx);
         // Each navigation has its own focus handle, also used as the load
         // identity. Intervening composer focus must supersede the request.
@@ -333,21 +389,20 @@ impl DesktopWindow {
             find: None,
             prefer_preview: false,
         });
-        let explicit_line = match &location {
-            FileLocation::Query(_) => None,
-            FileLocation::Exact { explicit_line, .. } => Some(*explicit_line),
-        };
+        self.sync_pane_selection(window, cx);
         let load = cx.background_spawn(async move {
             match location {
                 FileLocation::Query(input) => FileView::load(&root, &input, None),
-                FileLocation::Exact { path, line, .. } => FileView::load(&root, &path, Some(line)),
+                FileLocation::Exact { path, lines } => {
+                    FileView::load(&root, &path, Some(lines.map_or(1, |r| r.start)))
+                }
             }
             .map_err(|e| e.to_string())
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = load.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.finish_file_load(focus, explicit_line, result, window, cx)
+                this.finish_file_load(focus, result, window, cx)
             });
         })
         .detach();
@@ -357,12 +412,12 @@ impl DesktopWindow {
     fn finish_file_load(
         &mut self,
         focus: FocusHandle,
-        explicit_line: Option<bool>,
         result: Result<FileView, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let split_allowed = self.file_viewport_width(window) >= MIN_SPLIT_WIDTH;
+        let can_focus = self.panels(cx).active(Pane::File);
+        let split_allowed = self.geometry(window, cx).file_content() >= MIN_SPLIT_WIDTH;
         let Some(v) = self
             .files
             .viewer
@@ -379,11 +434,29 @@ impl DesktopWindow {
                 return;
             }
         };
-        let explicit_line = explicit_line.unwrap_or(file.explicit_line);
+        let lines = match &v.location {
+            FileLocation::Query(_) => file
+                .explicit_line
+                .then_some(SourceLines::single(file.initial_line)),
+            FileLocation::Exact { lines, .. } => *lines,
+        };
+        let explicit_line = lines.is_some();
         v.location = FileLocation::Exact {
             path: file.path.clone(),
-            line: file.initial_line,
-            explicit_line,
+            lines,
+        };
+        let mark = if let Some(lines) = lines {
+            let Some(last) = file.line_range(lines.end) else {
+                v.note = format!(
+                    "{lines} is outside this file ({} lines). Choose an earlier line.",
+                    file.line_count()
+                );
+                cx.notify();
+                return;
+            };
+            Some(file.initial_offset..last.end)
+        } else {
+            None
         };
         let matched = v.snapshot.as_ref().and_then(|x| file.matching_range(x));
         v.note = if v.snapshot.is_some() && matched.is_none() {
@@ -394,7 +467,14 @@ impl DesktopWindow {
         let jump_line = matched
             .as_ref()
             .map_or(file.initial_line, |r| file.line_for_offset(r.start));
-        let initial_jump = file.line_range(jump_line).unwrap_or(0..0);
+        let resume = v
+            .options
+            .resume_line
+            .take()
+            .map(|n| n.min(file.line_count()));
+        let initial_jump = file.line_range(resume.unwrap_or(jump_line)).unwrap_or(0..0);
+        let scroll_line =
+            resume.or_else(|| (explicit_line || matched.is_some()).then_some(jump_line));
         let editor = cx.new(|cx| {
             let mut e = EditorState::new(window, cx)
                 .line_number(true)
@@ -417,6 +497,21 @@ impl DesktopWindow {
             cx.notify();
             return;
         }
+        let source_mark = mark.map(|range| {
+            let ink = palette(cx).feedback.info;
+            let mut mark = editor.update(cx, |e, cx| {
+                e.set_gutter_decorations_width(px(3.), cx);
+                SourceMark {
+                    range,
+                    selection_on_press: None,
+                    ink,
+                    gutter: e.create_gutter_decorations_collection(vec![], cx),
+                    fill: e.create_range_decorations_collection(vec![], cx),
+                }
+            });
+            mark.paint(ink, cx);
+            mark
+        });
         let watch = cx.observe(&editor, |_, _, cx| cx.notify());
         let kind = if is_markdown_path(&file.path) {
             FileKind::Markdown
@@ -454,6 +549,8 @@ impl DesktopWindow {
             preview: None,
             svg_preview: None,
             initial_jump,
+            scroll_line,
+            mark: source_mark,
             _watch: watch,
         };
         if v.options.outline_open && loaded.is_markdown() {
@@ -462,7 +559,8 @@ impl DesktopWindow {
         v.loaded = Some(loaded);
         let mode = v.options.mode;
         let anchor = v.options.anchor.clone();
-        let should_focus = focus.is_focused(window)
+        let should_focus = can_focus
+            && focus.is_focused(window)
             && self.files.picker.is_none()
             && self
                 .controller
@@ -504,11 +602,21 @@ impl DesktopWindow {
         l.preview = Some(preview);
     }
 
-    pub(in crate::ui) fn sync_svg_preview_scale(
+    pub(in crate::ui) fn sync_file_appearance(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let ink = palette(cx).feedback.info;
+        if let Some(mark) = self
+            .files
+            .viewer
+            .as_mut()
+            .and_then(|v| v.loaded.as_mut()?.mark.as_mut())
+            && mark.ink != ink
+        {
+            mark.paint(ink, cx);
+        }
         let scale_bits = window.scale_factor().to_bits();
         let needs_refresh = self.files.viewer.as_ref().is_some_and(|v| {
             v.options.mode == FileViewMode::Preview
@@ -671,7 +779,7 @@ impl DesktopWindow {
     }
 
     fn file_actions_allowed(&self, cx: &App) -> bool {
-        self.files.picker.is_none()
+        self.panels(cx).active(Pane::File)
             && self.files.viewer.as_ref().is_some_and(|v| {
                 self.file_owner(v.owner.side, cx).as_ref() == Some(&v.owner)
                     && v.owner.current(self.controller.read(cx))
@@ -740,7 +848,8 @@ impl DesktopWindow {
         }) else {
             return;
         };
-        if mode == FileViewMode::Split && self.file_viewport_width(window) < MIN_SPLIT_WIDTH {
+        if mode == FileViewMode::Split && self.geometry(window, cx).file_content() < MIN_SPLIT_WIDTH
+        {
             return;
         }
         if !mode.shows_preview() {
@@ -749,9 +858,6 @@ impl DesktopWindow {
         let v = self.files.viewer.as_mut().unwrap();
         if mode == FileViewMode::Split {
             v.options.before_split = old;
-            if self.side_ui.layout.width < MIN_SPLIT_WIDTH {
-                self.side_ui.expanded = true;
-            }
         }
         v.options.mode = mode;
         v.options.explicit_mode = true;
@@ -907,57 +1013,76 @@ impl DesktopWindow {
         let target = resolve_markdown_link(v.location.path(), url);
         match target {
             MarkdownLinkTarget::Anchor(anchor) => self.jump_file_anchor(&anchor, window, cx),
-            MarkdownLinkTarget::WorkspaceFile { path, line, anchor } => {
-                let mut history = v.history.clone();
-                if history.len() == MAX_HISTORY {
-                    history.remove(0);
-                }
-                history.push(v.history_entry(cx));
-                let mut options = v.options.clone();
-                options.anchor = anchor;
-                if is_svg_path(&path) {
-                    options.mode = if line.is_some() {
-                        FileViewMode::Source
-                    } else {
-                        FileViewMode::Preview
-                    };
-                    options.outline_open = false;
-                    options.explicit_mode = true;
-                } else if !is_markdown_path(&path) {
-                    options.mode = FileViewMode::Source;
-                    options.outline_open = false;
-                    options.explicit_mode = true;
-                } else {
-                    options.explicit_mode = true;
-                }
-                self.navigate_file(
-                    v.owner.clone(),
-                    HistoryEntry {
-                        location: FileLocation::Exact {
-                            path,
-                            line: line.unwrap_or(1),
-                            explicit_line: line.is_some(),
-                        },
-                        snapshot: None,
-                        options,
-                    },
-                    history,
-                    window,
-                    cx,
-                );
+            MarkdownLinkTarget::WorkspaceFile { .. } => {
+                self.follow_workspace_link(v.owner.clone(), &target, true, window, cx)
             }
-            MarkdownLinkTarget::External(url) => {
-                if url::Url::parse(&url)
-                    .is_ok_and(|url| matches!(url.scheme(), "http" | "https" | "mailto"))
-                {
-                    cx.open_url(&url);
-                }
-            }
+            MarkdownLinkTarget::External(url) => super::open_external(&url, cx),
             MarkdownLinkTarget::Blocked => {
                 self.files.viewer.as_mut().unwrap().note =
                     "Link is not a workspace path or a supported URL.".into();
                 cx.notify();
             }
+        }
+    }
+
+    pub(super) fn follow_workspace_link(
+        &mut self,
+        owner: FileQuoteTarget,
+        target: &MarkdownLinkTarget,
+        from_preview: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let MarkdownLinkTarget::WorkspaceFile {
+            path,
+            lines,
+            anchor,
+        } = target
+        else {
+            return;
+        };
+        let mut options = ViewOptions::default();
+        if from_preview && is_markdown_path(path) && lines.is_none() {
+            if let Some(v) = &self.files.viewer {
+                options = v.options.clone();
+            }
+        } else if lines.is_none()
+            && (is_svg_path(path) || (is_markdown_path(path) && anchor.is_some()))
+        {
+            options.mode = FileViewMode::Preview;
+        }
+        options.anchor = anchor.clone();
+        options.explicit_mode = true;
+        let entry = HistoryEntry {
+            location: FileLocation::Exact {
+                path: path.clone(),
+                lines: *lines,
+            },
+            snapshot: None,
+            options,
+        };
+        self.navigate_file(owner, entry, None, window, cx);
+    }
+
+    // Applied after layout, once per navigation. Never select the target range
+    // or let the editor reveal its far endpoint instead of the first row.
+    fn reveal_source(&mut self, focus: &FocusHandle, cx: &mut Context<Self>) {
+        let Some(l) = self
+            .files
+            .viewer
+            .as_mut()
+            .filter(|v| &v.focus == focus && v.options.mode.shows_source())
+            .and_then(|v| v.loaded.as_mut())
+        else {
+            return;
+        };
+        if let Some(line) = l.scroll_line
+            && let Some(height) = l.editor.read(cx).line_height()
+        {
+            l.scroll_line = None;
+            l.editor.update(cx, |e, cx| {
+                e.set_scroll_y_f64(-((line - 1) as f64) * f64::from(f32::from(height)), cx)
+            });
         }
     }
 
@@ -1051,7 +1176,7 @@ impl DesktopWindow {
         };
         let owner = v.owner.clone();
         let history = std::mem::take(&mut v.history);
-        self.navigate_file(owner, entry, history, window, cx);
+        self.navigate_file(owner, entry, Some(history), window, cx);
     }
 
     fn reload_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1068,7 +1193,7 @@ impl DesktopWindow {
                 snapshot: v.snapshot.clone(),
                 options,
             };
-            self.navigate_file(v.owner.clone(), entry, v.history.clone(), window, cx);
+            self.navigate_file(v.owner.clone(), entry, Some(v.history.clone()), window, cx);
         }
     }
 
@@ -1099,6 +1224,27 @@ impl DesktopWindow {
             p.sync.reset();
         }
         cx.notify();
+    }
+
+    fn track_source_drag(&mut self, released: bool, cx: &mut Context<Self>) {
+        let Some(l) = self.files.viewer.as_mut().and_then(|v| v.loaded.as_mut()) else {
+            return;
+        };
+        let Some(mark) = &mut l.mark else {
+            return;
+        };
+        let Some(initial) = &mark.selection_on_press else {
+            return;
+        };
+        let selection = l.editor.read(cx).selected_range();
+        if !selection.is_empty() && &selection != initial {
+            // Keep the gutter width stable under the pointer while dragging.
+            mark.gutter.clear(cx);
+            mark.fill.dispose(cx);
+            l.mark = None;
+        } else if released {
+            mark.selection_on_press = None;
+        }
     }
 
     fn quote_file_selection(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -1153,18 +1299,61 @@ impl DesktopWindow {
         cx.notify();
     }
 
+    pub(in crate::ui) fn cancel_file(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.files.viewer.is_none() {
+            return false;
+        }
+        if self.files.side_only {
+            self.files.side_only = false;
+        } else if self
+            .files
+            .viewer
+            .as_ref()
+            .and_then(|v| v.find.as_ref())
+            .is_some_and(|f| super::super::window::textarea_is_composing(&f.input, window, cx))
+            || self.close_file_find(window, cx)
+        {
+            return true;
+        } else if self.files.expanded {
+            self.files.expanded = false;
+        } else {
+            self.close_file(window, cx);
+        }
+        cx.notify();
+        true
+    }
+
     pub(in crate::ui) fn close_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_file_preview_selection(window, cx);
         let Some(v) = self.files.viewer.take() else {
             return;
         };
-        self.side_ui.expanded = false;
-        let input = if v.owner.side.is_some() {
-            self.side_ui.input.as_ref().unwrap_or(&self.composer)
-        } else {
-            &self.composer
-        };
-        input.update(cx, |s, cx| s.focus(window, cx));
+        self.files.expanded = false;
+        self.files.side_only = false;
+        let previous = self
+            .files
+            .previous
+            .take()
+            .and_then(|bookmark| bookmark.resolve(self, cx));
+        let focused = v.focus.contains_focused(window, cx)
+            || v.focus.is_focused(window)
+            || window.focused(cx).is_none();
+        if focused && v.owner.current(self.controller.read(cx)) {
+            if let Some(h) = previous {
+                window.focus(&h, cx);
+            } else if v.owner.side.is_some() {
+                if let Some(input) = &self.side_ui.input {
+                    input.update(cx, |s, cx| s.focus(window, cx));
+                }
+            } else {
+                self.composer.update(cx, |s, cx| s.focus(window, cx));
+            }
+        }
+        self.sync_pane_selection(window, cx);
         cx.notify();
     }
 }

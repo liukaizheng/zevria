@@ -20,7 +20,7 @@ use zevria_foundation::{McpServerOrigin, McpServerStatus};
 use zevria_presentation::mcp::{self, McpTab, status_label, tool_policy, transport_label};
 
 pub(super) struct McpPanelView {
-    focus: FocusHandle,
+    pub(super) focus: FocusHandle,
     scroll: ScrollHandle,
     pub(super) visible: bool,
     draft_key: Option<(String, String)>,
@@ -53,11 +53,13 @@ impl DesktopWindow {
         cx: &mut Context<Self>,
     ) {
         let controller = self.controller.read(cx);
-        let visible = *controller.phase() == crate::controller::Phase::Live
-            && controller.model().controls.mcp.open;
+        let visible = self.panels(cx).shows(super::layout::Pane::Mcp);
+        if !controller.model().controls.mcp.open {
+            self.mcp_ui.reset_editors();
+        }
         if visible != self.mcp_ui.visible || (slot_changed && visible) {
             self.mcp_ui.visible = visible;
-            if self.shortcuts_open() {
+            if self.panels(cx).top != super::layout::Layer::Body {
                 return;
             }
             if visible {
@@ -173,7 +175,7 @@ impl DesktopWindow {
                     cx.stop_propagation();
                 }
             }))
-            .w(px(375.))
+            .w(px(self.plan_width))
             .flex_shrink_0()
             .border_l_1()
             .border_color(p.surfaces.border)

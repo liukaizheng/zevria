@@ -11,12 +11,13 @@ use crate::{
 };
 use gpui_kit::{
     assets::IconName as Lucide,
-    base::{ElementExt, Selectable},
+    base::{ElementExt, GlobalState, InteractiveElementExt, Selectable},
     component::{
         Disableable, Icon, Sizable,
         button::{Button, ButtonVariants},
         input::{self, Editor, Textarea},
         menu::{ContextMenuExt, PopupMenuItem},
+        resizable::{HandleEdge, resize_handle},
     },
     prelude::*,
     *,
@@ -39,13 +40,15 @@ impl DesktopWindow {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let v = self.files.viewer.as_ref()?;
-        let layout = self.side_ui.layout;
+        let layout = self.geometry(window, cx);
+        let compact = layout.file < 480.;
+        let left = v.owner.side.is_some();
         let t = palette(cx);
         let is_markdown = v.loaded.as_ref().is_some_and(Loaded::is_markdown);
         let is_svg = v.loaded.as_ref().is_some_and(Loaded::is_svg);
         let svg_preview_active = is_svg && v.options.mode == FileViewMode::Preview;
         let svg_failed = v.loaded.as_ref().is_some_and(Loaded::svg_preview_failed);
-        let can_split = self.file_viewport_width(window) >= MIN_SPLIT_WIDTH;
+        let can_split = layout.file_content() >= MIN_SPLIT_WIDTH;
         let modes = [
             (
                 FileViewMode::Source,
@@ -126,6 +129,15 @@ impl DesktopWindow {
                         }
                     }),
             )
+            .when_some(v.location.lines(), |d, lines| {
+                d.child(
+                    style::mono()
+                        .flex_shrink_0()
+                        .text_color(t.feedback.info)
+                        .child(lines.to_string()),
+                )
+            })
+            .when(compact && (is_markdown || is_svg), |d| d.flex_wrap())
             .when(is_markdown, |d| {
                 d.child(
                     div()
@@ -204,7 +216,8 @@ impl DesktopWindow {
                         ActionButton::new("quote-file", ButtonRole::Secondary)
                             .size(ButtonSize::Compact)
                             .disabled(!enabled)
-                            .label("Quote selection")
+                            .label(if compact { "Quote" } else { "Quote selection" })
+                            .tooltip("Quote selection")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.quote_file_selection(window, cx)
                             })),
@@ -268,19 +281,25 @@ impl DesktopWindow {
             .child(
                 icon_button(
                     "expand-file",
-                    if self.side_ui.expanded {
+                    if self.files.expanded {
                         Lucide::Minimize2
                     } else {
                         Lucide::Maximize2
                     },
-                    if self.side_ui.expanded {
+                    if self.files.expanded {
                         "Restore"
                     } else {
                         "Expand"
                     },
                 )
-                .disabled(!layout.can_expand(self.side_ui.expanded))
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_expanded_side_chat(cx))),
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.files.expanded = !this.files.expanded;
+                    if this.files.expanded {
+                        this.focus_file_content(window, cx);
+                    }
+                    this.sync_pane_selection(window, cx);
+                    cx.notify();
+                })),
             )
             .child(
                 icon_button("close-file", Lucide::X, "Close file viewer")
@@ -289,23 +308,21 @@ impl DesktopWindow {
 
         let mut pane = div()
             .id("file-viewer")
+            .test_support()
             .track_focus(&v.focus)
             .key_context("ZevriaFileViewer")
             .relative()
-            .w(px(layout.width))
+            .w(px(layout.file))
             .h_full()
             .flex_shrink_0()
             .flex()
             .flex_col()
             .bg(t.surfaces.panel)
-            .border_l_1()
+            .when_else(left, |d| d.border_r_1(), |d| d.border_l_1())
             .border_color(t.surfaces.border)
-            .when(layout.overlay, |d| {
-                d.absolute().right_0().top_0().occlude().shadow_lg()
-            })
             .on_drag_move(cx.listener(
-                |this, event: &DragMoveEvent<crate::ui::side_chat::SideChatResize>, _, cx| {
-                    this.resize_side_chat(event.bounds.right() - event.event.position.x, cx);
+                move |this, event: &DragMoveEvent<FileResize>, window, cx| {
+                    this.resize_file(left, event.event.position.x, window, cx);
                 },
             ))
             .on_action(
@@ -314,21 +331,10 @@ impl DesktopWindow {
                 }),
             )
             .on_action(cx.listener(|this, _: &actions::FileCancel, window, cx| {
-                if !this.close_file_find(window, cx) {
-                    this.close_file(window, cx);
-                }
+                this.cancel(window, cx);
             }))
             .child(title)
             .child(toolbar);
-        if let Some(side) = v.owner.side {
-            pane = pane.child(
-                Button::new("return-side")
-                    .ghost()
-                    .small()
-                    .label(format!("Return to Side Chat · {}", side.short()))
-                    .on_click(cx.listener(|this, _, window, cx| this.close_file(window, cx))),
-            );
-        }
         if let Some(l) = &v.loaded {
             if v.options.outline_open && l.is_markdown() {
                 pane = pane.child(file_outline(v, l, cx));
@@ -412,6 +418,23 @@ impl DesktopWindow {
                 .border_color(tones(cx).hairline);
             if v.options.mode.shows_source() {
                 columns = columns.child(source_column(l, v.split(), cx));
+                if l.scroll_line.is_some() {
+                    let focus = v.focus.clone();
+                    let viewer = cx.weak_entity();
+                    columns = columns.child(
+                        canvas(
+                            |_, _, _| (),
+                            move |_, (), window, cx| {
+                                window.defer(cx, move |_, cx| {
+                                    let _ = viewer
+                                        .update(cx, |this, cx| this.reveal_source(&focus, cx));
+                                });
+                            },
+                        )
+                        .absolute()
+                        .size_0(),
+                    );
+                }
             }
             if svg_preview_active {
                 let source_copy = l.file.text().to_owned();
@@ -657,10 +680,64 @@ impl DesktopWindow {
                     .child(v.note.clone()),
             );
         }
-        Some(
-            pane.child(self.inspector_resize_handle(cx))
-                .into_any_element(),
-        )
+        if !self.files.expanded {
+            let view = cx.weak_entity();
+            let edge = if left {
+                HandleEdge::Trailing
+            } else {
+                HandleEdge::Leading
+            };
+            pane = pane.child(
+                resize_handle("file-resize", Axis::Horizontal)
+                    .inside(edge)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            GlobalState::suppress_text_selection(cx);
+                            let distance =
+                                file_distance(left, layout.sidebar, event.position.x, window);
+                            this.files.drag_offset = px(layout.file) - distance;
+                        }),
+                    )
+                    .on_drag(FileResize, move |_, _, window, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            this.resize_file(left, window.mouse_position().x, window, cx)
+                        });
+                        cx.new(|_| FileResize)
+                    })
+                    .on_double_click(cx.listener(|this, _, _, cx| {
+                        this.files.custom_width = None;
+                        cx.notify();
+                    })),
+            );
+        }
+        Some(pane.into_any_element())
+    }
+
+    fn resize_file(&mut self, left: bool, x: Pixels, window: &Window, cx: &mut Context<Self>) {
+        let layout = self.geometry(window, cx);
+        let width = file_distance(left, layout.sidebar, x, window) + self.files.drag_offset;
+        self.files.custom_width = Some(
+            f32::from(width)
+                .max(crate::ui::layout::MIN_PANE)
+                .min(layout.file_max),
+        );
+        cx.notify();
+    }
+}
+
+fn file_distance(left: bool, sidebar: bool, x: Pixels, window: &Window) -> Pixels {
+    if left {
+        x - px(if sidebar { style::SIDEBAR } else { 0. })
+    } else {
+        window.viewport_size().width - x
+    }
+}
+
+struct FileResize;
+impl Render for FileResize {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
     }
 }
 
@@ -695,15 +772,36 @@ fn source_column(
         .min_w_0()
         .h_full()
         .overflow_hidden()
-        .when(split, |d| {
+        .when(split || l.mark.is_some(), |d| {
             d.on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     if let Some(v) = this.files.viewer.as_mut() {
                         v.prefer_preview = false;
+                        // The editor has already placed the caret or selected a word.
+                        if let Some(l) = &mut v.loaded
+                            && let Some(mark) = &mut l.mark
+                        {
+                            mark.selection_on_press = Some(l.editor.read(cx).selected_range());
+                        }
                     }
                     cx.notify();
                 }),
+            )
+        })
+        .when(l.mark.is_some(), |d| {
+            d.on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    this.track_source_drag(false, cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.track_source_drag(true, cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.track_source_drag(true, cx)),
             )
         })
         .child(input)

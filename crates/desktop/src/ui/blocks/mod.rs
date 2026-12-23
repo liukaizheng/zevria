@@ -1,5 +1,6 @@
 //! Retained renderers for the desktop timeline. Wire data is only used for copy.
 mod job_notice;
+mod source_links;
 mod svg_fence;
 pub(super) mod web;
 
@@ -335,7 +336,10 @@ impl BlockView {
     }
     fn text_source(row: &TimelineRow) -> Option<(String, bool)> {
         match &row.data.kind {
-            BlockKind::Prose { plain } => Some((row.data.body.to_string(), *plain)),
+            BlockKind::Prose { plain: false } => {
+                Some((source_links::display(&row.data.body), false))
+            }
+            BlockKind::Prose { plain: true } => Some((row.data.body.to_string(), true)),
             BlockKind::ImplementationPrompt { .. } if row.expanded => {
                 Some((preserve_markdown_newlines(&row.data.body), false))
             }
@@ -1010,7 +1014,28 @@ impl BlockView {
         } else {
             math::extensions()
         };
+        use zevria_presentation::markdown_doc::{MarkdownLinkTarget, resolve_chat_link};
+        let controller = self.controller.clone();
+        let target = matches!(self.data.kind, BlockKind::Prose { plain: false })
+            .then(|| controller.read(cx).file_quote_target(self.side_chat))
+            .flatten()
+            .filter(|target| Some(target.slot) == self.source_slot);
         TextView::new(&self.text)
+            .on_link_click(move |href, _, _, cx| match resolve_chat_link(href) {
+                MarkdownLinkTarget::External(url) => super::quick_open::open_external(&url, cx),
+                location @ MarkdownLinkTarget::WorkspaceFile { .. } => {
+                    if let Some(target) = target.clone() {
+                        controller.update(cx, |_, cx| {
+                            cx.emit(super::quick_open::ChatLink { target, location })
+                        });
+                    }
+                }
+                _ => {}
+            })
+            .link_tooltip(|href, window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(resolve_chat_link(href).tooltip())
+                    .build(window, cx)
+            })
             .markdown_extensions(extensions)
             .style(style::markdown(cx, document))
             .code_block_actions(code_block_header)

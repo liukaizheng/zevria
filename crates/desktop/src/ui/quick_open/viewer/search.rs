@@ -208,8 +208,11 @@ impl DesktopWindow {
         if let Some(l) = &v.loaded {
             l.editor.update(cx, |editor, cx| editor.close_search(cx));
         }
+        let return_to_file = v.focus.contains_focused(window, cx);
         self.paint_file_highlights(false, cx);
-        self.focus_file_content(window, cx);
+        if return_to_file {
+            self.focus_file_content(window, cx);
+        }
         cx.notify();
         true
     }

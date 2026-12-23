@@ -17,7 +17,7 @@ use gpui_kit::{
 use std::{ops::Range, path::PathBuf, sync::Arc};
 use zevria_presentation::{
     file_view::FileView,
-    markdown_doc::{BlockLineSpan, MarkdownLinkTarget, resolve_markdown_link},
+    markdown_doc::{BlockLineSpan, resolve_markdown_link},
 };
 
 use sync::SplitScrollSync;
@@ -107,25 +107,7 @@ impl MarkdownPreviewState {
                     });
                 })
                 .link_tooltip(move |url, window, cx| {
-                    let title = match resolve_markdown_link(&tooltip_path, url) {
-                        MarkdownLinkTarget::Blocked => "Link blocked".to_owned(),
-                        MarkdownLinkTarget::Anchor(anchor) => format!("#{anchor}"),
-                        MarkdownLinkTarget::WorkspaceFile {
-                            mut path,
-                            line,
-                            anchor,
-                        } => {
-                            if let Some(line) = line {
-                                path.push_str(&format!(":{line}"));
-                            }
-                            if let Some(anchor) = anchor {
-                                path.push('#');
-                                path.push_str(&anchor);
-                            }
-                            path
-                        }
-                        MarkdownLinkTarget::External(url) => url,
-                    };
+                    let title = resolve_markdown_link(&tooltip_path, url).tooltip();
                     Tooltip::new(title).build(window, cx)
                 })
                 .scrollable(true)

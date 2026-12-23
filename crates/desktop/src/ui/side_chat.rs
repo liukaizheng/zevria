@@ -62,34 +62,10 @@ pub(super) fn compute_side_chat_layout(
     expanded_custom_width: Option<f32>,
     expanded: bool,
 ) -> SideChatLayout {
-    compute_inspector_layout(
-        main_width,
-        custom_width,
-        expanded_custom_width,
-        expanded,
-        false,
-    )
-}
-
-pub(super) fn compute_inspector_layout(
-    main_width: f32,
-    custom_width: Option<f32>,
-    expanded_custom_width: Option<f32>,
-    expanded: bool,
-    split: bool,
-) -> SideChatLayout {
     let main_width = main_width.max(0.);
-    let min_width = if split {
-        super::quick_open::MIN_SPLIT_WIDTH
-    } else {
-        SIDE_CHAT_MIN_WIDTH
-    };
-    let max_width = if split { 1200. } else { SIDE_CHAT_EXPANDED_MAX };
-    let expanded_ratio = if split {
-        0.92
-    } else {
-        SIDE_CHAT_EXPANDED_RATIO
-    };
+    let min_width = SIDE_CHAT_MIN_WIDTH;
+    let max_width = SIDE_CHAT_EXPANDED_MAX;
+    let expanded_ratio = SIDE_CHAT_EXPANDED_RATIO;
     let min_drag = min_width.min(main_width);
     let can_dock = main_width >= min_width + SIDE_CHAT_MIN_MAIN_DOCKED;
     // Keep the normal mode fixed throughout a drag: if it fits docked, leave
@@ -154,7 +130,7 @@ pub(super) struct SideChatPanelView {
     last_synced_draft: String,
     last_queue_edit_generation: u64,
     pub(super) queue_expanded: bool,
-    focus: Option<FocusHandle>,
+    pub(super) focus: Option<FocusHandle>,
     transcripts: std::collections::HashMap<(SlotId, SideChatId), Entity<TranscriptView>>,
     input_subscription: Option<Subscription>,
     pub(super) custom_width: Option<f32>,
@@ -176,7 +152,7 @@ impl DesktopWindow {
                     .selected_side_chat
                     .map(|side| (slot.id, side))
             });
-        if !controller.model().controls.side_chat_open && self.files.viewer.is_none() {
+        if !controller.model().controls.side_chat_open {
             self.side_ui.expanded = false;
         }
         self.side_ui
@@ -207,7 +183,7 @@ impl DesktopWindow {
                     let end = draft.len();
                     self.side_ui.last_synced_draft.clone_from(&draft);
                     let focus_input =
-                        queue_edit_changed && !self.shortcuts_open() && !self.git_diff_open();
+                        queue_edit_changed && self.panels(cx).active(super::layout::Pane::Side);
                     input.update(cx, |input, cx| {
                         input.set_value(draft, window, cx);
                         if queue_edit_changed {
@@ -266,7 +242,7 @@ impl DesktopWindow {
         });
         input.update(cx, |input, cx| {
             input.set_value(draft, window, cx);
-            if !self.shortcuts_open() {
+            if self.panels(cx).active(super::layout::Pane::Side) {
                 input.focus(window, cx);
             }
         });
@@ -306,7 +282,7 @@ impl DesktopWindow {
             },
         );
         let controller = self.controller.clone();
-        let focus = self.window_focus.clone();
+        let focus = self.side_ui.focus.clone().unwrap();
         self.side_ui
             .transcripts
             .entry((slot, id))
@@ -318,6 +294,11 @@ impl DesktopWindow {
     }
 
     fn send_side_draft(&mut self, id: SideChatId, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.panels(cx).active(super::layout::Pane::Side)
+            || self.controller.read(cx).model().controls.selected_side_chat != Some(id)
+        {
+            return;
+        }
         let draft = self
             .side_ui
             .input
@@ -390,6 +371,17 @@ impl DesktopWindow {
     }
 
     pub(super) fn toggle_side_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.files.viewer.is_some() {
+            let parked = !self.panels(cx).shows(super::layout::Pane::Side)
+                && self.controller.read(cx).model().controls.side_chat_open;
+            self.close_file(window, cx);
+            if parked {
+                if let Some(input) = &self.side_ui.input {
+                    input.update(cx, |s, cx| s.focus(window, cx));
+                }
+                return;
+            }
+        }
         let excerpt = self.active_transcript_selection(window, cx);
         self.controller.update(cx, |controller, cx| {
             if let Some(excerpt) = excerpt {
@@ -401,7 +393,11 @@ impl DesktopWindow {
     }
 
     pub(super) fn restore_expanded_side_chat(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.side_ui.expanded {
+        if self.files.side_only {
+            self.files.side_only = false;
+            cx.notify();
+            true
+        } else if self.side_ui.expanded {
             self.side_ui.expanded = false;
             cx.notify();
             true
@@ -411,6 +407,11 @@ impl DesktopWindow {
     }
 
     pub(super) fn toggle_expanded_side_chat(&mut self, cx: &mut Context<Self>) {
+        if self.files.viewer.is_some() {
+            self.files.side_only = !self.files.side_only;
+            cx.notify();
+            return;
+        }
         if self.restore_expanded_side_chat(cx) {
             return;
         }
@@ -578,7 +579,11 @@ impl DesktopWindow {
             .filter(|pane| pane.model.session.has_turn_work())
             .map(|pane| super::status::working_activity(&pane.model, cancelling));
         let layout = self.side_ui.layout;
-        let expanded = self.side_ui.expanded;
+        let expanded = if self.files.viewer.is_some() {
+            self.files.side_only
+        } else {
+            self.side_ui.expanded
+        };
         let can_expand = layout.can_expand(expanded);
         let (expand_icon, expand_label) = if expanded {
             (Lucide::Minimize2, "Restore Side Chat width")
@@ -638,7 +643,9 @@ impl DesktopWindow {
             .flex()
             .flex_col()
             .bg(t.surfaces.canvas)
-            .border_l_1()
+            .when(!self.panels(cx).shows(super::layout::Pane::File), |d| {
+                d.border_l_1()
+            })
             .border_color(t.surfaces.border)
             .when_some(self.side_ui.focus.clone(), |d, focus| d.track_focus(&focus))
             .when(layout.overlay, |d| {
@@ -650,7 +657,14 @@ impl DesktopWindow {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    if !window.default_prevented()
+                        && this.panels(cx).active(super::layout::Pane::Side)
+                        && let Some(focus) = &this.side_ui.focus
+                        && !focus.contains_focused(window, cx)
+                    {
+                        window.focus(focus, cx);
+                    }
                     this.selection
                         .on_pane_mouse_down(SelectionPane::SideChat, event, cx);
                 }),
@@ -984,7 +998,9 @@ impl DesktopWindow {
                     ),
             );
         }
-        panel = panel.child(self.inspector_resize_handle(cx));
+        if self.files.viewer.is_none() {
+            panel = panel.child(self.inspector_resize_handle(cx));
+        }
         Some(
             panel
                 .text_selection_scope(self.selection.scope_for(SelectionPane::SideChat))

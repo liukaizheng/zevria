@@ -57,7 +57,7 @@ impl PaneSelection {
 
     pub(super) fn reconcile(
         &mut self,
-        body_visible: bool,
+        main_visible: bool,
         side_open: bool,
         plan_open: bool,
         file_preview_open: bool,
@@ -65,17 +65,25 @@ impl PaneSelection {
         cx: &mut App,
     ) {
         // A pending start always belongs to the active pane.
-        let mounted = body_visible
-            && match self.active {
-                SelectionPane::Main => true,
-                SelectionPane::SideChat => side_open,
-                SelectionPane::Plan => plan_open,
-                SelectionPane::FilePreview => file_preview_open,
-            };
+        let mounted = match self.active {
+            SelectionPane::Main => main_visible,
+            SelectionPane::SideChat => side_open,
+            SelectionPane::Plan => plan_open,
+            SelectionPane::FilePreview => file_preview_open,
+        };
         if !mounted {
             self.cancel_pending();
-            if self.active != SelectionPane::Main {
-                self.active = SelectionPane::Main;
+            let fallback = if main_visible {
+                SelectionPane::Main
+            } else if side_open {
+                SelectionPane::SideChat
+            } else if file_preview_open {
+                SelectionPane::FilePreview
+            } else {
+                SelectionPane::Main
+            };
+            if self.active != fallback {
+                self.active = fallback;
                 TextSelection::clear(window, cx);
             }
         }

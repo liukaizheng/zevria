@@ -55,7 +55,7 @@ fn links_only_target_workspace_anchors_contained_paths_or_safe_external_urls() {
         link("./next%20page.md:12#%E4%B8%AD"),
         WorkspaceFile {
             path: "guide/next page.md".into(),
-            line: Some(12),
+            lines: Some(SourceLines::single(12)),
             anchor: Some("中".into()),
         }
     );
@@ -63,7 +63,7 @@ fn links_only_target_workspace_anchors_contained_paths_or_safe_external_urls() {
         link("../src/main.rs:4"),
         WorkspaceFile {
             path: "src/main.rs".into(),
-            line: Some(4),
+            lines: Some(SourceLines::single(4)),
             anchor: None
         }
     );
@@ -97,6 +97,56 @@ fn links_only_target_workspace_anchors_contained_paths_or_safe_external_urls() {
         "mailto:x?subject=foo%0abar",
     ] {
         assert_eq!(link(bad), Blocked, "{bad}");
+    }
+}
+
+#[test]
+fn chat_and_document_links_have_distinct_bases_and_exact_line_coordinates() {
+    use MarkdownLinkTarget::*;
+    for suffix in [":44", "#L44", "#L44-L44"] {
+        assert_eq!(
+            resolve_chat_link(&format!("./src/a%20b.ts{suffix}")).tooltip(),
+            "src/a b.ts#L44"
+        );
+    }
+    assert_eq!(
+        resolve_chat_link("src/a.ts#L44-L122"),
+        WorkspaceFile {
+            path: "src/a.ts".into(),
+            lines: Some(SourceLines {
+                start: 44,
+                end: 122
+            }),
+            anchor: None
+        }
+    );
+    let doc = |s| resolve_markdown_link("docs/start.md", s);
+    assert_eq!(doc("src/a.ts#L3").tooltip(), "docs/src/a.ts#L3");
+    assert_eq!(doc("#L8-L9").tooltip(), "docs/start.md#L8-L9");
+    assert_eq!(doc("#Layout"), Anchor("Layout".into()));
+    assert!(matches!(
+        resolve_chat_link("https://example.org/src/a.ts#L2"),
+        External(_)
+    ));
+    for bad in [
+        "src/a.ts#L0",
+        "a.ts#L1-L0",
+        "a.ts#L2-L1",
+        "a.ts#L1-4",
+        "a.ts#L-1",
+        "a.ts:3#L2",
+        "a.ts#L4#L6",
+        "a.ts#L18446744073709551616",
+        "../x#L3",
+        "%2e%2e%2fx#L1",
+        "file:foo#L2",
+        "ssh:123",
+        "//x/a.ts:1",
+        "C:/a.ts#L1",
+        "C%3A/x#L1",
+        "a.ts%00#L1",
+    ] {
+        assert_eq!(resolve_chat_link(bad), Blocked, "{bad}");
     }
 }
 

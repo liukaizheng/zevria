@@ -1,7 +1,7 @@
 use super::{
     git_diff::GitWorkspaceTab,
+    layout::{Layer, Pane, Workspace},
     selection::{PaneSelection, SelectionPane},
-    side_chat::{compute_inspector_layout, compute_side_chat_layout},
     style,
     theme::{palette, tones},
     transcript::{LocalFold, TranscriptView},
@@ -40,6 +40,7 @@ pub struct DesktopWindow {
     pub(super) git_diff: super::git_diff::GitDiffView,
     pub(super) git_graph: super::git_graph::GitGraphView,
     _open_snapshot: Subscription,
+    _chat_link: Subscription,
     pub(super) side_ui: super::side_chat::SideChatPanelView,
     pub(super) selection: PaneSelection,
     composer_mode: zevria_foundation::SessionMode,
@@ -120,7 +121,9 @@ impl DesktopWindow {
                         shift: false,
                         secondary: false,
                     } => {
-                        if textarea_is_composing(input, window, cx) {
+                        if !this.panels(cx).active(Pane::Main)
+                            || textarea_is_composing(input, window, cx)
+                        {
                             return;
                         }
                         if this.active_completions(window, cx).is_empty() {
@@ -175,6 +178,13 @@ impl DesktopWindow {
             files: Default::default(),
             git_diff,
             git_graph,
+            _chat_link: cx.subscribe_in(
+                &controller,
+                window,
+                |this, _, evt: &super::quick_open::ChatLink, window, cx| {
+                    this.open_chat_link(evt, window, cx)
+                },
+            ),
             _open_snapshot: cx.subscribe_in(
                 &controller,
                 window,
@@ -294,20 +304,16 @@ impl DesktopWindow {
         let mode = controller.model().root.next_mode();
         let live = *controller.phase() == Phase::Live;
         let inspecting = controller.model().controls.selected_child.is_some();
-        let jobs_visible = live && controller.model().jobs_panel_visible();
+        let panels = self.panels(cx);
+        let jobs_visible = panels.shows(Pane::Jobs);
         self.jobs_ui.prune(controller);
         self.jobs_ui.sync_selection(
             active_slot
                 .filter(|_| jobs_visible)
                 .map(|id| (id, controller.model().root.jobs_inspector())),
         );
-        let subtasks_visible = live && controller.model().subtasks_panel_visible();
+        let subtasks_visible = panels.shows(Pane::Subtasks);
         let plan_artifact = controller.model().root.workflow.dialog_artifact();
-        // Full-window screens replace the body. Side Chat takes priority over Plan Review.
-        let body_visible =
-            live && controller.workspace().is_some() && controller.config_error.is_none();
-        let side_open = body_visible && controller.model().controls.side_chat_open;
-        let plan_open = body_visible && !side_open && plan_artifact.is_some();
         let plan = plan_artifact
             .filter(|a| {
                 self.plan.as_ref().is_none_or(|(slot, current, _)| {
@@ -345,7 +351,9 @@ impl DesktopWindow {
             window,
             cx,
         );
-        if !self.shortcuts_open() && !self.git_diff_open() {
+        if panels.active(Pane::Main)
+            || (panels.workspace == Workspace::Screen && panels.top == Layer::Body)
+        {
             if live
                 && !inspecting
                 && (slot_changed
@@ -365,7 +373,7 @@ impl DesktopWindow {
         self.was_live = live;
         if jobs_visible != self.jobs_ui.visible || (slot_changed && jobs_visible) {
             self.jobs_ui.visible = jobs_visible;
-            if !self.shortcuts_open() {
+            if panels.top == Layer::Body && panels.workspace == Workspace::Session {
                 if jobs_visible {
                     window.focus(&self.jobs_ui.list_focus, cx);
                 } else if self.jobs_ui.focus.contains_focused(window, cx) {
@@ -383,7 +391,7 @@ impl DesktopWindow {
                     .position(|child| model.controls.selected_child.as_ref() == Some(&child.id))
                     .map_or(0, |index| index + 1);
                 self.subtasks_ui.list_scroll.scroll_to_item(index);
-                if !self.shortcuts_open() {
+                if panels.top == Layer::Body {
                     window.focus(&self.subtasks_ui.list_focus, cx);
                 }
             } else if !self.shortcuts_open() && self.subtasks_ui.focus.contains_focused(window, cx)
@@ -426,7 +434,7 @@ impl DesktopWindow {
         let focus = self.controller.read(cx).main_draft_focus_generation;
         if self.last_main_draft_focus != focus {
             self.last_main_draft_focus = focus;
-            if !self.shortcuts_open() && !self.git_diff_open() {
+            if panels.active(Pane::Main) {
                 self.composer
                     .update(cx, |input, cx| input.focus(window, cx));
             }
@@ -434,15 +442,7 @@ impl DesktopWindow {
         if reveal_shortcuts {
             self.open_shortcuts(window, cx);
         }
-        let file_preview_open = self.files.viewer.as_ref().is_some_and(|v| v.preview_open());
-        self.selection.reconcile(
-            body_visible && !self.git_diff_open(),
-            side_open,
-            plan_open,
-            file_preview_open,
-            window,
-            cx,
-        );
+        self.sync_pane_selection(window, cx);
         let pending_quit = self.controller.read(cx).pending_quit();
         if pending_quit {
             if !self.quit_was_open {
@@ -590,16 +590,30 @@ impl DesktopWindow {
             }
         }));
     }
-    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.controller.read(cx).pending_quit() {
+    pub(super) fn sync_pane_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panels = self.panels(cx);
+        let preview = panels.shows(Pane::File)
+            && self.files.viewer.as_ref().is_some_and(|v| v.preview_open());
+        self.selection.reconcile(
+            panels.shows(Pane::Main),
+            panels.shows(Pane::Side),
+            panels.shows(Pane::Plan),
+            preview,
+            window,
+            cx,
+        );
+    }
+    pub(super) fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panels = self.panels(cx);
+        if panels.top == Layer::Quit {
             self.controller
                 .update(cx, |controller, cx| controller.cancel_quit(cx));
             return;
         }
-        if self.controller.read(cx).capturing_dialog() {
+        if panels.top == Layer::Native {
             return;
         }
-        if self.shortcuts_open() {
+        if panels.top == Layer::Shortcuts {
             self.close_shortcuts(window, cx);
             return;
         }
@@ -625,20 +639,45 @@ impl DesktopWindow {
                 .update(cx, |this, cx| this.answer_question(true, cx));
             return;
         }
-        if self.controller.read(cx).model().controls.models.is_open() {
+        if panels.top == Layer::Models {
             self.controller
                 .update(cx, |this, cx| this.close_model_picker(cx));
             return;
         }
-        if self.cancel_git_diff(window, cx) {
+        if panels.top == Layer::Picker {
+            self.cancel_picker(window, cx);
             return;
         }
-        if !self.active_completions(window, cx).is_empty() {
+        if panels.workspace != Workspace::Session {
+            if panels.workspace == Workspace::Git {
+                self.cancel_git_diff(window, cx);
+            }
+            return;
+        }
+        if textarea_is_composing(&self.composer, window, cx)
+            || self
+                .side_ui
+                .input
+                .as_ref()
+                .is_some_and(|input| textarea_is_composing(input, window, cx))
+        {
+            return;
+        }
+        if self.panels(cx).active(Pane::Main) && !self.active_completions(window, cx).is_empty() {
             self.completion_dismissed = Some((
                 self.composer.read(cx).value().to_string(),
                 self.composer.read(cx).cursor(),
             ));
             cx.notify();
+            return;
+        }
+        if self.cancel_file(window, cx) {
+            return;
+        }
+        if self.restore_expanded_side_chat(cx) {
+            return;
+        }
+        if self.stop_side_if_focused(true, window, cx) {
             return;
         }
         let controller = self.controller.read(cx);
@@ -696,6 +735,19 @@ pub(super) fn title_bar_button(button: Button) -> Button {
 }
 
 impl DesktopWindow {
+    fn reveal_inspector(
+        &mut self,
+        pane: Pane,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.files.viewer.is_none() || self.git_diff_open() {
+            return false;
+        }
+        let parked = super::layout::inspector(self.controller.read(cx)) == Some(pane);
+        self.close_file(window, cx);
+        parked
+    }
     fn with_transcript(
         &mut self,
         cx: &mut Context<Self>,
@@ -703,7 +755,8 @@ impl DesktopWindow {
     ) {
         let controller = self.controller.read(cx);
         let model = controller.model();
-        if controller.pending_quit()
+        if !self.panels(cx).active(Pane::Main)
+            || controller.pending_quit()
             || model.controls.models.is_open()
             || model.controls.question.is_some()
             || self.git_diff_open()
@@ -766,7 +819,7 @@ impl DesktopWindow {
         // The caption spans the inspector as well as the transcript. Leave
         // room for the breadcrumb and (on Windows) the menu and caption buttons.
         let leading = if visible { style::SIDEBAR } else { 176. };
-        let show_detail_label = width - leading >= 480.;
+        let show_detail_label = width - leading >= 600.;
         let wide_diff_title = graph_file_diff && width >= 900.;
         let mut main = div()
             .flex_1()
@@ -844,6 +897,7 @@ impl DesktopWindow {
                     .apply(div())
                     .id("workspace-title")
                     .test_support()
+                    .flex_1()
                     .min_w_0()
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
@@ -949,6 +1003,7 @@ impl DesktopWindow {
                     .apply(div())
                     .id("workspace-title")
                     .test_support()
+                    .flex_1()
                     .min_w_0()
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
@@ -1007,6 +1062,8 @@ impl DesktopWindow {
                     // Paint after the occluded button so `KeepTextSelection` stays above its BlockMouse hitbox.
                     .keep_text_selection("preserve-title-selection"),
             );
+        }
+        if self.panels(cx).shows(Pane::Main) {
             let (label, shortcut) = if self.transcript.read(cx).has_expanded_details() {
                 ("Collapse details", Shortcut::COLLAPSE_ALL)
             } else {
@@ -1027,6 +1084,7 @@ impl DesktopWindow {
         }
         if transcript_shown
             && !git_diff_open
+            && self.panels(cx).shows(Pane::Main)
             && model.root.workflow.submitted_artifact().is_some()
             && model.root.workflow.dialog().is_none()
         {
@@ -1158,24 +1216,64 @@ fn background_action<A: Action>(
     listener: impl Fn(&mut DesktopWindow, &A, &mut Window, &mut Context<DesktopWindow>) + 'static,
 ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
     cx.listener(move |this, action, window, cx| {
-        if this.files.picker.is_none()
-            && !this.shortcuts_open()
-            && !this.controller.read(cx).capturing_dialog()
-        {
+        if this.panels(cx).top == Layer::Body {
             listener(this, action, window, cx);
         }
     })
 }
 
 impl DesktopWindow {
-    pub(super) fn file_viewport_width(&self, window: &Window) -> f32 {
-        let width = f32::from(window.viewport_size().width);
-        width
-            - if self.sidebar_visible(width) {
-                style::SIDEBAR
-            } else {
-                0.
-            }
+    fn main_panel(
+        &mut self,
+        transcript_width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let question = self.question_dialog(window, cx);
+        let show_composer = question.is_none()
+            && self
+                .controller
+                .read(cx)
+                .model()
+                .controls
+                .selected_child
+                .is_none();
+        let live_strip = self.live_activity_strip(question.is_some() || show_composer, cx);
+        let has_live_strip = live_strip.is_some();
+        let mut center = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(div().flex_1().min_h_0().child(self.transcript.clone()))
+            .children(live_strip);
+        if let Some(question) = question {
+            center = center.child(question);
+        } else if show_composer {
+            center = center.child(self.composer_view(has_live_strip, window, cx));
+        }
+        let center = center
+            .child(self.status_bar(transcript_width, window, cx))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                this.selection
+                    .on_pane_mouse_move(SelectionPane::Main, event, window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    if !window.default_prevented()
+                        && this.panels(cx).active(Pane::Main)
+                        && matches!(this.focused_pane(window, cx), Some(Pane::Side | Pane::File))
+                    {
+                        window.focus(&this.window_focus, cx);
+                    }
+                    this.selection
+                        .on_pane_mouse_down(SelectionPane::Main, event, cx);
+                }),
+            )
+            .text_selection_scope(self.selection.scope_for(SelectionPane::Main));
+        center.into_any_element()
     }
 }
 
@@ -1183,66 +1281,30 @@ impl Render for DesktopWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = palette(cx);
         let width = f32::from(window.viewport_size().width);
-        let controller = self.controller.read(cx);
-        let full_screen = controller.config_error.is_some()
-            || controller.workspace().is_none()
-            || controller.is_quitting();
-        let graph_file_diff = !full_screen && self.git_graph_file_diff_active();
-        let visible = !full_screen && !graph_file_diff && self.sidebar_visible(width);
-        if !full_screen
-            && self.git_diff_open()
-            && self.git_workspace_tab() == GitWorkspaceTab::Graph
+        let panels = self.panels(cx);
+        let graph_file_diff =
+            panels.workspace == Workspace::Git && self.git_graph_file_diff_active();
+        if panels.workspace == Workspace::Git && self.git_workspace_tab() == GitWorkspaceTab::Graph
         {
             self.sync_git_graph_file_diff(window, cx);
         }
-        let main_width = width - if visible { style::SIDEBAR } else { 0. };
-        self.constrain_file_split_width(main_width, window, cx);
-        self.sync_svg_preview_scale(window, cx);
-        let split = self.files.viewer.as_ref().is_some_and(|v| v.split());
-        let model = self.controller.read(cx).model();
-        let side_open = model.controls.side_chat_open || self.files.viewer.is_some();
-        let other_panel_open = model.root.workflow.dialog().is_some()
-            || model.jobs_panel_visible()
-            || model.subtasks_panel_visible();
-        self.plan_width = (width * 0.36).clamp(400., 560.);
-        self.plan_overlay = other_panel_open && main_width - self.plan_width < 560.;
-        self.plan_width = self.plan_width.min(main_width);
-
-        let docked_right = if side_open {
-            self.side_ui.layout = if split {
-                compute_inspector_layout(
-                    main_width,
-                    self.side_ui.custom_width,
-                    self.side_ui.expanded_custom_width,
-                    self.side_ui.expanded,
-                    true,
-                )
-            } else {
-                compute_side_chat_layout(
-                    main_width,
-                    self.side_ui.custom_width,
-                    self.side_ui.expanded_custom_width,
-                    self.side_ui.expanded,
-                )
-            };
-            if self.side_ui.layout.overlay {
-                0.
-            } else {
-                self.side_ui.layout.width
-            }
-        } else if other_panel_open && !self.plan_overlay {
-            self.plan_width
-        } else {
-            0.
-        };
-        let transcript_width = main_width - docked_right;
+        let geometry = self.geometry(window, cx);
+        let visible = geometry.sidebar;
+        let transcript_width = geometry.main;
+        self.side_ui.layout = geometry.side;
+        self.plan_width = geometry.inspector;
+        self.plan_overlay = geometry.overlay;
+        if panels.shows(Pane::File) {
+            self.constrain_file_split_width(geometry.file_content(), window, cx);
+            self.sync_file_appearance(window, cx);
+        }
         self.compact = transcript_width < 760.;
         let mut root = div()
             .id("zevria-desktop")
             .test_support()
             .track_focus(&self.window_focus)
             .key_context(
-                if self.shortcuts_open() || self.active_completions(window, cx).is_empty() {
+                if !panels.active(Pane::Main) || self.active_completions(window, cx).is_empty() {
                     "ZevriaDesktop"
                 } else {
                     "ZevriaDesktop ZevriaCompletion"
@@ -1269,9 +1331,6 @@ impl Render for DesktopWindow {
             .on_action(background_action(
                 cx,
                 |this, _: &actions::QuickOpen, window, cx| {
-                    if this.git_diff_open() {
-                        this.close_git_diff(window, cx);
-                    }
                     this.quick_open(window, cx);
                 },
             ))
@@ -1338,6 +1397,9 @@ impl Render for DesktopWindow {
             .on_action(background_action(
                 cx,
                 |this, _: &actions::ToggleJobs, window, cx| {
+                    if this.reveal_inspector(Pane::Jobs, window, cx) {
+                        return;
+                    }
                     if this.git_diff_open() {
                         this.close_git_diff(window, cx);
                     }
@@ -1348,6 +1410,9 @@ impl Render for DesktopWindow {
             .on_action(background_action(
                 cx,
                 |this, _: &actions::ToggleSubtasks, window, cx| {
+                    if this.reveal_inspector(Pane::Subtasks, window, cx) {
+                        return;
+                    }
                     if this.git_diff_open() {
                         this.close_git_diff(window, cx);
                     }
@@ -1370,31 +1435,32 @@ impl Render for DesktopWindow {
                     if this.git_diff_open() {
                         this.close_git_diff(window, cx);
                     }
+                    if this.files.viewer.is_some() {
+                        this.close_file(window, cx);
+                    }
                     this.controller.update(cx, |controller, cx| {
                         controller.create_side_chat(None, None, cx)
                     });
                 },
             ))
             .on_action(cx.listener(|this, _: &actions::Cancel, window, cx| {
-                let controller = this.controller.read(cx);
-                let modal = this.shortcuts_open()
-                    || controller.model().controls.models.is_open()
-                    || controller.pending_quit()
-                    || controller.model().controls.question.is_some()
-                    || controller.model().root.workflow.dialog().is_some()
-                    || this.git_diff_open();
-                if modal || !this.stop_side_if_focused(true, window, cx) {
-                    this.cancel(window, cx);
-                }
+                this.cancel(window, cx);
             }))
             .on_action(cx.listener(|this, _: &actions::Stop, window, cx| {
-                if this.controller.read(cx).capturing_dialog()
-                    || this.stop_side_if_focused(false, window, cx)
-                {
+                if this.panels(cx).top == Layer::Question {
+                    this.controller
+                        .update(cx, |controller, cx| controller.cancel(cx));
                     return;
                 }
-                this.controller
-                    .update(cx, |controller, cx| controller.cancel(cx));
+                match this.focused_pane(window, cx) {
+                    Some(Pane::Side) => {
+                        this.stop_side_if_focused(false, window, cx);
+                    }
+                    Some(Pane::Main) => this
+                        .controller
+                        .update(cx, |controller, cx| controller.cancel(cx)),
+                    _ => {}
+                }
             }))
             .on_action(background_action(
                 cx,
@@ -1447,9 +1513,7 @@ impl Render for DesktopWindow {
             .on_action(background_action(
                 cx,
                 |this, _: &actions::PreviousTurn, _, cx| {
-                    if this.git_diff_open()
-                        || this.controller.read(cx).model().controls.models.is_open()
-                    {
+                    if !this.panels(cx).active(Pane::Main) {
                         return;
                     }
                     this.transcript.update(cx, |view, cx| {
@@ -1460,9 +1524,7 @@ impl Render for DesktopWindow {
             .on_action(background_action(
                 cx,
                 |this, _: &actions::NextTurn, _, cx| {
-                    if this.git_diff_open()
-                        || this.controller.read(cx).model().controls.models.is_open()
-                    {
+                    if !this.panels(cx).active(Pane::Main) {
                         return;
                     }
                     this.transcript.update(cx, |view, cx| {
@@ -1473,9 +1535,7 @@ impl Render for DesktopWindow {
             .on_action(background_action(
                 cx,
                 |this, _: &actions::JumpToBeginning, _, cx| {
-                    if this.git_diff_open()
-                        || this.controller.read(cx).model().controls.models.is_open()
-                    {
+                    if !this.panels(cx).active(Pane::Main) {
                         return;
                     }
                     this.transcript
@@ -1485,19 +1545,20 @@ impl Render for DesktopWindow {
             .on_action(background_action(
                 cx,
                 |this, _: &actions::JumpToLatest, _, cx| {
-                    if this.git_diff_open()
-                        || this.controller.read(cx).model().controls.models.is_open()
-                    {
+                    if !this.panels(cx).active(Pane::Main) {
                         return;
                     }
                     this.transcript
                         .update(cx, |view, cx| view.jump_to_latest(cx))
                 },
             ))
-            .on_action(background_action(
-                cx,
-                |this, _: &actions::ConfirmDecision, window, cx| this.confirm_decision(window, cx),
-            ))
+            .on_action(
+                cx.listener(|this, _: &actions::ConfirmDecision, window, cx| {
+                    if matches!(this.panels(cx).top, Layer::Question | Layer::Body) {
+                        this.confirm_decision(window, cx);
+                    }
+                }),
+            )
             .on_action(background_action(
                 cx,
                 |this, _: &actions::OpenModels, _, cx| this.open_models(cx),
@@ -1505,6 +1566,9 @@ impl Render for DesktopWindow {
             .on_action(background_action(
                 cx,
                 |this, _: &actions::ToggleMode, _, cx| {
+                    if !this.panels(cx).active(Pane::Main) {
+                        return;
+                    }
                     let mode = if this.controller.read(cx).model().root.next_mode()
                         == zevria_foundation::SessionMode::Build
                     {
@@ -1519,14 +1583,20 @@ impl Render for DesktopWindow {
             .on_action(background_action(
                 cx,
                 |this, _: &actions::Submit, window, cx| {
-                    if !textarea_is_composing(&this.composer, window, cx) {
+                    if this.focused_pane(window, cx) == Some(Pane::Main)
+                        && !textarea_is_composing(&this.composer, window, cx)
+                    {
                         this.submit(window, cx);
                     }
                 },
             ))
             .on_action(background_action(
                 cx,
-                |this, _: &actions::Complete, window, cx| this.accept_completion(window, cx),
+                |this, _: &actions::Complete, window, cx| {
+                    if this.panels(cx).active(Pane::Main) {
+                        this.accept_completion(window, cx)
+                    }
+                },
             ))
             .on_action(background_action(
                 cx,
@@ -1549,7 +1619,7 @@ impl Render for DesktopWindow {
                 },
             ));
         root = root.child(self.title_strip(width, visible, graph_file_diff, cx));
-        if !full_screen && self.git_diff_open() {
+        if panels.workspace == Workspace::Git {
             let mut body = div().flex_1().min_h_0().flex().relative();
             if visible {
                 body = body.child(self.sidebar(window, cx));
@@ -1563,61 +1633,21 @@ impl Render for DesktopWindow {
             }
             root = root.child(body.child(div().flex_1().min_w_0().child(screen)));
         } else {
-            let question = self.question_dialog(window, cx);
-            let show_composer = question.is_none()
-                && self
-                    .controller
-                    .read(cx)
-                    .model()
-                    .controls
-                    .selected_child
-                    .is_none();
-            let live_strip = self.live_activity_strip(question.is_some() || show_composer, cx);
-            let has_live_strip = live_strip.is_some();
-            let mut center = div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex()
-                .flex_col()
-                .child(div().flex_1().min_h_0().child(self.transcript.clone()))
-                .children(live_strip);
-            if let Some(question) = question {
-                center = center.child(question);
-            } else if show_composer {
-                center = center.child(self.composer_view(has_live_strip, window, cx));
-            }
-            let center = center
-                .child(self.status_bar(transcript_width, window, cx))
-                .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                    this.selection
-                        .on_pane_mouse_move(SelectionPane::Main, event, window, cx);
-                }))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                        this.selection
-                            .on_pane_mouse_down(SelectionPane::Main, event, cx);
-                    }),
-                )
-                .text_selection_scope(self.selection.scope_for(SelectionPane::Main));
             let mut body = div().flex_1().min_h_0().flex().relative();
             if visible {
                 body = body.child(self.sidebar(window, cx));
             }
-            body = body.child(center);
-            if let Some(file) = self.file_panel(window, cx) {
-                body = body.child(file);
-            } else if let Some(side) = self.side_chat_panel(window, cx) {
-                body = body.child(side);
-            } else if let Some(plan) = self.plan_panel(cx) {
-                body = body.child(plan);
-            } else if let Some(mcp) = self.mcp_panel(window, cx) {
-                body = body.child(mcp);
-            } else if let Some(jobs) = self.jobs_panel(window, cx) {
-                body = body.child(jobs);
-            } else if let Some(subtasks) = self.subtasks_panel(window, cx) {
-                body = body.child(subtasks);
+            for pane in [panels.left, panels.right].into_iter().flatten() {
+                let content = match pane {
+                    Pane::Main => Some(self.main_panel(transcript_width, window, cx)),
+                    Pane::Side => self.side_chat_panel(window, cx),
+                    Pane::File => self.file_panel(window, cx),
+                    Pane::Plan => self.plan_panel(cx),
+                    Pane::Mcp => self.mcp_panel(window, cx),
+                    Pane::Jobs => self.jobs_panel(window, cx),
+                    Pane::Subtasks => self.subtasks_panel(window, cx),
+                };
+                body = body.children(content);
             }
             root = root.child(body.child(self.selection.tracker(cx.weak_entity())));
         }

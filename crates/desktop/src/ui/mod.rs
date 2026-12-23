@@ -7,6 +7,7 @@ mod git_diff_surface;
 mod git_graph;
 mod images;
 mod jobs;
+mod layout;
 mod markdown_preview;
 pub mod math;
 mod mcp;
