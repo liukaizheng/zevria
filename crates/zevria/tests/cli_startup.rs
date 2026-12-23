@@ -298,3 +298,31 @@ fn killing_the_sdk_direct_child_helper_terminates_its_job() {
     std::thread::sleep(std::time::Duration::from_secs(2));
     assert!(!workspace.path().join("leaked").exists());
 }
+
+#[test]
+fn first_run_does_not_create_mcp_and_rejects_legacy_keys_even_with_a_sibling() {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let directory = home.path().join(".zevria");
+    let run = || {
+        command(home.path(), workspace.path())
+            .arg("--acp")
+            .output()
+            .unwrap()
+    };
+    let first = run();
+    assert!(!first.status.success());
+    let main = directory.join("config.toml");
+    let mcp = directory.join("mcp.toml");
+    assert!(directory.join("models.jsonc").is_file() && main.is_file());
+    assert!(!mcp.exists());
+    std::fs::write(&main, "[mcp.servers.old]\ncommand='never-disclose'").unwrap();
+    std::fs::write(&mcp, "[mcp]\nenabled=false").unwrap();
+    let legacy = run();
+    assert!(!legacy.status.success());
+    let stderr = String::from_utf8_lossy(&legacy.stderr);
+    assert!(
+        stderr.contains("mcp.toml") && !stderr.contains("never-disclose"),
+        "{stderr}"
+    );
+}

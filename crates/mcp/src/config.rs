@@ -10,11 +10,14 @@ use anyhow::{Context as _, ensure};
 use http::HeaderName;
 use serde::Deserialize;
 use url::Url;
-use zevria_foundation::{AcpMcpServerSpec, McpServerName, McpTransportSummary, PlanMcpPolicy};
+use zevria_foundation::{
+    AcpMcpServerSpec, McpProjectView, McpServerName, McpServerOrigin, McpServerStatus,
+    McpServerSummary, McpTransportSummary, PlanMcpPolicy,
+};
 
 pub use crate::credential::McpCredentialSource;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct McpConfig {
     pub enabled: bool,
@@ -269,10 +272,48 @@ impl McpServerConfig {
         Ok(())
     }
 
+    pub fn summary(
+        &self,
+        name: &McpServerName,
+        origin: McpServerOrigin,
+        active: bool,
+        replaces_global: bool,
+    ) -> McpServerSummary {
+        McpServerSummary {
+            name: name.clone(),
+            origin,
+            replaces_global,
+            enabled: self.enabled,
+            transport: self.transport_summary(),
+            status: if active && self.enabled {
+                McpServerStatus::Disconnected
+            } else {
+                McpServerStatus::Disabled
+            },
+            plan_mode: self.plan_mode,
+            plan_tool_count: self.plan_tools.len(),
+            required: self.required,
+            credential_helper: self
+                .bearer_token
+                .iter()
+                .chain(self.headers.values())
+                .any(McpCredentialSource::is_command),
+            tool_count: 0,
+            resource_count: 0,
+            prompt_count: 0,
+            connect_ms: None,
+        }
+    }
+
     pub fn transport_summary(&self) -> McpTransportSummary {
         match self.kind() {
             McpTransportKind::Stdio => McpTransportSummary::Stdio {
-                command: self.command.clone().unwrap_or_default(),
+                command: self
+                    .command
+                    .as_deref()
+                    .unwrap_or_default()
+                    .escape_debug()
+                    .to_string(),
                 // Arguments may contain API keys. The view conveys their count, never their values.
                 args: vec!["[redacted]".into(); self.args.len()],
             },
@@ -315,14 +356,32 @@ pub fn redact_url(value: &str) -> String {
     Url::parse(value)
         .ok()
         .filter(|url| matches!(url.scheme(), "http" | "https"))
-        .map(|url| format!("{}{}", url.origin().ascii_serialization(), url.path()))
+        .map(|url| url.origin().ascii_serialization())
         .unwrap_or_else(|| "[invalid URL]".into())
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct McpConfigSource {
     pub config: McpConfig,
     pub revision: String,
+    pub global_file: Option<String>,
+    pub project: Option<McpProjectView>,
+    /// Each project server maps to whether it replaced a global definition.
+    pub project_servers: BTreeMap<McpServerName, bool>,
+}
+
+impl McpConfigSource {
+    pub fn origin(&self, name: &McpServerName) -> McpServerOrigin {
+        if self.project_servers.contains_key(name) {
+            McpServerOrigin::Project
+        } else {
+            McpServerOrigin::Config
+        }
+    }
+
+    pub fn replaces_global(&self, name: &McpServerName) -> bool {
+        self.project_servers.get(name).copied().unwrap_or(false)
+    }
 }
 
 pub trait McpConfigPersister: Send + Sync {

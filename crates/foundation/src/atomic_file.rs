@@ -7,6 +7,15 @@ use anyhow::Context as _;
 /// Atomically replace `path` with `contents` after fully writing and syncing a
 /// unique sibling temporary file. Existing permissions are preserved.
 pub fn replace(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
+    replace_checked(path, contents, || Ok(()))
+}
+
+/// Revalidate a transaction after staging, immediately before publication.
+pub fn replace_checked(
+    path: &Path,
+    contents: &[u8],
+    check: impl FnOnce() -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
     let parent = path
         .parent()
         .with_context(|| format!("{} has no parent directory", path.display()))?;
@@ -23,6 +32,7 @@ pub fn replace(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
         .and_then(|()| staged.flush())
         .and_then(|()| staged.as_file().sync_all())
         .with_context(|| format!("failed to write the staged file for {}", path.display()))?;
+    check()?;
     staged.persist(path).map_err(|error| {
         anyhow::Error::from(error.error)
             .context(format!("failed to replace {} atomically", path.display()))

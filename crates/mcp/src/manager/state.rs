@@ -161,14 +161,9 @@ impl Entry {
         }
     }
 
-    pub(super) fn summary(&self) -> McpServerSummary {
+    pub(super) fn summary(&self, source: &McpConfigSource) -> McpServerSummary {
         McpServerSummary {
-            name: self.server.clone(),
-            origin: self.origin,
-            enabled: self.config.enabled,
             status: self.status(),
-            transport: self.config.transport_summary(),
-            plan_mode: self.config.plan_mode,
             tool_count: self
                 .catalog
                 .tools
@@ -178,12 +173,18 @@ impl Entry {
             resource_count: self.catalog.resources.len() + self.catalog.templates.len(),
             prompt_count: self.catalog.prompts.len(),
             connect_ms: self.connect_ms,
+            ..self.config.summary(
+                &self.server,
+                self.origin,
+                source.config.enabled,
+                source.replaces_global(&self.server),
+            )
         }
     }
 
-    pub(super) fn detail(&self) -> McpServerDetail {
+    pub(super) fn detail(&self, source: &McpConfigSource) -> McpServerDetail {
         McpServerDetail {
-            summary: self.summary(),
+            summary: self.summary(source),
             server_info: self.catalog.server_info.clone(),
             instructions: self
                 .catalog

@@ -2,7 +2,9 @@
 use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::{Frame, layout::Rect, style::Style, text::Line, widgets::Paragraph};
 use zevria_foundation::{McpServerStatus, SessionMode};
-use zevria_presentation::mcp::{McpInspector, McpTab, status_label, tool_policy, transport_label};
+use zevria_presentation::mcp::{
+    self, McpInspector, McpTab, status_label, tool_policy, transport_label,
+};
 use zevria_session_api::TurnCommand;
 
 use crate::{input::UserInput, theme::theme};
@@ -205,7 +207,7 @@ impl McpOverlay {
         } else if i.server.is_some() {
             "j/k move   Tab section   Enter run prompt   Esc back"
         } else {
-            "j/k move   Enter inspect   Space toggle   r reconnect   R reload   Esc close"
+            "j/k move   Enter inspect   Space toggle   r connect   R reload   Esc"
         };
         let inner =
             zevria_tui_widgets::overlay::modal(frame, area, Line::raw(title), Line::raw(keys));
@@ -225,6 +227,13 @@ impl McpOverlay {
         }
         let mut rows: Vec<(String, Style)> = vec![];
         let selected;
+        let reopen = i.view.as_ref().is_some_and(|v| v.reopen_required);
+        if reopen {
+            header.push(Line::styled(
+                mcp::REOPEN,
+                Style::default().fg(ink.feedback.warning),
+            ));
+        }
         if let Some(draft) = &i.draft {
             header.push(Line::raw(format!(
                 "Run {}:{}",
@@ -251,6 +260,11 @@ impl McpOverlay {
                 status_label(&detail.summary.status),
                 transport_label(&detail.summary.transport)
             )));
+            header.push(Line::raw(format!(
+                "{}  {}",
+                mcp::source_label(&detail.summary),
+                mcp::policy_label(&detail.summary)
+            )));
             if let McpServerStatus::Failed { error, stderr_tail } = &detail.summary.status {
                 header.push(Line::styled(
                     error.clone(),
@@ -268,7 +282,7 @@ impl McpOverlay {
                     );
                 }
             }
-            if matches!(detail.summary.status, McpServerStatus::Pending) {
+            if !reopen && matches!(detail.summary.status, McpServerStatus::Pending) {
                 header.push(Line::styled(
                     "Will connect on first prompt, or press r to connect now.",
                     Style::default().fg(ink.text.muted),
@@ -308,8 +322,26 @@ impl McpOverlay {
             selected = self.row;
         } else {
             if let Some(view) = &i.view {
+                if let Some(global) = &view.global_file {
+                    header.push(Line::styled(
+                        format!("Global: {global}"),
+                        Style::default().fg(ink.text.muted),
+                    ));
+                }
+                if let Some(project) = &view.project {
+                    header.push(Line::styled(
+                        format!("Project: {}", project.file),
+                        Style::default().fg(ink.text.muted),
+                    ));
+                    if let Some(error) = &project.error {
+                        header.push(Line::styled(
+                            error.clone(),
+                            Style::default().fg(ink.feedback.warning),
+                        ));
+                    }
+                }
                 if !view.enabled {
-                    header.push(Line::raw("MCP is disabled in config.toml."));
+                    header.push(Line::raw("MCP is disabled in global mcp.toml."));
                 }
                 for server in &view.servers {
                     let (glyph, color) = match server.status {
@@ -319,7 +351,7 @@ impl McpOverlay {
                     };
                     let text = match &server.status {
                         McpServerStatus::Failed { error, .. } => error.clone(),
-                        McpServerStatus::Pending => "connects on first prompt".into(),
+                        McpServerStatus::Pending if !reopen => "connects on first prompt".into(),
                         McpServerStatus::Connecting => "connecting…".into(),
                         _ => format!(
                             "{} tools / {} resources / {} prompts",
@@ -332,15 +364,18 @@ impl McpOverlay {
                     };
                     rows.push((
                         format!(
-                            "{glyph} {}  {} / {transport}   {text}",
+                            "{glyph} {}  [{}]  {} / {transport}   {text}",
                             server.name,
+                            mcp::source_label(server),
                             status_label(&server.status)
                         ),
                         Style::default().fg(color),
                     ));
                 }
-                if view.servers.is_empty() {
-                    header.push(Line::raw("No servers. Add [mcp.servers] in config.toml."));
+                if view.servers.is_empty() && view.project.is_none() {
+                    header.push(Line::raw(
+                        "Add servers to mcp.toml or .zevria/mcp.toml and reopen.",
+                    ));
                 }
             }
             selected = self.server_row;
@@ -383,6 +418,9 @@ mod tests {
         overlay.inspector.commands.clear();
         overlay.inspector.view = Some(McpManagementView {
             revision: "view".into(),
+            global_file: None,
+            project: None,
+            reopen_required: false,
             enabled: true,
             selected: None,
             diagnostics: vec![],
@@ -399,6 +437,10 @@ mod tests {
                         args: vec![],
                     },
                     plan_mode: PlanMcpPolicy::ReadOnly,
+                    required: false,
+                    credential_helper: false,
+                    replaces_global: false,
+                    plan_tool_count: 0,
                     tool_count: 1,
                     resource_count: 0,
                     prompt_count: 0,

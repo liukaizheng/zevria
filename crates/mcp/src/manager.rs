@@ -41,6 +41,7 @@ pub struct McpManager {
     tools: ToolServerHandle,
     workspace: PathBuf,
     root: Option<String>,
+    execution: bool,
     delegated: BTreeMap<McpServerName, McpServerConfig>,
     store: Option<Arc<dyn McpConfigPersister>>,
     this: Weak<Self>,
@@ -90,6 +91,8 @@ impl McpManager {
             tools,
             workspace,
             root,
+            execution: source.config.enabled
+                && (!source.config.servers.is_empty() || !specs.is_empty()),
             delegated: specs,
             store,
             this: this.clone(),
@@ -97,7 +100,7 @@ impl McpManager {
         });
         manager.validate_delegation(&source.config)?;
         let entries = manager
-            .server_configs(&source.config)
+            .server_configs(&source)
             .map(|(name, spec, origin)| {
                 (
                     name.clone(),
@@ -132,9 +135,13 @@ impl McpManager {
         Ok(manager)
     }
 
+    pub fn execution_available(&self) -> bool {
+        self.execution
+    }
+
     pub(super) fn pending_count(&self) -> usize {
         let state = self.state.read().unwrap();
-        if self.stop.is_cancelled() || !state.source.config.enabled {
+        if !self.execution || self.stop.is_cancelled() || !state.source.config.enabled {
             return 0;
         }
         state
@@ -303,12 +310,13 @@ impl McpManager {
 
     fn server_configs<'a>(
         &'a self,
-        config: &'a McpConfig,
+        source: &'a McpConfigSource,
     ) -> impl Iterator<Item = (&'a McpServerName, &'a McpServerConfig, McpServerOrigin)> {
-        config
+        source
+            .config
             .servers
             .iter()
-            .map(|(name, spec)| (name, spec, McpServerOrigin::Config))
+            .map(|(name, spec)| (name, spec, source.origin(name)))
             .chain(
                 self.delegated
                     .iter()
@@ -426,6 +434,61 @@ impl McpManager {
         closed()
     }
 
+    // Update a management-only session or retire an invalid configuration
+    // without starting any connections.
+    async fn install_offline(&self, source: McpConfigSource) -> McpManagementResult {
+        let (retiring, changed) = {
+            let mut state = self.state.write().unwrap();
+            if self.stop.is_cancelled() {
+                return closed();
+            }
+            let mut previous = std::mem::take(&mut state.entries);
+            for (name, spec, origin) in self.server_configs(&source) {
+                let same = previous.get(name).is_some_and(|entry| {
+                    entry.origin == origin
+                        && entry.config == *spec
+                        && source.config.enabled == state.source.config.enabled
+                        && spec.startup_timeout(&source.config)
+                            == spec.startup_timeout(&state.source.config)
+                });
+                let entry = if same {
+                    previous.remove(name).unwrap()
+                } else {
+                    Entry::initial(name.clone(), origin, spec.clone(), source.config.enabled)
+                };
+                state.entries.insert(name.clone(), entry);
+            }
+            let retiring = previous
+                .into_values()
+                .filter_map(|entry| entry.connection)
+                .map(|conn| {
+                    conn.stop.cancel();
+                    (conn.stop.clone(), conn.closed.clone())
+                })
+                .collect::<Vec<_>>();
+            state.source = source;
+            state.pending_diagnostics.clear();
+            state.generation += 1;
+            state.rebuild_access_index();
+            state.sync_needed = true;
+            (retiring, state.changed(false))
+        };
+        self.publish_registry();
+        signal(&self.changes);
+        close_connections(retiring, Duration::from_secs(5)).await;
+        self.state.write().unwrap().sync_needed = false;
+        changed
+    }
+
+    async fn invalidate(&self, message: String) -> McpManagementResult {
+        // A broken reload must not keep an obsolete project or re-enable ACP.
+        let mut source = McpConfigSource::default();
+        source.config.enabled = false;
+        self.install_offline(source).await;
+        self.state.write().unwrap().sync_needed = true;
+        McpManagementResult::error("config", message)
+    }
+
     async fn mutate(&self, request: McpManagementRequest) -> McpManagementResult {
         let _operation = self.mutations.lock().await;
         if self.stop.is_cancelled() {
@@ -437,16 +500,14 @@ impl McpManager {
                     match tokio::task::spawn_blocking(move || store.load()).await {
                         Ok(Ok(source)) => source,
                         Ok(Err(error)) => {
-                            return McpManagementResult::error(
-                                "config",
-                                format!("Could not reload MCP configuration: {error}"),
-                            );
+                            return self
+                                .invalidate(format!("Could not reload MCP configuration: {error}"))
+                                .await;
                         }
                         Err(_) => {
-                            return McpManagementResult::error(
-                                "config",
-                                "Could not reload MCP configuration.",
-                            );
+                            return self
+                                .invalidate("Could not reload MCP configuration.".into())
+                                .await;
                         }
                     }
                 } else {
@@ -457,16 +518,18 @@ impl McpManager {
                     .validate()
                     .and_then(|()| self.validate_delegation(&source.config))
                 {
-                    return McpManagementResult::error(
-                        "config",
-                        format!("Could not reload MCP configuration: {error}"),
-                    );
+                    return self
+                        .invalidate(format!("Could not reload MCP configuration: {error}"))
+                        .await;
+                }
+                if !self.execution {
+                    return self.install_offline(source).await;
                 }
                 let mut preserved = BTreeSet::new();
                 let mut reopen = Vec::new();
                 let retiring = {
                     let state = self.state.read().unwrap();
-                    for (name, spec, origin) in self.server_configs(&source.config) {
+                    for (name, spec, origin) in self.server_configs(&source) {
                         if source.config.enabled
                             && state.entries.get(name).is_some_and(|entry| {
                                 entry.config == *spec
@@ -498,6 +561,12 @@ impl McpManager {
                 .await
             }
             McpManagementRequest::Reconnect { server } => {
+                if !self.execution {
+                    return McpManagementResult::error(
+                        "inactive_session",
+                        "Start or reopen a session to connect MCP servers.",
+                    );
+                }
                 let (source, config, origin) = {
                     let state = self.state.read().unwrap();
                     let Some(entry) = state.entries.get(&server) else {
@@ -535,7 +604,7 @@ impl McpManager {
                             format!("Unknown MCP server '{server}'."),
                         );
                     };
-                    if entry.origin != McpServerOrigin::Config {
+                    if entry.origin == McpServerOrigin::Acp {
                         return McpManagementResult::error(
                             "read_only",
                             "Edit this delegated server in the ACP client.",
@@ -577,6 +646,21 @@ impl McpManager {
                     } else {
                         state.changed(true)
                     };
+                }
+                let origin = source.origin(&server);
+                let ordinary_edit = {
+                    let state = self.state.read().unwrap();
+                    let mut expected = state.source.config.clone();
+                    expected.servers.get_mut(&server).unwrap().enabled = enabled;
+                    expected == source.config && origin == state.entries[&server].origin
+                };
+                if !ordinary_edit {
+                    return self
+                        .invalidate("MCP changed during update; reload to review.".into())
+                        .await;
+                }
+                if !self.execution {
+                    return self.install_offline(source).await;
                 }
                 let config = source.config.servers[&server].clone();
                 let retiring = {
@@ -621,12 +705,7 @@ impl McpManager {
                     .await;
                 }
                 let entry = self
-                    .open(
-                        server.clone(),
-                        config,
-                        McpServerOrigin::Config,
-                        &source.config,
-                    )
+                    .open(server.clone(), config, origin, &source.config)
                     .await;
                 self.commit_opened([(server, entry)], |_| {}).await
             }

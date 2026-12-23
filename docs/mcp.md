@@ -4,8 +4,40 @@ Zevria connects interactive root sessions to Model Context Protocol (MCP) server
 
 ## Configure a server
 
-Add entries to your global `config.toml` (`$ZEVRIA_CONFIG` when nonempty,
-otherwise `~/.zevria/config.toml`). No MCP setup is necessary for ordinary sessions.
+Both files are optional. Zevria does not create them on first run.
+
+- **Global:** `~/.zevria/mcp.toml`, beside the resolved main configuration and `models.jsonc`. With `ZEVRIA_CONFIG=/x/work.toml`, use `/x/mcp.toml`. Main files in one directory share this file. Only here can `[mcp]` set defaults, the output budget and the master switch. `enabled = false` stops **all** sources, including ACP. Invalid global configuration is an error, not a fallback to defaults.
+- **Project:** `<startup-workspace>/.zevria/mcp.toml`, server definitions only. No Git-root search or following shell directory changes. Use a regular, unlinked file of at most 1 MiB. When the workspace is your home directory the default file counts only as global. Do not alias the files. Invalid project configuration loads no project entries but leaves global servers available.
+
+**Migration:** `config.toml` no longer accepts `mcp`. Move the whole `[mcp]` section and every subtable into the sibling `mcp.toml` manually. Check for duplicate names before combining files; do not overwrite existing entries. Keep the master switch and restrictions, and protect credentials (e.g. mode `0600`). There is no migration or fallback at runtime.
+
+### Share project servers
+
+For example, commit this to `.zevria/mcp.toml` without credentials:
+
+```toml
+[mcp.servers.docs]
+command = "./bin/docs-server"
+plan_mode = "none"
+```
+
+**Project servers load automatically.** There is no approval step. Enabled
+servers can run commands and credential helpers with your OS permissions or
+contact remote endpoints on the first prompt, on explicit connection or during
+live discovery. Check `.zevria/mcp.toml` and the programs it references before
+using a new checkout. `zevria mcp list` shows the effective sources offline.
+
+A project definition replaces the entire same-name global definition without
+inheriting credentials, arguments or permissions. `zevria mcp disable docs`
+edits only the project file and keeps global `docs` masked. The change can be
+shared via Git. Removing the project entry restores its global counterpart.
+Other global names still work; toggling one writes only global `mcp.toml`.
+
+Start or reopen a session for the first MCP configuration. Sessions already
+using MCP can adopt external changes with idle `/mcp` → `R` (Desktop: Reload).
+Edits are not broadcast to other running sessions.
+
+### Global example
 
 For guided setup, ask “Add the `notes` MCP server at
 `https://notes.example.org/mcp`.” The built-in `mcp-setup` skill needs no
@@ -47,7 +79,7 @@ plan_tools = ["search_notes"]
 
 Names use 1–48 lowercase ASCII letters, digits, hyphens, or underscores. Do not start or end with punctuation or use `__`. Zevria infers the transport from `command` or `url`; use only one transport's settings. Stdio runs the executable directly, not through a shell, and resolves relative `cwd` from the startup workspace. HTTP connections do not follow redirects. Use HTTPS for credentials except on a trusted loopback endpoint.
 
-A bearer token or custom header can be a literal string or a helper command. Helpers run without interaction or shell interpolation; relative executable paths resolve next to `config.toml`. A helper prints a single UTF-8 HTTP header value to stdout. Zevria bounds the output and runtime, caches successful values for the configured interval, and retries once with refreshed command credentials after HTTP 401. Use `bearer_token` without the `Bearer ` prefix, or a custom `Authorization` header, not both. URLs in the inspector omit query strings, and credentials, environment values, and stdio arguments are not included in inspection output. A server's own results or diagnostics can still contain sensitive material.
+A bearer token or custom header can be a literal string or a helper command. Helpers run without interaction or shell interpolation; relative executable paths resolve next to the `mcp.toml` defining the server. A helper prints a single UTF-8 HTTP header value to stdout. Zevria bounds the output and runtime, caches successful values for the configured interval, and retries once with refreshed command credentials after HTTP 401. Use `bearer_token` without the `Bearer ` prefix, or a custom `Authorization` header, not both. URLs in the inspector omit paths and query strings, and credentials, environment values, and stdio arguments are not included in inspection output. A server's own results or diagnostics can still contain sensitive material.
 
 Use `enabled = false` to keep a server in configuration without starting it. Enabled servers validate at session open and connect lazily on the first prompt (or on demand from `/mcp`) so creating and resuming sessions stays fast. An unavailable optional server is reported as a diagnostic notice and in the inspector; `required = true` rejects prompt turns until the server connects or is disabled. Set individual startup and tool timeouts on a server to override the global defaults. Text results share the configured byte budget; supported images are checked and prepared separately using Zevria's image pipeline. Oversized and unsupported results may be truncated or replaced with a notice.
 
@@ -86,10 +118,10 @@ run a credential helper, but they don't call tools or prompts and never start
 disabled servers. `inspect` is scoped to the named server; its exit status can
 be zero for a disabled target, so check the selected connection state. Use
 `test <name>` for a scoped readiness check; `test` returns nonzero for failed
-connections. No subcommand requires `models.jsonc` or provider credentials.
+connections. These commands resolve the main file path but neither read nor create the main or model files.
 
 ## ACP and caching
 
-Interactive ACP clients may supply `mcpServers` to `session/new`, `session/load`, or `session/resume`. Stdio and Streamable HTTP are supported; legacy SSE is rejected. Delegated servers are session-local, must use distinct names, and do not change `config.toml`. Supply the delegation again on a later load or resume. See [ACP agent](acp-agent.md) for the trust boundary.
+Interactive ACP clients may supply `mcpServers` to `session/new`, `session/load`, or `session/resume`. Stdio and Streamable HTTP are supported; legacy SSE is rejected. Delegated servers are session-local, must use distinct names, and never write either `mcp.toml`. Supply the delegation again on a later load or resume. See [ACP agent](acp-agent.md) for the trust boundary.
 
-Without configured or delegated servers, Zevria registers no MCP resource helpers and leaves the existing instruction and tool bytes unchanged. With MCP active, the fixed instructions contain no server names, tool names or server-supplied instructions. Zevria pins the initial tool list for the active history window; newly discovered or revised tools are appended as additional declarations. Providers configured for inline declarations keep the top-level tools unchanged; provider compatibility modes that fold declarations into top-level tools cannot preserve that part of the wire prefix. Server instructions and revocations are separate ordered records. Disabling a tool changes execution permission immediately at the boundary; it does not rewrite past declarations. Compaction can install a new initial list.
+Without effective or delegated servers, Zevria registers no MCP resource helpers and leaves the existing instruction and tool bytes unchanged. With MCP active, the fixed instructions contain no server names, tool names or server-supplied instructions. Zevria pins the initial tool list for the active history window; newly discovered or revised tools are appended as additional declarations. Providers configured for inline declarations keep the top-level tools unchanged; provider compatibility modes that fold declarations into top-level tools cannot preserve that part of the wire prefix. Server instructions and revocations are separate ordered records. Disabling a tool changes execution permission immediately at the boundary; it does not rewrite past declarations. Compaction can install a new initial list.

@@ -103,7 +103,7 @@ async fn main() {
             "stdio": {"command":exe,"args":["--serve"],"cwd":"fixture","env":{"MCP_FIXTURE_VALUE":"piped correctly"},"required":true},
             "bad": {"command":exe,"args":["--serve","--fail"],"env":{"FIXTURE_SECRET":"private-test-secret"},"required":required}
         }
-    })).unwrap() }
+    })).unwrap(), ..Default::default() }
     };
     let tools = ToolServer::new().run();
     let manager = McpManager::start(
@@ -146,8 +146,7 @@ async fn main() {
                 "stubborn": {"command":exe,"args":["--serve","--ignore-eof"],"cwd":"fixture","required":true}
             }
         }))
-        .unwrap(),
-    };
+        .unwrap(), ..Default::default() };
     let manager = McpManager::start(stubborn, vec![], dir.path().into(), tools.clone(), None)
         .await
         .unwrap();
@@ -167,6 +166,7 @@ async fn main() {
     );
     disconnected_resource_server_denies_dispatch_before_registry_sync().await;
     reload_preserves_unchanged_server().await;
+    changing_origin_reconnects_identical_stdio().await;
     shutdown_interrupts_pending_handshake().await;
     shutdown_rejects_reload_and_enable_commits().await;
     aborted_disable_keeps_catalog_invalidation_pending().await;
@@ -190,6 +190,7 @@ async fn disconnected_resource_server_denies_dispatch_before_registry_sync() {
             }
         }))
         .unwrap(),
+        ..Default::default()
     };
     let manager = McpManager::start(source, vec![], dir.path().into(), tools.clone(), None)
         .await
@@ -260,6 +261,7 @@ async fn reload_preserves_unchanged_server() {
             }
         }))
         .unwrap(),
+        ..Default::default()
     };
     let store = Arc::new(Store(Mutex::new(source.clone())));
     let manager = McpManager::start(
@@ -323,8 +325,7 @@ async fn parked_manager(dir: &Path) -> (Arc<McpManager>, Arc<Store>) {
                 "parked": {"command":std::env::current_exe().unwrap(),"args":["--serve","--park"],"enabled":false}
             }
         }))
-        .unwrap(),
-    };
+        .unwrap(), ..Default::default() };
     let store = Arc::new(Store(Mutex::new(source.clone())));
     let manager = McpManager::start(
         source,
@@ -438,8 +439,7 @@ async fn aborted_disable_keeps_catalog_invalidation_pending() {
             "servers": {
                 "fixture": {"command":std::env::current_exe().unwrap(),"args":["--serve"],"required":true}
             }
-        })).unwrap(),
-    };
+        })).unwrap(), ..Default::default() };
     let store = Arc::new(Store(Mutex::new(source.clone())));
     let tools = ToolServer::new().run();
     let manager = McpManager::start(
@@ -508,8 +508,7 @@ async fn lazy_manager_defers_spawning_until_ensure_connected() {
                 "disabled": {"command": exe, "args": ["--serve", "--count"], "cwd": "disabled", "enabled": false}
             }
         }))
-        .unwrap(),
-    };
+        .unwrap(), ..Default::default() };
     let tools = ToolServer::new().run();
     let manager = McpManager::new(source, vec![], dir.path().into(), tools.clone(), None).unwrap();
     for name in ["alpha", "beta", "disabled"] {
@@ -599,6 +598,7 @@ async fn lazy_connect_cancellation_aborts_handshake_and_restores_pending() {
             }
         }))
         .unwrap(),
+        ..Default::default()
     };
     let tools = ToolServer::new().run();
     let manager = McpManager::new(source, vec![], dir.path().into(), tools.clone(), None).unwrap();
@@ -647,8 +647,7 @@ async fn lazy_required_failure_retries_while_optional_failure_warns_once() {
                 "req": {"command": exe, "args": ["--serve", "--fail-if-exists"], "cwd": "req", "required": true}
             }
         }))
-        .unwrap(),
-    };
+        .unwrap(), ..Default::default() };
     let tools = ToolServer::new().run();
     let manager = McpManager::new(source, vec![], dir.path().into(), tools.clone(), None).unwrap();
     let first = manager
@@ -679,4 +678,62 @@ async fn lazy_required_failure_retries_while_optional_failure_warns_once() {
     assert_eq!(manager.pending_server_count(), 0);
     assert!(tools.snapshot().contains("mcp__req__env"));
     manager.shutdown(Duration::from_secs(2)).await;
+}
+
+async fn changing_origin_reconnects_identical_stdio() {
+    use zevria_foundation::{McpProjectView, McpServerOrigin};
+    let dir = tempfile::tempdir().unwrap();
+    let source = McpConfigSource { config: serde_json::from_value(json!({
+        "servers": { "same": { "command": std::env::current_exe().unwrap(), "args": ["--serve", "--count", "--resources"] } }
+    })).unwrap(), ..Default::default() };
+    let name: McpServerName = "same".parse().unwrap();
+    let store = Arc::new(Store(Mutex::new(source.clone())));
+    let tools = ToolServer::new().run();
+    let manager = McpManager::start(
+        source,
+        vec![],
+        dir.path().into(),
+        tools.clone(),
+        Some(store.clone()),
+    )
+    .await
+    .unwrap();
+    let wire = "mcp__same__env";
+    let launches = || {
+        std::fs::read_to_string(dir.path().join("launches"))
+            .unwrap()
+            .lines()
+            .count()
+    };
+    assert_eq!(launches(), 1);
+    for (origin, count) in [(McpServerOrigin::Project, 2), (McpServerOrigin::Config, 3)] {
+        {
+            let mut next = store.0.lock().unwrap();
+            next.revision = count.to_string();
+            if origin == McpServerOrigin::Project {
+                next.project = Some(McpProjectView {
+                    file: "project".into(),
+                    error: None,
+                });
+                next.project_servers.insert(name.clone(), true);
+            } else {
+                next.project = None;
+                next.project_servers.clear();
+            }
+        }
+        assert!(matches!(
+            manager.manage(McpManagementRequest::Reload).await,
+            McpManagementResult::Changed { connected: 1, .. }
+        ));
+        let view = list_view(&manager);
+        assert_eq!(view.servers[0].origin, origin);
+        assert_eq!(
+            view.servers[0].replaces_global,
+            origin == McpServerOrigin::Project
+        );
+        assert_eq!(launches(), count);
+        assert!(manager.tool_allowed(McpToolAccess::AllEnabled, wire));
+        assert!(tools.snapshot().contains(wire));
+    }
+    manager.shutdown(Duration::from_secs(1)).await;
 }

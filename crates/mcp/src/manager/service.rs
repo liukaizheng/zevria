@@ -13,11 +13,7 @@ use zevria_foundation::{
 };
 use zevria_session_api::mcp::{McpEnsureOutcome, McpSessionService, McpSyncSummary};
 
-use super::{
-    McpManager,
-    connection::Connection,
-    state::{Entry, Target},
-};
+use super::{McpManager, connection::Connection, state::Target};
 use crate::{catalog::read_only, convert::get_prompt_result_to_user_prompt, transport};
 
 impl McpManager {
@@ -141,7 +137,7 @@ impl McpSessionService for McpManager {
         let state = self.state.read().unwrap();
         let selected = match request {
             McpManagementRequest::Inspect { server } => match state.entries.get(server) {
-                Some(entry) => Some(entry.detail()),
+                Some(entry) => Some(entry.detail(&state.source)),
                 None => {
                     return McpManagementResult::error(
                         "not_found",
@@ -157,7 +153,11 @@ impl McpSessionService for McpManager {
                 );
             }
         };
-        let servers: Vec<_> = state.entries.values().map(Entry::summary).collect();
+        let servers: Vec<_> = state
+            .entries
+            .values()
+            .map(|entry| entry.summary(&state.source))
+            .collect();
         let diagnostics = servers
             .iter()
             .filter_map(|server| match &server.status {
@@ -170,6 +170,11 @@ impl McpSessionService for McpManager {
         McpManagementResult::View {
             view: Box::new(McpManagementView {
                 revision: state.revision(),
+                global_file: state.source.global_file.clone(),
+                project: state.source.project.clone(),
+                reopen_required: !self.execution
+                    && state.source.config.enabled
+                    && !state.entries.is_empty(),
                 enabled: state.source.config.enabled,
                 servers,
                 selected,

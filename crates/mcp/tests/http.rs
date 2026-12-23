@@ -46,6 +46,7 @@ async fn http_discovery_calls_policy_notifications_and_cleanup() {
             "servers":{"fixture":{"url":url,"required":true}}
         }))
         .unwrap(),
+        ..Default::default()
     };
     let manager = McpManager::start(source, vec![], dir.path().into(), tools.clone(), None)
         .await
@@ -175,6 +176,7 @@ async fn aborting_startup_closes_a_parked_http_handshake_socket() {
                 "servers": { "parked": { "url": format!("http://{address}/mcp") } }
             }))
             .unwrap(),
+            ..Default::default()
         };
         let startup = tokio::spawn(McpManager::start(
             source,
@@ -229,7 +231,7 @@ async fn http_refreshes_command_credentials_after_401_and_hides_url_query() {
         "servers":{"fixture":{"url":format!("{url}?secret=url-private"),"required":true,"bearer_token":{
             "command":"/bin/sh", "args":["-c","printf x >> count; cat count"]
         }}}
-    })).unwrap() };
+    })).unwrap(), ..Default::default() };
     source.config.bind_config_directory(dir.path());
     assert!(!format!("{source:?}").contains("url-private"));
     let manager = McpManager::start(
@@ -263,6 +265,7 @@ async fn lazy_http_manager_defers_connection_until_ensure_connected_and_cancella
             "servers": { "parked": { "url": format!("http://{address}/mcp") } }
         }))
         .unwrap(),
+        ..Default::default()
     };
     let manager = McpManager::new(
         source,
@@ -320,4 +323,94 @@ async fn lazy_http_manager_defers_connection_until_ensure_connected_and_cancella
     );
     assert_eq!(manager.pending_server_count(), 1);
     manager.shutdown(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn project_conflicts_with_acp_and_removal_retires_live_http_catalog() {
+    struct Reload(McpConfigSource);
+    impl zevria_mcp::McpConfigPersister for Reload {
+        fn load(&self) -> anyhow::Result<McpConfigSource> {
+            Ok(self.0.clone())
+        }
+        fn set_enabled(
+            &self,
+            _: &str,
+            _: &McpServerName,
+            _: bool,
+        ) -> anyhow::Result<McpConfigSource> {
+            unreachable!()
+        }
+    }
+    let fixture = Fixture::default();
+    let (url, task) = server(fixture.clone(), false, true).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut active = McpConfigSource {
+        config: serde_json::from_value(json!({"servers":{"fixture":{"url":url, "required":true}}}))
+            .unwrap(),
+        ..Default::default()
+    };
+    let name: McpServerName = "fixture".parse().unwrap();
+    active.project = Some(McpProjectView {
+        file: "project".into(),
+        error: None,
+    });
+    active.project_servers.insert(name.clone(), false);
+    let empty = McpConfigSource::default();
+    let tools = ToolServer::new().run();
+    let new = |source, next, delegated| {
+        McpManager::new(
+            source,
+            delegated,
+            dir.path().into(),
+            tools.clone(),
+            Some(std::sync::Arc::new(Reload(next))),
+        )
+    };
+    let delegation = || {
+        vec![AcpMcpServerSpec::Http {
+            name: name.clone(),
+            url: url.clone(),
+            headers: Default::default(),
+        }]
+    };
+    assert!(new(active.clone(), empty.clone(), delegation()).is_err());
+    let acp = new(empty.clone(), empty.clone(), delegation()).unwrap();
+    assert_eq!(acp.pending_server_count(), 1);
+    acp.shutdown(Duration::from_secs(1)).await;
+    let dormant = new(empty.clone(), active.clone(), vec![]).unwrap();
+    dormant.manage(McpManagementRequest::Reload).await;
+    let McpManagementResult::View { view } = dormant.query_view(&McpManagementRequest::List) else {
+        panic!()
+    };
+    assert!(view.reopen_required);
+    assert_eq!(dormant.pending_server_count(), 0);
+    assert!(matches!(
+        dormant
+            .manage(McpManagementRequest::Reconnect {
+                server: name.clone()
+            })
+            .await,
+        McpManagementResult::Error { .. }
+    ));
+    dormant.shutdown(Duration::from_secs(1)).await;
+    assert_eq!(fixture.requests.load(Ordering::Relaxed), 0);
+    let manager = new(active, empty, vec![]).unwrap();
+    manager
+        .ensure_connected(CancellationToken::new(), true)
+        .await
+        .unwrap();
+    assert!(!manager.prompt_catalog().is_empty());
+    assert!(manager.tool_allowed(McpToolAccess::PlanScoped, "mcp__fixture__read"));
+    manager.manage(McpManagementRequest::Reload).await;
+    assert!(manager.prompt_catalog().is_empty());
+    assert!(
+        manager
+            .active_instructions(McpToolAccess::AllEnabled)
+            .is_empty()
+    );
+    assert!(!manager.tool_allowed(McpToolAccess::AllEnabled, "mcp__fixture__read"));
+    assert!(!tools.snapshot().contains(MCP_READ_RESOURCE_TOOL_NAME));
+    assert!(!tools.snapshot().contains("mcp__fixture__read"));
+    manager.shutdown(Duration::from_secs(1)).await;
+    task.abort();
 }

@@ -193,21 +193,29 @@ fn skill_settings_are_defaulted_strict_and_cannot_change_roots() {
 }
 
 #[test]
-fn full_config_scrubs_malformed_mcp_values_like_offline_config() {
+fn main_config_rejects_any_mcp_key_without_disclosing_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("config.toml");
+    let models = models_path_for(&main);
+    std::fs::write(&models, REQUIRED_MODELS).unwrap();
+    std::fs::write(dir.path().join("mcp.toml"), "[mcp]\nenabled = false").unwrap();
+    parse("# [mcp.servers.fixture]").unwrap();
     const SECRET: &str = "private-mcp-credential";
     for invalid in [
+        format!("{REQUIRED_CONFIG}\n[mcp]"),
         format!("mcp = '{SECRET}'\n{REQUIRED_CONFIG}"),
         format!("{REQUIRED_CONFIG}\n[mcp.servers.fixture]\nenabled = '{SECRET}'"),
         format!(
             "{REQUIRED_CONFIG}\n[mcp.servers.fixture]\nbearer_token = {{ command = ['{SECRET}'] }}"
         ),
     ] {
+        std::fs::write(&main, &invalid).unwrap();
         for error in [
             Config::parse(&invalid, REQUIRED_MODELS).unwrap_err(),
-            crate::mcp::parse_mcp_config(&invalid).unwrap_err(),
+            Config::load_existing(&main, &models).unwrap_err(),
         ] {
             let diagnostic = format!("{error:#}");
-            assert!(diagnostic.contains("invalid [mcp] structure, field name, or value type"));
+            assert!(diagnostic.contains("moved to mcp.toml"));
             assert!(!diagnostic.contains(SECRET));
         }
     }
@@ -238,10 +246,7 @@ fn load_existing_requires_a_regular_non_symlink_models_file() {
     std::fs::remove_dir(&models).unwrap();
     std::fs::rename(target, &models).unwrap();
     let loaded = crate::models::load(&path).unwrap();
-    assert_eq!(
-        loaded.mcp_revision,
-        crate::mcp::config_revision(REQUIRED_CONFIG)
-    );
+    assert_eq!(loaded.source_path.as_deref(), Some(path.as_path()));
 }
 
 #[test]

@@ -29,7 +29,7 @@ use zevria_acp::ExecutionProfile;
 use zevria_core::SessionEngine;
 use zevria_foundation::{AcpMcpServerSpec, McpToolAccess, ModelRole, SessionMode, SessionPolicies};
 use zevria_instructions::{SkillCatalog, SkillContext};
-use zevria_mcp::{McpConfigSource, McpManager};
+use zevria_mcp::{McpConfigPersister, McpConfigSource, McpManager};
 use zevria_provider::{OpenAiWebSearchExecutor, ProviderRouter, ProviderRouterFactory};
 use zevria_session_api::mcp::McpSessionService;
 use zevria_session_api::{
@@ -97,6 +97,8 @@ struct SessionServices {
     root: Option<RootServices>,
 }
 struct McpStartup {
+    store: Option<Arc<dyn McpConfigPersister>>,
+    execution: bool,
     source: McpConfigSource,
     delegated: Vec<AcpMcpServerSpec>,
     tools: ToolServerHandle,
@@ -435,24 +437,37 @@ async fn build_services(
         &resolved.model_config().session.preamble,
         &resolved.id,
     )?;
-    let startup_notices = startup_preflight(storage, &provider);
-    let source = McpConfigSource {
-        config: resolved.model_config().mcp.clone(),
-        revision: resolved.model_config().mcp_revision.clone(),
+    let mut startup_notices = startup_preflight(storage, &provider);
+    let store = config
+        .source_path
+        .as_ref()
+        .map(|main| {
+            crate::mcp::LocalMcpConfigStore::new(main, &resolved.workspace)
+                .map(|store| Arc::new(store) as Arc<dyn McpConfigPersister>)
+        })
+        .transpose()?;
+    let source = if let Some(store) = store.clone() {
+        tokio::task::spawn_blocking(move || store.load()).await??
+    } else {
+        McpConfigSource::default()
     };
-    let mcp = if source.config.enabled
-        && (!source.config.servers.is_empty() || !mcp_servers.is_empty())
-    {
+    if let Some(error) = source.project.as_ref().and_then(|p| p.error.as_ref()) {
+        startup_notices.push(format!("{error} See /mcp."));
+    }
+    let configured = !source.config.servers.is_empty() || !mcp_servers.is_empty();
+    let execution = source.config.enabled && configured;
+    if execution {
         policies.policy_mut(SessionMode::Build).mcp_access = McpToolAccess::AllEnabled;
         policies.policy_mut(SessionMode::Plan).mcp_access = McpToolAccess::PlanScoped;
-        Some(McpStartup {
+    }
+    let mcp =
+        (configured || source.project.is_some() || !source.config.enabled).then(|| McpStartup {
             source,
+            store,
+            execution,
             delegated: mcp_servers,
             tools: tools.clone(),
-        })
-    } else {
-        None
-    };
+        });
     Ok(SessionServices {
         provider,
         tools,
@@ -637,7 +652,9 @@ async fn build_engine(
     let (engine, root) = match root {
         Some((ensemble, requests, keepalive, skill_service, web_search)) => {
             let mut engine = engine
-                .with_incremental_tools(config.session.incremental_tools || mcp.is_some())
+                .with_incremental_tools(
+                    config.session.incremental_tools || mcp.as_ref().is_some_and(|m| m.execution),
+                )
                 .with_mode_management()
                 .with_idle_notifications()
                 .with_subtask_concurrency(config.session.max_concurrent_subtasks)
@@ -744,12 +761,10 @@ async fn build_engine(
         source,
         delegated,
         tools,
+        store,
+        ..
     }) = mcp
     {
-        let store = config.source_path.clone().map(|path| {
-            Arc::new(crate::mcp::LocalMcpConfigStore::new(path))
-                as Arc<dyn zevria_mcp::McpConfigPersister>
-        });
         let manager = McpManager::new(source, delegated, resolved.workspace.clone(), tools, store)?;
         engine = engine.with_mcp(manager.clone());
         Some(manager)
@@ -838,7 +853,7 @@ fn spawn(storage: OpenedStorage<'_>, built: BuiltEngine) -> anyhow::Result<Start
                     models: models.selections.clone(),
                     command: config.command_config,
                     web_search: config.web_search.clone(),
-                    mcp: mcp.clone(),
+                    mcp: mcp.clone().filter(|manager| manager.execution_available()),
                     mcp_tools: engine.side_chat_mcp_tools(),
                 },
                 side_loaded,

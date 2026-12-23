@@ -99,6 +99,11 @@ pub fn models_path_for(config: &Path) -> PathBuf {
     config.with_file_name(MODELS_FILE_NAME)
 }
 
+/// All main configurations in one directory share the same global MCP file.
+pub fn mcp_path_for(config: &Path) -> PathBuf {
+    config.with_file_name("mcp.toml")
+}
+
 /// Stable configured identity of one provider/model profile.
 ///
 /// Both components are user-owned, case-sensitive durable identities. The

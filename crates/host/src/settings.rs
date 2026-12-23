@@ -34,7 +34,7 @@ pub(crate) fn transaction_for<T>(
     Ok(prepared)
 }
 
-struct ConfigurationLock {
+pub(crate) struct ConfigurationLock {
     file: std::fs::File,
 }
 
@@ -53,7 +53,7 @@ impl Drop for ConfigurationLock {
     }
 }
 
-fn lock_configuration(path: &Path) -> anyhow::Result<ConfigurationLock> {
+pub(crate) fn lock_configuration(path: &Path) -> anyhow::Result<ConfigurationLock> {
     // Compatibility: all writers keep the original stable skill-lock inode.
     let mut name = path.as_os_str().to_os_string();
     name.push(".skills.lock");
@@ -65,7 +65,7 @@ fn lock_configuration(path: &Path) -> anyhow::Result<ConfigurationLock> {
     Ok(ConfigurationLock { file: lock })
 }
 
-fn regular_writable(path: &Path) -> anyhow::Result<()> {
+pub(crate) fn regular_writable(path: &Path) -> anyhow::Result<()> {
     let metadata = std::fs::symlink_metadata(path)
         .context("mutation requires an existing regular configuration file")?;
     #[cfg(windows)]

@@ -733,6 +733,40 @@ impl zevria_session_api::mcp::McpSessionService for McpFixture {
 }
 
 #[tokio::test]
+async fn management_only_mcp_keeps_both_provider_prefixes_byte_identical() {
+    let (_dir, transcript) = test_transcript();
+    let policies = policies();
+    let engine = SessionEngine::builder(
+        ScriptedProvider::new([Ok(Message::assistant("unused"))]),
+        registry("command", Arc::new(Mutex::new(vec![]))),
+        policies.clone(),
+        transcript,
+        Arc::new(SkillCatalog::default()),
+    )
+    .unwrap()
+    .with_incremental_tools(false)
+    .build()
+    .unwrap();
+    let modes = [SessionMode::Plan, SessionMode::Build];
+    let baseline = modes.map(|mode| engine.request_plan(policies.policy(mode)));
+    let engine = engine.with_mcp(Arc::new(McpFixture {
+        connected: false.into(),
+        changed: false.into(),
+        changes: tokio::sync::watch::channel(0).0,
+    }));
+    for (mode, before) in modes.into_iter().zip(baseline) {
+        let after = engine.request_plan(policies.policy(mode));
+        assert_eq!(
+            before.instructions.as_bytes(),
+            after.instructions.as_bytes()
+        );
+        assert_eq!(before.tool_bytes, after.tool_bytes);
+        assert!(!after.mcp_pending && after.mcp_instructions.is_empty());
+        assert!(after.policy.mcp_access.is_none());
+    }
+}
+
+#[tokio::test]
 async fn mcp_additions_preserve_prefix_and_stale_tools_are_denied() {
     use rig_core::tool::{DynamicTool, ManagedToolSink, ToolOutput};
     use std::sync::atomic::Ordering::Relaxed;

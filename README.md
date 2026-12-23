@@ -691,8 +691,17 @@ access changes, and troubleshooting. Imports are data, not permission to run a
 command or helper or contact an endpoint. The skill checks configuration offline
 first and reports live discovery separately for authorized, enabled targets. It
 is model guidance, not an automatic importer or a security boundary. To adopt
-changes in a session already using MCP, use idle `/mcp` → `R`; start a new
-session for the first configuration.
+changes in a session already using MCP, use idle `/mcp` → `R`; start or reopen
+a session for the first configuration.
+
+**MCP migration:** Manually move `[mcp]` and all its subtables out of `config.toml`
+into the sibling `mcp.toml` (default `~/.zevria/mcp.toml`; `/x/mcp.toml` for
+`ZEVRIA_CONFIG=/x/work.toml`). Check conflicts and preserve restrictions.
+Share server definitions without secrets in `<workspace>/.zevria/mcp.toml`.
+Project servers load automatically, replacing same-name global entries even
+when disabled. Toggles write the effective source. Check commands and helpers
+before the first prompt in a new checkout; `zevria mcp list` is offline.
+See [project MCP settings](docs/mcp.md#share-project-servers).
 
 Installed skills live in `~/.zevria/skills/` (global) or
 `<workspace>/.zevria/skills/` (project). Precedence is **project > global >

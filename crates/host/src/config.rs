@@ -93,11 +93,6 @@ max_automatic_continuations = 3
 # Optional total wall-clock limit, at least timeout_seconds. Omit for no limit.
 # background_timeout_seconds = 3600
 
-# Optional: connect to a trusted MCP server (see docs/mcp.md).
-# [mcp.servers.example]
-# command = "my-mcp-server"
-# plan_mode = "read_only"
-
 [acp]
 max_sessions = 4
 expose_session_list = true
@@ -257,8 +252,6 @@ struct ConfigFile {
     session: SessionConfig,
     #[serde(default)]
     skills: SkillsConfig,
-    #[serde(default, deserialize_with = "crate::mcp::deserialize_config")]
-    mcp: zevria_mcp::McpConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     theme: Option<ThemeSelector>,
     #[serde(default)]
@@ -377,8 +370,6 @@ pub struct Config {
     pub(crate) web_search: Option<ResolvedWebSearchConfig>,
     pub(crate) session: SessionConfig,
     pub(crate) skills: SkillsConfig,
-    pub(crate) mcp: zevria_mcp::McpConfig,
-    pub(crate) mcp_revision: String,
     pub(crate) theme: Option<ThemeSelector>,
     pub(crate) acp: AcpConfig,
     pub(crate) ensemble: EnsembleConfig,
@@ -391,7 +382,11 @@ pub struct Config {
 impl Config {
     pub fn load() -> anyhow::Result<Self> {
         let path = zevria_foundation::config::config_path()?;
+        crate::mcp::check_main_path(&path)?;
         let models_path = models_path_for(&path);
+        if path.try_exists()? && !models_path.try_exists()? {
+            partial_document(&crate::settings::read_regular(&path)?)?;
+        }
         let mut created = Vec::new();
         for (path, contents) in [(&path, DEFAULT_CONFIG), (&models_path, DEFAULT_MODELS)] {
             if !path.try_exists()? {
@@ -410,18 +405,16 @@ impl Config {
     pub(crate) fn load_existing(path: &Path, models_path: &Path) -> anyhow::Result<Self> {
         let contents = crate::settings::read_regular(path)
             .with_context(|| format!("failed to read configuration at {}", path.display()))?;
+        let document = partial_document(&contents)?;
         let models = crate::settings::read_regular(models_path).with_context(|| {
             format!(
                 "failed to read models configuration at {}",
                 models_path.display()
             )
         })?;
-        let mut config = Self::parse_at(&contents, &models, models_path)
-            .with_context(|| format!("failed to load configuration at {}", path.display()))?;
-        config
-            .mcp
-            .bind_config_directory(path.parent().unwrap_or(Path::new(".")));
-        config.mcp_revision = crate::mcp::config_revision(&contents);
+        let mut config =
+            Self::from_files(document.try_into()?, parse_models(&models, models_path)?)
+                .with_context(|| format!("failed to load configuration at {}", path.display()))?;
         config.source_path = Some(path.to_path_buf());
         config.models_path = Some(models_path.to_path_buf());
         Ok(config)
@@ -431,7 +424,6 @@ impl Config {
         file.ensemble.resolve_runtime_commands()?;
         file.session.validate()?;
         file.skills.validate()?;
-        file.mcp.validate()?;
         file.acp.validate()?;
         file.ensemble.validate()?;
         file.command.validate()?;
@@ -451,8 +443,6 @@ impl Config {
             web_search,
             session: file.session,
             skills: file.skills,
-            mcp: file.mcp,
-            mcp_revision: "memory".into(),
             theme: file.theme,
             acp: file.acp,
             ensemble: file.ensemble,
@@ -503,14 +493,10 @@ impl Config {
         models: &str,
         models_path: &Path,
     ) -> anyhow::Result<Self> {
-        let mut config = Self::from_files(
+        Self::from_files(
             partial_document(contents)?.try_into()?,
             parse_models(models, models_path)?,
-        )?;
-        config
-            .mcp
-            .bind_config_directory(models_path.parent().unwrap_or(Path::new(".")));
-        Ok(config)
+        )
     }
 }
 
@@ -523,6 +509,10 @@ pub(crate) fn partial_document(contents: &str) -> anyhow::Result<toml::Table> {
         let offset = error.span().map_or(0, |span| span.start);
         anyhow::anyhow!("invalid config.toml syntax near byte {offset}")
     })?;
+    anyhow::ensure!(
+        !document.contains_key("mcp"),
+        "configuration key 'mcp' moved to mcp.toml next to this file; manually move the entire [mcp] section and all [mcp.servers.*] tables there"
+    );
     for key in document.keys() {
         anyhow::ensure!(
             key != "providers",
@@ -533,7 +523,6 @@ pub(crate) fn partial_document(contents: &str) -> anyhow::Result<toml::Table> {
                 key.as_str(),
                 "session"
                     | "skills"
-                    | "mcp"
                     | "theme"
                     | "acp"
                     | "ensemble"
@@ -616,9 +605,7 @@ fn parse_models(text: &str, path: &Path) -> anyhow::Result<ModelsFile> {
 }
 
 #[cfg(test)]
-pub(crate) fn test_config() -> Config {
-    crate::test_support::parse_fixture(
-        r#"
+pub(crate) const TEST_FIXTURE: &str = r#"
 [providers.test]
 base_url = "http://127.0.0.1:1/v1/responses"
 api_key = "test-key"
@@ -634,9 +621,12 @@ plan = { provider = "test", model = "test-model", reasoning_level = "medium" }
 review = { provider = "test", model = "test-model", reasoning_level = "medium" }
 explore = { provider = "test", model = "test-model", reasoning_level = "medium" }
 builder = { provider = "test", model = "test-model", reasoning_level = "medium" }
-"#,
-    )
-    .expect("the built-in test configuration must be valid")
+"#;
+
+#[cfg(test)]
+pub(crate) fn test_config() -> Config {
+    crate::test_support::parse_fixture(TEST_FIXTURE)
+        .expect("the built-in test configuration must be valid")
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]

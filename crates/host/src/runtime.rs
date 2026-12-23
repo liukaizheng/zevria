@@ -512,11 +512,20 @@ mod tests {
     async fn invalid_local_startup_does_not_open_mcp_connections() {
         let workspace = tempfile::tempdir().unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut config = crate::config::test_config();
+        let mut config = crate::test_support::write_fixture(
+            &workspace.path().join("config.toml"),
+            crate::config::TEST_FIXTURE,
+        )
+        .unwrap();
         config.ensemble.max_concurrent_agents = 0;
-        config.mcp = serde_json::from_value(serde_json::json!({
-            "servers": { "fixture": { "url": format!("http://{}/mcp", listener.local_addr().unwrap()) } },
-        })).unwrap();
+        std::fs::write(
+            workspace.path().join("mcp.toml"),
+            format!(
+                "[mcp.servers.fixture]\nurl = 'http://{}/mcp'",
+                listener.local_addr().unwrap()
+            ),
+        )
+        .unwrap();
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(5),
             start_session(
@@ -889,16 +898,16 @@ mod tests {
     #[tokio::test]
     async fn shutdown_with_mcp_exits_promptly_without_waiting_for_supervisor_grace() {
         let workspace = tempfile::tempdir().unwrap();
-        let mut config = crate::config::test_config();
-        config.mcp.enabled = true;
-        config.mcp.servers.insert(
-            "disabled".parse().unwrap(),
-            zevria_mcp::config::McpServerConfig {
-                enabled: false,
-                command: Some("disabled-mcp".into()),
-                ..Default::default()
-            },
-        );
+        let config = crate::test_support::write_fixture(
+            &workspace.path().join("config.toml"),
+            crate::config::TEST_FIXTURE,
+        )
+        .unwrap();
+        std::fs::write(
+            workspace.path().join("mcp.toml"),
+            "[mcp.servers.disabled]\nenabled = false\ncommand = 'disabled-mcp'",
+        )
+        .unwrap();
         let running = start_session(
             &config,
             workspace.path(),
@@ -923,15 +932,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn project_only_session_uses_servers_immediately_but_connects_lazily() {
+        use zevria_session_api::mcp::McpSessionService as _;
+        let workspace = tempfile::tempdir().unwrap();
+        let config = crate::test_support::write_fixture(
+            &workspace.path().join("config.toml"),
+            crate::config::TEST_FIXTURE,
+        )
+        .unwrap();
+        std::fs::create_dir(workspace.path().join(".zevria")).unwrap();
+        std::fs::write(
+            workspace.path().join(".zevria/mcp.toml"),
+            "[mcp.servers.local]\ncommand='never-run'\nrequired=true",
+        )
+        .unwrap();
+        let started = start_session(
+            &config,
+            workspace.path(),
+            SessionStart::New {
+                inherited_models: None,
+            },
+        )
+        .await
+        .unwrap();
+        let manager = started.running.mcp.as_ref().unwrap();
+        assert!(manager.execution_available());
+        assert_eq!(manager.pending_server_count(), 1);
+        assert!(
+            !started
+                .restored
+                .startup_notices
+                .iter()
+                .any(|line| line.contains("/mcp"))
+        );
+        let zevria_foundation::McpManagementResult::View { view } =
+            manager.query_view(&zevria_foundation::McpManagementRequest::List)
+        else {
+            panic!()
+        };
+        assert_eq!(view.servers.len(), 1);
+        assert_eq!(
+            view.servers[0].origin,
+            zevria_foundation::McpServerOrigin::Project
+        );
+        assert!(view.servers[0].required);
+        assert_eq!(
+            view.servers[0].status,
+            zevria_foundation::McpServerStatus::Pending
+        );
+        started.running.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn start_session_defers_mcp_connections_until_first_prompt() {
         let workspace = tempfile::tempdir().unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut config = crate::config::test_config();
-        config.mcp = serde_json::from_value(serde_json::json!({
-            "servers": {
-                "parked": { "url": format!("http://{}/mcp", listener.local_addr().unwrap()) }
-            }
-        }))
+        let config = crate::test_support::write_fixture(
+            &workspace.path().join("config.toml"),
+            crate::config::TEST_FIXTURE,
+        )
+        .unwrap();
+        std::fs::write(
+            workspace.path().join("mcp.toml"),
+            format!(
+                "[mcp.servers.parked]\nurl = 'http://{}/mcp'",
+                listener.local_addr().unwrap()
+            ),
+        )
         .unwrap();
         let mut started = tokio::time::timeout(
             std::time::Duration::from_secs(2),

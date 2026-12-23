@@ -17,7 +17,7 @@ use gpui_kit::{
     *,
 };
 use zevria_foundation::{McpServerOrigin, McpServerStatus};
-use zevria_presentation::mcp::{McpTab, status_label, tool_policy, transport_label};
+use zevria_presentation::mcp::{self, McpTab, status_label, tool_policy, transport_label};
 
 pub(super) struct McpPanelView {
     focus: FocusHandle,
@@ -89,6 +89,10 @@ impl DesktopWindow {
         }
         let busy = controller.model().root.is_busy();
         let change = mcp.can_change(busy);
+        let project = mcp.view.as_ref().and_then(|v| v.project.clone());
+        let global = mcp.view.as_ref().and_then(|v| v.global_file.clone());
+        let disabled = mcp.view.as_ref().is_some_and(|v| !v.enabled);
+        let reopen = mcp.view.as_ref().is_some_and(|v| v.reopen_required);
         let loading = mcp.loading();
         let notice = mcp.notice.clone();
         let servers = mcp
@@ -286,9 +290,17 @@ impl DesktopWindow {
         } else {
             self.mcp_ui.inputs.clear();
             self.mcp_ui.draft_key = None;
+            if disabled {
+                body = body.child("MCP is disabled in global mcp.toml.");
+            }
+            if reopen {
+                body = body.child(mcp::REOPEN);
+            }
             if let Some(detail) = detail {
                 body = body
                     .child(div().child(status_label(&detail.summary.status)))
+                    .child(mcp::source_label(&detail.summary))
+                    .child(mcp::policy_label(&detail.summary))
                     .child(
                         div()
                             .text_color(p.text.muted)
@@ -302,7 +314,7 @@ impl DesktopWindow {
                     if let Some(tail) = stderr_tail {
                         body = body.child(div().text_color(p.text.muted).child(tail));
                     }
-                } else if matches!(detail.summary.status, McpServerStatus::Pending) {
+                } else if !reopen && matches!(detail.summary.status, McpServerStatus::Pending) {
                     body = body.child(
                         div()
                             .text_color(p.text.muted)
@@ -409,12 +421,29 @@ impl DesktopWindow {
                         }
                     }
                 }
-            } else if !loading && servers.is_empty() {
-                body = body.child(
-                    "Add a server under [mcp.servers] in config.toml, then start a new session.",
-                );
             } else {
+                if let Some(project) = project {
+                    body = body.child(
+                        div()
+                            .text_color(p.text.muted)
+                            .child(format!("Project: {}", project.file)),
+                    );
+                    if let Some(error) = project.error {
+                        body = body.child(div().text_color(p.feedback.warning).child(error));
+                    }
+                } else if !loading && servers.is_empty() {
+                    body = body.child("Add servers in mcp.toml or .zevria/mcp.toml, then start or reopen a session.");
+                }
+                if let Some(path) = global {
+                    body = body.child(
+                        div()
+                            .text_color(p.text.muted)
+                            .child(format!("Global: {path}")),
+                    );
+                }
                 for (index, server) in servers.into_iter().enumerate() {
+                    let origin = mcp::source_label(&server);
+                    let policy = mcp::policy_label(&server);
                     let name = server.name;
                     let inspect = name.clone();
                     let toggle = name.clone();
@@ -425,7 +454,7 @@ impl DesktopWindow {
                     };
                     let is_pending = matches!(server.status, McpServerStatus::Pending);
                     let subtitle = match &server.status {
-                        McpServerStatus::Pending => "Connects on first prompt".into(),
+                        McpServerStatus::Pending if !reopen => "Connects on first prompt".into(),
                         McpServerStatus::Connecting => "Connecting…".into(),
                         _ => format!(
                             "{} tools / {} resources / {} prompts",
@@ -469,6 +498,7 @@ impl DesktopWindow {
                                 .text_color(p.text.muted)
                                 .child(transport_label(&server.transport)),
                         )
+                        .child(format!("{origin}: {policy}"))
                         .child(div().text_color(p.text.muted).child(subtitle))
                         .child(
                             div()
@@ -497,7 +527,7 @@ impl DesktopWindow {
                                         .small()
                                         .ghost()
                                         .label(if is_pending { "Connect" } else { "Reconnect" })
-                                        .disabled(!change || !server.enabled)
+                                        .disabled(!change || !server.enabled || reopen || disabled)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.controller.update(cx, |controller, cx| {
                                                 if let Some(slot) = controller.active_mut() {

@@ -25,7 +25,7 @@ pub(in crate::session) fn query(
     mcp: Option<&dyn McpSessionService>,
     request: &McpManagementRequest,
 ) -> McpManagementResult {
-    mcp.map_or_else(|| McpManagementResult::error("inactive", "No MCP servers are active in this session. Configure [mcp.servers] and start a new session."), |service| service.query_view(request))
+    mcp.map_or_else(|| McpManagementResult::error("inactive", "No MCP servers are active in this session. Configure mcp.toml or .zevria/mcp.toml, then start or reopen a session."), |service| service.query_view(request))
 }
 
 impl<P: ModelProvider> SessionEngine<P> {

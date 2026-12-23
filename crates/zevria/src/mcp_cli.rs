@@ -3,6 +3,7 @@ use std::path::Path;
 
 use zevria_foundation::{McpManagementView, McpServerName, McpServerStatus, McpTransportSummary};
 use zevria_host::mcp::{LocalMcpConfigStore, McpConfigPersister as _, offline_view, probe};
+use zevria_presentation::mcp::{policy_label, source_label};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum McpCli {
@@ -57,7 +58,8 @@ impl McpCli {
     }
 
     pub async fn run(self, workspace: &Path) -> anyhow::Result<i32> {
-        let store = LocalMcpConfigStore::new(zevria_foundation::config::config_path()?);
+        let store =
+            LocalMcpConfigStore::new(&zevria_foundation::config::config_path()?, workspace)?;
         let source = store.load()?;
         match self {
             Self::List { json } => {
@@ -87,8 +89,14 @@ impl McpCli {
             }
             Self::SetEnabled { name, enabled } => {
                 let updated = store.set_enabled(&source.revision, &name, enabled)?;
+                let path = if source.origin(&name) == zevria_foundation::McpServerOrigin::Project {
+                    source.project.as_ref().map(|p| p.file.as_str())
+                } else {
+                    source.global_file.as_deref()
+                }
+                .unwrap_or("mcp.toml");
                 println!(
-                    "MCP server {name}: {}{}",
+                    "MCP server {name} in {path}: {}{}",
                     if enabled { "enabled" } else { "disabled" },
                     if source.revision == updated.revision {
                         " (unchanged)"
@@ -107,11 +115,22 @@ fn print_view(view: &McpManagementView, json: bool) -> anyhow::Result<()> {
         println!("{}", serde_json::to_string_pretty(view)?);
         return Ok(());
     }
+    if let Some(path) = &view.global_file {
+        println!("Global: {path}");
+    }
     if !view.enabled {
-        println!("MCP is disabled in config.toml.");
+        println!("MCP is disabled in global mcp.toml.");
+    }
+    if let Some(project) = &view.project {
+        println!("Project: {}", project.file);
+        if let Some(error) = &project.error {
+            println!("  {error}");
+        }
     }
     if view.servers.is_empty() {
-        println!("No MCP servers match. Add a server under [mcp.servers] in config.toml.");
+        println!("No effective servers match. Configure mcp.toml or .zevria/mcp.toml.");
+    } else {
+        println!("Effective servers:");
     }
     for server in &view.servers {
         let transport = match &server.transport {
@@ -126,7 +145,12 @@ fn print_view(view: &McpManagementView, json: bool) -> anyhow::Result<()> {
             McpServerStatus::Disconnected => "not connected",
             McpServerStatus::Failed { .. } => "failed",
         };
-        print!("{}  {status}  {transport}", server.name);
+        print!(
+            "{}  [{}]  {status}  {transport}  {}",
+            server.name,
+            source_label(server),
+            policy_label(server)
+        );
         if let Some(ms) = server.connect_ms {
             print!(
                 "  {ms} ms  {} tools, {} resources/templates, {} prompts",

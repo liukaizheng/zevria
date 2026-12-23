@@ -84,6 +84,7 @@ pub enum PlanMcpPolicy {
 #[serde(rename_all = "snake_case")]
 pub enum McpServerOrigin {
     Config,
+    Project,
     Acp,
 }
 
@@ -255,6 +256,10 @@ pub struct McpServerSummary {
     pub status: McpServerStatus,
     pub transport: McpTransportSummary,
     pub plan_mode: PlanMcpPolicy,
+    pub plan_tool_count: usize,
+    pub required: bool,
+    pub credential_helper: bool,
+    pub replaces_global: bool,
     pub tool_count: usize,
     pub resource_count: usize,
     pub prompt_count: usize,
@@ -273,8 +278,18 @@ pub struct McpServerDetail {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpProjectView {
+    pub file: String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpManagementView {
     pub revision: String,
+    pub global_file: Option<String>,
+    pub project: Option<McpProjectView>,
+    /// A session opened without MCP execution rights cannot acquire them in-place.
+    pub reopen_required: bool,
     pub enabled: bool,
     pub servers: Vec<McpServerSummary>,
     pub selected: Option<McpServerDetail>,

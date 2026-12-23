@@ -43,6 +43,7 @@ pub struct McpInspector {
     pub prompts: Vec<(McpServerName, McpPromptInfo)>,
     query: Option<String>,
     mutation: Option<String>,
+    change_notice: Option<String>,
 }
 
 impl McpInspector {
@@ -114,7 +115,7 @@ impl McpInspector {
         let Some(summary) = view.servers.iter().find(|s| s.name == server) else {
             return;
         };
-        if summary.origin != McpServerOrigin::Config {
+        if summary.origin == McpServerOrigin::Acp {
             self.notice = Some("Edit this delegated server in the ACP client.".into());
             return;
         }
@@ -137,6 +138,20 @@ impl McpInspector {
         }
         self.notice = None;
         self.query = None;
+        self.change_notice = match &request {
+            McpManagementRequest::SetEnabled { server, .. } => self
+                .view
+                .as_ref()
+                .and_then(|view| view.servers.iter().find(|s| s.name == *server))
+                .map(|s| {
+                    if s.origin == McpServerOrigin::Project {
+                        "Updated project .zevria/mcp.toml.".into()
+                    } else {
+                        "Updated global mcp.toml.".into()
+                    }
+                }),
+            _ => None,
+        };
         self.mutation = Some(self.send(request));
     }
 
@@ -168,7 +183,10 @@ impl McpInspector {
                     } => Some("No configuration change.".into()),
                     McpManagementResult::Changed {
                         connected, total, ..
-                    } => Some(format!("{connected} of {total} servers connected.")),
+                    } => self
+                        .change_notice
+                        .take()
+                        .or_else(|| Some(format!("{connected} of {total} servers connected."))),
                     McpManagementResult::Error { message, .. } => Some(message.clone()),
                     _ => None,
                 };
@@ -252,6 +270,42 @@ impl McpInspector {
             mode,
         })
     }
+}
+
+pub const REOPEN: &str = "Start or reopen a session to use MCP servers.";
+pub fn source_label(server: &McpServerSummary) -> &'static str {
+    match server.origin {
+        McpServerOrigin::Config => "Global",
+        McpServerOrigin::Project if server.replaces_global => "Project (replaces global)",
+        McpServerOrigin::Project => "Project",
+        McpServerOrigin::Acp => "ACP (read-only)",
+    }
+}
+
+pub fn policy_label(server: &McpServerSummary) -> String {
+    let plan = match server.plan_mode {
+        PlanMcpPolicy::None => "none",
+        PlanMcpPolicy::ReadOnly => "read-only",
+        PlanMcpPolicy::All => "all",
+    };
+    let mut line = format!(
+        "{} / Plan {plan}",
+        if server.enabled {
+            "Enabled"
+        } else {
+            "Disabled"
+        }
+    );
+    if server.plan_tool_count != 0 {
+        line.push_str(&format!(" + {} named", server.plan_tool_count));
+    }
+    if server.required {
+        line.push_str(" / required");
+    }
+    if server.credential_helper {
+        line.push_str(" / credential helper");
+    }
+    line
 }
 
 pub fn status_label(status: &McpServerStatus) -> &'static str {
@@ -428,6 +482,9 @@ mod tests {
         let view = McpManagementResult::View {
             view: Box::new(McpManagementView {
                 revision: "a".into(),
+                global_file: None,
+                project: None,
+                reopen_required: false,
                 enabled: true,
                 servers: vec![],
                 selected: None,
