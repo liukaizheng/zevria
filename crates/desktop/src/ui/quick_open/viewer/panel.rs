@@ -2,6 +2,7 @@ use super::{DesktopWindow, FileViewMode, Loaded, MIN_SPLIT_WIDTH, Viewer};
 use crate::{
     actions::{self, Shortcut},
     ui::{
+        button::{ActionButton, ButtonRole, ButtonSize},
         selection::SelectionPane,
         style,
         svg_preview::{format_byte_size, format_svg_dimensions, render_svg_stage},
@@ -200,9 +201,8 @@ impl DesktopWindow {
                 },
                 |d| {
                     d.child(
-                        Button::new("quote-file")
-                            .small()
-                            .outline()
+                        ActionButton::new("quote-file", ButtonRole::Secondary)
+                            .size(ButtonSize::Compact)
                             .disabled(!enabled)
                             .label("Quote selection")
                             .on_click(cx.listener(|this, _, window, cx| {

@@ -4,6 +4,7 @@ mod svg_fence;
 pub(super) mod web;
 
 use super::{
+    button::{ActionButton, ButtonRole, ButtonSize},
     jobs, math,
     selection::SelectionPane,
     style,
@@ -21,7 +22,7 @@ use crate::{
     },
 };
 use gpui_kit::component::{
-    IconName, Sizable,
+    Icon, IconName, Sizable,
     button::{Button, ButtonVariants},
     diff::{Diff, DiffState},
     text::TextViewState,
@@ -878,21 +879,34 @@ impl BlockView {
             .child(
                 div()
                     .relative()
-                    .child(
-                        jobs::stop_button(job.id.clone(), self.controller.clone())
-                            .when(wide, |button| {
-                                let t = palette(cx);
-                                style::LABEL
-                                    .apply(button.outline().label("Stop command"))
-                                    .border_1()
-                                    .border_color(t.surfaces.border_strong)
-                                    .bg(t.surfaces.overlay)
-                            })
+                    .child(if wide {
+                        let job_id = job.id.clone();
+                        let controller = self.controller.clone();
+                        ActionButton::new("job-stop", ButtonRole::Stop)
+                            .size(ButtonSize::Compact)
+                            .icon(
+                                Icon::new(IconName::Square).text_color(palette(cx).feedback.error),
+                            )
+                            .label("Stop command")
+                            .tooltip("Stop command")
                             .w(px(stop_width))
                             .h(px(JOB_ACTION_HEIGHT))
                             .focus_ring(false)
-                            .track_focus(stop_focus),
-                    )
+                            .track_focus(stop_focus)
+                            .on_click(move |_, _, cx| {
+                                controller.update(cx, |controller, cx| {
+                                    controller.terminate_job(job_id.clone(), cx)
+                                });
+                            })
+                            .into_any_element()
+                    } else {
+                        jobs::stop_button(job.id.clone(), self.controller.clone())
+                            .w(px(stop_width))
+                            .h(px(JOB_ACTION_HEIGHT))
+                            .focus_ring(false)
+                            .track_focus(stop_focus)
+                            .into_any_element()
+                    })
                     .when(
                         stop_focus.is_focused(window) && window.last_input_was_keyboard(),
                         |control| {

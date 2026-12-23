@@ -1,5 +1,6 @@
 //! The Side Chat rail reuses native transcript cards and keeps a separate draft.
 use super::{
+    button::ButtonRole,
     composer::{
         ACTIVITY_GAP, QueueTrayItem, SIDE_QUEUE_TRAY_IDS, action_button, attachments,
         render_queue_tray, stop_turn_button,
@@ -856,9 +857,12 @@ impl DesktopWindow {
                 "Send"
             };
             let send_disabled = capturing || (empty && !can_send_queued);
-            let send = action_button("side-send")
-                .outline()
-                .bg(t.surfaces.overlay)
+            let send_role = if !empty || can_send_queued {
+                ButtonRole::NeutralPrimary
+            } else {
+                ButtonRole::Quiet
+            };
+            let send = action_button("side-send", send_role)
                 .label(send_label)
                 .tooltip(format!(
                     "{send_label} {}\nNew line {}",

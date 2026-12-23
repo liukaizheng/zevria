@@ -1,6 +1,7 @@
 //! Shared Diff parsing, rendering primitives, status formatting, and timestamp helpers
 //! used by both the Changes (`git_diff`) and Commit History (`git_graph`) Git views.
 use super::{
+    button::{ActionButton, ButtonRole, ButtonSize},
     markdown_preview::diagram_rasters::{MAX_SVG_BYTES, Raster, RasterRequest, SvgKey},
     style,
     svg_preview::{format_byte_size, format_svg_dimensions, render_svg_stage},
@@ -976,9 +977,8 @@ fn render_svg_diff_card(
             "SVG preview unavailable",
             Some(message.as_str()),
             Some(
-                Button::new(view_code_id)
-                    .outline()
-                    .small()
+                ActionButton::new(view_code_id, ButtonRole::Secondary)
+                    .size(ButtonSize::Action)
                     .label("View code diff")
                     .on_click(on_view_code),
             ),
@@ -1008,7 +1008,7 @@ pub(super) fn centered_state(
     id: &'static str,
     title: impl Into<SharedString>,
     detail: Option<&str>,
-    action: Option<Button>,
+    action: Option<ActionButton>,
     cx: &App,
 ) -> AnyElement {
     let t = palette(cx);

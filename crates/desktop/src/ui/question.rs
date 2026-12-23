@@ -1,5 +1,6 @@
 use super::{
     blocks::code_block_header,
+    button::{ActionButton, ButtonRole, ButtonSize},
     style,
     theme::{palette, tones},
     window::DesktopWindow,
@@ -866,17 +867,12 @@ impl DesktopWindow {
             }
         };
         let label = form.primary_label();
-        let (mode, accent) = match slot.model.root.display_role() {
-            zevria_foundation::ModelRole::Plan => {
-                (zevria_foundation::SessionMode::Plan, t.workflow.plan)
-            }
-            _ => (zevria_foundation::SessionMode::Build, t.workflow.build),
+        let mode = match slot.model.root.display_role() {
+            zevria_foundation::ModelRole::Plan => zevria_foundation::SessionMode::Plan,
+            _ => zevria_foundation::SessionMode::Build,
         };
-        let answer_button = Button::new("answer-question")
-            .custom(style::mode_button(mode, cx))
-            // The kit mixes custom backgrounds with transparent. Keep the
-            // theme's intended canvas/operation contrast for this action.
-            .when(!pending, |b| b.bg(accent))
+        let answer_button = ActionButton::new("answer-question", ButtonRole::Mode(mode))
+            .size(ButtonSize::Action)
             .label(label)
             .disabled(pending)
             .tooltip(format!("{label} {}", Shortcut::CONFIRM.label()))

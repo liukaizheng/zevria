@@ -1,4 +1,5 @@
 use super::{
+    button::{ActionButton, ButtonRole, ButtonSize},
     images, style,
     theme::{palette, tones},
     window::{DesktopWindow, textarea_is_composing},
@@ -22,16 +23,10 @@ const COMPOSER_INSET: f32 = 12.;
 // vertically, even with appearance(false). Give the toolbar its own inset.
 const EDITOR_INSET: f32 = 4.;
 pub(super) const ACTIVITY_GAP: f32 = 8.;
-const ACTION_HEIGHT: f32 = 30.;
 const ICON_ACTION_SIZE: f32 = 28.;
 
-pub(super) fn action_button(id: &'static str) -> Button {
-    Button::new(id)
-        .small()
-        .h(px(ACTION_HEIGHT))
-        .px(px(12.))
-        .rounded(px(style::RADIUS_M))
-        .flex_shrink_0()
+pub(super) fn action_button(id: &'static str, role: ButtonRole) -> ActionButton {
+    ActionButton::new(id, role).size(ButtonSize::Action)
 }
 
 pub(super) struct QueueTrayItem {
@@ -328,7 +323,7 @@ pub(super) fn stop_turn_button(
     side_chat: bool,
     stopping: bool,
     cx: &App,
-) -> Button {
+) -> ActionButton {
     let t = palette(cx);
     let label = if stopping { "Stopping" } else { "Stop" };
     let accessible = if stopping {
@@ -343,12 +338,8 @@ pub(super) fn stop_turn_button(
         |icon| icon.border_1().border_color(t.feedback.error),
         |icon| icon.bg(t.feedback.error),
     );
-    action_button(id)
-        .outline()
+    action_button(id, ButtonRole::Stop)
         .min_w(px(75.))
-        .bg(t.surfaces.overlay)
-        .border_1()
-        .border_color(t.surfaces.border_strong)
         .accessibility_label(accessible)
         .child(
             style::LABEL
@@ -986,15 +977,13 @@ impl DesktopWindow {
                     })),
             );
         }
+        let send_role = if primary_send_style {
+            ButtonRole::Mode(mode)
+        } else {
+            ButtonRole::Quiet
+        };
         footer = footer.child(
-            action_button("send")
-                .map(|button| {
-                    if !primary_send_style {
-                        button.outline()
-                    } else {
-                        button.custom(style::mode_button(mode, cx))
-                    }
-                })
+            action_button("send", send_role)
                 .label(send_label)
                 .tooltip(format!(
                     "{send_label} {}\nNew line {}",
@@ -1002,7 +991,6 @@ impl DesktopWindow {
                     Shortcut::SHIFT_ENTER.label()
                 ))
                 .disabled(send_disabled)
-                .when(!editable, |b| b.opacity(0.5))
                 .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
         );
         field = field

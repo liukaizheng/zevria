@@ -67,6 +67,28 @@ impl SyntaxPalette {
         }
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ButtonColors {
+    pub bg: Hsla,
+    pub bg_hover: Hsla,
+    pub bg_active: Hsla,
+    pub fg: Hsla,
+    pub border: Hsla,
+    pub border_hover: Hsla,
+    pub disabled_bg: Hsla,
+    pub disabled_fg: Hsla,
+    pub disabled_border: Hsla,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ButtonPalette {
+    pub build: ButtonColors,
+    pub plan: ButtonColors,
+    pub neutral_primary: ButtonColors,
+    pub danger: ButtonColors,
+    pub secondary: ButtonColors,
+    pub stop: ButtonColors,
+    pub quiet: ButtonColors,
+}
 #[derive(Clone, Copy, Debug)]
 pub struct Tones {
     pub pencil: Hsla,
@@ -75,6 +97,8 @@ pub struct Tones {
     pub hairline: Hsla,
     pub hover: Hsla,
     pub pressed: Hsla,
+    pub control_hover: Hsla,
+    pub control_pressed: Hsla,
     pub build_tint: Hsla,
     pub plan_tint: Hsla,
     pub list_active: Hsla,
@@ -89,6 +113,7 @@ pub struct Tones {
     pub success: Interaction,
     pub warning: Interaction,
     pub info: Interaction,
+    pub buttons: ButtonPalette,
     pub link_hover: Hsla,
     pub graph_lanes: [Hsla; 8],
     pub syntax: SyntaxPalette,
@@ -96,13 +121,67 @@ pub struct Tones {
 impl Tones {
     fn new(t: ZevriaTheme<Hsla>) -> Self {
         let syntax = SyntaxPalette::new(t);
-        let interaction = |ink: Hsla| Interaction {
-            hover: seek(ink.mix_oklab(t.text.primary, 0.85), ink, |bg| {
-                contrast(t.surfaces.canvas, bg) >= 4.5
-            }),
-            active: seek(ink.mix_oklab(t.surfaces.canvas, 0.88), ink, |bg| {
-                contrast(t.surfaces.canvas, bg) >= 4.5
-            }),
+        let dark = luminance(t.surfaces.canvas) <= luminance(t.text.primary);
+        let cta_fg = if dark {
+            if luminance(t.surfaces.panel) < luminance(t.surfaces.canvas) {
+                t.surfaces.panel
+            } else {
+                t.surfaces.canvas
+            }
+        } else if luminance(t.surfaces.overlay) > luminance(t.surfaces.canvas) {
+            t.surfaces.overlay
+        } else {
+            t.surfaces.canvas
+        };
+        let disabled = derive_disabled_surface(t, dark);
+        let build_btn =
+            derive_accent_button(t.workflow.build, dark, cta_fg, t.surfaces.canvas, disabled);
+        let plan_btn =
+            derive_accent_button(t.workflow.plan, dark, cta_fg, t.surfaces.canvas, disabled);
+        let danger_btn =
+            derive_accent_button(t.feedback.error, dark, cta_fg, t.surfaces.canvas, disabled);
+        let success_btn = derive_accent_button(
+            t.feedback.success,
+            dark,
+            cta_fg,
+            t.surfaces.canvas,
+            disabled,
+        );
+        let warning_btn = derive_accent_button(
+            t.feedback.warning,
+            dark,
+            cta_fg,
+            t.surfaces.canvas,
+            disabled,
+        );
+        let info_btn =
+            derive_accent_button(t.feedback.info, dark, cta_fg, t.surfaces.canvas, disabled);
+        let neutral_primary = derive_neutral_primary(t, dark, cta_fg, disabled);
+        let secondary_btn = derive_secondary_button(t, dark, disabled);
+        let stop_btn = derive_stop_button(secondary_btn, danger_btn.bg, t, dark);
+        let quiet_btn = ButtonColors {
+            bg: disabled.0,
+            bg_hover: secondary_btn.bg,
+            bg_active: secondary_btn.bg_active,
+            fg: t.text.secondary,
+            border: disabled.2,
+            border_hover: secondary_btn.border,
+            disabled_bg: disabled.0,
+            disabled_fg: disabled.1,
+            disabled_border: disabled.2,
+        };
+        let buttons = ButtonPalette {
+            build: build_btn,
+            plan: plan_btn,
+            neutral_primary,
+            danger: danger_btn,
+            secondary: secondary_btn,
+            stop: stop_btn,
+            quiet: quiet_btn,
+        };
+        let interaction = |btn: ButtonColors| Interaction {
+            hover: btn.bg_hover,
+            active: btn.bg_active,
         };
         let pencil = seek(t.text.secondary, t.text.primary, |ink| {
             apca(ink, t.surfaces.canvas).abs() >= 75.
@@ -139,6 +218,25 @@ impl Tones {
                 .all(|ink| contrast(ink, background) >= 4.5)
             })
         };
+        let (hover_seed, pressed_seed) = if dark {
+            (
+                t.surfaces.overlay.mix_oklab(t.surfaces.border, 0.65),
+                t.surfaces.overlay.mix_oklab(t.surfaces.border, 0.45),
+            )
+        } else {
+            let (base_l, base_c, base_h) = rgb_to_oklch(
+                if luminance(t.surfaces.panel) <= luminance(t.surfaces.overlay) {
+                    t.surfaces.panel
+                } else {
+                    t.surfaces.overlay
+                },
+            );
+            (
+                gamut_clamp_oklch((base_l - 0.04).max(0.84), base_c, base_h),
+                gamut_clamp_oklch((base_l - 0.08).max(0.78), base_c, base_h),
+            )
+        };
+        let (control_hover, control_pressed) = derive_control_surfaces(t, dark);
         let mode_tint = |ink: Hsla| {
             seek(
                 t.surfaces.panel.mix_oklab(ink, 0.86),
@@ -212,8 +310,10 @@ impl Tones {
                 .all(|bg| contrast(ink, bg) >= 3.)
             }),
             hairline: t.surfaces.border.mix_oklab(t.surfaces.canvas, 0.55),
-            hover: transcript_surface(t.surfaces.overlay.mix_oklab(t.surfaces.border, 0.65)),
-            pressed: transcript_surface(t.surfaces.overlay.mix_oklab(t.surfaces.border, 0.45)),
+            hover: transcript_surface(hover_seed),
+            pressed: transcript_surface(pressed_seed),
+            control_hover,
+            control_pressed,
             build_tint: mode_tint(t.workflow.build),
             plan_tint: mode_tint(t.workflow.plan),
             list_active: t.surfaces.selection_background.alpha(0.14),
@@ -222,12 +322,13 @@ impl Tones {
             selection: t.surfaces.selection_background.alpha(0.40),
             scrim: t.surfaces.canvas.alpha(0.72),
             drop_target: t.workflow.plan.alpha(0.12),
-            build: interaction(t.workflow.build),
-            plan: interaction(t.workflow.plan),
-            danger: interaction(t.feedback.error),
-            success: interaction(t.feedback.success),
-            warning: interaction(t.feedback.warning),
-            info: interaction(t.feedback.info),
+            build: interaction(build_btn),
+            plan: interaction(plan_btn),
+            danger: interaction(danger_btn),
+            success: interaction(success_btn),
+            warning: interaction(warning_btn),
+            info: interaction(info_btn),
+            buttons,
             link_hover: t.content.link.mix_oklab(t.text.primary, 0.8),
             graph_lanes,
             syntax,
@@ -401,6 +502,231 @@ fn vivid_syntax_ink(seed: Hsla, surfaces: [Hsla; 3], dark: bool, hue_shift_deg: 
         color(Rgb(0x00, 0x00, 0x00))
     }
 }
+fn derive_disabled_surface(t: ZevriaTheme<Hsla>, dark: bool) -> (Hsla, Hsla, Hsla) {
+    let bg = quantize_srgb(if dark {
+        t.surfaces.canvas.mix_oklab(t.surfaces.panel, 0.5)
+    } else {
+        t.surfaces.panel.mix_oklab(t.surfaces.canvas, 0.7)
+    });
+    let border = t.surfaces.border;
+    let fg = quantize_srgb(seek(
+        t.text.muted.mix_oklab(bg, 0.75),
+        t.text.muted,
+        |ink| contrast(ink, bg) >= 3.0,
+    ));
+    (bg, fg, border)
+}
+fn derive_accent_button(
+    seed: Hsla,
+    dark: bool,
+    fg: Hsla,
+    canvas: Hsla,
+    disabled: (Hsla, Hsla, Hsla),
+) -> ButtonColors {
+    let (l0, c0, h0) = rgb_to_oklch(seed);
+    let passes =
+        |bg: Hsla, min_ratio: f32| contrast(bg, fg) >= min_ratio && contrast(bg, canvas) >= 4.5;
+    let (bg, bg_hover, bg_active) = if dark {
+        let target_c = c0.max(0.125);
+        let mut base = if l0 >= 0.68 && c0 >= 0.12 && passes(seed, 5.0) {
+            seed
+        } else {
+            gamut_clamp_oklch(l0.max(0.70), target_c, h0)
+        };
+        let (mut l, c, h) = rgb_to_oklch(base);
+        while !passes(base, 5.0) && l < 0.94 {
+            l = (l + 0.01).min(0.94);
+            base = gamut_clamp_oklch(l, c, h);
+        }
+        if !passes(base, 4.5) {
+            base = seed;
+            l = l0;
+        }
+        let mut hover_l = (l + 0.045).min(0.95);
+        let mut hover = gamut_clamp_oklch(hover_l, c * 0.94, h);
+        while !passes(hover, 4.5) && hover_l < 0.98 {
+            hover_l = (hover_l + 0.01).min(0.98);
+            hover = gamut_clamp_oklch(hover_l, c * 0.94, h);
+        }
+        if !passes(hover, 4.5) {
+            hover = base;
+        }
+        let mut active_l = (l - 0.065).max(0.56);
+        let mut active = gamut_clamp_oklch(active_l, c * 1.04, h);
+        while !passes(active, 4.5) && active_l < l {
+            active_l = (active_l + 0.01).min(l);
+            active = gamut_clamp_oklch(active_l, c * 1.04, h);
+        }
+        if !passes(active, 4.5) {
+            active = base;
+        }
+        (base, hover, active)
+    } else {
+        let target_c = c0.max(0.125);
+        let mut l = l0.clamp(0.52, 0.56);
+        let mut base = gamut_clamp_oklch(l, target_c, h0);
+        while !passes(base, 4.8) && l > 0.20 {
+            l = (l - 0.01).max(0.20);
+            base = gamut_clamp_oklch(l, target_c, h0);
+        }
+        if !passes(base, 4.5) {
+            base = seed;
+            l = l0;
+        }
+        let hover_l = (l - 0.05).max(0.16);
+        let hover = gamut_clamp_oklch(hover_l, target_c * 1.04, h0);
+        let active_l = (l - 0.095).max(0.12);
+        let active = gamut_clamp_oklch(active_l, target_c * 1.08, h0);
+        let hover = if passes(hover, 4.5) { hover } else { base };
+        let active = if passes(active, 4.5) { active } else { hover };
+        (base, hover, active)
+    };
+    ButtonColors {
+        bg,
+        bg_hover,
+        bg_active,
+        fg,
+        border: gpui_kit::transparent_black(),
+        border_hover: gpui_kit::transparent_black(),
+        disabled_bg: disabled.0,
+        disabled_fg: disabled.1,
+        disabled_border: disabled.2,
+    }
+}
+fn derive_neutral_primary(
+    t: ZevriaTheme<Hsla>,
+    dark: bool,
+    fg: Hsla,
+    disabled: (Hsla, Hsla, Hsla),
+) -> ButtonColors {
+    let bg = t.text.primary;
+    let (l, c, h) = rgb_to_oklch(bg);
+    let (bg_hover, bg_active) = if dark {
+        (
+            gamut_clamp_oklch((l + 0.045).min(0.99), c * 0.6, h),
+            gamut_clamp_oklch((l - 0.075).max(0.75), c, h),
+        )
+    } else {
+        (
+            gamut_clamp_oklch((l + 0.08).min(0.38), c, h),
+            gamut_clamp_oklch((l - 0.05).max(0.12), c, h),
+        )
+    };
+    let bg_hover = seek(bg_hover, bg, |cand| contrast(cand, fg) >= 4.5);
+    let bg_active = seek(bg_active, bg, |cand| contrast(cand, fg) >= 4.5);
+    ButtonColors {
+        bg,
+        bg_hover,
+        bg_active,
+        fg,
+        border: gpui_kit::transparent_black(),
+        border_hover: gpui_kit::transparent_black(),
+        disabled_bg: disabled.0,
+        disabled_fg: disabled.1,
+        disabled_border: disabled.2,
+    }
+}
+fn derive_secondary_button(
+    t: ZevriaTheme<Hsla>,
+    dark: bool,
+    disabled: (Hsla, Hsla, Hsla),
+) -> ButtonColors {
+    let (ov_l, ov_c, ov_h) = rgb_to_oklch(t.surfaces.overlay);
+    let (pn_l, pn_c, pn_h) = rgb_to_oklch(t.surfaces.panel);
+    let (bg, bg_hover, bg_active, border, border_hover) = if dark {
+        let base_l = ov_l.max(pn_l);
+        let bg = gamut_clamp_oklch((base_l + 0.045).min(0.38), ov_c, ov_h);
+        let bg_l = rgb_to_oklch(bg).0;
+        let bg_hover = gamut_clamp_oklch((bg_l + 0.055).min(0.45), ov_c, ov_h);
+        let bg_active = gamut_clamp_oklch((bg_l - 0.035).max(0.20), ov_c, ov_h);
+        let border = quantize_srgb(t.surfaces.border.mix_oklab(t.surfaces.border_strong, 0.65));
+        let border_hover =
+            quantize_srgb(t.surfaces.border.mix_oklab(t.surfaces.border_strong, 0.35));
+        (bg, bg_hover, bg_active, border, border_hover)
+    } else {
+        let bg = t.surfaces.overlay;
+        let bg_hover = gamut_clamp_oklch((pn_l - 0.035).max(0.86), pn_c, pn_h);
+        let bg_active = gamut_clamp_oklch((pn_l - 0.075).max(0.80), pn_c, pn_h);
+        let border = quantize_srgb(t.surfaces.border.mix_oklab(t.surfaces.border_strong, 0.72));
+        let border_hover =
+            quantize_srgb(t.surfaces.border.mix_oklab(t.surfaces.border_strong, 0.45));
+        (bg, bg_hover, bg_active, border, border_hover)
+    };
+    let ensure_fg = |cand: Hsla| {
+        quantize_srgb(seek(cand, t.surfaces.overlay, |surface| {
+            contrast(t.text.primary, surface) >= 4.5
+        }))
+    };
+    ButtonColors {
+        bg: ensure_fg(bg),
+        bg_hover: ensure_fg(bg_hover),
+        bg_active: ensure_fg(bg_active),
+        fg: t.text.primary,
+        border,
+        border_hover,
+        disabled_bg: disabled.0,
+        disabled_fg: disabled.1,
+        disabled_border: disabled.2,
+    }
+}
+fn derive_stop_button(
+    secondary: ButtonColors,
+    danger_bg: Hsla,
+    t: ZevriaTheme<Hsla>,
+    dark: bool,
+) -> ButtonColors {
+    let border = quantize_srgb(
+        t.surfaces
+            .border
+            .mix_oklab(t.surfaces.border_strong, if dark { 0.50 } else { 0.58 }),
+    );
+    let hover_wash = secondary
+        .bg_hover
+        .mix_oklab(danger_bg, if dark { 0.86 } else { 0.90 });
+    let active_wash = secondary
+        .bg_active
+        .mix_oklab(danger_bg, if dark { 0.80 } else { 0.82 });
+    let bg_hover = quantize_srgb(seek(hover_wash, secondary.bg_hover, |bg| {
+        contrast(t.text.primary, bg) >= 4.5
+    }));
+    let bg_active = quantize_srgb(seek(active_wash, secondary.bg_active, |bg| {
+        contrast(t.text.primary, bg) >= 4.5
+    }));
+    let border_hover =
+        quantize_srgb(danger_bg.mix_oklab(secondary.border_hover, if dark { 0.65 } else { 0.55 }));
+    ButtonColors {
+        border,
+        bg_hover,
+        bg_active,
+        border_hover,
+        ..secondary
+    }
+}
+fn derive_control_surfaces(t: ZevriaTheme<Hsla>, dark: bool) -> (Hsla, Hsla) {
+    let (ov_l, ov_c, ov_h) = rgb_to_oklch(t.surfaces.overlay);
+    let (pn_l, pn_c, pn_h) = rgb_to_oklch(t.surfaces.panel);
+    let (hover_seed, pressed_seed) = if dark {
+        let base_l = ov_l.max(pn_l);
+        (
+            gamut_clamp_oklch((base_l + 0.125).min(0.44), ov_c, ov_h),
+            gamut_clamp_oklch((base_l + 0.075).min(0.39), ov_c, ov_h),
+        )
+    } else {
+        let base_l = ov_l.min(pn_l);
+        (
+            gamut_clamp_oklch((base_l - 0.042).max(0.84), pn_c, pn_h),
+            gamut_clamp_oklch((base_l - 0.082).max(0.78), pn_c, pn_h),
+        )
+    };
+    let readable = |surface: Hsla| {
+        quantize_srgb(seek(surface, t.surfaces.panel, |bg| {
+            [t.text.primary, t.text.secondary]
+                .into_iter()
+                .all(|ink| contrast(ink, bg) >= 4.5)
+        }))
+    };
+    (readable(hover_seed), readable(pressed_seed))
+}
 fn luminance(color: Hsla) -> f32 {
     let c = color.to_rgb();
     0.2126 * srgb_to_linear(c.r) + 0.7152 * srgb_to_linear(c.g) + 0.0722 * srgb_to_linear(c.b)
@@ -441,16 +767,16 @@ pub fn apply(tokens: ZevriaTheme, cx: &mut App) {
         c.background = t.surfaces.canvas;
         c.foreground = t.text.primary;
         c.border = tones.hairline;
-        c.button = t.surfaces.panel;
-        c.button_foreground = t.text.primary;
-        c.button_hover = tones.hover;
-        c.button_active = tones.pressed;
-        c.input = t.surfaces.border;
-        c.primary = t.workflow.build;
-        c.primary_foreground = t.surfaces.canvas;
-        c.accent = tones.hover;
+        c.button = tones.buttons.secondary.bg;
+        c.button_foreground = tones.buttons.secondary.fg;
+        c.button_hover = tones.buttons.secondary.bg_hover;
+        c.button_active = tones.buttons.secondary.bg_active;
+        c.input = tones.buttons.secondary.border;
+        c.primary = tones.buttons.build.bg;
+        c.primary_foreground = tones.buttons.build.fg;
+        c.accent = tones.control_hover;
         c.accent_foreground = t.text.primary;
-        c.secondary = t.surfaces.panel;
+        c.secondary = tones.buttons.secondary.bg;
         c.secondary_foreground = t.text.primary;
         c.muted = t.surfaces.panel;
         c.muted_foreground = seek(t.text.muted, t.text.secondary, |ink| {
@@ -461,7 +787,7 @@ pub fn apply(tokens: ZevriaTheme, cx: &mut App) {
         c.popover = t.surfaces.overlay;
         c.popover_foreground = t.text.primary;
         c.danger = t.feedback.error;
-        c.danger_foreground = t.surfaces.canvas;
+        c.danger_foreground = tones.buttons.danger.fg;
         c.success = t.feedback.success;
         c.warning = t.feedback.warning;
         c.info = t.feedback.info;
@@ -480,8 +806,8 @@ pub fn apply(tokens: ZevriaTheme, cx: &mut App) {
         }
         slots!(t.surfaces.canvas; list, table, list_even, table_even, status_bar, tab_active);
         slots!(t.surfaces.panel; tab, tab_bar, tab_bar_segmented, list_head, table_head,
-            table_foot, description_list_label, accordion, group_box, skeleton, title_bar,
-            button_secondary);
+            table_foot, description_list_label, accordion, group_box, skeleton, title_bar);
+        c.button_secondary = tones.buttons.secondary.bg;
         slots!(t.text.primary; sidebar_accent_foreground, group_box_foreground,
             tab_active_foreground, caret, button_secondary_foreground);
         slots!(t.text.secondary; tab_foreground, table_head_foreground, table_foot_foreground,
@@ -489,35 +815,35 @@ pub fn apply(tokens: ZevriaTheme, cx: &mut App) {
         slots!(tones.hairline; sidebar_border, title_bar_border, status_bar_border,
             window_border, table_row_border, chart_grid);
         slots!(t.surfaces.selection_background; list_active_border, table_active_border);
-        slots!(tones.hover; list_hover, table_hover, sidebar_accent, secondary_hover,
-            button_secondary_hover);
-        slots!(tones.pressed; secondary_active, button_secondary_active);
+        slots!(tones.hover; list_hover, table_hover);
+        slots!(tones.control_hover; sidebar_accent, secondary_hover, button_secondary_hover);
+        slots!(tones.control_pressed; secondary_active, button_secondary_active);
         slots!(tones.list_active; list_active, table_active);
         c.drag_border = t.workflow.plan;
         c.drop_target = tones.drop_target;
         c.overlay = tones.scrim;
-        slots!(t.workflow.build; button_primary, sidebar_primary, progress_bar, slider_bar);
-        slots!(tones.build.hover; primary_hover, button_primary_hover);
-        slots!(tones.build.active; primary_active, button_primary_active);
-        slots!(t.surfaces.canvas; button_primary_foreground, sidebar_primary_foreground,
+        slots!(tones.buttons.build.bg; button_primary, sidebar_primary, progress_bar, slider_bar);
+        slots!(tones.buttons.build.bg_hover; primary_hover, button_primary_hover);
+        slots!(tones.buttons.build.bg_active; primary_active, button_primary_active);
+        slots!(tones.buttons.build.fg; button_primary_foreground, sidebar_primary_foreground,
             button_danger_foreground, success_foreground, button_success_foreground,
             warning_foreground, button_warning_foreground, info_foreground, button_info_foreground);
         c.switch = t.surfaces.border;
         slots!(t.text.primary; switch_thumb, slider_thumb);
         c.link_hover = tones.link_hover;
         c.link_active = t.content.link;
-        c.button_danger = t.feedback.error;
-        slots!(tones.danger.hover; danger_hover, button_danger_hover);
-        slots!(tones.danger.active; danger_active, button_danger_active);
+        c.button_danger = tones.buttons.danger.bg;
+        slots!(tones.buttons.danger.bg_hover; danger_hover, button_danger_hover);
+        slots!(tones.buttons.danger.bg_active; danger_active, button_danger_active);
         c.button_success = t.feedback.success;
         slots!(tones.success.hover; success_hover, button_success_hover);
         slots!(tones.success.active; success_active, button_success_active);
         c.button_warning = t.feedback.warning;
         slots!(tones.warning.hover; warning_hover, button_warning_hover);
         slots!(tones.warning.active; warning_active, button_warning_active);
-        c.button_info = t.feedback.info;
-        slots!(tones.info.hover; info_hover, button_info_hover);
-        slots!(tones.info.active; info_active, button_info_active);
+        c.button_info = tones.buttons.plan.bg;
+        slots!(tones.buttons.plan.bg_hover; info_hover, button_info_hover);
+        slots!(tones.buttons.plan.bg_active; info_active, button_info_active);
         slots!(t.feedback.error; red, red_light, chart_bearish);
         slots!(t.feedback.success; green, green_light, chart_bullish);
         slots!(t.workflow.plan; blue, blue_light);
@@ -711,20 +1037,25 @@ mod tests {
             let theme = Theme::global(cx);
             let c = theme.colors;
             for (actual, expected) in [
-                (c.button_primary, t.workflow.build),
-                (c.button_primary_hover, s.build.hover),
+                (c.button_primary, s.buttons.build.bg),
+                (c.button_primary_hover, s.buttons.build.bg_hover),
+                (c.button_primary_foreground, s.buttons.build.fg),
+                (c.button_info, s.buttons.plan.bg),
+                (c.button, s.buttons.secondary.bg),
+                (c.button_hover, s.buttons.secondary.bg_hover),
                 (c.list_hover, s.hover),
                 (c.list_active, s.list_active),
-                (c.sidebar_accent, s.hover),
+                (c.sidebar_accent, s.control_hover),
                 (c.title_bar, t.surfaces.panel),
                 (c.switch, t.surfaces.border),
                 (c.overlay, s.scrim),
                 (c.table_head, t.surfaces.panel),
-                (c.accent, s.hover),
+                (c.accent, s.control_hover),
                 (c.selection, s.selection),
                 // The native Diff renderer uses these, not the syntect stub.
                 (c.success, t.feedback.success),
                 (c.danger, t.feedback.error),
+                (c.button_danger, s.buttons.danger.bg),
                 (c.warning, t.feedback.warning),
             ] {
                 assert_eq!(actual, expected);
@@ -1042,6 +1373,101 @@ mod tests {
             named.tokens(WindowAppearance::Light),
             named.tokens(WindowAppearance::Dark)
         );
+    }
+    #[test]
+    fn button_palette_meets_contrast_and_monotonic_interaction_across_themes() {
+        let generated = ["#1E1E2E", "#F5EEDF"].map(|seed| {
+            zevria_theme::generate_theme(seed.parse().unwrap())
+                .unwrap()
+                .palette
+                .tokens()
+        });
+        let built_ins = [
+            zevria_theme::ZEVRIA_GRAPHITE,
+            zevria_theme::ZEVRIA_GRAPHITE_LIGHT,
+            zevria_theme::ZEVRIA_DARK,
+        ];
+        for tokens in built_ins.into_iter().chain(generated) {
+            let t = tokens.map(color);
+            let tones = Tones::new(t);
+            let dark = luminance(t.surfaces.canvas) <= luminance(t.text.primary);
+            let b = tones.buttons;
+
+            for (name, btn) in [
+                ("build", b.build),
+                ("plan", b.plan),
+                ("neutral_primary", b.neutral_primary),
+                ("danger", b.danger),
+                ("secondary", b.secondary),
+                ("stop", b.stop),
+            ] {
+                assert!(
+                    contrast(btn.fg, btn.bg) >= 4.5,
+                    "{name} resting contrast too low: {:.2}",
+                    contrast(btn.fg, btn.bg)
+                );
+                assert!(
+                    contrast(btn.fg, btn.bg_hover) >= 4.5,
+                    "{name} hover contrast too low: {:.2}",
+                    contrast(btn.fg, btn.bg_hover)
+                );
+                assert!(
+                    contrast(btn.fg, btn.bg_active) >= 4.5,
+                    "{name} active contrast too low: {:.2}",
+                    contrast(btn.fg, btn.bg_active)
+                );
+                assert_ne!(btn.bg, btn.bg_hover, "{name} hover must differ from rest");
+                assert_ne!(btn.bg, btn.bg_active, "{name} active must differ from rest");
+                assert!(
+                    contrast(btn.disabled_fg, btn.disabled_bg) >= 2.8,
+                    "{name} disabled fg/bg too faint: {:.2}",
+                    contrast(btn.disabled_fg, btn.disabled_bg)
+                );
+            }
+
+            // Accent buttons move monotonically: dark lifts on hover and deepens
+            // on press; light deepens on hover and deepens further on press.
+            for (name, btn) in [("build", b.build), ("plan", b.plan), ("danger", b.danger)] {
+                if dark {
+                    assert!(
+                        luminance(btn.bg_hover) > luminance(btn.bg),
+                        "{name} dark hover should lift brighter"
+                    );
+                    assert!(
+                        luminance(btn.bg_active) < luminance(btn.bg),
+                        "{name} dark active should deepen"
+                    );
+                } else {
+                    assert!(
+                        luminance(btn.bg_hover) < luminance(btn.bg),
+                        "{name} light hover should deepen"
+                    );
+                    assert!(
+                        luminance(btn.bg_active) < luminance(btn.bg_hover),
+                        "{name} light active should deepen past hover"
+                    );
+                }
+            }
+
+            // Control hover surfaces must be readable and clearly perceptible on
+            // panel/canvas/overlay (including 50%-alpha dark ghost hover).
+            for surface in [tones.control_hover, tones.control_pressed] {
+                assert!(contrast(t.text.primary, surface) >= 4.5);
+                assert!(contrast(t.text.secondary, surface) >= 4.5);
+            }
+            for bg in [t.surfaces.canvas, t.surfaces.panel, t.surfaces.overlay] {
+                let effective = if dark {
+                    bg.blend(tones.control_hover.alpha(0.5))
+                } else {
+                    tones.control_hover
+                };
+                assert!(
+                    contrast(effective, bg) >= 1.08,
+                    "control hover too close to surface: {:.3}",
+                    contrast(effective, bg)
+                );
+            }
+        }
     }
     #[test]
     fn generated_light_palette_selects_light_mode() {

@@ -1,6 +1,11 @@
 //! Native connection inspector. Protocol state and transaction correlation live
 //! in the shared inspector; the panel owns only focus, scroll, and editors.
-use super::{theme::palette, window::DesktopWindow};
+use super::{
+    button::{ActionButton, ButtonRole, ButtonSize},
+    style,
+    theme::{palette, tones},
+    window::DesktopWindow,
+};
 use crate::actions::Shortcut;
 use gpui_kit::{
     component::{
@@ -252,8 +257,10 @@ impl DesktopWindow {
                         .child(Textarea::new(field).small().aria_label(label).w_full()),
                 );
             }
+            let mode = self.controller.read(cx).model().root.next_mode();
             body = body.child(
-                Button::new("mcp-run-prompt")
+                ActionButton::new("mcp-run-prompt", ButtonRole::Mode(mode))
+                    .size(ButtonSize::Action)
                     .label("Run prompt")
                     .disabled(
                         busy || self
@@ -308,13 +315,27 @@ impl DesktopWindow {
                         instr.chars().take(420).collect::<String>()
                     )));
                 }
-                let mut tabs = div().flex().gap(px(4.));
+                let mut tabs = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .p(px(2.))
+                    .rounded(px(style::RADIUS_M))
+                    .border_1()
+                    .border_color(p.surfaces.border)
+                    .bg(p.surfaces.panel);
                 for (index, tab) in McpTab::ALL.into_iter().enumerate() {
+                    let active = section == tab;
                     tabs = tabs.child(
                         Button::new(("mcp-tab", index))
+                            .ghost()
                             .small()
                             .label(tab.title())
-                            .disabled(section == tab)
+                            .when(active, |b| {
+                                b.bg(tones(cx).list_selected)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text.primary)
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.controller.update(cx, |controller, cx| {
                                     if let Some(slot) = controller.active_mut() {

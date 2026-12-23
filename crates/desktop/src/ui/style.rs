@@ -5,7 +5,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{TestTextExt, text::TextViewStyle};
 use gpui_kit::component::{
     Icon, IconName, Sizable, Size as KitSize,
-    button::{Button, ButtonCustomVariant, ButtonVariants},
+    button::{Button, ButtonVariants},
     input::{Textarea, TextareaState},
     resolve_icon_path,
 };
@@ -513,19 +513,15 @@ pub(super) fn inspector_header(
         .child(close)
 }
 
-pub fn mode_button(mode: zevria_foundation::SessionMode, cx: &App) -> ButtonCustomVariant {
-    let t = palette(cx);
-    let tones = tones(cx);
-    let (ink, interaction) = if mode == zevria_foundation::SessionMode::Build {
-        (t.workflow.build, tones.build)
-    } else {
-        (t.workflow.plan, tones.plan)
-    };
-    ButtonCustomVariant::new(cx)
-        .color(ink)
-        .foreground(t.surfaces.canvas)
-        .hover(interaction.hover)
-        .active(interaction.active)
+pub(super) fn button_key_hint(shortcut: Shortcut, fg: Hsla) -> Div {
+    META.apply(div())
+        .font_features(tnum())
+        .px(px(5.))
+        .py(px(1.))
+        .rounded(px(RADIUS_S))
+        .bg(fg.alpha(0.16))
+        .text_color(fg)
+        .child(shortcut.label())
 }
 pub fn sheet(cx: &App) -> Div {
     div()

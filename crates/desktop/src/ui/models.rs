@@ -1,5 +1,6 @@
 //! Native model sheet. Only view-local search, navigation and focus live here.
 use super::{
+    button::{ActionButton, ButtonRole, ButtonSize},
     status::compact_number,
     style,
     theme::{palette, tones},
@@ -702,32 +703,38 @@ impl DesktopWindow {
                         })),
                 )
                 .child(
-                    model_action("model-apply")
-                        .outline()
-                        .track_focus(&view.apply_focus)
-                        .label(if preview.is_some() {
-                            "Convert"
-                        } else if picker.can_continue_with_current() {
-                            "Retry / Apply"
-                        } else if picker.turn_bound() {
-                            "Apply next turn"
+                    ActionButton::new(
+                        "model-apply",
+                        if can_apply && (preview.is_some() || changed) {
+                            ButtonRole::Mode(mode)
+                        } else if can_apply {
+                            ButtonRole::Secondary
                         } else {
-                            "Apply"
-                        })
-                        .when(can_apply && (preview.is_some() || changed), |button| {
-                            model_primary_button(button, mode, cx)
-                        })
-                        .disabled(!can_apply)
-                        .tab_stop(can_apply)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.controller.update(cx, |this, cx| {
-                                if this.model().controls.models.preview().is_some() {
-                                    this.confirm_model_conversion(cx);
-                                } else {
-                                    this.apply_model_selection(cx);
-                                }
-                            });
-                        })),
+                            ButtonRole::Quiet
+                        },
+                    )
+                    .size(ButtonSize::Medium)
+                    .track_focus(&view.apply_focus)
+                    .label(if preview.is_some() {
+                        "Convert"
+                    } else if picker.can_continue_with_current() {
+                        "Retry / Apply"
+                    } else if picker.turn_bound() {
+                        "Apply next turn"
+                    } else {
+                        "Apply"
+                    })
+                    .disabled(!can_apply)
+                    .tab_stop(can_apply)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.controller.update(cx, |this, cx| {
+                            if this.model().controls.models.preview().is_some() {
+                                this.confirm_model_conversion(cx);
+                            } else {
+                                this.apply_model_selection(cx);
+                            }
+                        });
+                    })),
                 ),
         );
         if view.focus.is_focused(window) {
@@ -1191,13 +1198,6 @@ fn model_action(id: &'static str) -> Button {
         .rounded(ButtonRounded::Size(px(style::RADIUS_M)))
         .h(px(32.))
         .px(px(12.))
-}
-
-fn model_primary_button(button: Button, mode: SessionMode, cx: &App) -> Button {
-    // Use the opaque ink so the canvas foreground keeps its AA contrast.
-    button
-        .custom(style::mode_button(mode, cx))
-        .bg(mode_ink(mode, cx))
 }
 
 fn model_setting(

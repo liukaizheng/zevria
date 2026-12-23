@@ -194,9 +194,11 @@ hints. With history, **Resume last session** shows the newest title and relative
 time, followed by up to three other recent sessions. They use the same resume
 flow as the sidebar. The composer starts at one line and grows to ten. It shows
 shortcut hints only on an empty transcript; Send and Stop carry shortcuts in
-their tooltips. Send is disabled and outlined for an empty draft, not for an
-image-only draft or Resend. The icon-only **Orchestrate subtasks** toggle sits
-beside Build/Plan and takes the Build tint when selected.
+their tooltips. Send uses a quiet disabled surface for an empty draft and shifts
+to a solid mode-colored fill (Build mint/emerald or Plan blue) as soon as the
+draft, image attachment or Resend is ready; Side Chat uses a high-contrast
+neutral ink fill when ready to send. The icon-only **Orchestrate subtasks**
+toggle sits beside Build/Plan and takes the Build tint when selected.
 
 The 28 px status bar ends at the edge of the main column, not under a docked
 inspector. A hairline divider separates the fixed status and model columns.
@@ -643,15 +645,18 @@ appearance. The light sibling is near-neutral paper, not cream: `#FBFAF8` plane,
 `#201E1B` plane and `#63DFB1` Build mint unchanged. A named theme pins one palette
 in **both** frontends; the unconfigured TUI uses Copper Signal. See [themes](themes.md).
 
-Components consume semantic roles. Pencil, thread, focus and vivid desktop
-syntax tones are derived once per palette; pencil seeks APCA magnitude 75
-between secondary and primary ink, thread seeks 3:1 against the plane, focus
-uses the selection color, and syntax inks boost chroma in OKLCH with distinct
-hue roles, italic comments, semibold keywords/headings, and softened
-punctuation while meeting WCAG AA (4.5:1) across code surfaces. Reference
-palettes retain the shared 27-reference schema and validation contract.
-Native appearance changes update Kit, Markdown, syntax/diff colors and the
-color-keyed math raster inputs, without changing transcript or provider data.
+Components consume semantic roles. Pencil, thread, focus, vivid desktop syntax
+tones and the desktop button palette are derived once per palette; pencil seeks
+APCA magnitude 75 between secondary and primary ink, thread seeks 3:1 against
+the plane, focus uses the selection color, syntax inks boost chroma in OKLCH
+with distinct hue roles, italic comments, semibold keywords/headings, and
+softened punctuation while meeting WCAG AA (4.5:1) across code surfaces, and
+button surfaces derive opaque OKLCH fills for Build, Plan, Neutral Primary,
+Danger, Secondary, Stop and Quiet roles with monotonic hover/press feedback and
+>= 4.5:1 text contrast in both dark and light appearances. Reference palettes
+retain the shared 27-reference schema and validation contract. Native appearance
+changes update Kit, Markdown, syntax/diff colors and the color-keyed math raster
+inputs, without changing transcript or provider data.
 
 GPUI rotates `LoaderCircle` on its scene clock, once every 750 ms, without
 re-rendering views. Only the full-screen start/stop state and the live activity

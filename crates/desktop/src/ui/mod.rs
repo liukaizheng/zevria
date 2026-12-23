@@ -1,5 +1,6 @@
 pub mod assets;
 pub mod blocks;
+pub mod button;
 pub mod composer;
 mod git_diff;
 mod git_diff_surface;

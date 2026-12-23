@@ -1,4 +1,9 @@
-use super::{style, theme::palette, window::DesktopWindow};
+use super::{
+    button::{ActionButton, ButtonRole, ButtonSize},
+    style,
+    theme::{palette, tones},
+    window::DesktopWindow,
+};
 use crate::{actions::Shortcut, controller::Phase};
 use gpui_kit::base::text::TextView;
 use gpui_kit::component::{
@@ -97,8 +102,8 @@ impl DesktopWindow {
         } else if controller.config_error.is_some() {
             actions = actions
                 .child(
-                    Button::new("reveal-config")
-                        .primary()
+                    ActionButton::new("reveal-config", ButtonRole::Primary)
+                        .size(ButtonSize::Medium)
                         .label(if cfg!(windows) {
                             "Show config in File Explorer"
                         } else {
@@ -111,7 +116,8 @@ impl DesktopWindow {
                         }),
                 )
                 .child(
-                    Button::new("retry-config")
+                    ActionButton::new("retry-config", ButtonRole::Secondary)
+                        .size(ButtonSize::Medium)
                         .label("Try again")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.controller.update(cx, |this, cx| this.retry_config(cx))
@@ -119,18 +125,21 @@ impl DesktopWindow {
                 );
         } else if controller.workspace().is_none() {
             actions = actions.child(
-                Button::new("choose-workspace")
-                    .primary()
+                ActionButton::new("choose-workspace", ButtonRole::Primary)
+                    .size(ButtonSize::Medium)
                     .label("Open workspace…")
-                    .child(style::key_hint(Shortcut::OPEN_WORKSPACE, "", cx))
+                    .child(style::button_key_hint(
+                        Shortcut::OPEN_WORKSPACE,
+                        tones(cx).buttons.build.fg,
+                    ))
                     .on_click(cx.listener(|this, _, _, cx| this.open_workspace(cx))),
             );
         } else {
             match controller.phase() {
                 Phase::Failed(_) => {
                     actions = actions.child(
-                        Button::new("restart-session")
-                            .primary()
+                        ActionButton::new("restart-session", ButtonRole::Primary)
+                            .size(ButtonSize::Medium)
                             .label("Start new session")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.controller.update(cx, |this, cx| this.new_session(cx));
@@ -139,8 +148,8 @@ impl DesktopWindow {
                 }
                 Phase::Idle => {
                     actions = actions.child(
-                        Button::new("start-session")
-                            .primary()
+                        ActionButton::new("start-session", ButtonRole::Primary)
+                            .size(ButtonSize::Medium)
                             .label("Start session")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.controller
@@ -217,8 +226,8 @@ impl DesktopWindow {
                                     })),
                             )
                             .child(
-                                Button::new("confirm-quit-action")
-                                    .danger()
+                                ActionButton::new("confirm-quit-action", ButtonRole::Danger)
+                                    .size(ButtonSize::Medium)
                                     .label("Stop and quit")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.controller.update(cx, |controller, cx| {

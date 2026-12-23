@@ -60,6 +60,8 @@ mod native {
         Failed,
         Idle,
         Empty,
+        ComposerBuild,
+        ComposerPlan,
         Working,
         Jobs,
         Subtasks,
@@ -98,6 +100,8 @@ mod native {
                 Self::Failed => "failed",
                 Self::Idle => "idle",
                 Self::Empty => "empty-session",
+                Self::ComposerBuild => "composer-build-ready",
+                Self::ComposerPlan => "composer-plan-ready",
                 Self::Working => "working",
                 Self::Jobs => "jobs",
                 Self::Subtasks => "subtasks",
@@ -138,6 +142,48 @@ mod native {
         let light = zevria_theme::ZEVRIA_GRAPHITE_LIGHT;
         if std::env::var_os("ZEVRIA_DESKTOP_GALLERY_SHORTCUTS_ONLY").is_some() {
             return capture_shortcuts(&directory);
+        }
+        if std::env::var_os("ZEVRIA_DESKTOP_GALLERY_BUTTONS_ONLY").is_some() {
+            let dark_gen = zevria_theme::generate_theme("#1E1E2E".parse()?)?
+                .palette
+                .tokens();
+            let light_gen = zevria_theme::generate_theme("#F5EEDF".parse()?)?
+                .palette
+                .tokens();
+            for scene in [
+                Scene::ComposerBuild,
+                Scene::ComposerPlan,
+                Scene::Empty,
+                Scene::Working,
+                Scene::SideChat,
+                Scene::Plan,
+                Scene::Question,
+                Scene::Models,
+                Scene::Confirm,
+                Scene::Config,
+            ] {
+                for (name, tokens) in [("dark", zevria_theme::ZEVRIA_GRAPHITE), ("light", light)] {
+                    capture(
+                        scene,
+                        1240.,
+                        840.,
+                        tokens,
+                        &directory.join(format!("buttons-{}-{name}.png", scene.name())),
+                    )?;
+                }
+            }
+            for (name, tokens) in [("gen-dark", dark_gen), ("gen-light", light_gen)] {
+                for scene in [Scene::ComposerBuild, Scene::Plan] {
+                    capture(
+                        scene,
+                        1240.,
+                        840.,
+                        tokens,
+                        &directory.join(format!("buttons-{}-{name}.png", scene.name())),
+                    )?;
+                }
+            }
+            return Ok(());
         }
         if std::env::var_os("ZEVRIA_DESKTOP_GALLERY_QUESTIONS_ONLY").is_some() {
             for (width, height) in [(720., 520.), (720., 840.), (1240., 840.), (1920., 1080.)] {
@@ -661,6 +707,22 @@ references: Vec::new(), }), cx);
                                 QuestionOption { label: "Broad".into(), description: "Include adjacent cleanup.".into(), detail: None }],
                         }],
                     } }), cx);
+                });
+            }
+            if scene == Scene::ComposerBuild {
+                controller.update(cx, |c, cx| {
+                    c.edit_draft("Refactor the desktop button colors for dark and light themes.".into(), cx);
+                });
+            }
+            if scene == Scene::ComposerPlan {
+                controller.update(cx, |c, cx| {
+                    c.fixture_event(
+                        E::Turn(TurnEvent::ModeChanged {
+                            mode: SessionMode::Plan,
+                        }),
+                        cx,
+                    );
+                    c.edit_draft("Plan the OKLCH button palette and contrast checks.".into(), cx);
                 });
             }
             if scene == Scene::Completion { controller.update(cx, |c,cx| c.edit_draft("/".into(),cx)); }

@@ -2,6 +2,7 @@
 //! (changed files sidebar + side-by-side Split/Unified diff) and Commit Graph
 //! (refs sidebar + multi-lane DAG history, details, compare, and commit diffs).
 use super::{
+    button::{ActionButton, ButtonRole, ButtonSize},
     git_diff_surface::{
         DiffControlIds, DiffSplitState, DiffSplitTarget, ParsedFileDiff, SvgDiffState,
         SvgDiffViewMode, centered_state, line_stats_view, parse_loaded_file_diff,
@@ -1414,9 +1415,8 @@ impl DesktopWindow {
                 "Couldn't load Git status",
                 Some(err.as_str()),
                 Some(
-                    Button::new("git-diff-retry-status")
-                        .outline()
-                        .small()
+                    ActionButton::new("git-diff-retry-status", ButtonRole::Secondary)
+                        .size(ButtonSize::Action)
                         .label("Retry")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.refresh_git_diff(cx);
@@ -1492,9 +1492,8 @@ impl DesktopWindow {
                     "Couldn't load file diff",
                     Some(err.as_str()),
                     Some(
-                        Button::new("git-diff-retry-file")
-                            .outline()
-                            .small()
+                        ActionButton::new("git-diff-retry-file", ButtonRole::Secondary)
+                            .size(ButtonSize::Action)
                             .label("Retry")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.load_selected_git_diff(cx);

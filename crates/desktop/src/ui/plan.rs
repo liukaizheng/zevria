@@ -1,5 +1,6 @@
 use super::{
     blocks::code_block_header,
+    button::{ActionButton, ButtonRole, ButtonSize},
     math,
     selection::SelectionPane,
     style,
@@ -192,20 +193,24 @@ impl DesktopWindow {
                     .border_t_1()
                     .border_color(tones(cx).hairline)
                     .child(
-                        Button::new("plan-implement")
-                            .custom(style::mode_button(zevria_foundation::SessionMode::Plan, cx))
-                            .label("Implement (new session)")
-                            .tooltip(format!(
-                                "Implement (new session) {}",
-                                Shortcut::CONFIRM.label()
-                            ))
-                            .disabled(busy)
-                            .when(busy, |b| b.tooltip("Wait for the current turn to finish"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.controller.update(cx, |this, cx| {
-                                    this.plan_decision(PlanDecision::Implement, cx)
-                                })
-                            })),
+                        ActionButton::new(
+                            "plan-implement",
+                            ButtonRole::Mode(zevria_foundation::SessionMode::Plan),
+                        )
+                        .size(ButtonSize::Medium)
+                        .w_full()
+                        .label("Implement (new session)")
+                        .tooltip(format!(
+                            "Implement (new session) {}",
+                            Shortcut::CONFIRM.label()
+                        ))
+                        .disabled(busy)
+                        .when(busy, |b| b.tooltip("Wait for the current turn to finish"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.controller.update(cx, |this, cx| {
+                                this.plan_decision(PlanDecision::Implement, cx)
+                            })
+                        })),
                     )
                     .child(
                         Button::new("plan-revise")

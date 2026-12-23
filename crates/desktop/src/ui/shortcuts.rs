@@ -1,5 +1,6 @@
 //! Search and platform preview are view-local; the active bindings never change.
 use super::{
+    button::{ActionButton, ButtonRole, ButtonSize},
     style,
     theme::{palette, tones},
     window::DesktopWindow,
@@ -356,9 +357,8 @@ impl DesktopWindow {
                     }),
             )
             .child(
-                Button::new("shortcuts-done")
-                    .outline()
-                    .small()
+                ActionButton::new("shortcuts-done", ButtonRole::Secondary)
+                    .size(ButtonSize::Action)
                     .label("Close")
                     .track_focus(&view.close_focus)
                     .on_click(cx.listener(|this, _, window, cx| this.close_shortcuts(window, cx))),

@@ -2,6 +2,7 @@
 //! search/branch filtering, resizable commit detail pane, two-commit comparison,
 //! and integrated Split/Unified commit file diff viewer.
 use super::{
+    button::{ActionButton, ButtonRole, ButtonSize},
     git_diff::GitWorkspaceTab,
     git_diff_surface::{
         DiffControlIds, DiffSplitState, DiffSplitTarget, ParsedFileDiff, SvgDiffState,
@@ -2146,9 +2147,8 @@ impl DesktopWindow {
                 "Couldn't load Git graph",
                 Some(err.as_str()),
                 Some(
-                    Button::new("git-graph-retry")
-                        .outline()
-                        .small()
+                    ActionButton::new("git-graph-retry", ButtonRole::Secondary)
+                        .size(ButtonSize::Action)
                         .label("Retry")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.refresh_git_graph(window, cx);
@@ -3184,9 +3184,8 @@ impl DesktopWindow {
                         .child(style::observed_text(format_uncommitted_counts(summary))),
                 )
                 .child(
-                    Button::new("git-graph-open-working-diff")
-                        .outline()
-                        .small()
+                    ActionButton::new("git-graph-open-working-diff", ButtonRole::Secondary)
+                        .size(ButtonSize::Action)
                         .icon(Icon::new(Lucide::FileDiff).size(px(13.)))
                         .label("Inspect working tree diff")
                         .on_click(cx.listener(|this, _, window, cx| {
