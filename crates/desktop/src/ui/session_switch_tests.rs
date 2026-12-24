@@ -637,29 +637,30 @@ fn os_window_title_tracks_active_workspace_across_switches_and_empty_state(
 fn os_window_title_starts_with_app_name_when_no_workspace_and_updates_on_open(
     cx: &mut TestAppContext,
 ) {
-    let (window, controller) = cx.update(|cx| {
+    let controller = cx.update(|cx| {
         gpui_kit::init(cx);
         theme::apply(zevria_theme::ZEVRIA_GRAPHITE, cx);
         actions::install(cx);
-        let controller = cx.new(|cx| {
+        cx.new(|cx| {
             let mut controller = SessionController::new(Err("fixture".into()), None, cx);
             controller.config_error = None;
             controller
-        });
-        let (window, _) = gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds {
-                    origin: Point::default(),
-                    size: size(px(1240.), px(840.)),
-                })),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| DesktopWindow::new(controller.clone(), window, cx)),
-        )
-        .unwrap();
-        (window, controller)
+        })
     });
+    let (window, _) = open_test_window(
+        cx,
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: Point::default(),
+                size: size(px(1240.), px(840.)),
+            })),
+            ..Default::default()
+        },
+        {
+            let controller = controller.clone();
+            move |window, cx| cx.new(|cx| DesktopWindow::new(controller, window, cx))
+        },
+    );
     let mut visual = gpui_kit::VisualTestContext::from_window(window, cx);
     assert_eq!(visual.window_title().as_deref(), Some("Zevria"));
 

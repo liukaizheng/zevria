@@ -536,7 +536,7 @@ mod native {
             gpui_kit::platform::current_headless_renderer,
         );
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-        let (window, controller, fieldnote_jobs) = cx.update(|cx| -> anyhow::Result<_> {
+        let (opening, controller, fieldnote_jobs) = cx.update(|cx| -> anyhow::Result<_> {
             gpui_kit::init(cx); theme::apply(tokens,cx); actions::install(cx); cx.set_reduce_motion(true);
             let controller = cx.new(|cx| {
                 let mut c = SessionController::fixture(sender,cx);
@@ -775,12 +775,38 @@ references: Vec::new(), }), cx);
                 Scene::Fieldnote(panel) => controller.update(cx, |c, cx| desktop_panels::seed(panel, c, cx)),
                 _ => Vec::new(),
             };
-            let (window,_view) = gpui_kit::open_window(WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds { origin: Default::default(),size: size(px(width),px(height)) })),
-                focus: false,show: false,..gpui_kit::component::TitleBar::window_options()
-            },cx,|window,cx| cx.new(|cx| DesktopWindow::new(controller.clone(),window,cx)))?;
-            Ok((window, controller, fieldnote_jobs))
+            let opening = gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: Default::default(),
+                        size: size(px(width), px(height)),
+                    })),
+                    focus: false,
+                    show: false,
+                    ..gpui_kit::component::TitleBar::window_options()
+                },
+                cx,
+                {
+                    let controller = controller.clone();
+                    move |window, cx| cx.new(|cx| DesktopWindow::new(controller, window, cx))
+                },
+            );
+            Ok((opening, controller, fieldnote_jobs))
         })?;
+        cx.run_until_parked();
+        let (window, _view) = {
+            use std::future::Future as _;
+            let mut opening = std::pin::pin!(opening);
+            match opening
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+            {
+                std::task::Poll::Ready(result) => result?,
+                std::task::Poll::Pending => {
+                    anyhow::bail!("open_window did not finish after run_until_parked")
+                }
+            }
+        };
         settle(&mut cx, window)?;
         if matches!(scene, Scene::Source | Scene::SideSource) {
             cx.update_window(window, |_, w, cx| {

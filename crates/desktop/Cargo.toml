@@ -57,7 +57,7 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = ["
 
 [target.'cfg(windows)'.dependencies]
 # Use Kit's locked backend directly for its fallible startup constructor.
-gpui-windows = { package = "gpui-pre-windows", version = "=0.3.14" }
+gpui-windows = { package = "gpui-fast-windows", version = "=0.1.24" }
 windows-sys = { version = "0.61.2", features = ["Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]

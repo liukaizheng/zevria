@@ -84,30 +84,32 @@ fn setup(
     typography: Option<style::Type>,
     cx: &mut TestAppContext,
 ) -> (TestWindow, Entity<TextViewState>) {
-    cx.update(|cx| {
+    let state = cx.update(|cx| {
         gpui_kit::init(cx);
         crate::ui::theme::apply(zevria_theme::ZEVRIA_GRAPHITE, cx);
-        let state = cx.new(|cx| TextViewState::markdown(source, cx));
-        let (window, _) = gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds {
-                    origin: Default::default(),
-                    size: size(px(900.), px(3200.)),
-                })),
-                ..Default::default()
-            },
-            cx,
-            |_, cx| {
+        cx.new(|cx| TextViewState::markdown(source, cx))
+    });
+    let (window, _) = crate::ui::tests::open_test_window(
+        cx,
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: Default::default(),
+                size: size(px(900.), px(3200.)),
+            })),
+            ..Default::default()
+        },
+        {
+            let state = state.clone();
+            move |_, cx| {
                 cx.new(|_| MathView {
-                    state: state.clone(),
+                    state,
                     format,
                     typography,
                 })
-            },
-        )
-        .unwrap();
-        (window.downcast().unwrap(), state)
-    })
+            }
+        },
+    );
+    (window.downcast().unwrap(), state)
 }
 fn frame(window: TestWindow, cx: &mut TestAppContext) {
     for _ in 0..3 {
@@ -301,13 +303,10 @@ fn measurement_does_not_rasterize(cx: &mut TestAppContext) {
         }
     }
     let checked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let window = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
-            cx.new(|_| Measure(checked.clone()))
-        })
-        .unwrap()
-        .0
+    cx.update(gpui_kit::init);
+    let (window, _) = crate::ui::tests::open_test_window(cx, WindowOptions::default(), {
+        let checked = checked.clone();
+        move |_, cx| cx.new(|_| Measure(checked))
     });
     cx.simulate_window_scale_factor_change(window, 1.25);
     cx.update_window(window, |_, window, cx| {

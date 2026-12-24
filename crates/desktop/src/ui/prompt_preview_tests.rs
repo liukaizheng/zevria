@@ -37,22 +37,18 @@ fn echo_during_prompt_count_and_switch(admit: bool, cx: &mut TestAppContext) {
     let runtime = EngineRuntime::new().unwrap();
     let mut provider = runtime.0.block_on(BlockedPromptCount::start());
     let config = provider.config(&workspace);
-    let (window, view, controller) = cx.update(|cx| {
+    let controller = cx.update(|cx| {
         gpui_kit::init(cx);
         theme::apply(zevria_theme::ZEVRIA_GRAPHITE, cx);
         actions::install(cx);
         cx.set_global(runtime.clone());
-        let controller = cx.new(|cx| SessionController::new(Ok(config), Some(workspace), cx));
-        let (window, view) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| DesktopWindow::new(controller.clone(), window, cx))
-        })
-        .unwrap();
-        (
-            window.downcast::<gpui_kit::base::Root>().unwrap(),
-            view,
-            controller,
-        )
+        cx.new(|cx| SessionController::new(Ok(config), Some(workspace), cx))
     });
+    let (window, view) = open_test_window(cx, WindowOptions::default(), {
+        let controller = controller.clone();
+        move |window, cx| cx.new(|cx| DesktopWindow::new(controller, window, cx))
+    });
+    let window = window.downcast::<gpui_kit::base::Root>().unwrap();
     controller.update(cx, |this, cx| this.start_initial(false, cx));
     until(cx, |cx| {
         controller.read_with(cx, |this, _| {

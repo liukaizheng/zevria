@@ -464,24 +464,21 @@ fn title_bar_button_occludes_underlying_drag_hitbox(cx: &mut TestAppContext) {
     }
 
     let drag_hitbox = Rc::new(RefCell::new(None));
-    let (window, _) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds {
-                    origin: Point::default(),
-                    size: size(px(320.), px(120.)),
-                })),
-                ..Default::default()
-            },
-            cx,
-            {
-                let drag_hitbox = drag_hitbox.clone();
-                move |_, cx| cx.new(|_| DragProbe { drag_hitbox })
-            },
-        )
-        .unwrap()
-    });
+    cx.update(gpui_kit::init);
+    let (window, _) = open_test_window(
+        cx,
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: Point::default(),
+                size: size(px(320.), px(120.)),
+            })),
+            ..Default::default()
+        },
+        {
+            let drag_hitbox = drag_hitbox.clone();
+            move |_, cx| cx.new(|_| DragProbe { drag_hitbox })
+        },
+    );
     let window = window.downcast::<gpui_kit::base::Root>().unwrap();
 
     interact(window, cx, |window, cx| {

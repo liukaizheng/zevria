@@ -72,6 +72,23 @@ fn setup(
 ) {
     setup_at_size(cx, 1240., 840.)
 }
+pub(super) fn open_test_window<V: gpui_kit::Render>(
+    cx: &mut TestAppContext,
+    options: WindowOptions,
+    build: impl FnOnce(&mut NativeWindow, &mut App) -> Entity<V> + 'static,
+) -> (gpui_kit::AnyWindowHandle, Entity<V>) {
+    use std::future::Future as _;
+    let opening = cx.update(|cx| gpui_kit::open_window(options, cx, build));
+    cx.run_until_parked();
+    let mut opening = std::pin::pin!(opening);
+    match opening
+        .as_mut()
+        .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+    {
+        std::task::Poll::Ready(result) => result.unwrap(),
+        std::task::Poll::Pending => panic!("open_window did not finish after run_until_parked"),
+    }
+}
 fn setup_at_size(
     cx: &mut TestAppContext,
     width: f32,
@@ -83,30 +100,32 @@ fn setup_at_size(
     Receiver,
 ) {
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let (window, view, controller) = cx.update(|cx| {
+    let controller = cx.update(|cx| {
         gpui_kit::init(cx);
         theme::apply(zevria_theme::ZEVRIA_GRAPHITE, cx);
         actions::install(cx);
-        let controller = cx.new(|cx| SessionController::fixture(sender, cx));
-        let (window, view) = gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds {
-                    origin: Point::default(),
-                    size: size(px(width), px(height)),
-                })),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| DesktopWindow::new(controller.clone(), window, cx)),
-        )
-        .unwrap();
-        (
-            window.downcast::<gpui_kit::base::Root>().unwrap(),
-            view,
-            controller,
-        )
+        cx.new(|cx| SessionController::fixture(sender, cx))
     });
-    (window, view, controller, receiver)
+    let (window, view) = open_test_window(
+        cx,
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: Point::default(),
+                size: size(px(width), px(height)),
+            })),
+            ..Default::default()
+        },
+        {
+            let controller = controller.clone();
+            move |window, cx| cx.new(|cx| DesktopWindow::new(controller, window, cx))
+        },
+    );
+    (
+        window.downcast::<gpui_kit::base::Root>().unwrap(),
+        view,
+        controller,
+        receiver,
+    )
 }
 #[gpui_kit::test]
 fn quick_open_quotes_only_on_explicit_action(cx: &mut TestAppContext) {

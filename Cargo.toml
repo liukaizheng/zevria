@@ -43,7 +43,7 @@ diffy = "0.5.2"
 eventsource-stream = "0.2.3"
 futures-util = "0.3.32"
 # Apache-2.0; native desktop UI kit for the macOS and Windows builds of zevria-desktop.
-gpui-kit = "=0.11.0"
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-fast", "component", "assets"] }
 # MIT; portable parser regression tests; GPUI uses the same exact-version replacement below.
 markdown = "=1.0.0"
 # MIT; in-process KaTeX-compatible math parsing and em-based layout (desktop only).

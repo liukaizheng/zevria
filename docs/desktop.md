@@ -1247,7 +1247,7 @@ packages. On Linux, the desktop binary tests also check that the stub recommends
 the CLI. Native rustls must enable only `aws-lc-rs`, not `ring`; recheck
 this after any GPUI Kit bump because enabling both providers can make the
 WebSocket TLS builder panic. `ring` in the lockfile alone is not a violation:
-the wasm-only `gpui-pre-reqwest` dependency can use it.
+the wasm-only `reqwest` dependency of `gpui-kit-assets` can use it.
 
 For the same disk limits as CI, set `CARGO_INCREMENTAL=0`,
 `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_PROFILE_TEST_DEBUG=0` before validation.

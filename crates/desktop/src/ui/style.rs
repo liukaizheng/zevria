@@ -10,7 +10,7 @@ use gpui_kit::component::{
     resolve_icon_path,
 };
 use gpui_kit::{prelude::*, *};
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 use zevria_presentation::{shell::ShellToken, status_icon::StatusIcon};
 
 pub const SIDEBAR: f32 = 256.;
@@ -274,7 +274,8 @@ pub fn document() -> Div {
     DOCUMENT.apply(div()).font_family(DOCUMENT_FONT)
 }
 pub fn tnum() -> FontFeatures {
-    FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
+    const TNUM: FontFeatureTag = FontFeatureTag::expect_valid(*b"tnum");
+    FontFeatures::new([(TNUM, 1)])
 }
 pub fn group_label(text: impl Into<SharedString>, cx: &App) -> Div {
     LABEL

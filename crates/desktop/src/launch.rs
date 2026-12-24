@@ -97,22 +97,29 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
                 window_min_size: Some(size(px(720.), px(520.))),
                 ..gpui_kit::component::TitleBar::window_options()
             };
-            match gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| DesktopWindow::new(controller.clone(), window, cx))
-            }) {
-                Ok(_) => {
-                    controller.update(cx, |this, cx| this.start_initial(cli.continue_session, cx));
-                    cx.activate(true);
-                }
-                Err(error) => {
-                    tracing::error!("Could not open desktop window: {error:#}");
-                    window_error.set(Some(error.context("Could not open desktop window")));
-                    if cx.has_global::<LogGuard>() {
-                        cx.global_mut::<LogGuard>().0.take();
+            let open = gpui_kit::open_window(options, cx, {
+                let controller = controller.clone();
+                move |window, cx| cx.new(|cx| DesktopWindow::new(controller, window, cx))
+            });
+            let continue_session = cli.continue_session;
+            cx.spawn(async move |cx| {
+                let result = open.await;
+                cx.update(|cx| match result {
+                    Ok(_) => {
+                        controller.update(cx, |this, cx| this.start_initial(continue_session, cx));
+                        cx.activate(true);
                     }
-                    cx.quit();
-                }
-            }
+                    Err(error) => {
+                        tracing::error!("Could not open desktop window: {error:#}");
+                        window_error.set(Some(error.context("Could not open desktop window")));
+                        if cx.has_global::<LogGuard>() {
+                            cx.global_mut::<LogGuard>().0.take();
+                        }
+                        cx.quit();
+                    }
+                });
+            })
+            .detach();
         });
     launch_error.take().map_or(Ok(()), Err)
 }
