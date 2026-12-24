@@ -338,6 +338,46 @@ impl DesktopWindow {
         }
         self.follow_workspace_link(request.target.clone(), &request.location, false, window, cx);
     }
+    pub(super) fn active_viewer_path(&self) -> Option<&str> {
+        self.files.viewer.as_ref().map(Viewer::path)
+    }
+
+    pub(super) fn open_exact_workspace_file(
+        &mut self,
+        preferred_side: Option<SideChatId>,
+        rel_path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let owner = if let Some(v) = &self.files.viewer
+            && self.file_owner(v.owner.side, cx).as_ref() == Some(&v.owner)
+        {
+            v.owner.clone()
+        } else if let Some(side) = preferred_side
+            && self.source_visible(Some(side), cx)
+            && let Some(owner) = self.file_owner(Some(side), cx)
+        {
+            owner
+        } else if self.source_visible(None, cx)
+            && let Some(owner) = self.file_owner(None, cx)
+        {
+            owner
+        } else {
+            return false;
+        };
+        self.load_file(
+            owner,
+            FileLocation::Exact {
+                path: rel_path,
+                lines: None,
+            },
+            None,
+            window,
+            cx,
+        );
+        true
+    }
+
     pub(super) fn open_workspace_file(
         &mut self,
         side: Option<SideChatId>,

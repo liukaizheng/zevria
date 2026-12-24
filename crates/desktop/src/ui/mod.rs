@@ -2,6 +2,7 @@ pub mod assets;
 pub mod blocks;
 pub mod button;
 pub mod composer;
+mod file_explorer;
 mod git_diff;
 mod git_diff_surface;
 mod git_graph;

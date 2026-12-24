@@ -78,9 +78,35 @@ impl Panels {
 }
 
 pub(super) const MIN_PANE: f32 = 360.;
+
+/// Resolve whether the left sidebar can dock at `width` and what width it takes.
+pub(super) fn clamp_sidebar_width(custom: Option<f32>, width: f32, pair: bool) -> (bool, f32) {
+    match custom {
+        None => {
+            let can_dock = !pair || width >= style::SIDEBAR + 2. * MIN_PANE;
+            let dock_width = style::SIDEBAR.min((width - MIN_PANE).max(style::SIDEBAR_MIN));
+            (can_dock, dock_width)
+        }
+        Some(custom) => {
+            let desired = custom.clamp(style::SIDEBAR_MIN, style::SIDEBAR_MAX);
+            if pair {
+                let max_dock = width - 2. * MIN_PANE;
+                let can_dock = max_dock >= style::SIDEBAR_MIN;
+                let dock_width = desired.min(max_dock.max(style::SIDEBAR_MIN));
+                (can_dock, dock_width)
+            } else {
+                let max_dock = (width - MIN_PANE).max(style::SIDEBAR_MIN);
+                (true, desired.min(max_dock))
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Geometry {
     pub sidebar: bool,
+    pub sidebar_overlay: bool,
+    pub sidebar_width: f32,
     pub main: f32,
     pub side: SideChatLayout,
     pub inspector: f32,
@@ -91,6 +117,8 @@ pub(super) struct Geometry {
 
 #[derive(Default)]
 struct Widths {
+    sidebar: Option<f32>,
+    sidebar_overlay_allowed: bool,
     side: Option<f32>,
     expanded_side: Option<f32>,
     side_expanded: bool,
@@ -104,10 +132,23 @@ impl Geometry {
 }
 
 impl Panels {
-    fn geometry(self, width: f32, sidebar: bool, widths: Widths) -> Geometry {
+    fn geometry(self, width: f32, sidebar_requested: bool, widths: Widths) -> Geometry {
         let pair = self.right.is_some();
-        let sidebar = sidebar && (!pair || width >= style::SIDEBAR + 2. * MIN_PANE);
-        let available = (width - if sidebar { style::SIDEBAR } else { 0. }).max(0.);
+        let (can_dock, dock_width) = clamp_sidebar_width(widths.sidebar, width, pair);
+        let sidebar = sidebar_requested && can_dock;
+        let sidebar_overlay = sidebar_requested && !can_dock && widths.sidebar_overlay_allowed;
+        let desired_overlay = widths
+            .sidebar
+            .unwrap_or(style::SIDEBAR)
+            .clamp(style::SIDEBAR_MIN, style::SIDEBAR_MAX);
+        let sidebar_width = if sidebar {
+            dock_width
+        } else if sidebar_overlay {
+            desired_overlay.min((width - 48.).max(style::SIDEBAR_MIN))
+        } else {
+            0.
+        };
+        let available = (width - if sidebar { sidebar_width } else { 0. }).max(0.);
         let mut side = compute_side_chat_layout(
             available,
             widths.side,
@@ -120,6 +161,8 @@ impl Panels {
         }
         let mut result = Geometry {
             sidebar,
+            sidebar_overlay,
+            sidebar_width,
             main: available,
             side,
             ..Default::default()
@@ -288,15 +331,20 @@ impl DesktopWindow {
         let panels = self.panels(cx);
         let width = f32::from(window.viewport_size().width);
         let c = self.controller.read(cx);
-        let sidebar = c.config_error.is_none()
+        let sidebar_overlay_allowed = panels.workspace == Workspace::Session
+            && self.sidebar_tab == super::sidebar::LeftSidebarTab::Files
+            && self.file_explorer.overlay_open;
+        let sidebar_requested = c.config_error.is_none()
             && c.workspace().is_some()
             && !c.is_quitting()
             && !(panels.workspace == Workspace::Git && self.git_graph_file_diff_active())
-            && self.sidebar_visible(width);
+            && (self.sidebar_visible(width) || sidebar_overlay_allowed);
         panels.geometry(
             width,
-            sidebar,
+            sidebar_requested,
             Widths {
+                sidebar: self.sidebar_custom_width,
+                sidebar_overlay_allowed,
                 side: self.side_ui.custom_width,
                 expanded_side: self.side_ui.expanded_custom_width,
                 side_expanded: self.side_ui.expanded,
@@ -406,5 +454,54 @@ mod tests {
                 assert_eq!((p.left, p.right), (None, None));
             }
         }
+    }
+
+    #[test]
+    fn custom_sidebar_width_and_narrow_overlay_drawer_preserve_pane_minimums() {
+        let pair_panels = Panels::resolve(
+            Workspace::Session,
+            Layer::Body,
+            None,
+            Some(Pane::Main),
+            false,
+            false,
+        );
+        // Custom sidebar width docks cleanly when room permits and clamps on narrower windows.
+        let wide = pair_panels.geometry(
+            1240.,
+            true,
+            Widths {
+                sidebar: Some(340.),
+                ..Default::default()
+            },
+        );
+        assert!(wide.sidebar && !wide.sidebar_overlay);
+        assert_eq!(wide.sidebar_width, 340.);
+        assert_eq!(wide.sidebar_width + wide.main + wide.file, 1240.);
+
+        let clamped = pair_panels.geometry(
+            976.,
+            true,
+            Widths {
+                sidebar: Some(340.),
+                ..Default::default()
+            },
+        );
+        assert!(clamped.sidebar && !clamped.sidebar_overlay);
+        assert_eq!(clamped.sidebar_width, 256.);
+        assert!(clamped.main >= 360. && clamped.file >= 360.);
+
+        // Narrow split pane cannot dock, so overlay-allowed mode opens as a left drawer.
+        let overlay = pair_panels.geometry(
+            720.,
+            true,
+            Widths {
+                sidebar_overlay_allowed: true,
+                ..Default::default()
+            },
+        );
+        assert!(!overlay.sidebar && overlay.sidebar_overlay);
+        assert_eq!(overlay.sidebar_width, style::SIDEBAR);
+        assert_eq!((overlay.main, overlay.file), (360., 360.));
     }
 }

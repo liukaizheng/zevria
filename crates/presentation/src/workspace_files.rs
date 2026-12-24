@@ -294,6 +294,14 @@ impl Index {
     pub fn search(&self, query: &str, cancelled: &dyn Fn() -> bool) -> Option<Vec<String>> {
         matches(self, query, LIMITS.matches, cancelled)
     }
+    pub fn search_limit(
+        &self,
+        query: &str,
+        limit: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Option<Vec<String>> {
+        matches(self, query, limit, cancelled)
+    }
 }
 #[cfg(test)]
 mod tests;

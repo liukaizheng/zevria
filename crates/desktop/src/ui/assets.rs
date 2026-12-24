@@ -39,6 +39,12 @@ gpui_kit::assets::icon_assets!(
         UnfoldVertical,
         FoldVertical,
         TextWrap,
+        FolderTree,
+        ChevronsDownUp,
+        FileCode,
+        FileImage,
+        FolderSymlink,
+        FileSymlink,
     ]
 );
 
@@ -114,6 +120,12 @@ mod tests {
             UnfoldVertical,
             FoldVertical,
             TextWrap,
+            FolderTree,
+            ChevronsDownUp,
+            FileCode,
+            FileImage,
+            FolderSymlink,
+            FileSymlink,
         ] {
             let path = icon.path();
             assert!(

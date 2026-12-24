@@ -256,6 +256,45 @@ pub fn diff_command(input: &str) -> Option<Option<GitDiffScope>> {
     }
 }
 
+/// Lightweight Git file & directory status query for the workspace file tree.
+/// Runs only a single `git status --porcelain=v1 -z` without line-stat diffs.
+/// Returns `Ok(None)` when `workspace` is not a Git repository or Git is unavailable.
+pub fn load_tree_status(workspace: &Path) -> Result<Option<crate::file_tree::GitTreeStatus>> {
+    let RepoInfo {
+        repo_root,
+        workspace_prefix,
+        ..
+    } = match resolve_repo(workspace, false)? {
+        RepoResolution::Ready(info) => info,
+        RepoResolution::NotAGitRepo | RepoResolution::GitUnavailable(_) => return Ok(None),
+    };
+
+    let mut status_args: Vec<&str> = vec![
+        "-c",
+        "core.quotepath=false",
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+    ];
+    if !workspace_prefix.is_empty() {
+        status_args.push("--");
+        status_args.push(&workspace_prefix);
+    }
+
+    let status_out = run_git(&repo_root, status_args, MAX_STATUS_BYTES, GIT_TIMEOUT)
+        .map_err(|err| anyhow!("Failed to read git status: {err}"))?;
+    if !status_out.status.success() {
+        let stderr = String::from_utf8_lossy(&status_out.stderr);
+        return Err(anyhow!("git status failed: {}", stderr.trim()));
+    }
+
+    let files = parse_porcelain_z(&status_out.stdout, &workspace_prefix);
+    Ok(Some(crate::file_tree::GitTreeStatus::from_changed_files(
+        &files,
+    )))
+}
+
 /// Inspect the Git repository and working-tree status for `workspace`.
 pub fn load_status(workspace: &Path) -> Result<GitStatusResult> {
     let RepoInfo {
@@ -1177,5 +1216,56 @@ mod tests {
         let add = load_svg_diff_sources(&snapshot, added, GitDiffScope::All);
         assert_eq!(add.before, SvgBlobContent::Missing);
         assert_eq!(add.after.text().map(AsRef::as_ref), Some(v2));
+    }
+
+    #[test]
+    fn load_tree_status_reports_workspace_relative_files_and_ancestor_rollup() {
+        let non_git = tempfile::tempdir().unwrap();
+        assert_eq!(load_tree_status(non_git.path()).unwrap(), None);
+
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init"]);
+        git(dir.path(), &["config", "user.email", "test@example.com"]);
+        git(dir.path(), &["config", "user.name", "Test"]);
+        fs::create_dir_all(dir.path().join("crates/app/src")).unwrap();
+        fs::write(dir.path().join("crates/app/src/lib.rs"), "fn a() {}\n").unwrap();
+        fs::write(dir.path().join("README.md"), "root\n").unwrap();
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-m", "init"]);
+
+        fs::write(dir.path().join("crates/app/src/lib.rs"), "fn b() {}\n").unwrap();
+        fs::write(dir.path().join("crates/app/src/new.rs"), "fn c() {}\n").unwrap();
+
+        let root_status = load_tree_status(dir.path()).unwrap().unwrap();
+        assert_eq!(
+            root_status.files.get("crates/app/src/lib.rs"),
+            Some(&GitFileStatus::Modified)
+        );
+        assert_eq!(
+            root_status.files.get("crates/app/src/new.rs"),
+            Some(&GitFileStatus::Untracked)
+        );
+        assert_eq!(
+            root_status.dirs.get("crates/app/src"),
+            Some(&GitFileStatus::Modified)
+        );
+        assert_eq!(
+            root_status.dirs.get("crates"),
+            Some(&GitFileStatus::Modified)
+        );
+
+        // Subdirectory workspace strips workspace_prefix automatically.
+        let sub_status = load_tree_status(&dir.path().join("crates/app"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            sub_status.files.get("src/lib.rs"),
+            Some(&GitFileStatus::Modified)
+        );
+        assert_eq!(
+            sub_status.files.get("src/new.rs"),
+            Some(&GitFileStatus::Untracked)
+        );
+        assert_eq!(sub_status.dirs.get("src"), Some(&GitFileStatus::Modified));
     }
 }

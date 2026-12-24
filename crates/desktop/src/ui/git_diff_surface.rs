@@ -516,11 +516,7 @@ impl DesktopWindow {
     ) -> (Pixels, f32) {
         match target {
             DiffSplitTarget::Changes => {
-                let sidebar_w = if self.sidebar_visible(viewport_width) {
-                    style::SIDEBAR
-                } else {
-                    0.
-                };
+                let sidebar_w = self.git_sidebar_width(viewport_width);
                 (px(sidebar_w), (viewport_width - sidebar_w).max(0.))
             }
             DiffSplitTarget::Graph => self

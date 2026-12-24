@@ -1716,7 +1716,11 @@ impl DesktopWindow {
         self.select_git_graph_row(target, false, cx);
     }
 
-    pub(super) fn git_graph_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn git_graph_sidebar(
+        &self,
+        sidebar_width: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = palette(cx);
         let tone = tones(cx);
         let controller = self.controller.read(cx);
@@ -2090,7 +2094,8 @@ impl DesktopWindow {
         div()
             .id("git-graph-sidebar")
             .test_support()
-            .w(px(style::SIDEBAR))
+            .relative()
+            .w(px(sidebar_width))
             .h_full()
             .flex_shrink_0()
             .flex()
@@ -2103,6 +2108,7 @@ impl DesktopWindow {
             .border_color(t.surfaces.border)
             .child(header)
             .child(refs_list)
+            .child(self.sidebar_resize_handle(sidebar_width, cx))
             .into_any_element()
     }
 
@@ -2118,8 +2124,7 @@ impl DesktopWindow {
         let t = palette(cx);
         let tone = tones(cx);
         let width = f32::from(window.viewport_size().width);
-        let sidebar_visible = self.sidebar_visible(width);
-        let avail_width = width - if sidebar_visible { style::SIDEBAR } else { 0. };
+        let avail_width = width - self.git_sidebar_width(width);
 
         let toolbar = self.git_graph_toolbar(cx);
         let compare_banner = self.git_graph_compare_banner(cx);
@@ -3252,8 +3257,7 @@ impl DesktopWindow {
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     GlobalState::suppress_text_selection(cx);
                     let width = f32::from(window.viewport_size().width);
-                    let sidebar_visible = this.sidebar_visible(width);
-                    let avail = width - if sidebar_visible { style::SIDEBAR } else { 0. };
+                    let avail = width - this.git_sidebar_width(width);
                     let workspace_left = px(width - avail);
                     let current_w = this.git_graph.detail_meta_width(avail, default_ratio);
                     let seam_x = workspace_left + px(current_w);
@@ -3264,8 +3268,7 @@ impl DesktopWindow {
                 let width = f32::from(window.viewport_size().width);
                 let mouse_x = window.mouse_position().x;
                 let _ = view.update(cx, |this, cx| {
-                    let sidebar_visible = this.sidebar_visible(width);
-                    let avail = width - if sidebar_visible { style::SIDEBAR } else { 0. };
+                    let avail = width - this.git_sidebar_width(width);
                     let workspace_left = px(width - avail);
                     this.resize_git_graph_detail_split(mouse_x - workspace_left, avail, cx);
                 });
@@ -4520,7 +4523,7 @@ impl DesktopWindow {
         };
         let docked_files = show_file_rail.then(|| file_rail(layout.rail_width, cx));
         let floating_panel = match navigation {
-            Some(GraphDiffNavigation::Branches) => Some(self.git_graph_sidebar(cx)),
+            Some(GraphDiffNavigation::Branches) => Some(self.git_graph_sidebar(style::SIDEBAR, cx)),
             Some(GraphDiffNavigation::Files) => {
                 Some(file_rail(style::SIDEBAR, cx).into_any_element())
             }

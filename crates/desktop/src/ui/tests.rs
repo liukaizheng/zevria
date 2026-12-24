@@ -3,6 +3,8 @@
 mod drafts;
 #[path = "edit_tests.rs"]
 mod edits;
+#[path = "file_explorer_tests.rs"]
+mod file_explorer;
 #[path = "git_diff_tests.rs"]
 mod git_diff;
 #[path = "git_graph_tests.rs"]

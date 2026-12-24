@@ -14,6 +14,8 @@ use std::{sync::Arc, time::Duration};
 use zevria_presentation::{shell::ShellToken, status_icon::StatusIcon};
 
 pub const SIDEBAR: f32 = 256.;
+pub const SIDEBAR_MIN: f32 = 220.;
+pub const SIDEBAR_MAX: f32 = 480.;
 pub const TITLE_BAR: f32 = 40.;
 pub const COLUMN: f32 = 800.;
 pub const COLUMN_INSET: f32 = 16.;

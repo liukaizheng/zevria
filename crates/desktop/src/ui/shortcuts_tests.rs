@@ -36,7 +36,7 @@ fn shortcut_button_and_welcome_hint_open_and_all_close_paths_restore_focus(
         interact(window, cx, |window, cx| {
             assert!(window.find("shortcuts-sheet").visible());
             assert_ne!(window.focused(cx).as_ref(), Some(&composer));
-            assert!(painted(window, "48 shortcuts"));
+            assert!(painted(window, "49 shortcuts"));
             match dismissal {
                 "escape" => window.press(Shortcut::ESCAPE.key(), cx),
                 "toggle" => window.press(Shortcut::TOGGLE_SHORTCUTS.key(), cx),
@@ -98,7 +98,10 @@ fn search_combines_section_action_description_keywords_and_key_specs() {
     };
     let mac = ShortcutPlatform::MacOs;
     let win = ShortcutPlatform::Windows;
-    assert_eq!(titles("", mac).len(), 48);
+    assert_eq!(titles("", mac).len(), 49);
+    assert_eq!(titles("file explorer", mac), ["Toggle file explorer"]);
+    assert_eq!(titles("Ctrl+Shift+E", win), ["Toggle file explorer"]);
+    assert_eq!(titles("⇧⌘E", mac), ["Toggle file explorer"]);
     assert_eq!(titles("Quick Open", mac), ["Quick Open"]);
     assert_eq!(titles("Quote selection", win), ["Quote selection"]);
     assert_eq!(titles(" TrAnScRiPt\tNaViGaTiOn ", mac).len(), 4);
@@ -149,7 +152,7 @@ fn live_search_and_platform_preview_update_keycaps_in_place(cx: &mut TestAppCont
         window.click("shortcuts-clear-search", cx);
     });
     interact(window, cx, |window, cx| {
-        assert!(painted(window, "48 shortcuts"));
+        assert!(painted(window, "49 shortcuts"));
         assert!(painted(window, "Ctrl+/"));
         assert!(!painted(window, "⌘/"));
         if cfg!(target_os = "macos") {
@@ -296,6 +299,7 @@ fn shortcut_sheet_keeps_background_session_panel_plan_and_transcript_state(
             Shortcut::TOGGLE_MODE,
             Shortcut::OPEN_MODELS,
             Shortcut::TOGGLE_SIDEBAR,
+            Shortcut::TOGGLE_FILE_EXPLORER,
             Shortcut::PREVIOUS_TURN,
             Shortcut::CONFIRM,
             Shortcut::COLLAPSE_ALL,

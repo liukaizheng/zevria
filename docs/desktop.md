@@ -183,7 +183,12 @@ Open a finished session to see its result, or dismiss it without switching.
 
 **Earlier sessions** lists saved sessions in the current workspace, excluding
 sessions already in **Active sessions**. Arrow keys navigate; Enter opens a
-session. The sidebar stays available during session startup and failures. Below
+session. The left sidebar switches between **Sessions** and **Files** via its
+top segmented control, the title bar **File explorer** button, **View → Toggle
+file explorer**, or `Shift+Cmd+E` (`Ctrl+Shift+E` on Windows), and its right
+border drags to resize (double-click to reset to 256 px). Pressing the explorer
+shortcut again restores the prior sidebar tab or hidden state and returns focus.
+The sidebar stays available during session startup and failures. Below
 900 px it auto-hides; **⌃⌘S** on macOS or **Ctrl+Shift+S** on Windows overrides
 it. When hidden, a static dot on the toggle signals background sessions, and its
 tooltip gives the count. A Plan sheet overlays instead of squeezing the main
@@ -397,8 +402,21 @@ the TUI's own copy actions are the exact-source route.
 **New file quotes are Desktop-only.** The [terminal inspector](tui-interaction.md#inspecting-file-quotes)
 can inspect and recall saved quotes, but Helix capture is unavailable.
 
-Use **File → Quick Open**, `Cmd+P` (`Ctrl+P` on Windows), or `/open`. Filter
-by name or directory; use the arrows and Enter, or click a result. Append a
+Use **File → Quick Open**, `Cmd+P` (`Ctrl+P` on Windows), or `/open`, or browse
+the workspace directly in the left **Files** tree (`Shift+Cmd+E` on macOS,
+`Ctrl+Shift+E` on Windows). The tree loads directories lazily on expand, keeps
+empty folders and dotfiles visible (excluding `.git`), dims `.gitignore`
+matches with a toolbar toggle to hide or show them, and adds Git change colors,
+per-file badges, and ancestor folder indicators asynchronously. Use the inline
+filter to search workspace paths without losing your expanded folders, or use
+toolbar actions to **Reveal active file**, **Collapse all folders**, and
+**Refresh**. Arrow keys (`↑`/`↓`/`←`/`→`) and `Enter`/`Space` navigate and open
+files; right-click any row to copy its relative or full path or reveal it in
+Finder / File Explorer. On narrow split windows where docking would squeeze a
+pane below 360 px, `Shift+Cmd+E` (`Ctrl+Shift+E`) opens the tree as a left
+overlay drawer that closes on file open, Escape, or backdrop click without
+cancelling an active turn. Filter
+by name or directory in Quick Open; use the arrows and Enter, or click a result. Append a
 positive line number to jump, e.g. `/open src/retry.rs:12`. Escape cancels the
 picker. The read-only viewer accepts regular UTF-8 text files up to 2 MiB
 inside the workspace. Quick Open follows focus anywhere in the conversation,
@@ -963,13 +981,13 @@ menus. Quit is in the Zevria menu on both platforms.
 | --- | --- | --- |
 | Keyboard shortcuts | ⌘/ | `Ctrl+/` |
 | Open workspace / new session / quit | ⌘O / ⌘N / ⌘Q | `Ctrl+O` / `Ctrl+N` / `Ctrl+Q` |
-| Sidebar / switch mode / select model | ⌃⌘S / ⇧⌘M / ⌃⌘M | `Ctrl+Shift+S` / `Ctrl+Shift+M` / `Ctrl+Shift+P` |
+| Sidebar / file explorer / switch mode / select model | ⌃⌘S / ⇧⌘E / ⇧⌘M / ⌃⌘M | `Ctrl+Shift+S` / `Ctrl+Shift+E` / `Ctrl+Shift+M` / `Ctrl+Shift+P` |
 | Toggle Jobs / Subtasks panel | ⇧⌘J / ⇧⌘T | `Ctrl+Shift+Y` / `Ctrl+Shift+T` |
 | Stop turn / confirm visible decision / copy focused disclosure | ⌘. / ⌘↩ / ⌘C | `Ctrl+.` / `Ctrl+Enter` / `Ctrl+C` |
 | Previous / next turn | ⌥⌘↑ / ⌥⌘↓ | `Ctrl+K` / `Ctrl+J` |
 | Jump to beginning / latest | ⌥⇧⌘↑ / ⌥⇧⌘↓ | `Ctrl+Shift+K` / `Ctrl+Shift+J` |
 | Fold / unfold focused item | ⌥⌘← / ⌥⌘→ | `Ctrl+Shift+F` / `Ctrl+Shift+U` |
-| Collapse / expand thinking | ⌥⇧⌘← / ⌥⇧⌘→ | `Ctrl+Shift+H` / `Ctrl+Shift+E` |
+| Collapse / expand thinking | ⌥⇧⌘← / ⌥⇧⌘→ | `Ctrl+Shift+H` / `Ctrl+Shift+X` |
 | Collapse details / expand details | ⇧⌘R / ⌥⌘R | `Ctrl+Shift+R` / `Ctrl+Shift+A` |
 
 Enter sends a draft (or queues it when a turn is running or a follow-up queue is

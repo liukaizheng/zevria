@@ -802,11 +802,12 @@ impl DesktopWindow {
 
     pub(super) fn git_diff_sidebar(
         &mut self,
+        sidebar_width: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if self.git_diff.tab == GitWorkspaceTab::Graph {
-            return self.git_graph_sidebar(cx);
+            return self.git_graph_sidebar(sidebar_width, cx);
         }
         let t = palette(cx);
         let tone = tones(cx);
@@ -1220,7 +1221,8 @@ impl DesktopWindow {
         div()
             .id("git-diff-sidebar")
             .test_support()
-            .w(px(style::SIDEBAR))
+            .relative()
+            .w(px(sidebar_width))
             .h_full()
             .flex_shrink_0()
             .flex()
@@ -1236,6 +1238,7 @@ impl DesktopWindow {
             .child(filter_box)
             .child(listing)
             .children(footer)
+            .child(self.sidebar_resize_handle(sidebar_width, cx))
             .into_any_element()
     }
 

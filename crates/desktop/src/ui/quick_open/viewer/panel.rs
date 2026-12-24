@@ -694,8 +694,12 @@ impl DesktopWindow {
                         MouseButton::Left,
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                             GlobalState::suppress_text_selection(cx);
-                            let distance =
-                                file_distance(left, layout.sidebar, event.position.x, window);
+                            let sidebar_w = if layout.sidebar {
+                                layout.sidebar_width
+                            } else {
+                                0.
+                            };
+                            let distance = file_distance(left, sidebar_w, event.position.x, window);
                             this.files.drag_offset = px(layout.file) - distance;
                         }),
                     )
@@ -716,7 +720,12 @@ impl DesktopWindow {
 
     fn resize_file(&mut self, left: bool, x: Pixels, window: &Window, cx: &mut Context<Self>) {
         let layout = self.geometry(window, cx);
-        let width = file_distance(left, layout.sidebar, x, window) + self.files.drag_offset;
+        let sidebar_w = if layout.sidebar {
+            layout.sidebar_width
+        } else {
+            0.
+        };
+        let width = file_distance(left, sidebar_w, x, window) + self.files.drag_offset;
         self.files.custom_width = Some(
             f32::from(width)
                 .max(crate::ui::layout::MIN_PANE)
@@ -726,9 +735,9 @@ impl DesktopWindow {
     }
 }
 
-fn file_distance(left: bool, sidebar: bool, x: Pixels, window: &Window) -> Pixels {
+fn file_distance(left: bool, sidebar_width: f32, x: Pixels, window: &Window) -> Pixels {
     if left {
-        x - px(if sidebar { style::SIDEBAR } else { 0. })
+        x - px(sidebar_width)
     } else {
         window.viewport_size().width - x
     }

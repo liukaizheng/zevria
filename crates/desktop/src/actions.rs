@@ -17,6 +17,7 @@ gpui_kit::actions!(
         FileCancel,
         NewSession,
         ToggleSidebar,
+        ToggleFileExplorer,
         ToggleGitDiff,
         ToggleGitGraph,
         ToggleJobs,
@@ -104,6 +105,7 @@ impl Shortcut {
     pub const NEW_SESSION: Self = Self::platform("cmd-n", "ctrl-n");
     pub const QUIT: Self = Self::platform("cmd-q", "ctrl-q");
     pub const TOGGLE_SIDEBAR: Self = Self::platform("ctrl-cmd-s", "ctrl-shift-s");
+    pub const TOGGLE_FILE_EXPLORER: Self = Self::platform("shift-cmd-e", "ctrl-shift-e");
     pub const TOGGLE_GIT_DIFF: Self = Self::platform("shift-cmd-g", "ctrl-shift-g");
     pub const TOGGLE_GIT_GRAPH: Self = Self::platform("alt-cmd-g", "alt-shift-g");
     pub const TOGGLE_JOBS: Self = Self::platform("shift-cmd-j", "ctrl-shift-y");
@@ -122,7 +124,7 @@ impl Shortcut {
     pub const FOLD: Self = Self::platform("alt-cmd-left", "ctrl-shift-f");
     pub const UNFOLD: Self = Self::platform("alt-cmd-right", "ctrl-shift-u");
     pub const COLLAPSE_THINKING: Self = Self::platform("alt-shift-cmd-left", "ctrl-shift-h");
-    pub const EXPAND_THINKING: Self = Self::platform("alt-shift-cmd-right", "ctrl-shift-e");
+    pub const EXPAND_THINKING: Self = Self::platform("alt-shift-cmd-right", "ctrl-shift-x");
     pub const COLLAPSE_ALL: Self = Self::platform("shift-cmd-r", "ctrl-shift-r");
     pub const EXPAND_ALL: Self = Self::platform("alt-cmd-r", "ctrl-shift-a");
 
@@ -262,6 +264,9 @@ fn bindings() -> impl IntoIterator<Item = (Shortcut, KeyBinding)> {
         Shortcut::ESCAPE.bind(FileCancel, Some("ZevriaFileViewer")),
         Shortcut::NEW_SESSION.bind(NewSession, None),
         Shortcut::TOGGLE_SIDEBAR.bind(ToggleSidebar, desktop),
+        Shortcut::TOGGLE_FILE_EXPLORER.bind(ToggleFileExplorer, desktop),
+        Shortcut::TOGGLE_FILE_EXPLORER.bind(ToggleFileExplorer, input),
+        Shortcut::ESCAPE.bind(Cancel, Some("ZevriaFileExplorer > Input")),
         Shortcut::TOGGLE_GIT_DIFF.bind(ToggleGitDiff, desktop),
         Shortcut::TOGGLE_GIT_DIFF.bind(ToggleGitDiff, input),
         Shortcut::ESCAPE.bind(Cancel, Some("ZevriaGitDiff > Input")),
@@ -464,6 +469,12 @@ pub(crate) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 "Show or hide the sessions sidebar",
                 &[Shortcut::TOGGLE_SIDEBAR],
                 "navigation history",
+            ),
+            ShortcutEntry::new(
+                "Toggle file explorer",
+                "Show or hide the workspace file tree on the left",
+                &[Shortcut::TOGGLE_FILE_EXPLORER],
+                "files tree navigation explorer sidebar",
             ),
             ShortcutEntry::new(
                 "Toggle Git diff",
@@ -715,6 +726,7 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::action("Toggle Side Chat panel", ToggleSideChat),
             MenuItem::action("New Side Chat", NewSideChat),
             MenuItem::action("Toggle sidebar", ToggleSidebar),
+            MenuItem::action("Toggle file explorer", ToggleFileExplorer),
             MenuItem::action("Toggle Git diff", ToggleGitDiff),
             MenuItem::action("Toggle Git graph", ToggleGitGraph),
             MenuItem::action("Toggle jobs panel", ToggleJobs),
@@ -761,7 +773,7 @@ mod tests {
             .iter()
             .flat_map(|group| group.entries)
             .collect::<Vec<_>>();
-        assert_eq!(entries.len(), 48);
+        assert_eq!(entries.len(), 49);
         for entry in entries {
             assert!(!entry.shortcuts.is_empty(), "{}", entry.title);
             for &shortcut in entry.shortcuts {
@@ -815,12 +827,55 @@ mod tests {
             (Shortcut::PREVIOUS_TURN, "⌥⌘↑", "Ctrl+K"),
             (Shortcut::JUMP_TO_BEGINNING, "⌥⇧⌘↑", "Ctrl+Shift+K"),
             (Shortcut::TOGGLE_SIDE_CHAT, "⇧⌘S", "Ctrl+Shift+L"),
+            (Shortcut::TOGGLE_FILE_EXPLORER, "⇧⌘E", "Ctrl+Shift+E"),
+            (Shortcut::EXPAND_THINKING, "⌥⇧⌘→", "Ctrl+Shift+X"),
             (Shortcut::ESCAPE, "⎋", "Esc"),
             (Shortcut::SHIFT_ENTER, "⇧⏎", "Shift+Enter"),
             (Shortcut::SHIFT_LEFT, "⇧←", "Shift+Left"),
         ] {
             assert_eq!(shortcut.label_for(ShortcutPlatform::MacOs), macos);
             assert_eq!(shortcut.label_for(ShortcutPlatform::Windows), windows);
+        }
+    }
+
+    #[test]
+    fn desktop_bindings_have_no_duplicate_keys_per_platform() {
+        let desktop_shortcuts = [
+            Shortcut::TOGGLE_SHORTCUTS,
+            Shortcut::QUIT,
+            Shortcut::OPEN_WORKSPACE,
+            Shortcut::QUICK_OPEN,
+            Shortcut::NEW_SESSION,
+            Shortcut::TOGGLE_SIDEBAR,
+            Shortcut::TOGGLE_FILE_EXPLORER,
+            Shortcut::TOGGLE_GIT_DIFF,
+            Shortcut::TOGGLE_GIT_GRAPH,
+            Shortcut::TOGGLE_JOBS,
+            Shortcut::TOGGLE_SIDE_CHAT,
+            Shortcut::TOGGLE_SUBTASKS,
+            Shortcut::STOP,
+            Shortcut::EXPAND_THINKING,
+            Shortcut::COLLAPSE_THINKING,
+            Shortcut::COLLAPSE_ALL,
+            Shortcut::EXPAND_ALL,
+            Shortcut::PREVIOUS_TURN,
+            Shortcut::NEXT_TURN,
+            Shortcut::JUMP_TO_BEGINNING,
+            Shortcut::JUMP_TO_LATEST,
+            Shortcut::CONFIRM,
+            Shortcut::TOGGLE_MODE,
+            Shortcut::OPEN_MODELS,
+            Shortcut::ESCAPE,
+        ];
+        for platform in [ShortcutPlatform::MacOs, ShortcutPlatform::Windows] {
+            let mut seen = std::collections::HashSet::new();
+            for shortcut in desktop_shortcuts {
+                let spec = shortcut.spec(platform);
+                assert!(
+                    seen.insert(spec),
+                    "duplicate {platform:?} desktop shortcut: {spec}"
+                );
+            }
         }
     }
 }

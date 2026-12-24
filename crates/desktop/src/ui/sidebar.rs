@@ -1,5 +1,5 @@
 use super::{
-    style,
+    layout, style,
     theme::{palette, tones},
     window::DesktopWindow,
 };
@@ -8,9 +8,11 @@ use crate::{
     controller::{SessionActivityBadge, SessionSlot},
 };
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::{GlobalState, InteractiveElementExt};
 use gpui_kit::component::{
-    Disableable, Icon, IconName, Sizable,
+    Disableable, Icon, IconName, Selectable, Sizable,
     button::{Button, ButtonVariants},
+    resizable::{HandleEdge, resize_handle},
     tooltip::Tooltip,
 };
 use gpui_kit::{prelude::*, *};
@@ -19,6 +21,21 @@ use zevria_host::sessions::SessionSummary;
 use zevria_presentation::paths::{
     APP_TITLE, display_path, workspace_name as format_workspace_name,
 };
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum LeftSidebarTab {
+    #[default]
+    Sessions,
+    Files,
+}
+
+pub(super) struct SidebarResize;
+
+impl Render for SidebarResize {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
 pub(super) fn workspace_name(controller: &crate::controller::SessionController) -> String {
     controller
         .workspace()
@@ -48,10 +65,140 @@ impl DesktopWindow {
             .map_or_else(|| "New session".into(), SessionSlot::title)
     }
 
-    pub(super) fn sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if self.git_diff.open {
-            return self.git_diff_sidebar(window, cx);
+    pub(super) fn git_sidebar_width(&self, viewport_width: f32) -> f32 {
+        if !self.sidebar_visible(viewport_width) {
+            return 0.;
         }
+        let (_, width) =
+            layout::clamp_sidebar_width(self.sidebar_custom_width, viewport_width, false);
+        width
+    }
+
+    pub(super) fn resize_sidebar(
+        &mut self,
+        pointer_x: Pixels,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let viewport = f32::from(window.viewport_size().width);
+        let pair = self.panels(cx).right.is_some();
+        let max_width = if pair {
+            (viewport - 2. * layout::MIN_PANE).clamp(style::SIDEBAR_MIN, style::SIDEBAR_MAX)
+        } else {
+            (viewport - layout::MIN_PANE).clamp(style::SIDEBAR_MIN, style::SIDEBAR_MAX)
+        };
+        let desired = f32::from(pointer_x + self.sidebar_drag_offset);
+        self.sidebar_custom_width = Some(desired.clamp(style::SIDEBAR_MIN, max_width));
+        cx.notify();
+    }
+
+    pub(super) fn sidebar_resize_handle(
+        &self,
+        current_width: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let view = cx.weak_entity();
+        resize_handle("sidebar-resize", Axis::Horizontal)
+            .inside(HandleEdge::Trailing)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    GlobalState::suppress_text_selection(cx);
+                    this.sidebar_drag_offset = px(current_width) - event.position.x;
+                }),
+            )
+            .on_drag(SidebarResize, move |_, _, window, cx| {
+                let mouse_x = window.mouse_position().x;
+                let _ = view.update(cx, |this, cx| {
+                    this.resize_sidebar(mouse_x, window, cx);
+                });
+                cx.new(|_| SidebarResize)
+            })
+            .on_double_click(cx.listener(|this, _, _, cx| {
+                this.sidebar_custom_width = None;
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    pub(super) fn left_sidebar_switcher(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = palette(cx);
+        let tone = tones(cx);
+        let tab = self.sidebar_tab;
+        let bg_activity = if tab == LeftSidebarTab::Files {
+            self.controller.read(cx).background_activity_count()
+        } else {
+            0
+        };
+        div()
+            .id("left-sidebar-switch")
+            .test_support()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .p(px(2.))
+            .rounded(px(style::RADIUS_M))
+            .bg(t.surfaces.canvas)
+            .border_1()
+            .border_color(tone.hairline)
+            .child(
+                Button::new("sidebar-tab-sessions")
+                    .ghost()
+                    .xsmall()
+                    .flex_1()
+                    .min_w_0()
+                    .icon(Icon::new(Lucide::MessageSquare).size(px(12.)))
+                    .label("Sessions")
+                    .selected(tab == LeftSidebarTab::Sessions)
+                    .when(tab == LeftSidebarTab::Sessions, |b| {
+                        b.bg(tone.list_selected)
+                    })
+                    .when(bg_activity != 0, |b| {
+                        b.child(style::active_dot(px(8.), t.feedback.info))
+                    })
+                    .tooltip("Sessions")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.switch_left_sidebar_tab(LeftSidebarTab::Sessions, window, cx);
+                    })),
+            )
+            .child(
+                Button::new("sidebar-tab-files")
+                    .ghost()
+                    .xsmall()
+                    .flex_1()
+                    .min_w_0()
+                    .icon(Icon::new(Lucide::FolderTree).size(px(12.)))
+                    .label("Files")
+                    .selected(tab == LeftSidebarTab::Files)
+                    .when(tab == LeftSidebarTab::Files, |b| b.bg(tone.list_selected))
+                    .tooltip(format!(
+                        "File explorer {}",
+                        Shortcut::TOGGLE_FILE_EXPLORER.label()
+                    ))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.switch_left_sidebar_tab(LeftSidebarTab::Files, window, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn sidebar(
+        &mut self,
+        sidebar_width: f32,
+        overlay: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if self.git_diff.open {
+            return self.git_diff_sidebar(sidebar_width, window, cx);
+        }
+        if self.sidebar_tab == LeftSidebarTab::Files {
+            return self.file_explorer_sidebar(sidebar_width, overlay, window, cx);
+        }
+        let switcher = self
+            .file_explorer_available(cx)
+            .then(|| self.left_sidebar_switcher(cx));
+        let resize_handle = self.sidebar_resize_handle(sidebar_width, cx);
         let controller = self.controller.read(cx);
         self.sidebar_focus
             .resize_with(controller.slots().len() + controller.sessions.len(), || {
@@ -69,7 +216,8 @@ impl DesktopWindow {
         let side = div()
             .id("sidebar")
             .test_support()
-            .w(px(style::SIDEBAR))
+            .relative()
+            .w(px(sidebar_width))
             .h_full()
             .flex_shrink_0()
             .flex()
@@ -80,6 +228,7 @@ impl DesktopWindow {
             .bg(t.surfaces.panel)
             .border_r_1()
             .border_color(t.surfaces.border)
+            .children(switcher)
             .child(
                 div()
                     .flex()
@@ -322,7 +471,7 @@ impl DesktopWindow {
                     })),
             );
         }
-        side.child(listing).into_any_element()
+        side.child(listing).child(resize_handle).into_any_element()
     }
 }
 fn background_row(

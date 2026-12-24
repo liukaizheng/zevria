@@ -253,7 +253,6 @@ impl Viewer {
         Some(self.loaded.as_ref()?.mark.as_ref()?.range.clone())
     }
 
-    #[cfg(test)]
     pub(in crate::ui) fn path(&self) -> &str {
         self.location.path()
     }

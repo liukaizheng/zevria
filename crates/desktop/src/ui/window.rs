@@ -2,6 +2,7 @@ use super::{
     git_diff::GitWorkspaceTab,
     layout::{Layer, Pane, Workspace},
     selection::{PaneSelection, SelectionPane},
+    sidebar::{LeftSidebarTab, SidebarResize},
     style,
     theme::{palette, tones},
     transcript::{LocalFold, TranscriptView},
@@ -65,6 +66,10 @@ pub struct DesktopWindow {
     pub(super) completion_dismissed: Option<(String, usize)>,
     pub(super) completion_selected: usize,
     pub(super) sidebar_override: Option<bool>,
+    pub(super) sidebar_tab: LeftSidebarTab,
+    pub(super) sidebar_custom_width: Option<f32>,
+    pub(super) sidebar_drag_offset: Pixels,
+    pub(super) file_explorer: super::file_explorer::FileExplorerView,
     pub(super) sidebar_focus: Vec<FocusHandle>,
     pub(super) compact: bool,
     pub(super) plan_width: f32,
@@ -174,6 +179,7 @@ impl DesktopWindow {
         });
         let git_diff = super::git_diff::GitDiffView::new(window, cx);
         let git_graph = super::git_graph::GitGraphView::new(window, cx);
+        let file_explorer = super::file_explorer::FileExplorerView::new(window, cx);
         let mut this = Self {
             files: Default::default(),
             git_diff,
@@ -218,6 +224,10 @@ impl DesktopWindow {
             completion_dismissed: None,
             completion_selected: 0,
             sidebar_override: None,
+            sidebar_tab: LeftSidebarTab::Sessions,
+            sidebar_custom_width: None,
+            sidebar_drag_offset: Pixels::ZERO,
+            file_explorer,
             sidebar_focus: Vec::new(),
             compact: false,
             plan_width: 400.,
@@ -274,6 +284,7 @@ impl DesktopWindow {
         let controller = self.controller.read(cx);
         self.files.reconcile(controller);
         self.sync_git_diff(window, cx);
+        self.sync_file_explorer(window, cx);
         let controller = self.controller.read(cx);
         let recall_changed = self.last_recall_generation != controller.recall_generation;
         self.last_recall_generation = controller.recall_generation;
@@ -294,6 +305,8 @@ impl DesktopWindow {
         self.last_rejected_edit_generation = rejected_edit_generation;
         if self.last_resume_reveal_generation != controller.resume_reveal_generation {
             self.last_resume_reveal_generation = controller.resume_reveal_generation;
+            self.sidebar_tab = LeftSidebarTab::Sessions;
+            self.file_explorer.overlay_open = false;
             if !self.sidebar_visible(f32::from(window.viewport_size().width)) {
                 self.sidebar_override = Some(true);
             }
@@ -655,6 +668,7 @@ impl DesktopWindow {
             return;
         }
         if textarea_is_composing(&self.composer, window, cx)
+            || textarea_is_composing(&self.file_explorer.filter, window, cx)
             || self
                 .side_ui
                 .input
@@ -669,6 +683,9 @@ impl DesktopWindow {
                 self.composer.read(cx).cursor(),
             ));
             cx.notify();
+            return;
+        }
+        if self.cancel_file_explorer(window, cx) {
             return;
         }
         if self.cancel_file(window, cx) {
@@ -801,6 +818,9 @@ impl DesktopWindow {
                 self.git_diff.changes_sidebar_override = Some(visible);
             } else {
                 self.sidebar_override = Some(visible);
+                if !visible {
+                    self.file_explorer.overlay_open = false;
+                }
             }
             cx.notify();
         }
@@ -810,6 +830,8 @@ impl DesktopWindow {
         &self,
         width: f32,
         visible: bool,
+        sidebar_width: f32,
+        explorer_active: bool,
         graph_file_diff: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -818,7 +840,7 @@ impl DesktopWindow {
         let path = self.workspace_display(cx).unwrap_or_default();
         // The caption spans the inspector as well as the transcript. Leave
         // room for the breadcrumb and (on Windows) the menu and caption buttons.
-        let leading = if visible { style::SIDEBAR } else { 176. };
+        let leading = if visible { sidebar_width } else { 176. };
         let show_detail_label = width - leading >= 600.;
         let wide_diff_title = graph_file_diff && width >= 900.;
         let mut main = div()
@@ -1018,6 +1040,19 @@ impl DesktopWindow {
             let changes_active = git_diff_open && git_tab == GitWorkspaceTab::Changes;
             let graph_active = git_diff_open && git_tab == GitWorkspaceTab::Graph;
             main = main
+                .child(title_bar_button(
+                    style::icon_button(
+                        "toggle-file-explorer",
+                        gpui_kit::assets::IconName::FolderTree,
+                        format!("File explorer {}", Shortcut::TOGGLE_FILE_EXPLORER.label()),
+                    )
+                    .selected(explorer_active)
+                    .when(explorer_active, |b| b.bg(tone.list_selected))
+                    .aria_expanded(explorer_active)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_file_explorer(window, cx);
+                    })),
+                ))
                 .when(!wide_diff_title, |row| {
                     row.child(title_bar_button(
                         style::icon_button(
@@ -1150,7 +1185,7 @@ impl DesktopWindow {
             .flex()
             .items_center()
             .when(visible, |d| {
-                d.w(px(style::SIDEBAR))
+                d.w(px(sidebar_width))
                     .bg(t.surfaces.panel)
                     .border_r_1()
                     .border_color(tone.hairline)
@@ -1290,6 +1325,10 @@ impl Render for DesktopWindow {
         }
         let geometry = self.geometry(window, cx);
         let visible = geometry.sidebar;
+        let sidebar_width = geometry.sidebar_width;
+        let explorer_active = !self.git_diff_open()
+            && self.sidebar_tab == LeftSidebarTab::Files
+            && (geometry.sidebar || geometry.sidebar_overlay);
         let transcript_width = geometry.main;
         self.side_ui.layout = geometry.side;
         self.plan_width = geometry.inspector;
@@ -1317,6 +1356,11 @@ impl Render for DesktopWindow {
             .bg(t.surfaces.canvas)
             .font(style::ui_font())
             .text_color(t.text.primary)
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<SidebarResize>, window, cx| {
+                    this.resize_sidebar(event.event.position.x, window, cx);
+                }),
+            )
             .on_action(cx.listener(|this, _: &actions::Quit, _, cx| {
                 this.controller.update(cx, |this, cx| this.request_quit(cx))
             }))
@@ -1381,6 +1425,12 @@ impl Render for DesktopWindow {
             .on_action(background_action(
                 cx,
                 |this, _: &actions::ToggleSidebar, window, cx| this.toggle_sidebar(window, cx),
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::ToggleFileExplorer, window, cx| {
+                    this.toggle_file_explorer(window, cx);
+                },
             ))
             .on_action(background_action(
                 cx,
@@ -1618,24 +1668,31 @@ impl Render for DesktopWindow {
                     }
                 },
             ));
-        root = root.child(self.title_strip(width, visible, graph_file_diff, cx));
+        root = root.child(self.title_strip(
+            width,
+            visible,
+            sidebar_width,
+            explorer_active,
+            graph_file_diff,
+            cx,
+        ));
         if panels.workspace == Workspace::Git {
             let mut body = div().flex_1().min_h_0().flex().relative();
             if visible {
-                body = body.child(self.sidebar(window, cx));
+                body = body.child(self.sidebar(sidebar_width, false, window, cx));
             }
             body = body.child(self.git_diff_workspace(window, cx));
             root = root.child(body);
         } else if let Some(screen) = self.screen(cx) {
             let mut body = div().flex_1().min_h_0().flex();
             if visible {
-                body = body.child(self.sidebar(window, cx));
+                body = body.child(self.sidebar(sidebar_width, false, window, cx));
             }
             root = root.child(body.child(div().flex_1().min_w_0().child(screen)));
         } else {
             let mut body = div().flex_1().min_h_0().flex().relative();
             if visible {
-                body = body.child(self.sidebar(window, cx));
+                body = body.child(self.sidebar(sidebar_width, false, window, cx));
             }
             for pane in [panels.left, panels.right].into_iter().flatten() {
                 let content = match pane {
@@ -1648,6 +1705,26 @@ impl Render for DesktopWindow {
                     Pane::Subtasks => self.subtasks_panel(window, cx),
                 };
                 body = body.children(content);
+            }
+            if geometry.sidebar_overlay {
+                body = body
+                    .child(
+                        div()
+                            .id("file-explorer-overlay-backdrop")
+                            .test_support()
+                            .absolute()
+                            .inset_0()
+                            .bg(tones(cx).scrim)
+                            .occlude()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.close_file_explorer(window, cx);
+                                }),
+                            ),
+                    )
+                    .child(self.sidebar(sidebar_width, true, window, cx));
             }
             root = root.child(body.child(self.selection.tracker(cx.weak_entity())));
         }
