@@ -9,6 +9,78 @@ use std::{
 
 pub const RETAINED_FINISHED_COMMAND_JOBS: usize = 8;
 pub const COMMAND_JOB_FRONTEND_TAIL_BYTES: usize = 8 * 1024;
+pub const COMMAND_JOB_MODEL_STREAM_BYTES: usize = 16 * 1024;
+
+/// Read-only evidence, not a process snapshot or part of the storage format.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedCommandJob {
+    pub id: CommandJobId,
+    pub command: String,
+    /// Only a confirmed terminal status. A past running observation is not a result.
+    pub outcome: Option<CommandJobStatus>,
+    pub elapsed: Option<Duration>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl RecordedCommandJob {
+    pub fn status_text(&self) -> String {
+        self.outcome
+            .as_ref()
+            .map_or_else(|| "final status not recorded".into(), ToString::to_string)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum CommandJobEntry<'a> {
+    Runtime(&'a CommandJobSnapshot),
+    History(&'a RecordedCommandJob),
+}
+
+impl<'a> CommandJobEntry<'a> {
+    pub fn id(self) -> &'a CommandJobId {
+        match self {
+            Self::Runtime(job) => &job.id,
+            Self::History(job) => &job.id,
+        }
+    }
+
+    pub fn running(self) -> bool {
+        matches!(self, Self::Runtime(job) if !job.status.is_terminal())
+    }
+}
+
+/// One visibility rule for the tools and both inspectors. This does not evict
+/// jobs: the registry may still owe the model an off-list completion or output.
+pub fn command_job_window<'a>(
+    runtime: &'a [CommandJobSnapshot],
+    history: &'a [RecordedCommandJob],
+) -> Vec<CommandJobEntry<'a>> {
+    use std::cmp::Reverse;
+    let mut seen = std::collections::HashSet::new();
+    let (mut running, mut finished): (Vec<_>, Vec<_>) = runtime
+        .iter()
+        .filter(|job| job.mode == CommandJobMode::Background && seen.insert(&job.id))
+        .partition(|job| !job.status.is_terminal());
+    running.sort_by_key(|job| (job.started_at, &job.id));
+    finished.sort_by_key(|job| Reverse((job.finished_at, &job.id)));
+    running
+        .into_iter()
+        .map(CommandJobEntry::Runtime)
+        .chain(
+            finished
+                .into_iter()
+                .map(CommandJobEntry::Runtime)
+                .chain(
+                    history
+                        .iter()
+                        .filter(|job| seen.insert(&job.id))
+                        .map(CommandJobEntry::History),
+                )
+                .take(RETAINED_FINISHED_COMMAND_JOBS),
+        )
+        .collect()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]

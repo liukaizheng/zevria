@@ -624,9 +624,10 @@ narrower windows.
 Jobs and Subtasks share an inspector (about 518 px at 1440 px) with 18/24 px
 headings, 11/14 px summaries and 12 px list insets. Two-line rows distinguish a
 neutral selected fill and short marker from the keyboard focus ring. The Jobs
-list shows running background processes first and selects the first running
-one on open. Click a row or use Up/Down to inspect another. Rows show the
-command, job ID, `bg` mode, elapsed time and status. Running rows use static dots
+list shows all running background processes first and selects the first running
+one on open. The next eight slots are shared by new completions (newest first)
+and restored history. Click a row or use Up/Down to inspect another. Rows show
+the command, job ID, mode, elapsed time when known and status. Running rows use static dots
 and offer **Stop command** on hover or keyboard focus. Bounded stdout and stderr
 tails share one scroll area, with a divider and separate byte counts. It follows
 new output only while at the end; scroll up to read without jumping.
@@ -639,6 +640,13 @@ the turn can continue. The composer **Stop** stops the turn, not a job by ID. On
 **Show in Jobs** becomes available on the transcript row. Background command
 rows show a static rail dot and elapsed time while running. A restored command
 shows **Background** without implying a process is running.
+
+Switching to another open session leaves its commands alone. Closing the session
+stops them. Reopening the same root keeps **Jobs** available even with only
+history. **Show in Jobs** links to records still in the list. Restored details
+are read-only session fragments (up to 8 KiB per stream); missing output or an
+unrecorded final status is labeled, not inferred. Browsing does not notify the
+model. It can query the same window on demand with `command_status`.
 
 **Background job** and **Background jobs** cards show finished command outcomes
 and the output captured in the notice. New cards start expanded; restored cards

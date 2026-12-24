@@ -1,7 +1,6 @@
 //! Frontend-neutral workspace ownership, event routing, and command admission.
 use crate::blocks::PresentationBlockId;
 use crate::command::{ClassifiedInput, CommandRegistry, SlashCommand};
-use crate::jobs::JobsInspector;
 use crate::question::QuestionForm;
 use crate::{PaneScope, Reduction, RestorationInput, SessionModel};
 use std::{collections::VecDeque, path::PathBuf, sync::Arc, time::Instant};
@@ -631,17 +630,8 @@ impl WorkspaceModel {
             && self.root.workflow.dialog().is_none()
     }
     pub fn select_default_job(&mut self) {
-        if self.root.jobs_inspector().is_open() && self.root.jobs_inspector().inspected().is_none()
-        {
-            let jobs = self.root.jobs();
-            let id = jobs
-                .iter()
-                .find(|job| JobsInspector::can_terminate(job))
-                .or_else(|| jobs.first())
-                .map(|job| job.id.clone());
-            if let Some(id) = id {
-                self.root.jobs_inspector_mut().inspect(id);
-            }
+        if let Some(id) = self.root.jobs_inspector().default_selection() {
+            self.root.jobs_inspector_mut().inspect(id);
         }
     }
     pub fn open_side_chat(&mut self, id: Option<SideChatId>) -> bool {

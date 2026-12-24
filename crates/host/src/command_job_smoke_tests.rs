@@ -16,13 +16,15 @@ async fn background_completion_cache_fixture(automatic: bool) {
     let workspace = std::fs::canonicalize(temporary.path()).unwrap();
     std::fs::write(workspace.join("AGENTS.md"), "STABLE_JOB_GUIDANCE").unwrap();
     let offset = usize::from(automatic);
-    let outputs = (0..6 + offset).map(|index| {
+    let outputs = (0..7 + offset).map(|index| {
         if index == 0 {
             json!([{"type":"function_call", "id":"fc-job", "call_id":"call-job", "name":"command", "arguments":json!({"command":"while [ ! -f release-job ]; do sleep 0.02; done; printf cache-job", "background":true}).to_string(), "status":"completed"}])
         } else if index == 2 + offset {
             json!([{"type":"function_call", "id":"fc-read", "call_id":"call-read", "name":"command", "arguments":json!({"command":"printf inspection", "background":null}).to_string(), "status":"completed"}])
         } else if index == 4 + offset {
             json!([{"type":"function_call", "id":"fc-status", "call_id":"call-status", "name":"command_status", "arguments":"{\"id\":null,\"wait_seconds\":null}", "status":"completed"}])
+        } else if index == 5 + offset {
+            json!([{"type":"function_call", "id":"fc-history", "call_id":"call-history", "name":"command_status", "arguments":"$inspect-job", "status":"completed"}])
         } else {
             json!([{"type":"message", "id":format!("msg-{index}"), "role":"assistant", "status":"completed", "content":[{"type":"output_text", "text":"Job fixture complete."}]}])
         }
@@ -114,6 +116,7 @@ async fn background_completion_cache_fixture(automatic: bool) {
         .await
         .unwrap();
     let mut events = resumed.running.take_event_receiver().unwrap();
+    assert_empty_runtime(&resumed.running, &mut events).await;
     resumed
         .running
         .command_sender()
@@ -207,10 +210,19 @@ async fn background_completion_cache_fixture(automatic: bool) {
             .count(),
         1
     );
-    assert_eq!(
-        command_result_text(requests.last().unwrap(), "call-status"),
-        "No command jobs in this session. Jobs do not survive restarts or session replacement."
+    let list = command_result_text(requests.last().unwrap(), "call-status");
+    assert!(
+        list.starts_with(&format!("history: {id} · exited 0 · ")),
+        "{list}"
     );
+    assert_eq!(list.lines().count(), 1);
+    let detail = command_result_text(requests.last().unwrap(), "call-history");
+    assert!(detail.starts_with(list));
+    assert!(detail.ends_with("<stdout>\ncache-job\n</stdout>"));
+    let history =
+        zevria_transcript::command_history::command_history(&transcript::load(&path).unwrap());
+    assert_eq!(history.records.len(), 1);
+    assert_eq!(history.records[0].stdout, "cache-job");
     let loaded = transcript::load(&path)
         .unwrap()
         .into_iter()
@@ -220,6 +232,98 @@ async fn background_completion_cache_fixture(automatic: bool) {
         })
         .unwrap();
     assert_eq!(loaded.text().as_bytes(), saved.text().as_bytes());
+}
+
+async fn assert_empty_runtime(
+    running: &RunningSession,
+    events: &mut zevria_session_api::SessionEventReceiver,
+) {
+    use zevria_session_api::{
+        CommandControl, CommandControlAction, CommandControlResult, ControlCommand,
+    };
+    running
+        .command_sender()
+        .send(SessionCommand::Control(ControlCommand::Command(
+            CommandControl {
+                request_id: "browse".into(),
+                action: CommandControlAction::Inspect { id: None },
+            },
+        )))
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(update) = events.recv().await {
+            if let SessionUpdate::Lifecycle(SessionEvent::Job(event)) = update {
+                match event {
+                    JobEvent::ControlResult { request_id, result } => {
+                        assert_eq!(request_id, "browse");
+                        assert_eq!(*result, CommandControlResult::Inspected(vec![]));
+                        return;
+                    }
+                    JobEvent::ContinuationChanged { mode: None } => {}
+                    other => panic!("unexpected replay event: {other:?}"),
+                }
+            }
+        }
+        panic!("no inspect reply")
+    })
+    .await
+    .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn partial_read_before_shutdown_is_a_fragment_not_a_final_result() {
+    let temporary = tempfile::tempdir().unwrap();
+    let workspace = std::fs::canonicalize(temporary.path()).unwrap();
+    let finish = |id| json!([{"type":"message", "id":id, "role":"assistant", "status":"completed", "content":[{"type":"output_text", "text":"Done."}]}]);
+    let outputs = vec![
+        json!([{"type":"function_call", "id":"fc-job", "call_id":"call-job", "name":"command", "arguments":json!({"command":"echo launch >> launches; printf first-fragment; sleep 30", "background":true}).to_string(), "status":"completed"}]),
+        json!([{"type":"function_call", "id":"fc-partial", "call_id":"call-partial", "name":"command_status", "arguments":"$partial-job", "status":"completed"}]),
+        finish("partial"),
+        json!([{"type":"function_call", "id":"fc-history", "call_id":"call-history", "name":"command_status", "arguments":"$inspect-job", "status":"completed"}]),
+        finish("history"),
+    ];
+    let (address, server) = command_server(outputs).await;
+    let config = crate::test_support::write_fixture(
+        &workspace.join("config.toml"),
+        &responses_config(address),
+    )
+    .unwrap();
+    let mut start = SessionStart::New {
+        inherited_models: None,
+    };
+    for text in ["read partial output", "look up that job"] {
+        let mut session = start_session(&config, &workspace, start).await.unwrap();
+        let path = session.restored.transcript_path.clone();
+        let mut events = session.running.take_event_receiver().unwrap();
+        assert_empty_runtime(&session.running, &mut events).await;
+        session
+            .running
+            .command_sender()
+            .send(SessionCommand::Turn(TurnCommand::Submit {
+                text: text.into(),
+                mode: SessionMode::Build,
+                behavior: zevria_foundation::RequestBehavior::Standard,
+                references: vec![],
+            }))
+            .unwrap();
+        completed(&mut events).await;
+        session.running.shutdown().await.unwrap();
+        let history =
+            zevria_transcript::command_history::command_history(&transcript::load(&path).unwrap());
+        assert_eq!(history.records.len(), 1);
+        assert_eq!(history.records[0].stdout, "first-fragment");
+        assert!(history.records[0].outcome.is_none() && history.records[0].elapsed.is_none());
+        start = SessionStart::Resume(path);
+    }
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("launches")).unwrap(),
+        "launch\n"
+    );
+    let requests = server.await.unwrap();
+    let detail = command_result_text(requests.last().unwrap(), "call-history");
+    assert!(detail.contains("final status not recorded"));
+    assert!(detail.ends_with("<stdout>\nfirst-fragment\n</stdout>"));
 }
 
 fn request_notice_text(request: &Value) -> &str {
@@ -315,7 +419,7 @@ async fn command_server(
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
         let mut requests = Vec::new();
-        for (index, output) in outputs.into_iter().enumerate() {
+        for (index, mut output) in outputs.into_iter().enumerate() {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut reader = tokio::io::BufReader::new(&mut stream);
             let mut length = None;
@@ -334,6 +438,15 @@ async fn command_server(
             let mut bytes = vec![0; length.unwrap()];
             reader.read_exact(&mut bytes).await.unwrap();
             requests.push(serde_json::from_slice::<Value>(&bytes).unwrap());
+            let partial = output[0]["arguments"] == "$partial-job";
+            if partial || output[0]["arguments"] == "$inspect-job" {
+                let start = command_result_text(requests.last().unwrap(), "call-job");
+                let id = start.lines().next().unwrap().strip_prefix("id: ").unwrap();
+                output[0]["arguments"] =
+                    json!({"id": id, "wait_seconds": if partial { 1 } else { 300 }})
+                        .to_string()
+                        .into();
+            }
             let response = json!({"type":"response.completed", "sequence_number":1, "response":{"id":format!("response-job-{index}"), "object":"response", "created_at":0,"status":"completed", "error":null, "incomplete_details":null,"instructions":null,"model":"test-model","max_output_tokens":null,"usage":null,"tools":[],"output":output}});
             let body = format!("data: {response}\n\n");
             stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();

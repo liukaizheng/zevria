@@ -589,7 +589,7 @@ Other useful commands:
 | `/compact` | Summarize the active model context into a saved checkpoint. |
 | `/model` | Select this role's model, reasoning, and optional tier; save to the session and global configuration. |
 | `/model-session` | Select this mode's model, reasoning, and optional tier; retain on reset/resume without changing global defaults. |
-| `/jobs` | Inspect shell jobs and stop or background an individual command in the terminal or desktop, even during a turn. |
+| `/jobs` | Inspect all running background jobs and up to eight recent records in the terminal or desktop. Closing stops processes; reopening restores recorded results and output fragments. |
 | `/subtasks` | List session subtasks and open one for inspection in the terminal or desktop, even during a turn. |
 | `/side [question]`, `/btw [question]` | Open a read-only side conversation without interrupting the main session. |
 | `/skills` | Inspect, enable, disable, and reload local skills. |

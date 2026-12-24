@@ -272,7 +272,7 @@ fn select_pending_task_call(pending: &[PendingTaskCall], result: &ToolResult) ->
     })
 }
 
-fn take_matching_metadata<'metadata>(
+pub(crate) fn take_matching_metadata<'metadata>(
     metadata: &'metadata [ToolResultMetadata],
     available: &mut Vec<usize>,
     result: &ToolResult,

@@ -79,7 +79,7 @@ impl BlockView {
             && let BlockKind::Jobs {
                 finished, running, ..
             } = &self.data.kind
-            && let Some(inspector) = self.notice_inspector(cx)
+            && let Some(inspector) = self.jobs_inspector(cx)
         {
             actions.extend(
                 finished
@@ -87,8 +87,9 @@ impl BlockView {
                     .map(|row| (false, &row.id))
                     .chain(running.iter().map(|row| (true, &row.id)))
                     .filter_map(|(was_running, id)| {
-                        let job = inspector.job(id)?;
-                        let can_stop = was_running && JobsInspector::can_terminate(job);
+                        let job = inspector.entry(id)?;
+                        let can_stop =
+                            was_running && self.row.phase != Phase::Restored && job.running();
                         Some(((was_running, id.clone()), can_stop))
                     }),
             );

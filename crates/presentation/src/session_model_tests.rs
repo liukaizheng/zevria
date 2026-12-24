@@ -787,6 +787,56 @@ fn identical_submits_have_distinct_previews_and_commit_once_each() {
 }
 
 #[test]
+fn only_accepted_edits_rebuild_the_history_window_from_retained_evidence() {
+    use zevria_foundation::{CommandJobId, CommandJobNotice, CommandJobNoticeKind::Update};
+    use zevria_transcript::TranscriptItem;
+    let mut items = Vec::new();
+    for n in 0..9 {
+        items.push(TranscriptItem::Message(Message::user(format!("ask {n}"))));
+        let mut job = job_notice(Update).jobs()[0].clone();
+        job.id = CommandJobId::new(format!("job-{n}"));
+        items.push(TranscriptItem::CommandJobNotice(Box::new(
+            CommandJobNotice::new(Update, vec![job], vec![], "record".into()),
+        )));
+    }
+    for accept in [false, true] {
+        let mut model = SessionModel::default();
+        model.restore_transcript(items.clone());
+        let oldest = CommandJobId::new("job-0");
+        let newest = CommandJobId::new("job-8");
+        assert!(model.jobs_inspector().entry(&oldest).is_none());
+        assert_eq!(model.conversation.history().len(), 18);
+        model
+            .edit_transcript(
+                TranscriptEdit {
+                    target: TranscriptEditTarget::PromptOrdinal(8),
+                    replacement: TranscriptEditReplacement::Message {
+                        text: "replacement".into(),
+                        mode: SessionMode::Build,
+                        behavior: RequestBehavior::Standard,
+                        references: vec![],
+                    },
+                },
+                16,
+            )
+            .unwrap();
+        if accept {
+            start(&mut model);
+        } else {
+            model.reduce(E::Turn(TurnEvent::Rejected {
+                turn_id: TURN,
+                error: "rejected".into(),
+            }));
+        }
+        assert_eq!(model.jobs_inspector().entries().len(), 8);
+        assert_eq!(model.jobs_inspector().entry(&oldest).is_some(), accept);
+        assert_eq!(model.jobs_inspector().entry(&newest).is_some(), !accept);
+        model.restore_transcript(vec![]);
+        assert!(model.jobs_inspector().entries().is_empty());
+    }
+}
+
+#[test]
 fn accepted_edit_replaces_tail_before_appending_the_new_prompt() {
     let mut model = SessionModel::default();
     model.conversation.restore(vec![

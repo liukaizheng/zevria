@@ -235,6 +235,11 @@ impl<P: ModelProvider> SessionEngine<P> {
         // policy, account, or start any external work from invalid evidence.
         self.replay_changed()?;
         if committed.history_replaced {
+            if let Some(jobs) = &self.capabilities.command_jobs {
+                let history =
+                    zevria_transcript::command_history::command_history(self.conversation.items());
+                jobs.restore_history(history.ids, history.records);
+            }
             self.provider.reset();
             self.context.recompute_arming(self.conversation.items());
         }

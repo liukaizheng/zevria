@@ -4,7 +4,7 @@ use rig_agent::tool::{Tool, ToolContext, ToolExecutionError};
 use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
-use zevria_foundation::{CommandJobId, ToolCancelled};
+use zevria_foundation::{CommandJobEntry, CommandJobId, ToolCancelled, command_job_window};
 use zevria_session_api::command_render as render;
 use zevria_session_api::{CommandJobs, TurnContext};
 
@@ -50,21 +50,44 @@ impl CommandStatusTool {
                     "wait_seconds requires a job id".into(),
                 ));
             }
-            let jobs = self.jobs.list_model_jobs();
+            let runtime = self.jobs.list_model_jobs();
+            let history = self.jobs.history();
+            let jobs = command_job_window(&runtime, &history);
             if jobs.is_empty() {
                 return Ok("No command jobs in this session. Jobs do not survive restarts or session replacement.".into());
             }
             let mut lines = Vec::new();
-            for job in jobs {
-                lines.push(render::job_line(&job));
-                if job.status.is_terminal() {
-                    self.jobs.mark_listed(&job.id);
+            for entry in jobs {
+                match entry {
+                    CommandJobEntry::History(job) => lines.push(render::history_line(job)),
+                    CommandJobEntry::Runtime(job) => {
+                        lines.push(render::job_line(job));
+                        if job.status.is_terminal() {
+                            self.jobs.mark_listed(&job.id);
+                        }
+                    }
                 }
             }
             return Ok(lines.join("\n"));
         };
         let id = CommandJobId::new(id);
-        let job = self.jobs.job(&id).map_err(job_error)?;
+        // Protected runtime jobs remain readable even when outside the list.
+        let job = match self.jobs.job(&id) {
+            Ok(job) => job,
+            Err(error) => {
+                let runtime = self.jobs.list_model_jobs();
+                let history = self.jobs.history();
+                return command_job_window(&runtime, &history)
+                    .into_iter()
+                    .find_map(|entry| match entry {
+                        CommandJobEntry::History(job) if job.id == id => {
+                            Some(render::history_report(job))
+                        }
+                        _ => None,
+                    })
+                    .ok_or_else(|| job_error(error));
+            }
+        };
         if let Some(seconds) = args.wait_seconds {
             let cancellation = context
                 .scope::<TurnContext>()

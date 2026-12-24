@@ -10,6 +10,97 @@ fn limits() -> CommandJobLimits {
     }
 }
 #[tokio::test]
+async fn history_window_is_read_only_and_does_not_acknowledge_hidden_runtime_jobs() {
+    use zevria_foundation::{CommandJobId, RecordedCommandJob};
+    use zevria_session_api::CommandStream;
+    let jobs = CommandJobs::new(limits(), None);
+    let records = (0..8)
+        .map(|n| RecordedCommandJob {
+            id: CommandJobId::new(format!("old-{n}")),
+            command: "test".into(),
+            outcome: None,
+            elapsed: None,
+            stdout: "fragment".into(),
+            stderr: String::new(),
+        })
+        .collect::<Vec<_>>();
+    jobs.restore_history(records.iter().map(|j| j.id.clone()).collect(), records);
+    let status = CommandStatusTool::new(jobs.clone());
+    let read = |id: Option<&str>| CommandStatusArgs {
+        id: id.map(str::to_owned),
+        wait_seconds: id.map(|_| 300),
+    };
+    let mut context = ToolContext::new();
+    let report = status
+        .call(&mut context, read(Some("old-7")))
+        .await
+        .unwrap();
+    assert!(report.contains("final status not recorded") && report.contains("fragment"));
+    assert_eq!(
+        status
+            .call(&mut context, read(Some("old-7")))
+            .await
+            .unwrap(),
+        report
+    );
+    assert!(jobs.running_model_jobs().is_empty());
+    assert!(jobs.pending_completions().is_empty());
+    assert!(
+        jobs.terminate(&CommandJobId::new("old-7"), TerminationOrigin::Model)
+            .is_err()
+    );
+    let mut ids = Vec::new();
+    for n in 0..10 {
+        let job = jobs
+            .register(format!("live {n}"), None, CommandJobMode::Background, None)
+            .await
+            .unwrap();
+        if n == 0 {
+            assert_eq!(
+                status
+                    .call(&mut context, read(None))
+                    .await
+                    .unwrap()
+                    .lines()
+                    .count(),
+                9
+            );
+        }
+        if n == 1 {
+            job.append(CommandStream::Stdout, b"unread");
+        }
+        job.finish(CommandJobStatus::Exited {
+            code: Some(0),
+            success: true,
+            signal: None,
+        })
+        .await;
+        ids.push(job.snapshot().id);
+        if n == 0 {
+            assert!(
+                status
+                    .call(&mut context, read(Some("old-7")))
+                    .await
+                    .is_err()
+            );
+            assert!(status.call(&mut context, read(Some("old-6"))).await.is_ok());
+        }
+    }
+    let list = status.call(&mut context, read(None)).await.unwrap();
+    assert_eq!(list.lines().count(), 8);
+    assert!(!list.contains("history:"));
+    assert_eq!(status.call(&mut context, read(None)).await.unwrap(), list);
+    assert_eq!(jobs.pending_completions().len(), 2);
+    assert!(
+        status
+            .call(&mut context, read(Some(ids[1].as_str())))
+            .await
+            .unwrap()
+            .contains("unread")
+    );
+}
+
+#[tokio::test]
 async fn background_has_no_default_deadline_and_status_wait_is_bounded() {
     let jobs = CommandJobs::new(limits(), None);
     let tool = CommandTool::with_jobs(PathBuf::from("."), jobs.clone());

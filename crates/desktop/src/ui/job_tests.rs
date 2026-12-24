@@ -1030,8 +1030,6 @@ fn restored_legacy_notice_has_frozen_output_and_no_live_controls(cx: &mut TestAp
             "notice-still-running",
             "notice-live-badge",
             "job-stop",
-            "notice-show-in-jobs",
-            "show-in-jobs",
         ] {
             assert!(window.try_find(id).is_none(), "unexpected {id}");
         }
@@ -1685,7 +1683,7 @@ fn returned_background_command_ticks_settles_and_restores_static(cx: &mut TestAp
         assert!(!painted(window, "exit 1"));
         assert!(painted(window, "1 line · 1.2s"));
         assert!(window.try_find("job-stop").is_none());
-        assert!(window.try_find("show-in-jobs").is_none());
+        assert!(window.try_find("show-in-jobs").is_some());
         window.click("block-disclosure", cx);
     })
     .unwrap();
@@ -1693,6 +1691,15 @@ fn returned_background_command_ticks_settles_and_restores_static(cx: &mut TestAp
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(painted(window, id.as_str()));
+        window.click("show-in-jobs", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("jobs-panel").visible());
+        assert!(window.try_find("job-stop").is_none());
+        assert!(painted(window, "No output recorded in this session."));
     })
     .unwrap();
 }

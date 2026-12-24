@@ -1,14 +1,14 @@
-//! Ephemeral root command jobs, never restored from transcript or turn-gated.
+//! Root command jobs: a live inspector and a separate window of read-only evidence.
 use crate::{shell, status_icon::StatusIcon};
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     time::{Duration, Instant, SystemTime},
 };
 use zevria_foundation::{
-    COMMAND_JOB_FRONTEND_TAIL_BYTES, CommandJobId, CommandJobMode, CommandJobNotice,
-    CommandJobNoticeKind, CommandJobSnapshot, CommandJobStatus, CommandJobView,
-    RETAINED_FINISHED_COMMAND_JOBS, command_job_elapsed_at, command_job_line_for,
+    COMMAND_JOB_FRONTEND_TAIL_BYTES, CommandJobEntry, CommandJobId, CommandJobMode,
+    CommandJobNotice, CommandJobSnapshot, CommandJobStatus, CommandJobView, RecordedCommandJob,
+    command_job_elapsed_at, command_job_line_for, command_job_window,
 };
 use zevria_session_api::JobEvent;
 use zevria_session_api::{
@@ -57,6 +57,28 @@ pub struct JobRow {
 impl From<&CommandJobSnapshot> for JobRow {
     fn from(job: &CommandJobSnapshot) -> Self {
         Self::from_snapshot_at(job, SystemTime::now())
+    }
+}
+
+impl From<CommandJobEntry<'_>> for JobRow {
+    fn from(entry: CommandJobEntry<'_>) -> Self {
+        match entry {
+            CommandJobEntry::Runtime(job) => Self::from(job),
+            CommandJobEntry::History(job) => Self {
+                id: job.id.clone(),
+                icon: job
+                    .outcome
+                    .as_ref()
+                    .map_or(StatusIcon::Unknown, job_status_icon),
+                command: compact_command(&job.command),
+                mode: "history",
+                duration: job.elapsed.map(format_job_duration),
+                status: job
+                    .outcome
+                    .as_ref()
+                    .map_or_else(|| job.status_text(), job_status_text),
+            },
+        }
     }
 }
 
@@ -180,68 +202,22 @@ pub fn structured_notice_rows(notice: &CommandJobNotice) -> (Vec<NoticeJobRow>, 
     )
 }
 
-// The legacy model footer is only structural at the very end of a continuation.
-const CONTINUATION_FOOTER: &str = "\n\nEvaluate these results against the conversation so far. Continue any work they affect; otherwise report them briefly. Do not start unrelated work.";
+#[cfg(test)]
+use zevria_foundation::CommandJobNoticeKind;
+#[cfg(test)]
+use zevria_transcript::command_history::CONTINUATION_FOOTER;
+use zevria_transcript::command_history::{notice_sections, notice_streams, split_notes};
 
-fn finished_notice_text(notice: &CommandJobNotice) -> &str {
-    let text = notice.text().trim_end_matches('\n');
-    let text = if notice.kind() == CommandJobNoticeKind::Continuation {
-        text.strip_suffix(CONTINUATION_FOOTER).unwrap_or(text)
-    } else {
-        text
-    };
-    if !notice.running().is_empty()
-        && let Some((finished, tail)) = text.rsplit_once("\n\nStill running:\n")
-    {
-        // A command can print the heading itself. Only remove a trailing
-        // section whose list matches the recorded running jobs.
-        let ids = tail.lines().map(|line| {
-            line.split_once(" · ")
-                .filter(|(_, summary)| summary.starts_with("running · "))
-                .map(|(id, _)| id)
-        });
-        if ids.eq(notice.running().iter().map(|job| Some(job.id.as_str()))) {
-            return finished;
-        }
-    }
-    text
-}
-
-/// The model text is not an escaped format. Read best-effort display sections
-/// only at the start of a paragraph headed by a known finished job ID.
 fn notice_outputs(notice: &CommandJobNotice) -> HashMap<&str, NoticeJobOutput> {
-    let text = finished_notice_text(notice);
-    let mut ids: HashSet<_> = notice.jobs().iter().map(|job| job.id.as_str()).collect();
-    let mut headers = std::iter::once(0)
-        .chain(text.match_indices("\n\n").map(|(i, _)| i + 2))
-        .filter_map(|start| {
-            let (line, body) = text[start..]
-                .split_once('\n')
-                .map_or((&text[start..], text.len()), |(line, _)| {
-                    (line, start + line.len() + 1)
-                });
-            let (id, rest) = line.split_once(" · ")?;
-            (rest.contains(" · ") && ids.remove(id)).then_some((start, body, id))
-        })
-        .peekable();
-    let mut outputs = HashMap::new();
-    while let Some((_, body, id)) = headers.next() {
-        let until = headers.peek().map_or(text.len(), |(start, _, _)| *start);
-        if let Some(output) = notice_output(&text[body..until]) {
-            outputs.insert(id, output);
-        }
-    }
-    outputs
+    notice_sections(notice)
+        .into_iter()
+        .filter_map(|(id, body)| notice_output(body).map(|output| (id, output)))
+        .collect()
 }
 
 fn notice_output(body: &str) -> Option<NoticeJobOutput> {
-    let mut body = body.trim_end_matches('\n');
-    let mut notes = Vec::new();
-    while let Some(rest) = body.strip_prefix("note: ") {
-        let (note, remaining) = rest.split_once('\n').unwrap_or((rest, ""));
-        notes.push(terminal_tail_text(note));
-        body = remaining;
-    }
+    let (notes, body) = split_notes(body);
+    let notes: Vec<_> = notes.into_iter().map(terminal_tail_text).collect();
     let (stdout, stderr) = notice_streams(body).unwrap_or_default();
     let stdout = stdout.map(terminal_tail_text);
     let stderr = stderr.map(terminal_tail_text);
@@ -252,38 +228,18 @@ fn notice_output(body: &str) -> Option<NoticeJobOutput> {
     })
 }
 
-fn notice_streams(body: &str) -> Option<(Option<&str>, Option<&str>)> {
-    // The actual closing tag is last. A complete stream boundary printed in
-    // stdout must not end a stdout-only stream or steal the real split point.
-    if let Some(stdout) = body.strip_prefix("<stdout>\n") {
-        if let Some(stdout) = stdout.strip_suffix("\n</stdout>") {
-            return Some((Some(stdout), None));
-        }
-        let pair = stdout.strip_suffix("\n</stderr>")?;
-        let (stdout, stderr) = pair.rsplit_once("\n</stdout>\n<stderr>\n")?;
-        Some((Some(stdout), Some(stderr)))
-    } else {
-        let stderr = body
-            .strip_prefix("<stderr>\n")?
-            .strip_suffix("\n</stderr>")?;
-        Some((None, Some(stderr)))
-    }
-}
-
-pub fn summary_title(jobs: &[CommandJobSnapshot]) -> String {
-    let mut running = 0;
-    let mut finished = 0;
-    for job in jobs
+pub fn summary_title(jobs: &[CommandJobEntry<'_>]) -> String {
+    let running = jobs.iter().filter(|job| job.running()).count();
+    let count = jobs.len() - running;
+    let label = if jobs
         .iter()
-        .filter(|job| job.mode == CommandJobMode::Background)
+        .any(|job| matches!(job, CommandJobEntry::History(_)))
     {
-        if job.status.is_terminal() {
-            finished += 1;
-        } else {
-            running += 1;
-        }
-    }
-    format!("Jobs · {running} running · {finished} finished")
+        "history"
+    } else {
+        "finished"
+    };
+    format!("Jobs · {running} running · {count} {label}")
 }
 
 #[derive(Debug)]
@@ -318,6 +274,25 @@ impl From<&CommandJobView> for JobOutput {
     }
 }
 
+impl From<&RecordedCommandJob> for JobOutput {
+    fn from(job: &RecordedCommandJob) -> Self {
+        let clipped = |s: &str| {
+            let mut text = s.to_owned();
+            zevria_transcript::command_history::limit_fragment(
+                &mut text,
+                COMMAND_JOB_FRONTEND_TAIL_BYTES,
+            );
+            text
+        };
+        Self {
+            stdout_tail: clipped(&job.stdout),
+            stderr_tail: clipped(&job.stderr),
+            stdout_bytes: job.stdout.len(),
+            stderr_bytes: job.stderr.len(),
+        }
+    }
+}
+
 /// The session-global command control surface shared by the desktop and TUI.
 /// Inspect reads bounded, non-consuming tails; controls only target the given job.
 #[derive(Debug)]
@@ -326,6 +301,8 @@ pub struct JobsInspector {
     open: bool,
     jobs: Vec<CommandJobSnapshot>, // Running and retained background jobs.
     foreground: Vec<CommandJobSnapshot>, // Running foreground jobs, for inline controls only.
+    history: Vec<RecordedCommandJob>,
+    selection_expired: bool,
     inspect: Option<CommandJobId>,
     detail: Option<JobOutput>,
     pending: HashMap<String, Purpose>,
@@ -351,6 +328,8 @@ impl JobsInspector {
             open: false,
             jobs: Vec::new(),
             foreground: Vec::new(),
+            history: Vec::new(),
+            selection_expired: false,
             inspect: None,
             detail: None,
             pending: HashMap::new(),
@@ -367,7 +346,49 @@ impl JobsInspector {
         self.open
     }
 
-    /// Background jobs visible on the Jobs surface.
+    pub fn entries(&self) -> Vec<CommandJobEntry<'_>> {
+        command_job_window(&self.jobs, &self.history)
+    }
+
+    pub fn entry(&self, id: &CommandJobId) -> Option<CommandJobEntry<'_>> {
+        self.job(id).map(CommandJobEntry::Runtime).or_else(|| {
+            self.history
+                .iter()
+                .find(|j| &j.id == id)
+                .map(CommandJobEntry::History)
+        })
+    }
+
+    pub fn inspecting_history(&self) -> bool {
+        self.inspected()
+            .is_some_and(|id| matches!(self.entry(id), Some(CommandJobEntry::History(_))))
+    }
+
+    pub(crate) fn default_selection(&self) -> Option<CommandJobId> {
+        if self.open && self.inspect.is_none() && !self.selection_expired {
+            self.entries().first().map(|job| job.id().clone())
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn replace_history(&mut self, history: Vec<RecordedCommandJob>) {
+        if self.inspecting_history() {
+            self.expire_selection();
+        }
+        self.history = history;
+        self.prune();
+        self.generation = self.generation.wrapping_add(1);
+        self.event_generation = self.event_generation.wrapping_add(1);
+    }
+
+    fn expire_selection(&mut self) {
+        self.inspect = None;
+        self.detail = None;
+        self.selection_expired = true;
+    }
+
+    /// Runtime-only snapshots, never including restored records.
     pub fn jobs(&self) -> &[CommandJobSnapshot] {
         &self.jobs
     }
@@ -416,7 +437,8 @@ impl JobsInspector {
         self.refresh_again = false;
         self.last_refresh = None;
         self.message = None;
-        if !self.jobs.is_empty() || !self.foreground.is_empty() {
+        if !self.jobs.is_empty() || !self.foreground.is_empty() || !self.history.is_empty() {
+            self.history.clear();
             self.jobs.clear();
             self.foreground.clear();
             self.generation = self.generation.wrapping_add(1);
@@ -438,6 +460,7 @@ impl JobsInspector {
     pub fn show(&mut self) {
         if !self.open {
             self.open = true;
+            self.selection_expired = false;
             self.message = None;
             self.refresh();
         }
@@ -455,8 +478,12 @@ impl JobsInspector {
             && self.inspect.as_ref() != Some(&id)
             && !self.foreground.iter().any(|job| job.id == id)
         {
+            self.selection_expired = false;
+            self.detail = match self.entry(&id) {
+                Some(CommandJobEntry::History(job)) => Some(JobOutput::from(job)),
+                _ => None,
+            };
             self.inspect = Some(id);
-            self.detail = None;
             self.refresh();
         }
     }
@@ -477,10 +504,16 @@ impl JobsInspector {
     }
 
     pub fn terminate(&mut self, id: CommandJobId) -> Option<String> {
+        if matches!(self.entry(&id), Some(CommandJobEntry::History(_))) {
+            return None;
+        }
         self.control(Request::Terminate { id })
     }
 
     pub fn move_to_background(&mut self, id: CommandJobId) -> Option<String> {
+        if matches!(self.entry(&id), Some(CommandJobEntry::History(_))) {
+            return None;
+        }
         self.control(Request::MoveToBackground { id })
     }
 
@@ -518,7 +551,8 @@ impl JobsInspector {
     }
 
     fn refresh_at(&mut self, now: Instant) {
-        if !self.open {
+        if !self.open || self.inspecting_history() {
+            self.refresh_again = false;
             return;
         }
         if self
@@ -605,17 +639,21 @@ impl JobsInspector {
     }
 
     fn prune(&mut self) {
-        let mut finished: Vec<_> = self
-            .jobs
-            .iter()
-            .filter(|j| j.status.is_terminal())
-            .map(|j| (j.finished_at, j.id.clone()))
+        let visible: std::collections::HashSet<_> = self
+            .entries()
+            .into_iter()
+            .map(|entry| entry.id().clone())
             .collect();
-        if finished.len() > RETAINED_FINISHED_COMMAND_JOBS {
-            finished.sort_unstable();
-            let expired = &finished[..finished.len() - RETAINED_FINISHED_COMMAND_JOBS];
-            self.retain_jobs(|job| !expired.iter().any(|(_, id)| id == &job.id));
+        if self
+            .inspected()
+            .is_some_and(|id| self.entry(id).is_some() && !visible.contains(id))
+        {
+            self.expire_selection();
         }
+        self.jobs.retain(|job| visible.contains(&job.id));
+        self.history.retain(|job| {
+            visible.contains(&job.id) && !self.jobs.iter().any(|live| live.id == job.id)
+        });
     }
 
     /// Apply job events and correlated replies. Closed-surface control failures
@@ -1289,7 +1327,10 @@ mod tests {
             (StatusIcon::Failed, "bg", Some("1.2s"), "exited 2")
         );
         assert_eq!(
-            summary_title(&[running(CommandJobMode::Foreground), job]),
+            summary_title(&command_job_window(
+                &[running(CommandJobMode::Foreground), job],
+                &[]
+            )),
             "Jobs · 0 running · 1 finished"
         );
         for (status, icon) in [
@@ -1437,6 +1478,62 @@ mod tests {
         );
         assert!(notice.summary_lines()[0].ends_with("rtk proxy cargo test"));
         assert_eq!(notice.text(), "model sees rtk proxy cargo test");
+    }
+
+    #[test]
+    fn history_is_local_survives_empty_refresh_and_expires_even_with_a_late_reply() {
+        let mut inspector = JobsInspector::default();
+        let records = (0..8)
+            .map(|n| RecordedCommandJob {
+                id: CommandJobId::new(format!("old-{n}")),
+                command: "echo".into(),
+                outcome: None,
+                elapsed: None,
+                stdout: "界".repeat(4800),
+                stderr: String::new(),
+            })
+            .collect();
+        inspector.replace_history(records);
+        inspector.show();
+        let list = request(&mut inspector);
+        reply(&mut inspector, list, Reply::Inspected(vec![]));
+        assert_eq!(inspector.running_count(), 0);
+        assert_eq!(inspector.entries().len(), 8);
+        let id = CommandJobId::new("old-7");
+        inspector.refresh();
+        let late = request(&mut inspector);
+        inspector.inspect(id.clone());
+        assert!(inspector.inspecting_history());
+        let tail = &inspector.detail().unwrap().stdout_tail;
+        assert!(tail.len() <= COMMAND_JOB_FRONTEND_TAIL_BYTES && tail.ends_with('界'));
+        inspector.terminate(id.clone());
+        inspector.move_to_background(id.clone());
+        inspector.tick(Instant::now() + Duration::from_secs(10));
+        assert!(inspector.commands.is_empty());
+        let mut live = running(CommandJobMode::Background);
+        let update = |job: &CommandJobSnapshot| {
+            SessionEvent::Job(JobEvent::Updated {
+                job: Box::new(job.clone()),
+            })
+        };
+        inspector.event(&update(&live));
+        assert_eq!(inspector.entries().len(), 9);
+        assert!(inspector.entries()[0].running());
+        assert_eq!(inspector.inspected(), Some(&id));
+        let stale = live.clone();
+        exited(&mut live, 0);
+        inspector.event(&update(&live));
+        assert!(inspector.inspected().is_none() && inspector.detail().is_none());
+        reply(
+            &mut inspector,
+            late,
+            Reply::Inspected(vec![view(stale, "old")]),
+        );
+        assert_eq!(inspector.entries().len(), 8);
+        assert_eq!(inspector.entries()[0].id(), &live.id);
+        assert_eq!(inspector.running_count(), 0);
+        assert!(inspector.entry(&id).is_none());
+        assert!(inspector.default_selection().is_none());
     }
 
     #[test]

@@ -5,7 +5,9 @@ use ratatui::{
     crossterm::event::{KeyCode, KeyModifiers},
 };
 use std::time::{Duration, SystemTime};
-use zevria_foundation::{CommandJobId, CommandJobMode, CommandJobStatus, CommandJobView};
+use zevria_foundation::{
+    CommandJobId, CommandJobMode, CommandJobSnapshot, CommandJobStatus, CommandJobView,
+};
 use zevria_presentation::SessionModel;
 use zevria_session_api::{
     CommandControlAction, CommandControlResult, ControlCommand, SessionCommand,
@@ -186,7 +188,7 @@ fn styled_list_and_inspect_hide_shell_routing_and_render_bounded_streams() {
             .iter()
             .any(|cell| cell.symbol() == "✓" && cell.fg == theme().feedback.success)
     );
-    let (unselected, _) = list_lines(std::slice::from_ref(&job), 80, 1);
+    let (unselected, _) = list_lines(&[CommandJobEntry::Runtime(&job)], 80, 1);
     assert!(
         unselected[0]
             .spans
@@ -258,6 +260,33 @@ fn foreground_updates_and_inspect_replies_keep_the_jobs_list_empty() {
     assert!(contents.contains("No background jobs in this session."));
     assert!(!contents.contains("cargo test"));
     assert!(!contents.contains("foreground output"));
+}
+
+#[test]
+fn reopened_jobs_are_read_only_and_never_tick() {
+    use zevria_foundation::{CommandJobNotice, CommandJobNoticeKind};
+    use zevria_transcript::TranscriptItem;
+    let mut overlay = JobsOverlay::default();
+    let mut model = SessionModel::default();
+    let notice = CommandJobNotice::new(
+        CommandJobNoticeKind::Update,
+        vec![snapshot(CommandJobMode::Background)],
+        vec![],
+        "past".into(),
+    );
+    model.restore_transcript(vec![TranscriptItem::CommandJobNotice(Box::new(notice))]);
+    overlay.show(model.jobs_inspector_mut());
+    let list = text(&render(&mut overlay, &model, 100, 20));
+    assert!(list.contains("0 running · 1 history"));
+    assert!(list.contains("final status not recorded"));
+    press(&mut overlay, &mut model, KeyCode::Enter);
+    press(&mut overlay, &mut model, KeyCode::Char('x'));
+    let output = text(&render(&mut overlay, &model, 100, 20));
+    assert!(output.contains("read-only session fragments"));
+    assert!(output.contains("No output recorded in this session."));
+    assert_eq!(model.jobs_inspector().commands.len(), 1); // initial list only
+    press(&mut overlay, &mut model, KeyCode::Backspace);
+    assert!(model.jobs_inspector().inspected().is_none());
 }
 
 #[test]

@@ -23,6 +23,7 @@ pub use load::{
     HistoryFailure, TranscriptDamage, TranscriptDiagnostic, TranscriptLoadOutcome,
     UnsupportedHistory, load, load_prefix_items, load_report,
 };
+pub(crate) use projection::take_matching_metadata;
 pub use projection::{
     is_compaction_prompt_item, is_conversation_item, is_prompt_item,
     latest_successful_task_snapshot, model_history, model_input, model_input_from_records,

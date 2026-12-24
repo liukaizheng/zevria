@@ -172,7 +172,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         command: SlashCommand::Jobs,
         name: "jobs",
-        description: "Inspect, terminate, or background running shell commands",
+        description: "Inspect running background jobs and up to eight recent records",
     },
     CommandSpec {
         command: SlashCommand::Subtasks,

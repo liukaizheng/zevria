@@ -14,7 +14,7 @@ use gpui_kit::{
     *,
 };
 use std::collections::HashMap;
-use zevria_foundation::{CommandJobId, CommandJobSnapshot};
+use zevria_foundation::{CommandJobEntry, CommandJobId};
 use zevria_presentation::jobs::{
     JobOutput, JobRow, JobsInspector, JobsMessage, summary_title, tail_byte_label,
     terminal_tail_text,
@@ -65,24 +65,14 @@ impl JobsPanelView {
         self.copy_feedback.clear();
         self.output_scroll = ScrollHandle::new();
         if let Some((_, inspector)) = inspector
-            && let Some(index) = inspector_order(inspector.jobs())
-                .position(|job| Some(&job.id) == inspector.inspected())
+            && let Some(index) = inspector
+                .entries()
+                .into_iter()
+                .position(|job| Some(job.id()) == inspector.inspected())
         {
             self.list_scroll.scroll_to_item(index);
         }
     }
-}
-
-// The inspector defaults to the first running job. Show running jobs
-// first without changing their order, then show the most recent history.
-fn inspector_order(jobs: &[CommandJobSnapshot]) -> impl Iterator<Item = &CommandJobSnapshot> {
-    jobs.iter()
-        .filter(|job| JobsInspector::can_terminate(job))
-        .chain(
-            jobs.iter()
-                .rev()
-                .filter(|job| !JobsInspector::can_terminate(job)),
-        )
 }
 
 impl DesktopWindow {
@@ -122,14 +112,14 @@ impl DesktopWindow {
             return None;
         }
         let inspector = controller.model().root.jobs_inspector();
-        let jobs = inspector.jobs();
+        let jobs = inspector.entries();
         let selected = inspector.inspected();
-        let summary = summary_title(jobs);
+        let summary = summary_title(&jobs);
         let summary = summary
             .strip_prefix("Jobs · ")
             .unwrap_or(&summary)
             .to_owned();
-        let selected_job = selected.and_then(|id| jobs.iter().find(|job| &job.id == id));
+        let selected_job = selected.and_then(|id| inspector.entry(id));
         let ink = status::accent(&controller.model().root, cx);
         let t = palette(cx);
         let tone = tones(cx);
@@ -137,7 +127,7 @@ impl DesktopWindow {
         view.row_focus.retain(|(slot, id), _| {
             controller
                 .slot(*slot)
-                .is_some_and(|slot| slot.model.root.jobs_inspector().job(id).is_some())
+                .is_some_and(|slot| slot.model.root.jobs_inspector().entry(id).is_some())
         });
         let mut list = div()
             .id("job-list")
@@ -162,25 +152,25 @@ impl DesktopWindow {
                     return;
                 };
                 let inspector = this.controller.read(cx).model().root.jobs_inspector();
-                let jobs = inspector_order(inspector.jobs()).collect::<Vec<_>>();
+                let jobs = inspector.entries();
                 let current = jobs
                     .iter()
                     .position(|job| {
                         this.jobs_ui
                             .row_focus
-                            .get(&(active, job.id.clone()))
+                            .get(&(active, job.id().clone()))
                             .is_some_and(|focus| focus.contains_focused(window, cx))
                     })
                     .or_else(|| {
                         jobs.iter()
-                            .position(|job| Some(&job.id) == inspector.inspected())
+                            .position(|job| Some(job.id()) == inspector.inspected())
                     })
                     .unwrap_or(0);
                 let index = current
                     .saturating_add_signed(delta)
                     .min(jobs.len().saturating_sub(1));
                 if let Some(job) = jobs.get(index) {
-                    let id = job.id.clone();
+                    let id = job.id().clone();
                     if let Some(focus) = this.jobs_ui.row_focus.get(&(active, id.clone())) {
                         window.focus(focus, cx);
                     }
@@ -198,8 +188,8 @@ impl DesktopWindow {
                     .child(style::observed_text("No background jobs in this session.")),
             );
         }
-        for job in inspector_order(jobs) {
-            let id = job.id.clone();
+        for job in jobs {
+            let id = job.id().clone();
             let row_focus = view
                 .row_focus
                 .entry((active, id.clone()))
@@ -258,13 +248,15 @@ impl DesktopWindow {
                         })
                         .child(job_row(&row, ink, cx)),
                 );
-            if JobsInspector::can_terminate(job) {
+            if job.running() {
                 item = item.child(
                     div()
                         .flex_shrink_0()
                         .opacity(if show_controls { 1. } else { 0. })
                         .group_hover("job-row", |s| s.opacity(1.))
-                        .child(stop_button(job.id.clone(), self.controller.clone()).size(px(26.))),
+                        .child(
+                            stop_button(job.id().clone(), self.controller.clone()).size(px(26.)),
+                        ),
                 );
             }
             list = list.child(
@@ -311,7 +303,7 @@ impl DesktopWindow {
         if let Some(id) = selected {
             panel = panel.child(detail(
                 id,
-                selected_job.is_some_and(JobsInspector::can_terminate),
+                selected_job,
                 inspector.detail(),
                 scroll,
                 owner,
@@ -414,7 +406,7 @@ pub(super) fn background_button(id: CommandJobId, controller: Entity<SessionCont
 
 fn detail(
     id: &CommandJobId,
-    running: bool,
+    job: Option<CommandJobEntry<'_>>,
     view: Option<&JobOutput>,
     scroll: &ScrollHandle,
     owner: Entity<DesktopWindow>,
@@ -452,6 +444,14 @@ fn detail(
         .gap(px(12.))
         .px(px(20.))
         .pb(px(16.));
+    let history = matches!(job, Some(CommandJobEntry::History(_)));
+    if history {
+        output = output.child(
+            style::meta()
+                .text_color(t.text.muted)
+                .child("Read-only session fragments"),
+        );
+    }
     if let Some(view) =
         view.filter(|view| !view.stdout_tail.is_empty() || !view.stderr_tail.is_empty())
     {
@@ -526,11 +526,18 @@ fn detail(
         }
         output = output.child(well);
     } else {
-        output = output.child(style::meta().text_color(t.text.muted).child(if running {
+        let empty = if history {
+            "No output recorded in this session."
+        } else if job.is_some_and(CommandJobEntry::running) {
             "No output yet."
         } else {
             "No output."
-        }));
+        };
+        output = output.child(
+            style::meta()
+                .text_color(t.text.muted)
+                .child(style::observed_text(empty)),
+        );
     }
     div()
         .flex_1()

@@ -399,17 +399,8 @@ async fn build_services(
     let command_jobs = (config.command.max_background_jobs > 0)
         .then(|| CommandJobs::new(command_job_limits(config.command), Some(event_tx.clone())));
     if let Some(jobs) = &command_jobs {
-        jobs.reserve_ids(
-            storage
-                .original_items()
-                .iter()
-                .filter_map(|item| match item {
-                    TranscriptItem::ToolResults { metadata, .. } => Some(metadata),
-                    _ => None,
-                })
-                .flatten()
-                .filter_map(|meta| meta.command_job().map(|job| job.id.clone())),
-        );
+        let history = zevria_transcript::command_history::command_history(storage.original_items());
+        jobs.restore_history(history.ids, history.records);
     }
     let mut policies = with_web_search_policy(
         build_session_policies(config.session.plan, command_jobs.is_some()),

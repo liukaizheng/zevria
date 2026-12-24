@@ -84,9 +84,10 @@ resuming history does not reopen a form.
 `Alt+J` opens the Jobs overlay from the composer (including completion), Normal,
 or Selection without changing the draft. `/jobs` opens it too, even while the
 root is busy or has queued follow-ups. Neither starts a turn or sends text to the
-model. The list counts and shows only background jobs: all running ones and up
-to eight recent finished ones. Each row shows a status glyph, shell-highlighted
-command, `bg` mode, elapsed time, and status.
+model. The list shows all running background jobs first, then up to eight
+recent records. Each new completion takes a slot ahead of restored history.
+Rows show a status glyph, shell-highlighted command, mode, elapsed time when
+known, and status.
 
 Enter inspects the selected job. Its ID appears below the header, and non-empty
 stdout/stderr sections show bounded tails with byte counts (for example,
@@ -105,7 +106,12 @@ Ineligible controls are omitted from hints. Escape or Ctrl+C dismisses the
 overlay without cancelling the turn; `?` opens help. Background rows keep their
 `background · job-xxxxxx` badge with colored live status when available.
 Background jobs survive turn cancellation but end when the session closes or is
-replaced. Restoring a transcript does not restart processes.
+replaced. Reopening the same root restores records, not processes. A `history`
+row opens locally without polling or controls. It shows only session fragments
+(up to 8 KiB per stream), not a full log. If the session ended before a result
+or output was recorded, the detail says so. The model can request these records
+with `command_status`; reopening does not send them again. Older records remain
+in the conversation but cannot be looked up by job ID.
 
 `Alt+S` opens the Subtasks list from the composer (including completion), Normal,
 or Selection without changing the draft. `/subtasks` opens it from the root

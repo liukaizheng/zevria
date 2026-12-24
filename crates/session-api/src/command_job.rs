@@ -15,7 +15,7 @@ use tokio::{sync::watch, task::AbortHandle, time::Instant};
 use tokio_util::sync::CancellationToken;
 use zevria_foundation::{
     COMMAND_JOB_FRONTEND_TAIL_BYTES, CommandJobId, CommandJobMode, CommandJobSnapshot,
-    CommandJobStatus, CommandJobView, TerminationOrigin,
+    CommandJobStatus, CommandJobView, RecordedCommandJob, TerminationOrigin,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -226,6 +226,7 @@ struct State {
     jobs: HashMap<CommandJobId, Arc<Job>>,
     // Never reuse an ID in this session, even after eviction.
     used_ids: HashSet<CommandJobId>,
+    history: Arc<[RecordedCommandJob]>,
     finished: VecDeque<CommandJobId>,
     completions: VecDeque<Arc<Job>>,
 }
@@ -318,10 +319,15 @@ impl CommandJobs {
         limits.retained_finished = 0;
         Self::new(limits, None)
     }
-    /// Keep display IDs in restored tool sidecars from ever aliasing new work.
-    /// This reserves identities only; it does not restore runtime jobs.
-    pub fn reserve_ids(&self, ids: impl IntoIterator<Item = CommandJobId>) {
-        self.0.state.lock().unwrap().used_ids.extend(ids);
+    /// Called only at root restoration and after a durable edit. The ID fence
+    /// never shrinks, even when a rewrite removes records from the window.
+    pub fn restore_history(&self, ids: HashSet<CommandJobId>, history: Vec<RecordedCommandJob>) {
+        let mut state = self.0.state.lock().unwrap();
+        state.used_ids.extend(ids);
+        state.history = history.into();
+    }
+    pub fn history(&self) -> Arc<[RecordedCommandJob]> {
+        self.0.state.lock().unwrap().history.clone()
     }
     pub fn limits(&self) -> CommandJobLimits {
         self.0.limits
@@ -714,7 +720,9 @@ impl PendingCompletion {
 
 fn evict_finished(state: &mut State, limit: usize) {
     while state.finished.len() > limit {
-        let Some(index) = state.finished.iter().position(|id| {
+        // Delivery pins outside the window must not evict newer listed jobs.
+        let overflow = state.finished.len() - limit;
+        let Some(index) = state.finished.iter().take(overflow).position(|id| {
             !state.completions.iter().any(|job| job.id == *id)
                 && state
                     .jobs

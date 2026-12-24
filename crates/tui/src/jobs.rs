@@ -15,7 +15,7 @@ use ratatui::{
     widgets::Paragraph,
 };
 use std::time::Instant;
-use zevria_foundation::{CommandJobId, CommandJobSnapshot};
+use zevria_foundation::{CommandJobEntry, CommandJobId};
 use zevria_presentation::jobs::{
     JobRow, JobsInspector, JobsMessage, summary_title, tail_byte_label, terminal_tail_text,
 };
@@ -65,11 +65,11 @@ impl JobsOverlay {
         self.nav.invalidate_geometry();
     }
 
-    fn selected<'a>(&self, inspector: &'a JobsInspector) -> Option<&'a CommandJobSnapshot> {
+    fn selected<'a>(&self, inspector: &'a JobsInspector) -> Option<CommandJobEntry<'a>> {
         if let Some(id) = inspector.inspected() {
-            inspector.jobs().iter().find(|job| &job.id == id)
+            inspector.entry(id)
         } else {
-            inspector.jobs().get(self.nav.selected)
+            inspector.entries().get(self.nav.selected).copied()
         }
     }
 
@@ -90,7 +90,7 @@ impl JobsOverlay {
         if job.is_none() {
             hints.disabled.push(Action::Confirm);
         }
-        if !job.is_some_and(JobsInspector::can_terminate) {
+        if !job.is_some_and(CommandJobEntry::running) {
             hints.disabled.push(Action::Terminate);
         }
         hints
@@ -99,7 +99,7 @@ impl JobsOverlay {
     pub fn selection_anchor(&self, inspector: &JobsInspector) -> (bool, Option<CommandJobId>) {
         (
             inspector.inspected().is_some(),
-            self.selected(inspector).map(|job| job.id.clone()),
+            self.selected(inspector).map(|job| job.id().clone()),
         )
     }
 
@@ -113,7 +113,7 @@ impl JobsOverlay {
                 self.return_to_list();
             }
             if let Some(id) = selected
-                && let Some(index) = inspector.jobs().iter().position(|job| job.id == id)
+                && let Some(index) = inspector.entries().iter().position(|job| job.id() == &id)
                 && index != self.nav.selected
             {
                 self.nav.selected = index;
@@ -122,7 +122,7 @@ impl JobsOverlay {
             self.nav.selected = self
                 .nav
                 .selected
-                .min(inspector.jobs().len().saturating_sub(1));
+                .min(inspector.entries().len().saturating_sub(1));
         }
     }
 
@@ -147,13 +147,13 @@ impl JobsOverlay {
             }
             Action::Confirm if inspector.inspected().is_none() => {
                 if let Some(job) = self.selected(inspector) {
-                    inspector.inspect(job.id.clone());
-                    self.follow = true;
+                    inspector.inspect(job.id().clone());
+                    self.follow = !inspector.inspecting_history();
                 }
             }
             Action::Terminate => {
                 if let Some(job) = self.selected(inspector) {
-                    inspector.terminate(job.id.clone());
+                    inspector.terminate(job.id().clone());
                 }
             }
             _ => {
@@ -163,7 +163,7 @@ impl JobsOverlay {
                         self.follow = action == ListAction::End
                             || self.nav.viewport.top() >= self.nav.viewport.max_top();
                     } else {
-                        self.nav.handle(action, inspector.jobs().len());
+                        self.nav.handle(action, inspector.entries().len());
                     }
                 }
             }
@@ -175,10 +175,11 @@ impl JobsOverlay {
         let inspect = inspector.inspected().is_some();
         let width = bounds.width.min(if inspect { 92 } else { 76 });
         let inner_width = modal_inner(Rect::new(0, 0, width, bounds.height)).width;
+        let jobs = inspector.entries();
         let (list_rows, list_ranges) = if inspect {
             (Vec::new(), Vec::new())
         } else {
-            list_lines(inspector.jobs(), inner_width, self.nav.selected)
+            list_lines(&jobs, inner_width, self.nav.selected)
         };
         let desired = if inspect {
             18
@@ -195,7 +196,7 @@ impl JobsOverlay {
         let title = row.as_ref().map_or_else(
             || {
                 Line::raw(truncate_display_width(
-                    &format!(" {} ", summary_title(inspector.jobs())),
+                    &format!(" {} ", summary_title(&jobs)),
                     title_width,
                 ))
             },
@@ -213,7 +214,13 @@ impl JobsOverlay {
         if let Some(id) = inspected
             && inner.height > 1
         {
-            let mode = if self.follow { "following" } else { "manual" };
+            let mode = if inspector.inspecting_history() {
+                "read-only session fragments"
+            } else if self.follow {
+                "following"
+            } else {
+                "manual"
+            };
             let mut summary = format!("{id} · {mode}");
             if let Some(detail) = inspector.detail() {
                 summary.push_str(&format!(
@@ -254,7 +261,7 @@ impl JobsOverlay {
         }
         let (lines, entries) = if inspected.is_some() {
             (self.detail_lines(inspector, row.as_ref()), Vec::new())
-        } else if inspector.jobs().is_empty() {
+        } else if jobs.is_empty() {
             (
                 vec![Line::styled("No background jobs in this session.", muted)],
                 Vec::new(),
@@ -327,7 +334,9 @@ impl JobsOverlay {
             }
         }
         if lines.is_empty() {
-            let text = if row.is_some_and(|row| row.icon != StatusIcon::Running) {
+            let text = if inspector.inspecting_history() {
+                "No output recorded in this session."
+            } else if row.is_some_and(|row| row.icon != StatusIcon::Running) {
                 "No output."
             } else if inspector.detail().is_some() {
                 "No output yet."
@@ -380,7 +389,7 @@ fn inspect_title(row: &JobRow, width: usize, spin: usize) -> Line<'static> {
 }
 
 fn list_lines(
-    jobs: &[CommandJobSnapshot],
+    jobs: &[CommandJobEntry<'_>],
     width: u16,
     focused: usize,
 ) -> (Vec<Line<'static>>, Vec<crate::viewport::RowRange>) {
@@ -388,7 +397,7 @@ fn list_lines(
     let mut lines = Vec::new();
     let mut ranges = Vec::with_capacity(jobs.len());
     for (index, job) in jobs.iter().enumerate() {
-        let row = JobRow::from(job);
+        let row = JobRow::from(*job);
         let start = lines.len();
         let content_width = width.saturating_sub(2).max(1);
         let command = Line::from(shell_spans(&row.command.text, usize::MAX));

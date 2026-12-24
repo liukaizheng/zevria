@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use zevria_foundation::{CommandJobId, CommandJobSnapshot, CommandJobStatus};
 pub use zevria_foundation::{command_job_duration as duration, command_job_line as job_line};
 
-pub const MAX_OUTPUT_STREAM_BYTES: usize = 16 * 1024;
+pub use zevria_foundation::COMMAND_JOB_MODEL_STREAM_BYTES as MAX_OUTPUT_STREAM_BYTES;
 pub const MOVED_TO_BACKGROUND_NOTE: &str = "the user moved this command to the background; use command_status for later output and command_terminate to stop it";
 pub const DETACHED_OUTPUT_NOTE: &str = "a detached process still held stdout/stderr after the command exited; capture stopped, and that process may get SIGPIPE on later writes (redirect its output to a file)";
 const STARTED_IN_BACKGROUND_NOTE: &str = "started in the background; use command_status to read output or wait, and command_terminate to stop it";
@@ -153,6 +153,40 @@ pub fn job_report(
         streams,
         note,
     )
+}
+
+/// Distinct from both live report headers and live list lines: a subsequent
+/// resume must not ingest its own historical replies as fresh observations.
+pub fn history_line(job: &zevria_foundation::RecordedCommandJob) -> String {
+    let elapsed = job
+        .elapsed
+        .map(|d| format!(" · {:.1}s", d.as_secs_f64()))
+        .unwrap_or_default();
+    let command = job.command.split_whitespace().collect::<Vec<_>>().join(" ");
+    let status = job
+        .status_text()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        "history: {} · {status}{elapsed} · {}",
+        job.id,
+        command.chars().take(120).collect::<String>()
+    )
+}
+
+pub fn history_report(job: &zevria_foundation::RecordedCommandJob) -> String {
+    let mut report = history_line(job);
+    report.push_str("\nRead-only session fragments, not a complete log.");
+    if job.stdout.is_empty() && job.stderr.is_empty() {
+        report.push_str("\nNo output recorded in this session.");
+    }
+    for (name, text) in [("stdout", &job.stdout), ("stderr", &job.stderr)] {
+        if !text.is_empty() {
+            write!(report, "\n<{name}>\n{text}\n</{name}>").unwrap();
+        }
+    }
+    report
 }
 
 #[cfg(test)]

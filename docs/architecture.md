@@ -2511,7 +2511,7 @@ blocks, where users can stop a foreground command without cancelling the turn
 or move it to the background and release the blocked tool call. The Jobs surface
 can stop running background jobs. Turn cancellation terminates only the
 foreground command it is waiting on; background jobs survive turn completion and
-Ctrl+C. Listing acknowledges only finished jobs with no unread
+Ctrl+C. Listing acknowledges only listed runtime jobs that finished with no unread
 output. A finished job with unread stdout/stderr remains pending (or keeps its
 promised-unread pin after a status-only notice), so listing cannot suppress its
 later automatic output delivery.
@@ -2624,8 +2624,25 @@ request boundary when enabled, and ordinary instruction updates before
 acknowledging output. Continuations use the selected mode's unchanged policy and
 never inherit orchestration authorization or change Plan workflow state.
 
-Jobs and pending completions are runtime-only and never restored. Ordinary tool
-results keep their display-only `ToolResultDetail::CommandJob` sidecar.
+Closing a root terminates its process trees. Neither handles nor pending
+completions, unread cursors, quota usage or continuation offers are restored.
+Switching between still-open desktop sessions is not a shutdown. On reopen,
+`zevria-transcript` projects read-only history from validated original records,
+not the compacted input. Rig call/result pairs with `ToolResultDetail::CommandJob`
+and structured notices identify jobs. The first confirmed terminal observation
+orders a job (otherwise its first observation); snapshots take precedence over
+standard live status reports. Missing final status and missing output are
+explicit. Only selected jobs get bounded output fragments. All evidenced IDs,
+even those outside the window, are reserved against reuse.
+
+`command_status` and both Jobs panels list every running background command
+first. Up to eight other IDs follow: newest runtime completions first, then
+restored records filling the remaining slots. Pinned runtime deliveries beyond
+this window remain readable by ID. Older restored IDs remain in the transcript
+but are no longer queryable. Accepted edits reproject the retained prefix.
+Historical inspection is local and non-consuming; explicit `command_status`
+queries return distinct `history:` lines in the normal request suffix without
+waiting. No replay events, synthetic notifications or shutdown writes are needed.
 `CommandJobUpdated` and `CommandControlResult` are frontend-only, non-fencing
 metadata. No live job IDs, counts, status, or output enter instructions or tool
 definitions: provider cacheable prefixes stay static and history remains

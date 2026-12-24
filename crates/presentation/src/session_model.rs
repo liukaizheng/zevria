@@ -242,7 +242,7 @@ impl SessionModel {
                 };
                 effects.accepted = Some(self.session.operation_kind().expect("accepted operation"));
                 if start.operation().is_transcript_edit() && let Some(edit) = self.pending_edit.take() {
-                    effects.change.merge(self.conversation.commit_edit(edit.target_index, edit.compacted));
+                    effects.change.merge(self.commit_edit(edit));
                 }
                 let turn = self.conversation.allocate_turn();
                 self.session.bind_display_turn(turn);
@@ -283,7 +283,7 @@ impl SessionModel {
                 };
                 effects.accepted = Some(self.session.operation_kind().expect("accepted operation"));
                 if transition.operation().is_transcript_edit() && let Some(edit) = self.pending_edit.take() {
-                    effects.change.merge(self.conversation.commit_edit(edit.target_index, edit.compacted));
+                    effects.change.merge(self.commit_edit(edit));
                 }
                 let turn = self.conversation.ensemble_turn(&start.run_id)
                     .unwrap_or_else(|| self.conversation.allocate_turn());
@@ -763,8 +763,46 @@ impl SessionModel {
         }
     }
 
+    fn commit_edit(&mut self, edit: PendingEdit) -> ConversationChange {
+        let change = self
+            .conversation
+            .commit_edit(edit.target_index, edit.compacted);
+        if self.scope.is_root() {
+            // Native blocks already own the original correlated Rig values. Do
+            // not retain a second transcript or an unbounded history index.
+            use zevria_transcript::command_history::{JobEvidence, project_evidence};
+            let mut evidence = Vec::new();
+            for entry in self.conversation.history() {
+                match entry {
+                    HistoryEntry::JobNotice(notice, _) => {
+                        evidence.push(JobEvidence::Notice(notice))
+                    }
+                    HistoryEntry::Conversation(entry) => {
+                        for block in &entry.blocks {
+                            if let Some((call, state)) = block.native_tool()
+                                && let (Some(result), Some(metadata)) =
+                                    (&state.result, &state.metadata)
+                            {
+                                evidence.push(JobEvidence::Result(call, result, metadata));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            self.jobs
+                .replace_history(project_evidence(&evidence).records);
+        }
+        change
+    }
+
     pub fn restore_transcript(&mut self, items: Vec<TranscriptItem>) {
         self.session.reset_for_restore();
+        self.jobs.disconnect();
+        if self.scope.is_root() {
+            let history = zevria_transcript::command_history::command_history(&items);
+            self.jobs.replace_history(history.records);
+        }
         self.is_linked_build = items.iter().any(|item| {
             matches!(
                 item.plan_record(),
@@ -783,9 +821,6 @@ impl SessionModel {
         self.accepted_prompt_paint = None;
         self.continuation_offer = None;
         self.conversation.restore(items);
-        for job in self.jobs.all_jobs() {
-            self.conversation.update_command_job(job);
-        }
     }
     pub fn restore(&mut self, input: RestorationInput) {
         self.restore_transcript(input.items);

@@ -483,13 +483,13 @@ impl BlockView {
         }
         match &self.data.kind {
             BlockKind::Jobs { finished, .. } if finished.len() == 1 => self
-                .notice_inspector(cx)?
-                .job(&finished[0].id)
-                .map(|job| &job.id),
+                .jobs_inspector(cx)?
+                .entry(&finished[0].id)
+                .map(|job| job.id()),
             BlockKind::Step(Step::Tool(tool)) => self
                 .jobs_inspector(cx)?
-                .job(&tool.job.as_ref()?.id)
-                .map(|job| &job.id),
+                .entry(tool.job_id.as_ref()?)
+                .map(|job| job.id()),
             _ => None,
         }
     }

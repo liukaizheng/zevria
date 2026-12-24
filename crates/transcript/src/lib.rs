@@ -7,6 +7,7 @@ use zevria_model::*;
 use zevria_model::{compaction, models};
 use zevria_workflow::*;
 use zevria_workflow::{ensemble, plan};
+pub mod command_history;
 mod display;
 mod tool_declarations;
 pub use tool_declarations::*;
@@ -36,6 +37,8 @@ pub use instruction_replay::{InstructionReplayState, replay_active_skills, repla
 pub use replay::{SessionReplayError, ValidatedSessionReplay, validate_session_replay};
 pub use transcript::*;
 pub use worker_log::*;
+#[cfg(test)]
+mod command_history_tests;
 #[cfg(test)]
 mod command_job_notice_tests;
 #[cfg(test)]

@@ -14,8 +14,7 @@ use gpui_kit::{prelude::*, *};
 use std::time::Instant;
 use zevria_foundation::ModelRole;
 use zevria_presentation::{
-    ConversationTail, SessionModel, jobs::JobsInspector, session::OperationKind,
-    status_icon::StatusIcon, subtasks,
+    ConversationTail, SessionModel, session::OperationKind, status_icon::StatusIcon, subtasks,
 };
 #[cfg(test)]
 use zevria_session_api::TurnEvent;
@@ -969,11 +968,11 @@ impl DesktopWindow {
             .items_center()
             .flex_shrink_0()
             .gap(layout.chip_gap);
-        let jobs = controller.model().root.jobs_inspector().jobs();
+        let jobs = controller.model().root.jobs_inspector();
         let ([jobs_w, side_chat_w, subtasks_w], chips_w) = layout.panel_widths(
             &metrics,
             [
-                root && !jobs.is_empty(),
+                root && !jobs.entries().is_empty(),
                 *controller.phase() == crate::controller::Phase::Live
                     && !controller.model().side_chats.is_empty(),
                 !controller.model().children.is_empty(),
@@ -981,10 +980,7 @@ impl DesktopWindow {
         );
         let plan_open = controller.model().root.workflow.dialog().is_some();
         if jobs_w > px(0.) {
-            let running = jobs
-                .iter()
-                .filter(|job| JobsInspector::can_terminate(job))
-                .count();
+            let running = jobs.running_count();
             let label = if running == 0 {
                 "Jobs".to_owned()
             } else if running == 1 {
