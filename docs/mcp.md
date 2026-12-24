@@ -4,19 +4,20 @@ Zevria connects interactive root sessions to Model Context Protocol (MCP) server
 
 ## Configure a server
 
-Both files are optional. Zevria does not create them on first run.
+Both `mcp.toml` files are optional. Zevria does not create them on first run.
 
-- **Global:** `~/.zevria/mcp.toml`, beside the resolved main configuration and `models.jsonc`. With `ZEVRIA_CONFIG=/x/work.toml`, use `/x/mcp.toml`. Main files in one directory share this file. Only here can `[mcp]` set defaults, the output budget and the master switch. `enabled = false` stops **all** sources, including ACP. Invalid global configuration is an error, not a fallback to defaults.
-- **Project:** `<startup-workspace>/.zevria/mcp.toml`, server definitions only. No Git-root search or following shell directory changes. Use a regular, unlinked file of at most 1 MiB. When the workspace is your home directory the default file counts only as global. Do not alias the files. Invalid project configuration loads no project entries but leaves global servers available.
+- **Global settings (`config.toml`):** Optional `[mcp]` in `~/.zevria/config.toml` (or `$ZEVRIA_CONFIG`) sets defaults, the output budget, and the master switch. `enabled = false` stops **all** sources, including ACP. Invalid `[mcp]` settings are an error, not a fallback to defaults.
+- **Global servers:** `~/.zevria/mcp.toml`, beside the resolved main configuration and `models.jsonc`. With `ZEVRIA_CONFIG=/x/work.toml`, use `/x/mcp.toml`. Main files in one directory share this file. Define each server directly as a top-level `[<name>]` table. Invalid global `mcp.toml` is an error, not a fallback to defaults.
+- **Project servers:** `<startup-workspace>/.zevria/mcp.toml`, using the same top-level `[<name>]` table format. No Git-root search or following shell directory changes. Use a regular, unlinked file of at most 1 MiB. When the workspace is your home directory the default file counts only as global. Do not alias the files. Invalid project configuration loads no project entries but leaves global servers available.
 
-**Migration:** `config.toml` no longer accepts `mcp`. Move the whole `[mcp]` section and every subtable into the sibling `mcp.toml` manually. Check for duplicate names before combining files; do not overwrite existing entries. Keep the master switch and restrictions, and protect credentials (e.g. mode `0600`). There is no migration or fallback at runtime.
+**Migration:** `config.toml` accepts only global `[mcp]` settings (`enabled`, timeouts, `max_output_bytes`) and rejects `[mcp.servers.*]`. Move server definitions to sibling `mcp.toml` as top-level `[<name>]` tables, and remove any old `mcp.servers.` prefix from existing `mcp.toml` files (moving `[mcp]` settings back to `config.toml`). Check for duplicate names before combining files; do not overwrite existing entries. Keep the master switch and restrictions, and protect credentials (e.g. mode `0600`). There is no migration or fallback at runtime.
 
 ### Share project servers
 
 For example, commit this to `.zevria/mcp.toml` without credentials:
 
 ```toml
-[mcp.servers.docs]
+[docs]
 command = "./bin/docs-server"
 plan_mode = "none"
 ```
@@ -54,21 +55,27 @@ named, authorized, enabled targets. This is guidance, not a runtime importer
 or a security guarantee. To adopt changes, use idle `/mcp` → `R` in a session
 already using MCP, or start a new session for the first configuration.
 
+Optional global settings in `~/.zevria/config.toml`:
+
 ```toml
 [mcp]
 enabled = true
 startup_timeout_seconds = 30
 tool_timeout_seconds = 120
 max_output_bytes = 262144
+```
 
-[mcp.servers.catalog]
+Global server definitions in `~/.zevria/mcp.toml`:
+
+```toml
+[catalog]
 command = "/path/to/catalog-mcp"
 args = ["--stdio"]
 cwd = "."
 env = { CATALOG_PROFILE = "work" }
 plan_mode = "read_only"
 
-[mcp.servers.notes]
+[notes]
 transport = "http"
 url = "https://notes.example.org/mcp"
 headers = { "X-Workspace" = "engineering" }
@@ -118,7 +125,7 @@ run a credential helper, but they don't call tools or prompts and never start
 disabled servers. `inspect` is scoped to the named server; its exit status can
 be zero for a disabled target, so check the selected connection state. Use
 `test <name>` for a scoped readiness check; `test` returns nonzero for failed
-connections. These commands resolve the main file path but neither read nor create the main or model files.
+connections. These commands resolve the main file path, read optional `[mcp]` from it when present, and neither create `config.toml` nor read or create `models.jsonc`.
 
 ## ACP and caching
 

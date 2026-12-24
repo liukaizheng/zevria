@@ -341,7 +341,7 @@ impl McpOverlay {
                     }
                 }
                 if !view.enabled {
-                    header.push(Line::raw("MCP is disabled in global mcp.toml."));
+                    header.push(Line::raw("MCP is disabled in config.toml."));
                 }
                 for server in &view.servers {
                     let (glyph, color) = match server.status {

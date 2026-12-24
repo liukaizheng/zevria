@@ -68,15 +68,16 @@ fn row<'a>(view: &'a Value, name: &str) -> &'a Value {
 fn mcp_cli_needs_no_provider_configuration_and_preserves_comments() {
     let cli = IsolatedCli::new();
     let path = &cli.config;
-    std::fs::write(&cli.main, "incomplete = [").unwrap();
+    let partial_main = "[modes]\nplan = { model = 'incomplete' }\n";
+    std::fs::write(&cli.main, partial_main).unwrap();
     let before = r#"# Keep this comment.
 
-[mcp.servers.example]
+[example]
 command = "not-a-real-mcp-program"
 enabled = true # Keep this too.
 env = { TOKEN = "test-private-token" }
 
-[mcp.servers.web]
+[web]
 url = "https://example.invalid/mcp?token=private-query"
 headers = { X-Private = "test-private-header" }
 enabled = false
@@ -124,10 +125,7 @@ enabled = false
         }
     }
     assert!(!cli.home.path().join("models.jsonc").exists());
-    assert_eq!(
-        std::fs::read_to_string(&cli.main).unwrap(),
-        "incomplete = ["
-    );
+    assert_eq!(std::fs::read_to_string(&cli.main).unwrap(), partial_main);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -144,15 +142,13 @@ fn offline_and_disabled_inspection_do_not_launch_a_server_or_helper() {
     let cli = IsolatedCli::new();
     let cwd = cli.workspace.path().join("fixture");
     std::fs::create_dir(&cwd).unwrap();
-    let before = r#"[mcp]
-startup_timeout_seconds = 5
-
-[mcp.servers.stdio]
+    let main_before = "[mcp]\nstartup_timeout_seconds = 5\n";
+    let before = r#"[stdio]
 command = "/bin/sh"
 args = ["-c", "touch stdio-started; printf 'fixture handshake failed\\n' >&2; exit 2"]
 cwd = "fixture"
 
-[mcp.servers.http]
+[http]
 url = "http://127.0.0.1:1/mcp"
 bearer_token = { command = "/bin/sh", args = ["-c", "touch helper-started; printf dummy-token"] }
 "#;
@@ -160,6 +156,7 @@ bearer_token = { command = "/bin/sh", args = ["-c", "touch helper-started; print
         assert!(!cwd.join("stdio-started").exists());
         assert!(!cli.home.path().join("helper-started").exists());
     };
+    std::fs::write(&cli.main, main_before).unwrap();
     std::fs::write(&cli.config, before).unwrap();
     let offline = read_view(&cli.run(&["list", "--json"]), 0);
     assert_eq!(offline["enabled"], true);
@@ -177,8 +174,9 @@ bearer_token = { command = "/bin/sh", args = ["-c", "touch helper-started; print
         assert_eq!(view["selected"]["summary"]["status"]["status"], "disabled");
     }
     assert_not_launched();
-    let disabled = before.replace("[mcp]\n", "[mcp]\nenabled = false\n");
-    std::fs::write(&cli.config, disabled).unwrap();
+    std::fs::write(&cli.config, before).unwrap();
+    let disabled = main_before.replace("[mcp]\n", "[mcp]\nenabled = false\n");
+    std::fs::write(&cli.main, disabled).unwrap();
     for name in ["stdio", "http"] {
         let view = read_view(&cli.run(&["inspect", name, "--json"]), 0);
         assert_eq!(view["enabled"], false);
@@ -189,6 +187,7 @@ bearer_token = { command = "/bin/sh", args = ["-c", "touch helper-started; print
     }
     assert_not_launched();
 
+    std::fs::write(&cli.main, main_before).unwrap();
     std::fs::write(&cli.config, format!("{before}plan_mode = 'invalid'\n")).unwrap();
     let invalid = cli.run(&["list", "--json"]);
     assert!(!invalid.status.success());
@@ -219,20 +218,18 @@ async fn named_cli_discovery_only_contacts_the_target_and_reports_tool_policy() 
     let unrelated = Fixture::default();
     let (url, task) = server(fixture.clone(), false, true).await;
     let (other_url, other_task) = server(unrelated.clone(), false, true).await;
+    std::fs::write(&cli.main, "[mcp]\nstartup_timeout_seconds = 10\n").unwrap();
     std::fs::write(
         &cli.config,
         format!(
             r#"
-[mcp]
-startup_timeout_seconds = 10
-
-[mcp.servers.catalog]
+[catalog]
 url = "{url}"
 plan_mode = "read_only"
 disabled_tools = ["slow"]
 plan_tools = ["slow"] # cannot bypass disabled_tools
 
-[mcp.servers.unrelated]
+[unrelated]
 url = "{other_url}"
 "#
         ),
@@ -296,14 +293,28 @@ fn only_dedicated_files_are_read_and_versions_include_both_layers_not_main() {
     assert!(!cli.main.exists() && !cli.config.exists());
     assert!(!cli.home.path().join("models.jsonc").exists());
     std::fs::write(&cli.main, "[mcp.servers.legacy]\ncommand='never-start'").unwrap();
+    let legacy = cli.run(&["list", "--json"]);
+    assert!(!legacy.status.success() && legacy.stdout.is_empty());
+    let legacy_stderr = String::from_utf8_lossy(&legacy.stderr);
+    assert!(
+        legacy_stderr.contains("mcp.toml") && !legacy_stderr.contains("never-start"),
+        "{legacy_stderr}"
+    );
+    std::fs::write(&cli.main, "[theme]\nname = 'ocean'\n").unwrap();
     assert_eq!(cli.list(), empty);
-    let global = "[mcp.servers.docs]\ncommand='global'\nplan_mode='all'\n";
+    let global = "[docs]\ncommand='global'\nplan_mode='all'\n";
     std::fs::write(&cli.config, global).unwrap();
-    let local = "# shared\n[mcp.servers.docs]\nurl='https://example.invalid/hidden-path?q=hidden-query'\nenabled = true # keep\n";
+    let local = "# shared\n[docs]\nurl='https://example.invalid/hidden-path?q=hidden-query'\nenabled = true # keep\n";
     let project = cli.project(local);
     let first = cli.list();
     assert_eq!(row(&first, "docs")["origin"], "project");
     assert_eq!(row(&first, "docs")["replaces_global"], true);
+    std::fs::write(&cli.main, "[theme]\nname = 'ember'\n").unwrap();
+    assert_eq!(cli.list()["revision"], first["revision"]);
+    std::fs::write(&cli.main, "[mcp]\nstartup_timeout_seconds = 15\n").unwrap();
+    assert_ne!(cli.list()["revision"], first["revision"]);
+    std::fs::remove_file(&cli.main).unwrap();
+    assert_eq!(cli.list()["revision"], first["revision"]);
     std::fs::write(&cli.config, format!("{global}# changed")).unwrap();
     assert_ne!(cli.list()["revision"], first["revision"]);
     std::fs::write(&cli.config, global).unwrap();
@@ -347,15 +358,15 @@ fn only_dedicated_files_are_read_and_versions_include_both_layers_not_main() {
 fn project_servers_are_workspace_scoped_lazy_and_never_follow_links() {
     use std::os::unix::fs::{PermissionsExt as _, symlink};
     let cli = IsolatedCli::new();
-    let local = r#"[mcp.servers.cmd]
+    let local = r#"[cmd]
 command = "/bin/sh"
 args = ["-c", "touch launched; exit 1", "secret-argument"]
 env = {SECRET="secret-env"}
 required = true
-[mcp.servers.web]
+[web]
 url = "http://127.0.0.1:1/secret-path?secret-query"
 bearer_token = {command="/bin/sh",args=["-c","touch helper; printf secret-token"]}
-[mcp.servers.ctrl]
+[ctrl]
 command = "hello\u001b[31m\n"
 enabled = false
 "#;
@@ -383,11 +394,11 @@ enabled = false
     std::fs::create_dir(subdir.join(".zevria")).unwrap();
     std::fs::copy(&project, subdir.join(".zevria/mcp.toml")).unwrap();
     assert_eq!(row(&subview(), "cmd")["origin"], "project");
-    std::fs::write(&cli.config, "[mcp]\nenabled=false").unwrap();
+    std::fs::write(&cli.main, "[mcp]\nenabled=false").unwrap();
     let disabled = read_view(&cli.run(&["inspect", "cmd", "--json"]), 0);
     assert_eq!(row(&disabled, "cmd")["status"]["status"], "disabled");
     assert!(!marker.exists() && !helper.exists());
-    std::fs::remove_file(&cli.config).unwrap();
+    std::fs::remove_file(&cli.main).unwrap();
     assert!(!cli.run(&["inspect", "cmd"]).status.success());
     assert!(marker.exists() && !helper.exists());
     assert!(!cli.run(&["inspect", "web"]).status.success());
@@ -404,21 +415,33 @@ enabled = false
 #[test]
 fn invalid_global_is_fatal_and_invalid_project_is_isolated_and_redacted() {
     let cli = IsolatedCli::new();
-    std::fs::write(&cli.config, "[mcp.servers.ok]\ncommand='ok'").unwrap();
+    std::fs::write(&cli.config, "[ok]\ncommand='ok'").unwrap();
     for bad in [
-        "[mcp]\nenabled=false",
-        "[log]",
-        "[mcp.servers.bad]\ncommand=42",
-        "[mcp.servers.bad]\nurl='private-value'",
-        "[mcp.servers.bad]\ncommand= 'private-value",
+        "enabled=false\n[good]\ncommand='good'",
+        "[good]\ncommand='good'\n[mcp]\nenabled=false",
+        "[good]\ncommand='good'\n[mcp.servers.bad]\ncommand='private-value'",
+        "[good]\ncommand='good'\n[log]",
+        "[good]\ncommand='good'\n[bad]\ncommand=42",
+        "[good]\ncommand='good'\n[bad]\nurl='private-value'",
+        "[good]\ncommand='good'\n[bad]\ncommand= 'private-value",
     ] {
-        cli.project(&format!("[mcp.servers.good]\ncommand='good'\n{bad}"));
+        cli.project(bad);
         let view = cli.list();
         assert_eq!(view["servers"].as_array().unwrap().len(), 1);
         assert!(view["project"]["error"].is_string());
         assert!(!view.to_string().contains("private-value"));
     }
-    std::fs::write(&cli.config, "[mcp]\nenabled='private-value'").unwrap();
+    for bad_global in [
+        "[mcp]\nenabled='private-value'",
+        "[bad]\nurl='private-value'",
+    ] {
+        std::fs::write(&cli.config, bad_global).unwrap();
+        let rejected = cli.run(&["list"]);
+        assert!(!rejected.status.success() && rejected.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&rejected.stderr).contains("private-value"));
+    }
+    std::fs::write(&cli.config, "[ok]\ncommand='ok'").unwrap();
+    std::fs::write(&cli.main, "[mcp]\nenabled='private-value'").unwrap();
     let rejected = cli.run(&["list"]);
     assert!(!rejected.status.success() && rejected.stdout.is_empty());
     assert!(!String::from_utf8_lossy(&rejected.stderr).contains("private-value"));
@@ -429,7 +452,7 @@ async fn project_http_discovery_uses_edits_without_an_approval_step() {
     let cli = IsolatedCli::new();
     let fixture = http_fixture::Fixture::default();
     let (url, task) = http_fixture::server(fixture.clone(), false, true).await;
-    let local = format!("[mcp.servers.catalog]\nurl='{url}'\n");
+    let local = format!("[catalog]\nurl='{url}'\n");
     let path = cli.project(&local);
     assert_eq!(row(&cli.list(), "catalog")["origin"], "project");
     std::fs::write(&path, format!("{local}# edited")).unwrap();
@@ -444,16 +467,12 @@ fn home_workspace_reads_default_once_and_disallows_other_aliases() {
     let mut cli = IsolatedCli::new();
     let default = cli.home.path().join(".zevria");
     std::fs::create_dir(&default).unwrap();
-    std::fs::write(
-        default.join("mcp.toml"),
-        "[mcp.servers.home]\ncommand='fixture'",
-    )
-    .unwrap();
+    std::fs::write(default.join("mcp.toml"), "[home]\ncommand='fixture'").unwrap();
     cli.main = default.join("config.toml");
     let view = read_view(&cli.run_in(cli.home.path(), &["list", "--json"]), 0);
     assert_eq!(row(&view, "home")["origin"], "config");
     assert!(view["project"].is_null());
-    let project = cli.project("[mcp.servers.local]\ncommand='fixture'");
+    let project = cli.project("[local]\ncommand='fixture'");
     cli.main = project.with_file_name("config.toml");
     assert!(!cli.run(&["list"]).status.success());
     cli.main = cli.config.clone();
@@ -467,7 +486,7 @@ fn home_workspace_reads_default_once_and_disallows_other_aliases() {
 #[test]
 fn legacy_approvals_are_ignored_and_never_written() {
     let cli = IsolatedCli::new();
-    cli.project("[mcp.servers.local]\ncommand='fixture'\n");
+    cli.project("[local]\ncommand='fixture'\n");
     let before = cli.list();
     let old = cli.home.path().join(".zevria/mcp-trust");
     assert!(!old.exists());

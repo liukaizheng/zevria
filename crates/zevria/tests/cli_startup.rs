@@ -317,7 +317,7 @@ fn first_run_does_not_create_mcp_and_rejects_legacy_keys_even_with_a_sibling() {
     assert!(directory.join("models.jsonc").is_file() && main.is_file());
     assert!(!mcp.exists());
     std::fs::write(&main, "[mcp.servers.old]\ncommand='never-disclose'").unwrap();
-    std::fs::write(&mcp, "[mcp]\nenabled=false").unwrap();
+    std::fs::write(&mcp, "[fixture]\ncommand='fixture'").unwrap();
     let legacy = run();
     assert!(!legacy.status.success());
     let stderr = String::from_utf8_lossy(&legacy.stderr);

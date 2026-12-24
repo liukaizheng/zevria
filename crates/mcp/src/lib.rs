@@ -8,5 +8,5 @@ mod resource_tools;
 mod transport;
 
 pub mod config;
-pub use config::{McpConfig, McpConfigPersister, McpConfigSource};
+pub use config::{McpConfig, McpConfigPersister, McpConfigSource, McpServerConfig, McpSettings};
 pub use manager::McpManager;

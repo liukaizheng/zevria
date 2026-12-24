@@ -293,7 +293,7 @@ impl DesktopWindow {
             self.mcp_ui.inputs.clear();
             self.mcp_ui.draft_key = None;
             if disabled {
-                body = body.child("MCP is disabled in global mcp.toml.");
+                body = body.child("MCP is disabled in config.toml.");
             }
             if reopen {
                 body = body.child(mcp::REOPEN);

@@ -17,6 +17,38 @@ use zevria_foundation::{
 
 pub use crate::credential::McpCredentialSource;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct McpSettings {
+    pub enabled: bool,
+    pub startup_timeout_seconds: u64,
+    pub tool_timeout_seconds: u64,
+    pub max_output_bytes: usize,
+}
+
+impl Default for McpSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            startup_timeout_seconds: 30,
+            tool_timeout_seconds: 120,
+            max_output_bytes: 256 * 1024,
+        }
+    }
+}
+
+impl McpSettings {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        validate_seconds(self.startup_timeout_seconds)?;
+        validate_seconds(self.tool_timeout_seconds)?;
+        ensure!(
+            self.max_output_bytes >= 1024,
+            "MCP max_output_bytes must be at least 1024"
+        );
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct McpConfig {
@@ -29,13 +61,7 @@ pub struct McpConfig {
 
 impl Default for McpConfig {
     fn default() -> Self {
-        Self {
-            enabled: true,
-            startup_timeout_seconds: 30,
-            tool_timeout_seconds: 120,
-            max_output_bytes: 256 * 1024,
-            servers: BTreeMap::new(),
-        }
+        Self::from_settings(McpSettings::default(), BTreeMap::new())
     }
 }
 
@@ -102,13 +128,30 @@ impl fmt::Debug for McpServerConfig {
 }
 
 impl McpConfig {
+    pub fn from_settings(
+        settings: McpSettings,
+        servers: BTreeMap<McpServerName, McpServerConfig>,
+    ) -> Self {
+        Self {
+            enabled: settings.enabled,
+            startup_timeout_seconds: settings.startup_timeout_seconds,
+            tool_timeout_seconds: settings.tool_timeout_seconds,
+            max_output_bytes: settings.max_output_bytes,
+            servers,
+        }
+    }
+
+    pub fn settings(&self) -> McpSettings {
+        McpSettings {
+            enabled: self.enabled,
+            startup_timeout_seconds: self.startup_timeout_seconds,
+            tool_timeout_seconds: self.tool_timeout_seconds,
+            max_output_bytes: self.max_output_bytes,
+        }
+    }
+
     pub fn validate(&self) -> anyhow::Result<()> {
-        validate_seconds(self.startup_timeout_seconds)?;
-        validate_seconds(self.tool_timeout_seconds)?;
-        ensure!(
-            self.max_output_bytes >= 1024,
-            "MCP max_output_bytes must be at least 1024"
-        );
+        self.settings().validate()?;
         for (name, server) in &self.servers {
             server
                 .validate()
@@ -118,22 +161,20 @@ impl McpConfig {
     }
 
     pub fn bind_config_directory(&mut self, directory: &Path) {
-        let directory = std::path::absolute(if directory.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            directory
-        })
-        .unwrap_or_else(|_| directory.to_path_buf());
+        let directory = resolve_config_directory(directory);
         for server in self.servers.values_mut() {
-            for source in server
-                .bearer_token
-                .iter_mut()
-                .chain(server.headers.values_mut())
-            {
-                source.bind_directory(&directory);
-            }
+            server.bind_resolved_directory(&directory);
         }
     }
+}
+
+fn resolve_config_directory(directory: &Path) -> PathBuf {
+    std::path::absolute(if directory.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        directory
+    })
+    .unwrap_or_else(|_| directory.to_path_buf())
 }
 
 pub(crate) fn validate_seconds(seconds: u64) -> anyhow::Result<()> {
@@ -145,6 +186,21 @@ pub(crate) fn validate_seconds(seconds: u64) -> anyhow::Result<()> {
 }
 
 impl McpServerConfig {
+    pub fn bind_config_directory(&mut self, directory: &Path) {
+        let directory = resolve_config_directory(directory);
+        self.bind_resolved_directory(&directory);
+    }
+
+    fn bind_resolved_directory(&mut self, directory: &Path) {
+        for source in self
+            .bearer_token
+            .iter_mut()
+            .chain(self.headers.values_mut())
+        {
+            source.bind_directory(directory);
+        }
+    }
+
     pub(crate) fn delegated(spec: AcpMcpServerSpec) -> (McpServerName, Self) {
         match spec {
             AcpMcpServerSpec::Stdio {
@@ -371,6 +427,13 @@ pub struct McpConfigSource {
 }
 
 impl McpConfigSource {
+    pub fn from_settings(settings: McpSettings) -> Self {
+        Self {
+            config: McpConfig::from_settings(settings, BTreeMap::new()),
+            ..Self::default()
+        }
+    }
+
     pub fn origin(&self, name: &McpServerName) -> McpServerOrigin {
         if self.project_servers.contains_key(name) {
             McpServerOrigin::Project

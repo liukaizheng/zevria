@@ -9,15 +9,19 @@ policy:
 
 ## Establish the target and authority
 
-- Choose global `~/.zevria/mcp.toml` or shared `<startup-workspace>/.zevria/mcp.toml`.
-  When `$ZEVRIA_CONFIG` is nonempty, the global file is `mcp.toml` in its
-  directory, **not** the main file itself. Ask if scope is unclear. Never put
-  MCP settings in `config.toml`. For migration move the entire old `[mcp]`
-  section and subtables manually to the sibling file after checking collisions;
-  preserve restrictions and never overwrite an existing file. Only global
-  `[mcp]` may set defaults, budget, or the switch disabling every source.
-  Project files contain only complete server definitions, never shared secrets.
-  Do not search Git ancestors. `.mcp.json` is import-only; ACP is read-only.
+- Choose global `~/.zevria/mcp.toml` or shared `<startup-workspace>/.zevria/mcp.toml`
+  for server definitions. When `$ZEVRIA_CONFIG` is nonempty, the global server
+  file is `mcp.toml` in its directory, **not** the main file itself. Ask if
+  scope is unclear. Put global `[mcp]` defaults, budget, and the switch
+  disabling every source (`enabled = false`) in `config.toml` (or
+  `$ZEVRIA_CONFIG`), never in `mcp.toml`. Never put `[mcp.servers.*]` in
+  `config.toml` or `mcp.toml`; both `mcp.toml` files define servers directly as
+  top-level `[<name>]` tables. For migration move old `[mcp.servers.*]` tables
+  to flat `[<name>]` tables in the sibling `mcp.toml` and keep `[mcp]` settings
+  in `config.toml` after checking collisions; preserve restrictions and never
+  overwrite an existing file. Project files contain only complete server
+  definitions, never shared secrets. Do not search Git ancestors. `.mcp.json`
+  is import-only; ACP is read-only.
 - Project servers load automatically, without a confirmation step. A project
   entry replaces the entire global entry, even when disabled. Removing it
   can restore a global server. Toggles write the effective source file;
@@ -58,13 +62,13 @@ policy:
 ## Translate to native TOML
 
 ```toml
-[mcp.servers.catalog]
+[catalog]
 command = "/path/to/catalog-mcp"
 args = ["--stdio"]
 cwd = "." # optional, relative to the startup workspace
 env = { CATALOG_PROFILE = "work" } # optional
 
-[mcp.servers.notes]
+[notes]
 transport = "http"
 url = "https://notes.example.org/mcp"
 headers = { "X-Workspace" = "engineering" } # optional, not authorization

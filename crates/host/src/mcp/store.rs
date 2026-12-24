@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     io::ErrorKind,
     path::{Path, PathBuf},
 };
@@ -10,6 +11,7 @@ use zevria_foundation::{
     config::mcp_path_for,
     contained_read::{self, OpenedRoot, ReadError, RelativePath},
 };
+use zevria_mcp::{McpServerConfig, McpSettings};
 
 use super::{McpConfig, McpConfigPersister, McpConfigSource, digest};
 use crate::settings;
@@ -17,38 +19,54 @@ use crate::settings;
 const LIMIT: usize = 1024 * 1024;
 const PROJECT: &str = ".zevria/mcp.toml";
 
-fn parse(bytes: &[u8], path: &Path, project: bool) -> anyhow::Result<McpConfig> {
+fn parse_main_settings(bytes: &[u8]) -> anyhow::Result<McpSettings> {
+    let contents =
+        std::str::from_utf8(bytes).map_err(|_| anyhow::anyhow!("invalid config.toml UTF-8"))?;
+    let document = crate::config::partial_document(contents)?;
+    crate::config::parse_mcp_settings(&document)
+}
+
+fn parse_servers(
+    bytes: &[u8],
+    path: &Path,
+    project: bool,
+) -> anyhow::Result<BTreeMap<McpServerName, McpServerConfig>> {
     // Never propagate TOML/serde errors: they contain excerpts of the input.
     let invalid = || anyhow::anyhow!("invalid mcp.toml syntax, field, or value");
-    let mut document: toml::Table =
-        toml::from_str(std::str::from_utf8(bytes).map_err(|_| invalid())?)
-            .map_err(|_| invalid())?;
-    let table = document.remove("mcp");
-    ensure!(
-        document.is_empty(),
-        "mcp.toml only accepts [mcp] and its server definitions"
-    );
-    if project {
-        ensure!(
-            table
-                .as_ref()
-                .and_then(toml::Value::as_table)
-                .is_some_and(|m| m.len() == 1 && m.contains_key("servers")),
-            "project mcp.toml only accepts [mcp.servers.<name>] definitions"
-        );
+    let document: toml::Table = toml::from_str(std::str::from_utf8(bytes).map_err(|_| invalid())?)
+        .map_err(|_| invalid())?;
+    let mut servers = BTreeMap::new();
+    for (key, value) in document {
+        if key == "mcp"
+            && value.as_table().is_some_and(|table| {
+                table.contains_key("servers")
+                    || table.is_empty()
+                    || table.keys().all(|k| {
+                        matches!(
+                            k.as_str(),
+                            "enabled"
+                                | "startup_timeout_seconds"
+                                | "tool_timeout_seconds"
+                                | "max_output_bytes"
+                        )
+                    })
+            })
+        {
+            anyhow::bail!(
+                "mcp.toml defines servers directly as [<name>] tables; put global [mcp] settings in config.toml"
+            );
+        }
+        let name: McpServerName = key.parse().map_err(|_| invalid())?;
+        let mut spec: McpServerConfig = value.try_into().map_err(|_| invalid())?;
+        spec.validate().map_err(|_| invalid())?;
+        spec.bind_config_directory(path.parent().unwrap());
+        servers.insert(name, spec);
     }
-    let mut config: McpConfig = table
-        .map(|value| value.try_into())
-        .transpose()
-        .map_err(|_| invalid())?
-        .unwrap_or_default();
     ensure!(
-        !project || !config.servers.is_empty(),
+        !project || !servers.is_empty(),
         "no project MCP servers defined"
     );
-    config.validate().map_err(|_| invalid())?;
-    config.bind_config_directory(path.parent().unwrap());
-    Ok(config)
+    Ok(servers)
 }
 
 pub(crate) fn check_main_path(path: &Path) -> anyhow::Result<()> {
@@ -142,6 +160,18 @@ impl LocalMcpConfigStore {
         Ok(!at_home)
     }
 
+    fn read_main(&self) -> anyhow::Result<Option<Document>> {
+        let parent = self
+            .main
+            .parent()
+            .context("main configuration has no parent")?;
+        let name = self
+            .main
+            .file_name()
+            .context("main configuration has no filename")?;
+        read(parent, Path::new(name)).context("cannot safely read config.toml")
+    }
+
     fn read_global(&self) -> anyhow::Result<Option<Document>> {
         read(self.global.parent().unwrap(), Path::new("mcp.toml"))
             .context("cannot safely read global mcp.toml")
@@ -164,20 +194,31 @@ impl LocalMcpConfigStore {
 impl McpConfigPersister for LocalMcpConfigStore {
     fn load(&self) -> anyhow::Result<McpConfigSource> {
         let separate = self.check_paths()?;
-        let global = self.read_global()?;
-        let mut config = match &global {
+        let settings = match self.read_main()? {
             Some(doc) => {
-                parse(&doc.bytes, &self.global, false).context("invalid global mcp.toml")?
+                parse_main_settings(&doc.bytes).context("invalid global [mcp] in config.toml")?
             }
-            None => McpConfig::default(),
+            None => McpSettings::default(),
         };
+        let global = self.read_global()?;
+        let servers = match &global {
+            Some(doc) => {
+                parse_servers(&doc.bytes, &self.global, false).context("invalid global mcp.toml")?
+            }
+            None => BTreeMap::new(),
+        };
+        let mut config = McpConfig::from_settings(settings, servers);
         let mut revision = Sha256::new();
         for path in [&self.workspace, &self.global] {
             revision.update(path.as_os_str().as_encoded_bytes());
             revision.update([0]);
         }
+        revision.update([u8::from(settings.enabled)]);
+        revision.update(settings.startup_timeout_seconds.to_be_bytes());
+        revision.update(settings.tool_timeout_seconds.to_be_bytes());
+        revision.update((settings.max_output_bytes as u64).to_be_bytes());
         revision.update(version(&global));
-        let mut project_servers = std::collections::BTreeMap::new();
+        let mut project_servers = BTreeMap::new();
         let mut project = None;
         if separate {
             let path = self.workspace.join(PROJECT);
@@ -186,9 +227,9 @@ impl McpConfigPersister for LocalMcpConfigStore {
                 Ok(doc) => {
                     revision.update(version(&doc));
                     if let Some(doc) = doc {
-                        let error = match parse(&doc.bytes, &path, true) {
+                        let error = match parse_servers(&doc.bytes, &path, true) {
                             Ok(local) => {
-                                for (name, spec) in local.servers {
+                                for (name, spec) in local {
                                     // Replace the entire definition, including a disabled one.
                                     let replaced =
                                         config.servers.insert(name.clone(), spec).is_some();
@@ -251,16 +292,13 @@ impl McpConfigPersister for LocalMcpConfigStore {
         }
         .context("MCP configuration disappeared")?;
         self.expected(expected_revision)?;
-        let mut expected = parse(&before.bytes, &path, local)?;
-        let entry = expected
-            .servers
-            .get_mut(server)
-            .context("MCP server disappeared")?;
+        let mut expected = parse_servers(&before.bytes, &path, local)?;
+        let entry = expected.get_mut(server).context("MCP server disappeared")?;
         ensure!(entry == spec, "MCP server changed");
         entry.enabled = enabled;
         let after = edit_enabled(std::str::from_utf8(&before.bytes)?, server, enabled)?;
         ensure!(
-            after.len() <= LIMIT && parse(after.as_bytes(), &path, local)? == expected,
+            after.len() <= LIMIT && parse_servers(after.as_bytes(), &path, local)? == expected,
             "MCP edit would change unrelated settings"
         );
         zevria_foundation::atomic_file::replace_checked(&path, after.as_bytes(), || {
@@ -289,7 +327,7 @@ impl McpConfigPersister for LocalMcpConfigStore {
 fn edit_enabled(before: &str, server: &McpServerName, enabled: bool) -> anyhow::Result<String> {
     let document = toml_edit::Document::parse(before)
         .map_err(|_| anyhow::anyhow!("cannot edit MCP configuration"))?;
-    let table = &document["mcp"]["servers"][server.as_str()];
+    let table = &document[server.as_str()];
     if let Some(item) = table.get("enabled") {
         let range = item.span().context("cannot locate MCP enabled value")?;
         let mut after = before.to_owned();
@@ -297,7 +335,7 @@ fn edit_enabled(before: &str, server: &McpServerName, enabled: bool) -> anyhow::
         return Ok(after);
     }
     let mut document = document.into_mut();
-    document["mcp"]["servers"][server.as_str()]["enabled"] = toml_edit::value(enabled);
+    document[server.as_str()]["enabled"] = toml_edit::value(enabled);
     let mut after = document.to_string();
     if !before.ends_with('\n') {
         after = after.trim_end_matches('\n').to_owned();
@@ -316,16 +354,16 @@ mod tests {
     fn only_the_boolean_or_missing_field_is_edited() {
         let server = "fixture".parse().unwrap();
         for before in [
-            "[mcp.servers.fixture]\r\ncommand='x'\r\nenabled=true # comment",
-            "[mcp.servers.fixture]\ncommand='x'\nenabled = true\n",
-            "mcp.servers.fixture = { command = 'x', enabled = true }",
+            "[fixture]\r\ncommand='x'\r\nenabled=true # comment",
+            "[fixture]\ncommand='x'\nenabled = true\n",
+            "fixture = { command = 'x', enabled = true }",
         ] {
             assert_eq!(
                 edit_enabled(before, &server, false).unwrap(),
                 before.replace("true", "false")
             );
         }
-        let before = "[mcp.servers.fixture]\r\ncommand = 'x' # comment";
+        let before = "[fixture]\r\ncommand = 'x' # comment";
         assert_eq!(
             edit_enabled(before, &server, false).unwrap(),
             format!("{before}\r\nenabled = false")
@@ -339,11 +377,11 @@ mod tests {
         std::fs::create_dir(root.join(".zevria")).unwrap();
         let main = root.join("custom.toml");
         let global = mcp_path_for(&main);
-        let original = "[mcp.servers.global]\ncommand='fixture'";
+        let original = "[global]\ncommand='fixture'";
         std::fs::write(&global, original).unwrap();
         let store = LocalMcpConfigStore::new(&main, root).unwrap();
         let revision = store.load().unwrap().revision;
-        std::fs::write(root.join(PROJECT), "[mcp.servers.project]\ncommand='no'").unwrap();
+        std::fs::write(root.join(PROJECT), "[project]\ncommand='no'").unwrap();
         let reject = |revision: &str| {
             assert!(
                 store
@@ -357,5 +395,49 @@ mod tests {
         std::fs::write(&global, original).unwrap();
         reject(&revision);
         assert_eq!(std::fs::read_to_string(global).unwrap(), original);
+    }
+
+    #[test]
+    fn main_mcp_settings_control_revision_while_unrelated_main_edits_do_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let main = root.join("config.toml");
+        let global = mcp_path_for(&main);
+        std::fs::write(&global, "[mcp]\ncommand='literal-mcp-server'\n").unwrap();
+        let store = LocalMcpConfigStore::new(&main, root).unwrap();
+        let initial = store.load().unwrap();
+        assert!(initial.config.enabled);
+        assert!(initial.config.servers.contains_key(&"mcp".parse().unwrap()));
+
+        std::fs::write(&main, "[theme]\nname = 'ocean'\n").unwrap();
+        assert_eq!(store.load().unwrap().revision, initial.revision);
+
+        std::fs::write(
+            &main,
+            "[theme]\nname = 'ocean'\n[mcp]\nenabled = false\nstartup_timeout_seconds = 12\n",
+        )
+        .unwrap();
+        let updated = store.load().unwrap();
+        assert_ne!(updated.revision, initial.revision);
+        assert!(!updated.config.enabled);
+        assert_eq!(updated.config.startup_timeout_seconds, 12);
+    }
+
+    #[test]
+    fn legacy_mcp_wrappers_in_mcp_toml_are_rejected_without_leaking_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mcp.toml");
+        for legacy in [
+            "[mcp]\nenabled = false",
+            "[mcp]\nenabled = 'private-secret'",
+            "[mcp.servers.docs]\ncommand = 'private-secret'",
+            "[mcp]",
+        ] {
+            let error = parse_servers(legacy.as_bytes(), &path, false)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("config.toml"), "{error}");
+            assert!(!error.contains("private-secret"), "{error}");
+        }
     }
 }

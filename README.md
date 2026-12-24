@@ -694,10 +694,13 @@ is model guidance, not an automatic importer or a security boundary. To adopt
 changes in a session already using MCP, use idle `/mcp` → `R`; start or reopen
 a session for the first configuration.
 
-**MCP migration:** Manually move `[mcp]` and all its subtables out of `config.toml`
-into the sibling `mcp.toml` (default `~/.zevria/mcp.toml`; `/x/mcp.toml` for
-`ZEVRIA_CONFIG=/x/work.toml`). Check conflicts and preserve restrictions.
-Share server definitions without secrets in `<workspace>/.zevria/mcp.toml`.
+**MCP configuration:** Keep optional global `[mcp]` settings (`enabled`,
+timeouts, `max_output_bytes`) in `config.toml`. Define servers directly as
+top-level `[<name>]` tables in the sibling `mcp.toml` (default
+`~/.zevria/mcp.toml`; `/x/mcp.toml` for `ZEVRIA_CONFIG=/x/work.toml`) — move any
+old `[mcp.servers.*]` tables there and drop the `mcp.servers.` prefix, checking
+conflicts and preserving restrictions. Share server definitions without secrets
+in `<workspace>/.zevria/mcp.toml`.
 Project servers load automatically, replacing same-name global entries even
 when disabled. Toggles write the effective source. Check commands and helpers
 before the first prompt in a new checkout; `zevria mcp list` is offline.

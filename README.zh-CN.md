@@ -393,7 +393,7 @@ Zevria 提供两个内置技能，无需安装。可以用自然语言提出请�
 
 也可以在 TUI 中用 `$skill-creator` 或 `$mcp-setup` 显式调用，或在 ACP 中将技能名称传给 `_zevria/skills/invoke`。[`mcp-setup`](docs/mcp.md) 还可指导迁移、权限调整和故障排查。导入内容只是数据，并不授权执行命令、运行凭据助手或连接端点。技能先离线检查配置，再单独报告已获授权且已启用的目标的在线探测结果。这是给模型的指导，不是自动导入器，也不构成安全边界。已在使用 MCP 的会话可在空闲时打开 `/mcp` 并按 `R` 加载变更；首次配置需新建或重新打开会话。
 
-**MCP 迁移**：请手动将 `config.toml` 的 `[mcp]` 及所有子表移到同目录的 `mcp.toml`（默认 `~/.zevria/mcp.toml`，设置 `ZEVRIA_CONFIG=/x/work.toml` 时为 `/x/mcp.toml`），检查重名并保留权限限制。工程可共享 `<工作区>/.zevria/mcp.toml` 中不含密钥的服务器定义。工程配置自动生效，无需确认。即使禁用，工程条目也会整条替换同名全局条目；启停直接写回来源文件。首次提问可能运行工程指定的命令和凭据助手，请先检查文件，可用 `zevria mcp list` 离线查看。[配置和生效步骤](docs/mcp.md#share-project-servers)。
+**MCP 配置**：全局 `[mcp]` 设置（总开关 `enabled`、默认超时与输出预算）放在 `config.toml`；服务器定义直接以顶层 `[<名称>]` 表的形式放在同目录的 `mcp.toml`（默认 `~/.zevria/mcp.toml`，设置 `ZEVRIA_CONFIG=/x/work.toml` 时为 `/x/mcp.toml`）。如仍有旧 `[mcp.servers.*]` 配置，请手动移到 `mcp.toml` 并去掉 `mcp.servers.` 前缀，检查重名并保留权限限制。工程可共享 `<工作区>/.zevria/mcp.toml` 中不含密钥的服务器定义。工程配置自动生效，无需确认。即使禁用，工程条目也会整条替换同名全局条目；启停直接写回来源文件。首次提问可能运行工程指定的命令和凭据助手，请先检查文件，可用 `zevria mcp list` 离线查看。[配置和生效步骤](docs/mcp.md#share-project-servers)。
 
 安装的技能存放在 `~/.zevria/skills/`（全局）或 `<workspace>/.zevria/skills/`（项目）。同名技能的优先级为**项目 > 全局 > 内置**。仅允许显式调用的自定义技能仍会覆盖内置版本，但不会作为可由模型首次选择的技能展示。用 `/skills` 或 `zevria skills list` 查看候选项；启用或禁用按名称作用于所有来源，并且需要已有配置文件。重新加载遇到不完整扫描时会失败并保留原目录视图。技能首次激活后，会话会保留该快照；要使用更新后的版本，请开启新会话。内置技能只有正文；`skill_read` 需要已激活且启用的包技能。布局、验证和管理命令见[技能指南](docs/skills.md)。
 

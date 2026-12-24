@@ -193,20 +193,43 @@ fn skill_settings_are_defaulted_strict_and_cannot_change_roots() {
 }
 
 #[test]
-fn main_config_rejects_any_mcp_key_without_disclosing_values() {
+fn main_config_accepts_global_mcp_settings_and_rejects_servers_without_disclosing_values() {
     let dir = tempfile::tempdir().unwrap();
     let main = dir.path().join("config.toml");
     let models = models_path_for(&main);
     std::fs::write(&models, REQUIRED_MODELS).unwrap();
-    std::fs::write(dir.path().join("mcp.toml"), "[mcp]\nenabled = false").unwrap();
+    std::fs::write(dir.path().join("mcp.toml"), "[fixture]\ncommand = 'ok'").unwrap();
     parse("# [mcp.servers.fixture]").unwrap();
+    let with_mcp = format!(
+        "{REQUIRED_CONFIG}\n[mcp]\nenabled = false\nstartup_timeout_seconds = 10\ntool_timeout_seconds = 60\nmax_output_bytes = 2048\n"
+    );
+    let parsed = Config::parse(&with_mcp, REQUIRED_MODELS).unwrap();
+    assert!(!parsed.mcp().enabled);
+    assert_eq!(parsed.mcp().startup_timeout_seconds, 10);
+    assert_eq!(parsed.mcp().tool_timeout_seconds, 60);
+    assert_eq!(parsed.mcp().max_output_bytes, 2048);
+    crate::skills::parse_skill_config(&with_mcp).unwrap();
+
     const SECRET: &str = "private-mcp-credential";
-    for invalid in [
-        format!("{REQUIRED_CONFIG}\n[mcp]"),
-        format!("mcp = '{SECRET}'\n{REQUIRED_CONFIG}"),
-        format!("{REQUIRED_CONFIG}\n[mcp.servers.fixture]\nenabled = '{SECRET}'"),
-        format!(
-            "{REQUIRED_CONFIG}\n[mcp.servers.fixture]\nbearer_token = {{ command = ['{SECRET}'] }}"
+    for (invalid, moved_hint) in [
+        (format!("mcp = '{SECRET}'\n{REQUIRED_CONFIG}"), false),
+        (
+            format!("{REQUIRED_CONFIG}\n[mcp]\nenabled = '{SECRET}'"),
+            false,
+        ),
+        (
+            format!("{REQUIRED_CONFIG}\n[mcp]\nunknown = '{SECRET}'"),
+            false,
+        ),
+        (
+            format!("{REQUIRED_CONFIG}\n[mcp.servers.fixture]\nenabled = '{SECRET}'"),
+            true,
+        ),
+        (
+            format!(
+                "{REQUIRED_CONFIG}\n[mcp.servers.fixture]\nbearer_token = {{ command = ['{SECRET}'] }}"
+            ),
+            true,
         ),
     ] {
         std::fs::write(&main, &invalid).unwrap();
@@ -215,8 +238,10 @@ fn main_config_rejects_any_mcp_key_without_disclosing_values() {
             Config::load_existing(&main, &models).unwrap_err(),
         ] {
             let diagnostic = format!("{error:#}");
-            assert!(diagnostic.contains("moved to mcp.toml"));
-            assert!(!diagnostic.contains(SECRET));
+            if moved_hint {
+                assert!(diagnostic.contains("moved to mcp.toml"), "{diagnostic}");
+            }
+            assert!(!diagnostic.contains(SECRET), "{diagnostic}");
         }
     }
 }

@@ -12,6 +12,7 @@ use zevria_foundation::config::LogConfig;
 use zevria_foundation::config::{create_default_file, models_path_for};
 use zevria_foundation::{ModelProfileRef, ReasoningLevel, ServiceTier};
 use zevria_instructions::skill::SkillsConfig;
+use zevria_mcp::McpSettings;
 use zevria_model::CompactionPolicy;
 use zevria_provider::{
     ModeAssignments, ModelRouting, ProviderConfig, ResolvedWebSearchConfig, SearchContextSize,
@@ -78,6 +79,14 @@ auto_trigger_percent = 90
 # Omit [theme] to keep the built-in Zevria Dark palette.
 # [theme]
 # name = "ocean"
+
+# Optional global MCP master switch, default timeouts, and output byte budget.
+# Server definitions live in sibling mcp.toml and project .zevria/mcp.toml as top-level [<name>] tables.
+# [mcp]
+# enabled = true
+# startup_timeout_seconds = 30
+# tool_timeout_seconds = 120
+# max_output_bytes = 262144
 
 [command]
 # Unix: capture login exports once; "login" restores a login shell for every call.
@@ -252,6 +261,8 @@ struct ConfigFile {
     session: SessionConfig,
     #[serde(default)]
     skills: SkillsConfig,
+    #[serde(default)]
+    mcp: McpSettings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     theme: Option<ThemeSelector>,
     #[serde(default)]
@@ -370,6 +381,7 @@ pub struct Config {
     pub(crate) web_search: Option<ResolvedWebSearchConfig>,
     pub(crate) session: SessionConfig,
     pub(crate) skills: SkillsConfig,
+    pub(crate) mcp: McpSettings,
     pub(crate) theme: Option<ThemeSelector>,
     pub(crate) acp: AcpConfig,
     pub(crate) ensemble: EnsembleConfig,
@@ -424,6 +436,7 @@ impl Config {
         file.ensemble.resolve_runtime_commands()?;
         file.session.validate()?;
         file.skills.validate()?;
+        file.mcp.validate()?;
         file.acp.validate()?;
         file.ensemble.validate()?;
         file.command.validate()?;
@@ -443,6 +456,7 @@ impl Config {
             web_search,
             session: file.session,
             skills: file.skills,
+            mcp: file.mcp,
             theme: file.theme,
             acp: file.acp,
             ensemble: file.ensemble,
@@ -469,6 +483,10 @@ impl Config {
 
     pub fn acp(&self) -> AcpConfig {
         self.acp
+    }
+
+    pub fn mcp(&self) -> McpSettings {
+        self.mcp
     }
 
     pub fn theme(&self) -> Option<&ThemeSelector> {
@@ -500,6 +518,25 @@ impl Config {
     }
 }
 
+pub(crate) fn parse_mcp_settings(document: &toml::Table) -> anyhow::Result<McpSettings> {
+    let Some(value) = document.get("mcp") else {
+        return Ok(McpSettings::default());
+    };
+    let Some(table) = value.as_table() else {
+        anyhow::bail!("invalid [mcp] configuration in config.toml");
+    };
+    anyhow::ensure!(
+        !table.contains_key("servers"),
+        "MCP server definitions under [mcp.servers.*] moved to mcp.toml next to this file as top-level [<name>] tables"
+    );
+    let settings: McpSettings = value
+        .clone()
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("invalid [mcp] configuration in config.toml"))?;
+    settings.validate()?;
+    Ok(settings)
+}
+
 /// Read only the shared configuration envelope, permitting partial files for offline commands.
 pub(crate) fn partial_document(contents: &str) -> anyhow::Result<toml::Table> {
     // Parse unrelated settings as data only, not provider/credential models.
@@ -509,10 +546,6 @@ pub(crate) fn partial_document(contents: &str) -> anyhow::Result<toml::Table> {
         let offset = error.span().map_or(0, |span| span.start);
         anyhow::anyhow!("invalid config.toml syntax near byte {offset}")
     })?;
-    anyhow::ensure!(
-        !document.contains_key("mcp"),
-        "configuration key 'mcp' moved to mcp.toml next to this file; manually move the entire [mcp] section and all [mcp.servers.*] tables there"
-    );
     for key in document.keys() {
         anyhow::ensure!(
             key != "providers",
@@ -530,10 +563,12 @@ pub(crate) fn partial_document(contents: &str) -> anyhow::Result<toml::Table> {
                     | "log"
                     | "modes"
                     | "web_search"
+                    | "mcp"
             ),
             "unsupported configuration key {key:?}"
         );
     }
+    parse_mcp_settings(&document)?;
     Ok(document)
 }
 

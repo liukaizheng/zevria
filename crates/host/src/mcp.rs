@@ -11,7 +11,7 @@ use zevria_session_api::mcp::McpSessionService;
 mod store;
 pub use store::LocalMcpConfigStore;
 pub(crate) use store::check_main_path;
-pub use zevria_mcp::{McpConfig, McpConfigPersister, McpConfigSource};
+pub use zevria_mcp::{McpConfig, McpConfigPersister, McpConfigSource, McpSettings};
 
 fn digest(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))

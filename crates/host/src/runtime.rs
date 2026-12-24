@@ -521,7 +521,7 @@ mod tests {
         std::fs::write(
             workspace.path().join("mcp.toml"),
             format!(
-                "[mcp.servers.fixture]\nurl = 'http://{}/mcp'",
+                "[fixture]\nurl = 'http://{}/mcp'",
                 listener.local_addr().unwrap()
             ),
         )
@@ -905,7 +905,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             workspace.path().join("mcp.toml"),
-            "[mcp.servers.disabled]\nenabled = false\ncommand = 'disabled-mcp'",
+            "[disabled]\nenabled = false\ncommand = 'disabled-mcp'",
         )
         .unwrap();
         let running = start_session(
@@ -943,7 +943,7 @@ mod tests {
         std::fs::create_dir(workspace.path().join(".zevria")).unwrap();
         std::fs::write(
             workspace.path().join(".zevria/mcp.toml"),
-            "[mcp.servers.local]\ncommand='never-run'\nrequired=true",
+            "[local]\ncommand='never-run'\nrequired=true",
         )
         .unwrap();
         let started = start_session(
@@ -995,7 +995,7 @@ mod tests {
         std::fs::write(
             workspace.path().join("mcp.toml"),
             format!(
-                "[mcp.servers.parked]\nurl = 'http://{}/mcp'",
+                "[parked]\nurl = 'http://{}/mcp'",
                 listener.local_addr().unwrap()
             ),
         )

@@ -119,7 +119,7 @@ fn print_view(view: &McpManagementView, json: bool) -> anyhow::Result<()> {
         println!("Global: {path}");
     }
     if !view.enabled {
-        println!("MCP is disabled in global mcp.toml.");
+        println!("MCP is disabled in config.toml.");
     }
     if let Some(project) = &view.project {
         println!("Project: {}", project.file);

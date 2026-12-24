@@ -449,7 +449,7 @@ async fn build_services(
     let source = if let Some(store) = store.clone() {
         tokio::task::spawn_blocking(move || store.load()).await??
     } else {
-        McpConfigSource::default()
+        McpConfigSource::from_settings(config.mcp)
     };
     if let Some(error) = source.project.as_ref().and_then(|p| p.error.as_ref()) {
         startup_notices.push(format!("{error} See /mcp."));
