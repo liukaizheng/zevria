@@ -529,7 +529,12 @@ line numbers; the context menu also offers **Copy** for rendered text and
 
 Desktop provides a unified read-only Git workspace with two switchable modes —
 **Changes** (working-tree diff) and **Graph** (repository commit history) —
-without interrupting running turns or altering Git state.
+without interrupting running turns or altering Git state. Both views refresh
+automatically when opened, when switching modes or workspaces, and whenever the
+window is reactivated after editing or running Git commands externally; manual
+**Refresh** rotates its `RotateCw` glyph in an isolated child view on GPUI's
+shared synced animation clock (freezing under Reduce Motion) while updating in
+place.
 
 - **Changes (Git diff)**: open from the title bar **Git diff** button, **View →
   Toggle Git diff**, `Shift+Cmd+G` (`Ctrl+Shift+G` on Windows), or `/diff`
@@ -707,9 +712,10 @@ retain the shared 27-reference schema and validation contract. Native appearance
 changes update Kit, Markdown, syntax/diff colors and the color-keyed math raster
 inputs, without changing transcript or provider data.
 
-GPUI rotates `LoaderCircle` on its scene clock, once every 750 ms, without
-re-rendering views. Only the full-screen start/stop state and the live activity
-strip use it. Each visible active pane has at most one spinner; transcript
+Desktop rotates `LoaderCircle` in an isolated child view on GPUI's shared synced
+animation clock, once every 750 ms, so `gpui-fast` splices only the SVG without
+re-rendering the host window. Only the full-screen start/stop state and the live
+activity strip use it. Each visible active pane has at most one spinner; transcript
 nodes, job indicators, tabs and status chips stay static. The separate
 elapsed-time clock updates the reconnect countdown in the strip and can pause
 during local management or an unanswered question when no running job or

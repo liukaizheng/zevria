@@ -11545,6 +11545,7 @@ dependencies = [
  "ignore",
  "rig-core",
  "serde_json",
+ "sha2 0.11.0",
  "tempfile",
  "tracing",
  "unicode-segmentation",

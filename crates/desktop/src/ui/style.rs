@@ -10,7 +10,7 @@ use gpui_kit::component::{
     resolve_icon_path,
 };
 use gpui_kit::{prelude::*, *};
-use std::time::Duration;
+use std::{f32::consts::TAU, sync::Arc, time::Duration};
 use zevria_presentation::{shell::ShellToken, status_icon::StatusIcon};
 
 pub const SIDEBAR: f32 = 256.;
@@ -186,18 +186,167 @@ pub fn step_icon(icon: Lucide, ink: Hsla) -> Icon {
 
 pub const SPINNER_PERIOD: Duration = Duration::from_millis(750);
 
-pub fn spinner_transformation() -> TimedTransformation {
-    TimedTransformation::rotation(SPINNER_PERIOD, Transformation::default())
+/// Linear 750 ms rotation locked to GPUI's shared synced animation clock.
+pub fn spinner_animation() -> Animation {
+    Animation::new(SPINNER_PERIOD).repeat_synced()
 }
 
-/// GPUI rotates the SVG on its shared scene clock and freezes it under Reduce Motion.
-pub fn running_spinner(size: Pixels, ink: Hsla, cx: &App) -> Svg {
-    svg()
-        .flex_shrink_0()
-        .size(size)
-        .text_color(ink)
-        .path(resolve_icon_path(Lucide::LoaderCircle.path(), cx))
-        .with_timed_transformation(spinner_transformation())
+#[derive(Clone, PartialEq)]
+struct SpinnerSpec {
+    path: SharedString,
+    data: Option<Arc<[u8]>>,
+    size: DefiniteLength,
+    ink: Hsla,
+}
+
+struct SpinnerView {
+    spec: SpinnerSpec,
+}
+
+impl Render for SpinnerView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let mut icon = svg()
+            .flex_shrink_0()
+            .size(self.spec.size)
+            .text_color(self.spec.ink);
+        if let Some(data) = &self.spec.data {
+            icon = icon.data(data);
+        } else {
+            icon = icon.path(self.spec.path.clone());
+        }
+        icon.with_animation("spin", spinner_animation(), |icon, delta| {
+            icon.with_transformation(Transformation::rotate(Radians(delta.clamp(0., 1.) * TAU)))
+        })
+    }
+}
+
+struct SpinnerElementState {
+    view: Entity<SpinnerView>,
+    spec: SpinnerSpec,
+}
+
+/// Phase-locked SVG spinner isolated in its own child view so `gpui-fast`
+/// splices only the SVG on animation ticks without re-rendering the host view.
+///
+/// Using per-frame `with_animation` rather than `Svg::with_timed_transformation`
+/// avoids a `gpui-fast 0.1.24` bug where `rounded_clip_scene::compile` clears
+/// `Scene.animations` whenever any rounded `overflow_hidden` clip is present in
+/// the window.
+pub struct SyncedSpinner {
+    id: ElementId,
+    spec: SpinnerSpec,
+}
+
+impl SyncedSpinner {
+    fn new(
+        id: impl Into<ElementId>,
+        path: SharedString,
+        size: impl Into<DefiniteLength>,
+        ink: Hsla,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            spec: SpinnerSpec {
+                path,
+                data: None,
+                size: size.into(),
+                ink,
+            },
+        }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = id.into();
+        self
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn data(mut self, data: &[u8]) -> Self {
+        self.spec.data = Some(Arc::from(data));
+        self
+    }
+}
+
+impl Element for SyncedSpinner {
+    type RequestLayoutState = AnyElement;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        global_id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let global_id = global_id.expect("SyncedSpinner always has an element id");
+        let spec = self.spec.clone();
+        window.with_element_state(global_id, |state: Option<SpinnerElementState>, window| {
+            let state = match state {
+                Some(mut state) => {
+                    if state.spec != spec {
+                        state.spec = spec.clone();
+                        state.view.update(cx, |view, cx| {
+                            view.spec = spec;
+                            cx.notify();
+                        });
+                    }
+                    state
+                }
+                None => SpinnerElementState {
+                    view: cx.new(|_| SpinnerView { spec: spec.clone() }),
+                    spec,
+                },
+            };
+            let mut element = state.view.clone().into_any_element();
+            let layout_id = element.request_layout(window, cx);
+            ((layout_id, element), state)
+        })
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        element: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        element.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        element: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        element.paint(window, cx);
+    }
+}
+
+/// Rotates `LoaderCircle` in an isolated child view on GPUI's shared synced
+/// animation clock and freezes it at `0°` under Reduce Motion.
+pub fn running_spinner(size: Pixels, ink: Hsla, cx: &App) -> SyncedSpinner {
+    SyncedSpinner::new(
+        "running-spinner",
+        resolve_icon_path(Lucide::LoaderCircle.path(), cx),
+        size,
+        ink,
+    )
 }
 
 /// Static active indicator centered in the same box as a status icon.
@@ -329,6 +478,97 @@ pub fn icon_button(
         .xsmall()
         .tooltip(name.clone())
         .accessibility_label(name)
+}
+
+/// Minimum visible spin duration after manually clicking a refresh button, so
+/// even fast local refreshes give unmistakable feedback that the click ran.
+pub const REFRESH_FEEDBACK_MIN_DURATION: Duration = Duration::from_millis(600);
+
+/// Ephemeral minimum-duration spin state for a manual refresh click.
+#[derive(Default)]
+pub struct RefreshFeedback {
+    active: bool,
+    generation: u64,
+    reset: Option<Task<()>>,
+}
+
+impl RefreshFeedback {
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    pub fn clear(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.active = false;
+        self.reset = None;
+    }
+
+    pub fn trigger<V: 'static>(
+        &mut self,
+        cx: &mut Context<V>,
+        select: impl Fn(&mut V) -> &mut Self + 'static,
+    ) {
+        self.clear();
+        self.active = true;
+        let generation = self.generation;
+        self.reset = Some(cx.spawn(async move |owner, cx| {
+            cx.background_executor()
+                .timer(REFRESH_FEEDBACK_MIN_DURATION)
+                .await;
+            let _ = owner.update(cx, |this, cx| {
+                let feedback = select(this);
+                if feedback.generation == generation {
+                    feedback.clear();
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+}
+
+/// Icon-only refresh button that rotates its `RotateCw` glyph in an isolated
+/// child view on GPUI's shared synced animation clock while `refreshing` is
+/// true, without shifting button bounds or re-rendering the host view.
+pub fn refresh_icon_button(
+    id: impl Into<ElementId>,
+    refreshing: bool,
+    idle_label: impl Into<SharedString>,
+    refreshing_label: impl Into<SharedString>,
+    cx: &App,
+) -> Button {
+    build_refresh_icon_button(id, refreshing, idle_label, refreshing_label, None, cx)
+}
+
+fn build_refresh_icon_button(
+    id: impl Into<ElementId>,
+    refreshing: bool,
+    idle_label: impl Into<SharedString>,
+    refreshing_label: impl Into<SharedString>,
+    svg_data: Option<&[u8]>,
+    cx: &App,
+) -> Button {
+    if !refreshing {
+        return icon_button(id, Lucide::RotateCw, idle_label);
+    }
+    let name = refreshing_label.into();
+    let mut spinner = SyncedSpinner::new(
+        "refresh-spinner",
+        resolve_icon_path(Lucide::RotateCw.path(), cx),
+        rems(0.75),
+        palette(cx).text.primary,
+    );
+    if let Some(bytes) = svg_data {
+        spinner = spinner.data(bytes);
+    }
+    Button::new(id)
+        .ghost()
+        .xsmall()
+        .size_5()
+        .p_0()
+        .tooltip(name.clone())
+        .accessibility_label(name)
+        .child(spinner)
 }
 
 /// Duration that a copy button shows its confirmation checkmark.
@@ -747,64 +987,292 @@ pub fn shell_ink(token: ShellToken, cx: &App) -> Hsla {
 mod tests {
     use super::{
         CODE, CODE_BLOCK_PADDING, CODE_BLOCK_TOP_PADDING, DOCUMENT_FONT, HEADINGS, PENCIL,
-        SPINNER_PERIOD, focus_ring, markdown, palette, pencil, shell_ink, spinner_transformation,
+        SPINNER_PERIOD, focus_ring, markdown, palette, pencil, shell_ink, spinner_animation,
         status_color, thought_markdown, tones,
     };
-    use gpui_kit::{
-        Easing, FontWeight, Styled, TestAppContext, TimedTransformation, Transformation, px,
-    };
+    use gpui_kit::{FontWeight, MonochromeSprite, Scene, Styled, TestAppContext, px};
     use std::time::Duration;
     use zevria_presentation::{shell::ShellToken, status_icon::StatusIcon};
+
+    fn collect_scene_sprites(scene: &Scene, out: &mut Vec<MonochromeSprite>) {
+        out.extend(scene.monochrome_sprites.iter().copied());
+        for frame in &scene.layers.frames {
+            if let Some(child) = frame.content.scene() {
+                collect_scene_sprites(child, out);
+            }
+        }
+    }
+
+    fn assert_rotation_matrix_close(actual: [[f32; 2]; 2], expected: [[f32; 2]; 2], context: &str) {
+        for (row_idx, (actual_row, expected_row)) in actual.iter().zip(expected.iter()).enumerate()
+        {
+            for (col_idx, (&a, &e)) in actual_row.iter().zip(expected_row.iter()).enumerate() {
+                assert!(
+                    (a - e).abs() < 1e-3,
+                    "{context}: rotation_scale[{row_idx}][{col_idx}] = {a}, expected {e} (actual={actual:?})"
+                );
+            }
+        }
+    }
 
     #[test]
     fn spinner_turns_linearly_every_750_ms() {
         let period = Duration::from_millis(750);
+        let animation = spinner_animation();
         assert_eq!(SPINNER_PERIOD, period);
-        assert_eq!(
-            spinner_transformation(),
-            TimedTransformation::rotation(period, Transformation::default())
-                .with_easing(Easing::Linear)
-        );
+        assert_eq!(animation.duration, period);
+        assert!(!animation.oneshot);
+        assert!(animation.synced);
+        for delta in [0.0_f32, 0.25, 0.5, 0.75, 1.0] {
+            assert!(((animation.easing)(delta) - delta).abs() < 1e-6);
+        }
     }
 
     #[gpui_kit::test]
-    fn running_spinners_do_not_schedule_view_frame_callbacks(cx: &mut TestAppContext) {
+    fn running_spinners_rotate_alongside_rounded_clips_without_rerendering_host(
+        cx: &mut TestAppContext,
+    ) {
         use super::{Lucide, running_spinner};
         use crate::ui::assets::AppAssets;
         use gpui_kit::test::TestWindowExt as _;
         use gpui_kit::{
             AssetSource, Context, IntoElement, ParentElement, Render, Window, black, div,
         };
-        use std::borrow::Cow;
+        use std::{borrow::Cow, cell::Cell, rc::Rc};
 
-        struct Spinners(Cow<'static, [u8]>);
+        struct Spinners {
+            bytes: Cow<'static, [u8]>,
+            host_renders: Rc<Cell<usize>>,
+        }
         impl Render for Spinners {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                div().flex().children(
-                    [12., 14., 24.]
-                        .map(|size| running_spinner(px(size), black(), cx).data(&self.0)),
-                )
+                self.host_renders.set(self.host_renders.get() + 1);
+                div()
+                    .flex()
+                    .gap_2()
+                    // A sibling rounded overflow_hidden container triggers
+                    // `gpui-fast`'s `rounded_clip_scene::compile`.
+                    .child(
+                        div()
+                            .size(px(24.))
+                            .rounded(px(8.))
+                            .overflow_hidden()
+                            .bg(black()),
+                    )
+                    .children([12., 14., 24.].into_iter().enumerate().map(|(ix, size)| {
+                        running_spinner(px(size), black(), cx)
+                            .id(("spinner", ix))
+                            .data(&self.bytes)
+                    }))
             }
         }
 
-        // Inject the same SVG bytes as production: the test app has no asset source.
-        // Isolate spinners from unrelated frame callbacks (e.g. input and virtual lists).
         let bytes = AppAssets
             .load(&Lucide::LoaderCircle.path())
             .unwrap()
             .unwrap();
-        for reduce_motion in [false, true] {
-            cx.update(|cx| cx.set_reduce_motion(reduce_motion));
-            let (_, visual) = cx.add_window_view(|_, _| Spinners(bytes.clone()));
+
+        // Reduce Motion off: spinners rotate in phase without re-rendering the host view.
+        cx.update(|cx| cx.set_reduce_motion(false));
+        let host_renders = Rc::new(Cell::new(0));
+        let (_, visual) = cx.add_window_view({
+            let bytes = bytes.clone();
+            let host_renders = host_renders.clone();
+            move |_, _| Spinners {
+                bytes,
+                host_renders,
+            }
+        });
+        let initial_renders = visual.update(|window, _cx| {
+            let mut sprites = Vec::new();
+            collect_scene_sprites(window.painted_scene(), &mut sprites);
+            assert_eq!(sprites.len(), 3, "expected 3 painted spinner sprites");
+            host_renders.get()
+        });
+
+        for (step, expected) in [
+            ("quarter turn", [[0.0, -1.0], [1.0, 0.0]]),
+            ("half turn", [[-1.0, 0.0], [0.0, -1.0]]),
+        ] {
+            visual.executor().advance_clock(SPINNER_PERIOD / 4);
             visual.update(|window, cx| {
-                window.render_frame(cx);
                 assert_eq!(
                     window.simulate_next_frame(cx),
-                    0,
-                    "Reduce Motion: {reduce_motion}"
+                    3,
+                    "{step}: each mounted spinner view schedules exactly one frame callback"
+                );
+                // Draw without `window.refresh()` to mirror real vsync ticks so
+                // `gpui-fast`'s `fast::splice` path is exercised.
+                window.draw(cx).clear(cx);
+                assert_eq!(
+                    host_renders.get(),
+                    initial_renders,
+                    "{step}: spliced spinner animation ticks must not re-render the host view"
+                );
+                let mut sprites = Vec::new();
+                collect_scene_sprites(window.painted_scene(), &mut sprites);
+                assert_eq!(sprites.len(), 3);
+                for (ix, sprite) in sprites.iter().enumerate() {
+                    assert_rotation_matrix_close(
+                        sprite.transformation.rotation_scale,
+                        expected,
+                        &format!("{step} sprite {ix}"),
+                    );
+                }
+            });
+        }
+
+        // Reduce Motion on: spinners freeze at 0° and schedule no frame callbacks.
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_, reduced_visual) = cx.add_window_view({
+            let bytes = bytes.clone();
+            move |_, _| Spinners {
+                bytes,
+                host_renders: Rc::new(Cell::new(0)),
+            }
+        });
+        reduced_visual.executor().advance_clock(SPINNER_PERIOD / 4);
+        reduced_visual.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.simulate_next_frame(cx),
+                0,
+                "Reduce Motion must schedule zero spinner frame callbacks"
+            );
+            let mut sprites = Vec::new();
+            collect_scene_sprites(window.painted_scene(), &mut sprites);
+            assert_eq!(sprites.len(), 3);
+            let identity = [[1.0, 0.0], [0.0, 1.0]];
+            for (ix, sprite) in sprites.iter().enumerate() {
+                assert_rotation_matrix_close(
+                    sprite.transformation.rotation_scale,
+                    identity,
+                    &format!("reduced motion sprite {ix}"),
+                );
+            }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn refresh_icon_button_rotates_inside_rounded_button_without_rerendering_host(
+        cx: &mut TestAppContext,
+    ) {
+        use super::{Lucide, build_refresh_icon_button};
+        use crate::ui::assets::AppAssets;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AssetSource, Context, IntoElement, ParentElement, Render, Window, div};
+        use std::{borrow::Cow, cell::Cell, rc::Rc};
+
+        cx.update(gpui_kit::init);
+        cx.update(|cx| super::super::theme::apply(zevria_theme::ZEVRIA_GRAPHITE, cx));
+
+        let bytes = AppAssets.load(&Lucide::RotateCw.path()).unwrap().unwrap();
+
+        struct RefreshButtons {
+            bytes: Cow<'static, [u8]>,
+            spinning: bool,
+            host_renders: Rc<Cell<usize>>,
+        }
+        impl Render for RefreshButtons {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                self.host_renders.set(self.host_renders.get() + 1);
+                div()
+                    .flex()
+                    .child(build_refresh_icon_button(
+                        "refresh-idle",
+                        false,
+                        "Refresh",
+                        "Refreshing…",
+                        Some(&self.bytes),
+                        cx,
+                    ))
+                    .child(build_refresh_icon_button(
+                        "refresh-spinning",
+                        self.spinning,
+                        "Refresh",
+                        "Refreshing…",
+                        Some(&self.bytes),
+                        cx,
+                    ))
+            }
+        }
+
+        cx.update(|cx| cx.set_reduce_motion(false));
+        let host_renders = Rc::new(Cell::new(0));
+        let (view, visual) = cx.add_window_view({
+            let bytes = bytes.clone();
+            let host_renders = host_renders.clone();
+            move |_, _| RefreshButtons {
+                bytes,
+                spinning: true,
+                host_renders,
+            }
+        });
+        let initial_renders = visual.update(|window, _cx| {
+            let idle = window.find("refresh-idle").bounds().size;
+            let spinning = window.find("refresh-spinning").bounds().size;
+            assert_eq!(
+                idle, spinning,
+                "spinning refresh button must match idle bounds"
+            );
+            host_renders.get()
+        });
+
+        for (step, expected) in [
+            ("quarter turn", [[0.0, -1.0], [1.0, 0.0]]),
+            ("half turn", [[-1.0, 0.0], [0.0, -1.0]]),
+        ] {
+            visual.executor().advance_clock(SPINNER_PERIOD / 4);
+            visual.update(|window, cx| {
+                assert_eq!(window.simulate_next_frame(cx), 1, "{step}");
+                window.draw(cx).clear(cx);
+                assert_eq!(
+                    host_renders.get(),
+                    initial_renders,
+                    "{step}: refresh button animation ticks must not re-render the host view"
+                );
+                let mut sprites = Vec::new();
+                collect_scene_sprites(window.painted_scene(), &mut sprites);
+                assert!(
+                    sprites.iter().any(|sprite| {
+                        let [[a, b], [c, d]] = sprite.transformation.rotation_scale;
+                        (a - expected[0][0]).abs() < 1e-3
+                            && (b - expected[0][1]).abs() < 1e-3
+                            && (c - expected[1][0]).abs() < 1e-3
+                            && (d - expected[1][1]).abs() < 1e-3
+                    }),
+                    "{step}: expected rotated RotateCw sprite inside Button's rounded clip, got: {sprites:?}"
                 );
             });
         }
+
+        // Stopping refresh unmounts the spinner view and stops scheduling future frames.
+        visual.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.spinning = false;
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+            // Drain the pending callback queued by the last spinning frame.
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+            assert_eq!(window.simulate_next_frame(cx), 0);
+        });
+
+        // Reduce Motion freezes the refresh button spinner with zero frame callbacks.
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_, reduced_visual) = cx.add_window_view({
+            let bytes = bytes.clone();
+            move |_, _| RefreshButtons {
+                bytes,
+                spinning: true,
+                host_renders: Rc::new(Cell::new(0)),
+            }
+        });
+        reduced_visual.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.simulate_next_frame(cx), 0);
+        });
     }
 
     #[gpui_kit::test]

@@ -20,7 +20,7 @@ use gpui_kit::base::{FocusableExt as _, TextSelection};
 use gpui_kit::component::{
     Icon, Selectable, Sizable,
     button::{Button, ButtonVariants},
-    diff::{DiffFile, DiffMode, DiffState},
+    diff::{DiffFile, DiffMode, DiffSide, DiffState},
     input::{InputEvent, Textarea, TextareaState},
     tooltip::Tooltip,
 };
@@ -29,8 +29,9 @@ use std::{path::PathBuf, sync::Arc};
 use zevria_presentation::{
     file_view::is_svg_path,
     git_diff::{
-        GitChangedFile, GitDiffScope, GitFileStatus, GitRepoSnapshot, GitStatusResult,
-        SvgDiffSources,
+        DiffContentDigest, GitChangedFile, GitDiffRefreshRequest, GitDiffScope, GitFileStatus,
+        GitRepoSnapshot, GitStatusResult, SvgDiffSources, diff_content_digest,
+        load_status_and_diff,
     },
 };
 
@@ -59,33 +60,186 @@ enum FileDiffViewState {
         path: String,
         scope: GitDiffScope,
         status_generation: u64,
+        content_digest: DiffContentDigest,
         state: Entity<DiffState>,
         full_context: bool,
         additions: usize,
         deletions: usize,
         svg: Option<SvgDiffState>,
     },
-    Empty(String),
+    Empty {
+        path: String,
+        scope: GitDiffScope,
+        status_generation: u64,
+        content_digest: DiffContentDigest,
+        message: String,
+    },
     Notice {
+        path: String,
+        scope: GitDiffScope,
+        status_generation: u64,
+        content_digest: DiffContentDigest,
         message: String,
         svg: Option<SvgDiffState>,
     },
     Error(String),
 }
 
+impl FileDiffViewState {
+    fn is_fresh_for(&self, target_path: &str, target_scope: GitDiffScope, target_gen: u64) -> bool {
+        match self {
+            Self::Loaded {
+                path,
+                scope,
+                status_generation,
+                ..
+            }
+            | Self::Empty {
+                path,
+                scope,
+                status_generation,
+                ..
+            }
+            | Self::Notice {
+                path,
+                scope,
+                status_generation,
+                ..
+            } => path == target_path && *scope == target_scope && *status_generation == target_gen,
+            Self::Idle | Self::Loading { .. } | Self::Error(_) => false,
+        }
+    }
+
+    fn matches_content(
+        &self,
+        target_path: &str,
+        target_scope: GitDiffScope,
+        digest: &DiffContentDigest,
+    ) -> bool {
+        match self {
+            Self::Loaded {
+                path,
+                scope,
+                content_digest,
+                ..
+            }
+            | Self::Empty {
+                path,
+                scope,
+                content_digest,
+                ..
+            }
+            | Self::Notice {
+                path,
+                scope,
+                content_digest,
+                ..
+            } => path == target_path && *scope == target_scope && content_digest == digest,
+            Self::Idle | Self::Loading { .. } | Self::Error(_) => false,
+        }
+    }
+
+    fn bump_status_generation(&mut self, next_gen: u64) {
+        match self {
+            Self::Loaded {
+                status_generation, ..
+            }
+            | Self::Empty {
+                status_generation, ..
+            }
+            | Self::Notice {
+                status_generation, ..
+            } => *status_generation = next_gen,
+            Self::Idle | Self::Loading { .. } | Self::Error(_) => {}
+        }
+    }
+
+    fn is_showing_target(&self, target_path: &str, target_scope: GitDiffScope) -> bool {
+        match self {
+            Self::Loaded { path, scope, .. }
+            | Self::Empty { path, scope, .. }
+            | Self::Notice { path, scope, .. } => path == target_path && *scope == target_scope,
+            Self::Idle | Self::Loading { .. } | Self::Error(_) => false,
+        }
+    }
+
+    fn svg_mode_for_path(&self, target_path: &str) -> Option<SvgDiffViewMode> {
+        match self {
+            Self::Loaded {
+                path,
+                svg: Some(svg),
+                ..
+            }
+            | Self::Notice {
+                path,
+                svg: Some(svg),
+                ..
+            } if path == target_path => Some(svg.mode),
+            _ => None,
+        }
+    }
+}
+
+struct ParsedPrefetchedDiff {
+    repo_path: String,
+    scope: GitDiffScope,
+    result: anyhow::Result<(ParsedFileDiff, Option<SvgDiffSources>, DiffContentDigest)>,
+}
+
+struct ParsedRefreshOutput {
+    status: GitStatusResult,
+    prefetched: Option<ParsedPrefetchedDiff>,
+}
+
 fn load_parsed_file_diff(
     snapshot: &GitRepoSnapshot,
     file: &GitChangedFile,
     scope: GitDiffScope,
-) -> anyhow::Result<(ParsedFileDiff, Option<SvgDiffSources>)> {
+) -> anyhow::Result<(ParsedFileDiff, Option<SvgDiffSources>, DiffContentDigest)> {
     let loaded = zevria_presentation::git_diff::load_file_diff(snapshot, file, scope)?;
-    let parsed = parse_loaded_file_diff(loaded)?;
     let is_svg =
         is_svg_path(&file.repo_path) || file.old_repo_path.as_deref().is_some_and(is_svg_path);
-    let svg = (is_svg && !matches!(parsed, ParsedFileDiff::Empty(_)))
-        .then(|| zevria_presentation::git_diff::load_svg_diff_sources(snapshot, file, scope))
-        .filter(SvgDiffSources::has_any_side);
-    Ok((parsed, svg))
+    let svg = (is_svg
+        && !matches!(
+            loaded,
+            zevria_presentation::git_diff::LoadedFileDiff::Empty(_)
+        ))
+    .then(|| zevria_presentation::git_diff::load_svg_diff_sources(snapshot, file, scope))
+    .filter(SvgDiffSources::has_any_side);
+    let digest = diff_content_digest(&loaded, svg.as_ref());
+    let parsed = parse_loaded_file_diff(loaded)?;
+    let svg = (!matches!(parsed, ParsedFileDiff::Empty(_)))
+        .then_some(svg)
+        .flatten();
+    Ok((parsed, svg, digest))
+}
+
+fn load_parsed_status_and_diff(
+    workspace: &std::path::Path,
+    request: GitDiffRefreshRequest,
+) -> anyhow::Result<ParsedRefreshOutput> {
+    let output = load_status_and_diff(workspace, request)?;
+    let prefetched = output.prefetched.map(|pre| {
+        let result = match pre.diff {
+            Ok(loaded) => parse_loaded_file_diff(loaded).map(|parsed| {
+                let svg = (!matches!(parsed, ParsedFileDiff::Empty(_)))
+                    .then_some(pre.svg)
+                    .flatten();
+                let digest = pre.digest.expect("successful prefetched diff has digest");
+                (parsed, svg, digest)
+            }),
+            Err(err) => Err(anyhow::anyhow!(err)),
+        };
+        ParsedPrefetchedDiff {
+            repo_path: pre.repo_path,
+            scope: pre.scope,
+            result,
+        }
+    });
+    Ok(ParsedRefreshOutput {
+        status: output.status,
+        prefetched,
+    })
 }
 
 pub(super) struct GitDiffView {
@@ -105,13 +259,17 @@ pub(super) struct GitDiffView {
     filter_query: String,
     status: GitDiffStatusState,
     status_generation: u64,
+    status_loading: bool,
     status_task: Option<Task<()>>,
+    pending_auto_refresh: bool,
+    refresh_feedback: style::RefreshFeedback,
     selected_path: Option<String>,
     list_focus: FocusHandle,
     file_focus: Vec<FocusHandle>,
     file_list_scroll: ScrollHandle,
     diff: FileDiffViewState,
     diff_generation: u64,
+    diff_refreshing: bool,
     diff_task: Option<Task<()>>,
 }
 
@@ -151,19 +309,27 @@ impl GitDiffView {
             filter_query: String::new(),
             status: GitDiffStatusState::Idle,
             status_generation: 0,
+            status_loading: false,
             status_task: None,
+            pending_auto_refresh: false,
+            refresh_feedback: style::RefreshFeedback::default(),
             selected_path: None,
             list_focus: cx.focus_handle(),
             file_focus: Vec::new(),
             file_list_scroll: ScrollHandle::new(),
             diff: FileDiffViewState::Idle,
             diff_generation: 0,
+            diff_refreshing: false,
             diff_task: None,
         }
     }
 
     pub(super) fn changes_active(&self) -> bool {
         self.open && self.tab == GitWorkspaceTab::Changes
+    }
+
+    pub(super) fn is_refresh_spinning(&self) -> bool {
+        self.refresh_feedback.is_active() || self.status_loading || self.diff_refreshing
     }
 
     pub(super) fn snapshot(&self) -> Option<&Arc<GitRepoSnapshot>> {
@@ -180,16 +346,7 @@ impl GitDiffView {
         let query = self.filter_query.trim().to_ascii_lowercase();
         snapshot
             .files_for(self.scope)
-            .filter(|file| {
-                if query.is_empty() {
-                    return true;
-                }
-                file.display_path.to_ascii_lowercase().contains(&query)
-                    || file
-                        .old_display_path
-                        .as_deref()
-                        .is_some_and(|old| old.to_ascii_lowercase().contains(&query))
-            })
+            .filter(|file| file.matches_filter_lower(&query))
             .cloned()
             .collect()
     }
@@ -259,6 +416,21 @@ impl GitDiffView {
     #[cfg(test)]
     pub(super) fn diff_split_ratio(&self) -> Option<f32> {
         self.diff_split.stored_ratio()
+    }
+
+    #[cfg(test)]
+    pub(super) fn context_expanded(&self) -> bool {
+        self.context_expanded
+    }
+
+    #[cfg(test)]
+    pub(super) fn status_loading(&self) -> bool {
+        self.status_loading
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_diff_loading_placeholder(&self) -> bool {
+        matches!(self.diff, FileDiffViewState::Loading { .. })
     }
 }
 
@@ -395,8 +567,12 @@ impl DesktopWindow {
         self.git_diff.open = false;
         self.git_graph.clear_diff_navigation();
         self.git_diff.status_generation = self.git_diff.status_generation.wrapping_add(1);
+        self.git_diff.status_loading = false;
         self.git_diff.status_task = None;
+        self.git_diff.pending_auto_refresh = false;
+        self.git_diff.refresh_feedback.clear();
         self.git_diff.diff_generation = self.git_diff.diff_generation.wrapping_add(1);
+        self.git_diff.diff_refreshing = false;
         self.git_diff.diff_task = None;
         self.cancel_git_graph_tasks();
         if let Some(previous) = self.git_diff.previous_sidebar_override.take() {
@@ -468,7 +644,16 @@ impl DesktopWindow {
         let current_workspace = controller.workspace().map(PathBuf::from);
         if self.git_diff.workspace != current_workspace {
             self.git_diff.workspace = current_workspace.clone();
+            self.git_diff.status_generation = self.git_diff.status_generation.wrapping_add(1);
+            self.git_diff.status_loading = false;
+            self.git_diff.status_task = None;
+            self.git_diff.pending_auto_refresh = false;
+            self.git_diff.refresh_feedback.clear();
+            self.git_diff.status = GitDiffStatusState::Idle;
             self.git_diff.selected_path = None;
+            self.git_diff.diff_generation = self.git_diff.diff_generation.wrapping_add(1);
+            self.git_diff.diff_refreshing = false;
+            self.git_diff.diff_task = None;
             self.git_diff.diff = FileDiffViewState::Idle;
             self.clear_git_diff_filter(window, cx);
             if self.git_diff.tab == GitWorkspaceTab::Changes {
@@ -487,6 +672,27 @@ impl DesktopWindow {
         cx.notify();
     }
 
+    pub(super) fn trigger_manual_git_diff_refresh(&mut self, cx: &mut Context<Self>) {
+        self.git_diff.pending_auto_refresh = false;
+        self.git_diff
+            .refresh_feedback
+            .trigger(cx, |this| &mut this.git_diff.refresh_feedback);
+        self.refresh_git_diff(cx);
+        cx.notify();
+    }
+
+    pub(super) fn request_auto_git_diff_refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.git_diff.changes_active() {
+            return;
+        }
+        if self.git_diff.status_loading {
+            self.git_diff.pending_auto_refresh = true;
+            return;
+        }
+        self.refresh_git_diff(cx);
+        cx.notify();
+    }
+
     pub(super) fn refresh_git_diff(&mut self, cx: &mut Context<Self>) {
         let Some(workspace) = self
             .controller
@@ -495,6 +701,9 @@ impl DesktopWindow {
             .map(PathBuf::from)
             .or_else(|| self.git_diff.workspace.clone())
         else {
+            self.git_diff.status_loading = false;
+            self.git_diff.status_task = None;
+            self.git_diff.pending_auto_refresh = false;
             self.git_diff.status = GitDiffStatusState::Idle;
             self.git_diff.diff = FileDiffViewState::Idle;
             return;
@@ -502,38 +711,66 @@ impl DesktopWindow {
         self.git_diff.workspace = Some(workspace.clone());
         self.git_diff.status_generation = self.git_diff.status_generation.wrapping_add(1);
         let generation = self.git_diff.status_generation;
+        self.git_diff.status_loading = true;
         if matches!(self.git_diff.status, GitDiffStatusState::Idle) {
             self.git_diff.status = GitDiffStatusState::Loading;
         }
+        let request = GitDiffRefreshRequest {
+            scope: self.git_diff.scope,
+            selected_path: self.git_diff.selected_path.clone(),
+            filter_query: self.git_diff.filter_query.clone(),
+        };
         let job = cx
             .background_executor()
-            .spawn(async move { zevria_presentation::git_diff::load_status(&workspace) });
+            .spawn(async move { load_parsed_status_and_diff(&workspace, request) });
         self.git_diff.status_task = Some(cx.spawn(async move |owner, cx| {
             let result = job.await;
             let _ = owner.update(cx, |this, cx| {
                 if !this.git_diff.open || this.git_diff.status_generation != generation {
                     return;
                 }
+                this.git_diff.status_loading = false;
+                this.git_diff.status_task = None;
                 match result {
-                    Ok(GitStatusResult::Ready(snapshot)) => {
+                    Ok(ParsedRefreshOutput {
+                        status: GitStatusResult::Ready(snapshot),
+                        prefetched,
+                    }) => {
                         this.git_diff.status = GitDiffStatusState::Ready(Arc::new(snapshot));
-                        this.reconcile_git_diff_selection(cx);
+                        this.reconcile_git_diff_selection_with_prefetch(prefetched, cx);
                     }
-                    Ok(GitStatusResult::NotAGitRepo) => {
+                    Ok(ParsedRefreshOutput {
+                        status: GitStatusResult::NotAGitRepo,
+                        ..
+                    }) => {
                         this.git_diff.status = GitDiffStatusState::NotAGitRepo;
                         this.git_diff.selected_path = None;
+                        this.git_diff.diff_refreshing = false;
+                        this.git_diff.diff_task = None;
                         this.git_diff.diff = FileDiffViewState::Idle;
                     }
-                    Ok(GitStatusResult::GitUnavailable(message)) => {
+                    Ok(ParsedRefreshOutput {
+                        status: GitStatusResult::GitUnavailable(message),
+                        ..
+                    }) => {
                         this.git_diff.status = GitDiffStatusState::Unavailable(message);
                         this.git_diff.selected_path = None;
+                        this.git_diff.diff_refreshing = false;
+                        this.git_diff.diff_task = None;
                         this.git_diff.diff = FileDiffViewState::Idle;
                     }
                     Err(error) => {
                         this.git_diff.status = GitDiffStatusState::Error(format!("{error:#}"));
                         this.git_diff.selected_path = None;
+                        this.git_diff.diff_refreshing = false;
+                        this.git_diff.diff_task = None;
                         this.git_diff.diff = FileDiffViewState::Idle;
                     }
+                }
+                if std::mem::take(&mut this.git_diff.pending_auto_refresh)
+                    && this.git_diff.changes_active()
+                {
+                    this.refresh_git_diff(cx);
                 }
                 cx.notify();
             });
@@ -554,16 +791,25 @@ impl DesktopWindow {
         let same = self.git_diff.selected_path.as_deref() == Some(repo_path.as_str());
         self.git_diff.selected_path = Some(repo_path);
         if !same || matches!(self.git_diff.diff, FileDiffViewState::Idle) {
-            self.load_selected_git_diff(cx);
+            self.load_selected_git_diff(false, cx);
         }
         cx.notify();
     }
 
     fn reconcile_git_diff_selection(&mut self, cx: &mut Context<Self>) {
+        self.reconcile_git_diff_selection_with_prefetch(None, cx);
+    }
+
+    fn reconcile_git_diff_selection_with_prefetch(
+        &mut self,
+        prefetched: Option<ParsedPrefetchedDiff>,
+        cx: &mut Context<Self>,
+    ) {
         let visible = self.git_diff.visible_files();
         if visible.is_empty() {
             self.git_diff.selected_path = None;
             self.git_diff.diff_generation = self.git_diff.diff_generation.wrapping_add(1);
+            self.git_diff.diff_refreshing = false;
             self.git_diff.diff_task = None;
             self.git_diff.diff = FileDiffViewState::Idle;
             return;
@@ -577,28 +823,39 @@ impl DesktopWindow {
             self.git_diff.selected_path = Some(visible[0].repo_path.clone());
         }
         let target_path = self.git_diff.selected_path.as_deref().unwrap_or_default();
-        let already_fresh = matches!(
-            &self.git_diff.diff,
-            FileDiffViewState::Loaded {
-                path,
-                scope,
-                status_generation,
-                ..
-            } if path == target_path
-                && *scope == self.git_diff.scope
-                && *status_generation == self.git_diff.status_generation
-        );
-        if !already_fresh {
-            self.load_selected_git_diff(cx);
+        let target_scope = self.git_diff.scope;
+        let status_generation = self.git_diff.status_generation;
+        if self
+            .git_diff
+            .diff
+            .is_fresh_for(target_path, target_scope, status_generation)
+        {
+            return;
         }
+        if let Some(pre) = prefetched
+            && pre.repo_path == target_path
+            && pre.scope == target_scope
+        {
+            self.git_diff.diff_refreshing = false;
+            self.git_diff.diff_task = None;
+            self.apply_loaded_git_diff(pre.repo_path, pre.scope, status_generation, pre.result, cx);
+            return;
+        }
+        let preserve_existing = self
+            .git_diff
+            .diff
+            .is_showing_target(target_path, target_scope);
+        self.load_selected_git_diff(preserve_existing, cx);
     }
 
-    fn load_selected_git_diff(&mut self, cx: &mut Context<Self>) {
+    fn load_selected_git_diff(&mut self, preserve_existing: bool, cx: &mut Context<Self>) {
         let Some(snapshot) = self.git_diff.snapshot().cloned() else {
+            self.git_diff.diff_refreshing = false;
             self.git_diff.diff = FileDiffViewState::Idle;
             return;
         };
         let Some(file) = self.git_diff.selected_file() else {
+            self.git_diff.diff_refreshing = false;
             self.git_diff.diff = FileDiffViewState::Idle;
             return;
         };
@@ -608,10 +865,13 @@ impl DesktopWindow {
         let repo_path = file.repo_path.clone();
         self.git_diff.diff_generation = self.git_diff.diff_generation.wrapping_add(1);
         let generation = self.git_diff.diff_generation;
-        self.git_diff.context_expanded = false;
-        self.git_diff.diff = FileDiffViewState::Loading {
-            path: repo_path.clone(),
-        };
+        self.git_diff.diff_refreshing = preserve_existing;
+        if !preserve_existing {
+            self.git_diff.context_expanded = false;
+            self.git_diff.diff = FileDiffViewState::Loading {
+                path: repo_path.clone(),
+            };
+        }
 
         let job = cx
             .background_executor()
@@ -623,49 +883,130 @@ impl DesktopWindow {
                 if !this.git_diff.open || this.git_diff.diff_generation != generation {
                     return;
                 }
-                match result {
-                    Ok((
-                        ParsedFileDiff::Files {
-                            files,
-                            full_context,
-                        },
-                        svg_sources,
-                    )) => {
-                        let additions: usize = files.iter().map(DiffFile::additions).sum();
-                        let deletions: usize = files.iter().map(DiffFile::deletions).sum();
-                        let mode = this.git_diff.mode;
-                        let state = cx.new(|cx| {
-                            DiffState::new(files, cx)
-                                .with_mode(mode)
-                                .with_context_lines(Some(3))
-                        });
-                        this.git_diff.diff = FileDiffViewState::Loaded {
-                            path: repo_path,
-                            scope,
-                            status_generation,
-                            state,
-                            full_context,
-                            additions,
-                            deletions,
-                            svg: svg_sources.and_then(SvgDiffState::new),
-                        };
-                    }
-                    Ok((ParsedFileDiff::Empty(message), _)) => {
-                        this.git_diff.diff = FileDiffViewState::Empty(message);
-                    }
-                    Ok((ParsedFileDiff::Notice(message), svg_sources)) => {
-                        this.git_diff.diff = FileDiffViewState::Notice {
-                            message,
-                            svg: svg_sources.and_then(SvgDiffState::new),
-                        };
-                    }
-                    Err(error) => {
-                        this.git_diff.diff = FileDiffViewState::Error(format!("{error:#}"));
-                    }
-                }
+                this.git_diff.diff_refreshing = false;
+                this.git_diff.diff_task = None;
+                this.apply_loaded_git_diff(repo_path, scope, status_generation, result, cx);
                 cx.notify();
             });
         }));
+    }
+
+    fn apply_loaded_git_diff(
+        &mut self,
+        repo_path: String,
+        scope: GitDiffScope,
+        status_generation: u64,
+        result: anyhow::Result<(ParsedFileDiff, Option<SvgDiffSources>, DiffContentDigest)>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Ok((_, _, ref digest)) = result
+            && self
+                .git_diff
+                .diff
+                .matches_content(&repo_path, scope, digest)
+        {
+            self.git_diff.diff.bump_status_generation(status_generation);
+            return;
+        }
+
+        let prev_svg_mode = self.git_diff.diff.svg_mode_for_path(&repo_path);
+        let build_svg = |sources: Option<SvgDiffSources>| {
+            let mut svg = sources.and_then(SvgDiffState::new);
+            if let (Some(svg), Some(mode)) = (&mut svg, prev_svg_mode)
+                && (mode == SvgDiffViewMode::Code || svg.can_preview())
+            {
+                svg.mode = mode;
+            }
+            svg
+        };
+
+        self.git_diff.diff_generation = self.git_diff.diff_generation.wrapping_add(1);
+        match result {
+            Ok((
+                ParsedFileDiff::Files {
+                    files,
+                    full_context,
+                },
+                svg_sources,
+                content_digest,
+            )) => {
+                let additions: usize = files.iter().map(DiffFile::additions).sum();
+                let deletions: usize = files.iter().map(DiffFile::deletions).sum();
+                let mode = self.git_diff.mode;
+                let existing_state = match &self.git_diff.diff {
+                    FileDiffViewState::Loaded { path, state, .. } if path == &repo_path => {
+                        Some(state.clone())
+                    }
+                    _ => None,
+                };
+                let (state, context_expanded) = if let Some(state) = existing_state {
+                    let keep_expanded = self.git_diff.context_expanded && full_context;
+                    let prev_top = {
+                        let read = state.read(cx);
+                        read.top_visible_line(DiffSide::Modified)
+                            .or_else(|| read.top_visible_line(DiffSide::Original))
+                            .filter(|pos| pos.line() > 1)
+                    };
+                    state.update(cx, |state, cx| {
+                        state.set_mode(mode, cx);
+                        state.set_files(files, cx);
+                        if keep_expanded {
+                            state.expand_unchanged(cx);
+                        }
+                        if let Some(pos) = prev_top
+                            && state.has_line(&pos)
+                        {
+                            state.scroll_to_line(pos, cx);
+                        }
+                    });
+                    (state, keep_expanded)
+                } else {
+                    let state = cx.new(|cx| {
+                        DiffState::new(files, cx)
+                            .with_mode(mode)
+                            .with_context_lines(Some(3))
+                    });
+                    (state, false)
+                };
+                self.git_diff.context_expanded = context_expanded;
+                self.git_diff.diff = FileDiffViewState::Loaded {
+                    path: repo_path,
+                    scope,
+                    status_generation,
+                    content_digest,
+                    state,
+                    full_context,
+                    additions,
+                    deletions,
+                    svg: build_svg(svg_sources),
+                };
+            }
+            Ok((ParsedFileDiff::Empty(message), _, content_digest)) => {
+                self.git_diff.context_expanded = false;
+                self.git_diff.diff = FileDiffViewState::Empty {
+                    path: repo_path,
+                    scope,
+                    status_generation,
+                    content_digest,
+                    message,
+                };
+            }
+            Ok((ParsedFileDiff::Notice(message), svg_sources, content_digest)) => {
+                self.git_diff.context_expanded = false;
+                self.git_diff.diff = FileDiffViewState::Notice {
+                    path: repo_path,
+                    scope,
+                    status_generation,
+                    content_digest,
+                    message,
+                    svg: build_svg(svg_sources),
+                };
+            }
+            Err(error) => {
+                self.git_diff.context_expanded = false;
+                self.git_diff.diff = FileDiffViewState::Error(format!("{error:#}"));
+            }
+        }
     }
 
     fn set_git_diff_svg_mode(&mut self, mode: SvgDiffViewMode, cx: &mut Context<Self>) {
@@ -865,14 +1206,15 @@ impl DesktopWindow {
                     )
                     .child(div().flex_1())
                     .child(
-                        style::icon_button(
+                        style::refresh_icon_button(
                             "git-diff-refresh",
-                            Lucide::RotateCw,
+                            self.git_diff.is_refresh_spinning(),
                             "Refresh Git status and diff",
+                            "Refreshing Git status and diff…",
+                            cx,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.refresh_git_diff(cx);
-                            cx.notify();
+                            this.trigger_manual_git_diff_refresh(cx);
                         })),
                     ),
             )
@@ -1429,8 +1771,7 @@ impl DesktopWindow {
                         .size(ButtonSize::Action)
                         .label("Retry")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.refresh_git_diff(cx);
-                            cx.notify();
+                            this.trigger_manual_git_diff_refresh(cx);
                         })),
                 ),
                 cx,
@@ -1470,7 +1811,7 @@ impl DesktopWindow {
                     None,
                     cx,
                 ),
-                FileDiffViewState::Empty(message) => centered_state(
+                FileDiffViewState::Empty { message, .. } => centered_state(
                     "git-diff-empty",
                     "No changes to show",
                     Some(message.as_str()),
@@ -1506,7 +1847,7 @@ impl DesktopWindow {
                             .size(ButtonSize::Action)
                             .label("Retry")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.load_selected_git_diff(cx);
+                                this.load_selected_git_diff(false, cx);
                                 cx.notify();
                             })),
                     ),

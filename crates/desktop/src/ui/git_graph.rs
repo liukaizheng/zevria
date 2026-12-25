@@ -345,7 +345,10 @@ pub(super) struct GitGraphView {
     pending_ref_arg: Option<String>,
     state: GitGraphLoadState,
     graph_generation: u64,
+    graph_loading: bool,
     graph_task: Option<Task<()>>,
+    pending_auto_refresh: bool,
+    refresh_feedback: style::RefreshFeedback,
     scope_picker: Entity<ComboboxState<GraphScopes>>,
     _scope_sub: Subscription,
     search_input: Entity<TextareaState>,
@@ -436,7 +439,10 @@ impl GitGraphView {
             pending_ref_arg: None,
             state: GitGraphLoadState::Idle,
             graph_generation: 0,
+            graph_loading: false,
             graph_task: None,
+            pending_auto_refresh: false,
+            refresh_feedback: style::RefreshFeedback::default(),
             scope_picker,
             _scope_sub: scope_sub,
             search_input,
@@ -482,6 +488,10 @@ impl GitGraphView {
             GitGraphLoadState::Ready(snap) => Some(snap),
             _ => None,
         }
+    }
+
+    pub(super) fn is_refresh_spinning(&self) -> bool {
+        self.refresh_feedback.is_active() || self.graph_loading
     }
 
     /// Don't replace the delegate or clear the user's live picker search when
@@ -765,7 +775,10 @@ impl DesktopWindow {
 
     pub(super) fn cancel_git_graph_tasks(&mut self) {
         self.git_graph.graph_generation = self.git_graph.graph_generation.wrapping_add(1);
+        self.git_graph.graph_loading = false;
         self.git_graph.graph_task = None;
+        self.git_graph.pending_auto_refresh = false;
+        self.git_graph.refresh_feedback.clear();
         self.git_graph.detail_generation = self.git_graph.detail_generation.wrapping_add(1);
         self.git_graph.detail_task = None;
         // A loaded patch can be restored in the same context. A canceled
@@ -912,6 +925,35 @@ impl DesktopWindow {
         }
     }
 
+    pub(super) fn trigger_manual_git_graph_refresh(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.git_graph.pending_auto_refresh = false;
+        self.git_graph
+            .refresh_feedback
+            .trigger(cx, |this| &mut this.git_graph.refresh_feedback);
+        self.refresh_git_graph(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn request_auto_git_graph_refresh(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.git_diff.open || self.git_diff.tab != GitWorkspaceTab::Graph {
+            return;
+        }
+        if self.git_graph.graph_loading {
+            self.git_graph.pending_auto_refresh = true;
+            return;
+        }
+        self.refresh_git_graph(window, cx);
+        cx.notify();
+    }
+
     fn refresh_git_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(workspace) = self
             .controller
@@ -920,6 +962,9 @@ impl DesktopWindow {
             .map(PathBuf::from)
             .or_else(|| self.git_graph.workspace.clone())
         else {
+            self.git_graph.graph_loading = false;
+            self.git_graph.graph_task = None;
+            self.git_graph.pending_auto_refresh = false;
             self.git_graph.state = GitGraphLoadState::Idle;
             self.git_graph.reset_detail(CommitDetailState::Idle);
             return;
@@ -927,6 +972,7 @@ impl DesktopWindow {
         self.git_graph.workspace = Some(workspace.clone());
         self.git_graph.graph_generation = self.git_graph.graph_generation.wrapping_add(1);
         let generation = self.git_graph.graph_generation;
+        self.git_graph.graph_loading = true;
         if matches!(self.git_graph.state, GitGraphLoadState::Idle) {
             self.git_graph.state = GitGraphLoadState::Loading;
         }
@@ -945,6 +991,8 @@ impl DesktopWindow {
                 if !this.git_diff.open || this.git_graph.graph_generation != generation {
                     return;
                 }
+                this.git_graph.graph_loading = false;
+                this.git_graph.graph_task = None;
                 match result {
                     Ok(GitGraphResult::Ready(snapshot)) => {
                         let snap: Arc<GitGraphSnapshot> = Arc::from(snapshot);
@@ -979,6 +1027,12 @@ impl DesktopWindow {
                         this.git_graph.selected = None;
                         this.git_graph.reset_detail(CommitDetailState::Idle);
                     }
+                }
+                if std::mem::take(&mut this.git_graph.pending_auto_refresh)
+                    && this.git_diff.open
+                    && this.git_diff.tab == GitWorkspaceTab::Graph
+                {
+                    this.refresh_git_graph(window, cx);
                 }
                 cx.notify();
             });
@@ -1772,15 +1826,16 @@ impl DesktopWindow {
                     )
                     .child(div().flex_1())
                     .child(
-                        style::icon_button(
+                        style::refresh_icon_button(
                             "git-graph-refresh",
-                            Lucide::RotateCw,
+                            self.git_graph.is_refresh_spinning(),
                             "Refresh Git graph",
+                            "Refreshing Git graph…",
+                            cx,
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.dismiss_git_graph_diff_navigation(window, cx);
-                            this.refresh_git_graph(window, cx);
-                            cx.notify();
+                            this.trigger_manual_git_graph_refresh(window, cx);
                         })),
                     ),
             )
@@ -2156,8 +2211,7 @@ impl DesktopWindow {
                         .size(ButtonSize::Action)
                         .label("Retry")
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.refresh_git_graph(window, cx);
-                            cx.notify();
+                            this.trigger_manual_git_graph_refresh(window, cx);
                         })),
                 ),
                 cx,
@@ -2439,14 +2493,15 @@ impl DesktopWindow {
                 })),
             )
             .child(
-                style::icon_button(
+                style::refresh_icon_button(
                     "git-graph-toolbar-refresh",
-                    Lucide::RotateCw,
+                    self.git_graph.is_refresh_spinning(),
                     "Refresh Git graph",
+                    "Refreshing Git graph…",
+                    cx,
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.refresh_git_graph(window, cx);
-                    cx.notify();
+                    this.trigger_manual_git_graph_refresh(window, cx);
                 })),
             )
             .into_any_element()

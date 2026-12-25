@@ -85,10 +85,12 @@ pub struct DesktopWindow {
     menu_bar: Entity<gpui_kit::component::menu::AppMenuBar>,
     picker: Option<Task<()>>,
     last_window_title: Option<String>,
+    window_was_active: bool,
     was_live: bool,
     _input: Subscription,
     _controller: Subscription,
     _appearance: Subscription,
+    _activation: Subscription,
     _transcript: Subscription,
 }
 impl DesktopWindow {
@@ -101,6 +103,10 @@ impl DesktopWindow {
         let appearance = cx.observe_window_appearance(window, |_, window, cx| {
             super::theme::follow_appearance(window, cx);
             cx.notify();
+        });
+        let window_was_active = window.is_window_active();
+        let activation = cx.observe_window_activation(window, |this, window, cx| {
+            this.handle_window_activation(window, cx);
         });
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -243,14 +249,35 @@ impl DesktopWindow {
             menu_bar: gpui_kit::component::menu::AppMenuBar::new(cx),
             picker: None,
             last_window_title: None,
+            window_was_active,
             was_live: false,
             _input: input,
             _controller: watch,
             _appearance: appearance,
+            _activation: activation,
             _transcript: transcript_watch,
         };
         this.sync(window, cx);
         this
+    }
+    pub(super) fn handle_window_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.handle_window_activation_change(window.is_window_active(), window, cx);
+    }
+    pub(super) fn handle_window_activation_change(
+        &mut self,
+        active: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let became_active = active && !self.window_was_active;
+        self.window_was_active = active;
+        if !became_active || !self.git_diff.open {
+            return;
+        }
+        match self.git_diff.tab {
+            GitWorkspaceTab::Changes => self.request_auto_git_diff_refresh(cx),
+            GitWorkspaceTab::Graph => self.request_auto_git_graph_refresh(window, cx),
+        }
     }
     fn sync_window_title(&mut self, window: &mut Window, cx: &App) {
         let title = zevria_presentation::paths::window_title(self.controller.read(cx).workspace());

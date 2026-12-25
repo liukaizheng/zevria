@@ -593,3 +593,266 @@ fn git_diff_previews_svg_changes_by_default_toggles_code_and_falls_back(cx: &mut
         assert!(w.find("git-diff-surface").visible());
     });
 }
+
+#[gpui_kit::test]
+fn manual_refresh_spins_for_minimum_feedback_duration_and_clears_afterward(
+    cx: &mut TestAppContext,
+) {
+    let (window, view, controller, _) = setup(cx);
+    let repo = git_workspace(&controller, cx);
+
+    interact(window, cx, |w, cx| w.click("toggle-git-diff", cx));
+    settle(window, cx);
+
+    view.read_with(cx, |v, _| {
+        assert!(!v.git_diff.status_loading());
+        assert!(!v.git_diff.is_refresh_spinning());
+    });
+
+    // External edit followed by clicking the Refresh button: button spins immediately
+    // and stays spinning for at least REFRESH_FEEDBACK_MIN_DURATION even after git finishes.
+    std::fs::write(repo.path().join("manual_refresh.txt"), "clicked\n").unwrap();
+    interact(window, cx, |w, cx| w.click("git-diff-refresh", cx));
+    view.read_with(cx, |v, _| {
+        assert!(v.git_diff.is_refresh_spinning());
+    });
+
+    settle(window, cx);
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.git_diff.visible_files().len(), 4);
+        assert!(!v.git_diff.status_loading());
+        assert!(
+            v.git_diff.is_refresh_spinning(),
+            "manual click must keep spinning for minimum feedback duration"
+        );
+    });
+
+    cx.executor()
+        .advance_clock(super::style::REFRESH_FEEDBACK_MIN_DURATION);
+    settle(window, cx);
+    view.read_with(cx, |v, _| {
+        assert!(!v.git_diff.is_refresh_spinning());
+    });
+}
+
+#[gpui_kit::test]
+fn window_reactivation_refreshes_git_diff_and_preserves_state_seamlessly(cx: &mut TestAppContext) {
+    let (window, view, controller, _) = setup(cx);
+    let repo = git_workspace(&controller, cx);
+
+    interact(window, cx, |w, cx| w.click("toggle-git-diff", cx));
+    settle(window, cx);
+
+    // Select `src/alpha.rs` and expand full unchanged context.
+    interact(window, cx, |w, cx| w.click(("git-diff-file", 1usize), cx));
+    settle(window, cx);
+    interact(window, cx, |w, cx| {
+        w.click("git-diff-toggle-context", cx);
+    });
+    settle(window, cx);
+
+    let initial_diff_entity_id = view.read_with(cx, |v, _| {
+        assert_eq!(v.git_diff.selected_repo_path(), Some("src/alpha.rs"));
+        assert!(v.git_diff.context_expanded());
+        v.git_diff
+            .diff_state()
+            .expect("loaded alpha.rs diff")
+            .entity_id()
+    });
+
+    // Deactivating and reactivating the window with no file changes preserves the DiffState.
+    window
+        .update(cx, |_, w, cx| {
+            view.update(cx, |v, cx| {
+                v.handle_window_activation_change(false, w, cx);
+                assert!(!v.git_diff.status_loading());
+                v.handle_window_activation_change(true, w, cx);
+                assert!(v.git_diff.status_loading());
+                assert!(v.git_diff.is_refresh_spinning());
+                assert!(!v.git_diff.is_diff_loading_placeholder());
+            });
+        })
+        .unwrap();
+    settle(window, cx);
+
+    view.read_with(cx, |v, _| {
+        assert!(!v.git_diff.is_refresh_spinning());
+        assert!(v.git_diff.context_expanded());
+        assert_eq!(
+            v.git_diff.diff_state().unwrap().entity_id(),
+            initial_diff_entity_id
+        );
+    });
+
+    // Modify the selected file AND add a new file externally, then reactivate window.
+    std::fs::write(
+        repo.path().join("src/alpha.rs"),
+        "fn alpha() -> i32 {\n    2\n    // updated externally\n}\n",
+    )
+    .unwrap();
+    std::fs::write(repo.path().join("external_change.txt"), "hello\n").unwrap();
+
+    window
+        .update(cx, |_, w, cx| {
+            view.update(cx, |v, cx| {
+                v.handle_window_activation_change(false, w, cx);
+                v.handle_window_activation_change(true, w, cx);
+                assert!(!v.git_diff.is_diff_loading_placeholder());
+            });
+        })
+        .unwrap();
+    settle(window, cx);
+
+    view.read_with(cx, |v, cx| {
+        assert_eq!(v.git_diff.visible_files().len(), 4);
+        assert!(v.git_diff.context_expanded());
+        let diff_state = v.git_diff.diff_state().expect("updated alpha.rs diff");
+        assert_eq!(
+            diff_state.entity_id(),
+            initial_diff_entity_id,
+            "in-place update should reuse DiffState entity"
+        );
+        let modified_text: String = diff_state.read(cx).files()[0]
+            .source_lines()
+            .filter(|(pos, _)| pos.side() == gpui_kit::component::diff::DiffSide::Modified)
+            .map(|(_, line)| line.as_ref())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            modified_text.contains("updated externally"),
+            "expected updated content in diff, got:\n{modified_text}"
+        );
+    });
+
+    // Closing Git Diff suppresses window-activation refreshes; reopening loads fresh changes.
+    interact(window, cx, |w, cx| w.click("git-diff-back-to-sessions", cx));
+    settle(window, cx);
+    std::fs::write(repo.path().join("while_closed.txt"), "later\n").unwrap();
+    window
+        .update(cx, |_, w, cx| {
+            view.update(cx, |v, cx| {
+                v.handle_window_activation_change(false, w, cx);
+                v.handle_window_activation_change(true, w, cx);
+                assert!(!v.git_diff.status_loading());
+            });
+        })
+        .unwrap();
+
+    interact(window, cx, |w, cx| w.click("toggle-git-diff", cx));
+    settle(window, cx);
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.git_diff.visible_files().len(), 5);
+    });
+}
+
+#[gpui_kit::test]
+fn svg_diff_refresh_preserves_code_view_mode_on_update(cx: &mut TestAppContext) {
+    use crate::ui::git_diff_surface::SvgDiffViewMode;
+
+    let (window, view, controller, _) = setup_at_size(cx, 1280., 800.);
+    let dir = tempfile::tempdir().unwrap();
+    run_git(dir.path(), &["init"]);
+    run_git(dir.path(), &["config", "user.name", "Test User"]);
+    run_git(dir.path(), &["config", "user.email", "test@example.com"]);
+
+    let v1 = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><rect width=\"10\" height=\"10\"/></svg>\n";
+    let v2 = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 20 10\"><rect width=\"20\" height=\"10\"/></svg>\n";
+    let v3 = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 30 10\"><rect width=\"30\" height=\"10\"/></svg>\n";
+    std::fs::write(dir.path().join("icon.svg"), v1).unwrap();
+    run_git(dir.path(), &["add", "."]);
+    run_git(dir.path(), &["commit", "-m", "init"]);
+    std::fs::write(dir.path().join("icon.svg"), v2).unwrap();
+
+    controller.update(cx, |c, cx| {
+        c.active_mut().unwrap().workspace = dir.path().into();
+        cx.notify();
+    });
+
+    interact(window, cx, |w, cx| w.click("toggle-git-diff", cx));
+    settle(window, cx);
+    interact(window, cx, |w, cx| w.click("git-diff-svg-code", cx));
+    settle(window, cx);
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.git_diff.svg_diff_mode(), Some(SvgDiffViewMode::Code));
+    });
+
+    std::fs::write(dir.path().join("icon.svg"), v3).unwrap();
+    window
+        .update(cx, |_, w, cx| {
+            view.update(cx, |v, cx| {
+                v.handle_window_activation_change(false, w, cx);
+                v.handle_window_activation_change(true, w, cx);
+            });
+        })
+        .unwrap();
+    settle(window, cx);
+
+    view.read_with(cx, |v, cx| {
+        assert_eq!(v.git_diff.svg_diff_mode(), Some(SvgDiffViewMode::Code));
+        let diff_state = v.git_diff.diff_state().expect("updated svg code diff");
+        let modified_text: String = diff_state.read(cx).files()[0]
+            .source_lines()
+            .filter(|(pos, _)| pos.side() == gpui_kit::component::diff::DiffSide::Modified)
+            .map(|(_, line)| line.as_ref())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(modified_text.contains("width=\"30\""));
+    });
+}
+
+#[gpui_kit::test]
+fn git_graph_refresh_button_spins_and_window_reactivation_syncs_new_commits(
+    cx: &mut TestAppContext,
+) {
+    let (window, view, controller, _) = setup(cx);
+    let repo = git_workspace(&controller, cx);
+
+    interact(window, cx, |w, cx| w.click("toggle-git-graph", cx));
+    settle(window, cx);
+
+    view.read_with(cx, |v, _| {
+        assert!(!v.git_graph.is_refresh_spinning());
+    });
+
+    // Clicking graph refresh spins immediately and clears after minimum feedback window.
+    interact(window, cx, |w, cx| w.click("git-graph-refresh", cx));
+    view.read_with(cx, |v, _| {
+        assert!(v.git_graph.is_refresh_spinning());
+    });
+    settle(window, cx);
+    assert!(view.read_with(cx, |v, _| v.git_graph.is_refresh_spinning()));
+    cx.executor()
+        .advance_clock(super::style::REFRESH_FEEDBACK_MIN_DURATION);
+    settle(window, cx);
+    view.read_with(cx, |v, _| {
+        assert!(!v.git_graph.is_refresh_spinning());
+    });
+
+    // Commit externally and reactivate the window -> graph refreshes automatically.
+    std::fs::write(repo.path().join("committed_later.txt"), "ok\n").unwrap();
+    run_git(repo.path(), &["add", "committed_later.txt"]);
+    run_git(repo.path(), &["commit", "-m", "external commit"]);
+
+    window
+        .update(cx, |_, w, cx| {
+            view.update(cx, |v, cx| {
+                v.handle_window_activation_change(false, w, cx);
+                v.handle_window_activation_change(true, w, cx);
+            });
+        })
+        .unwrap();
+    settle(window, cx);
+
+    view.read_with(cx, |v, _| {
+        let snap = v.git_graph.snapshot().expect("refreshed graph snapshot");
+        assert!(
+            snap.rows.iter().any(|row| match &row.kind {
+                zevria_presentation::git_graph::GitGraphRowKind::Commit(c) => {
+                    c.subject == "external commit"
+                }
+                _ => false,
+            }),
+            "expected new commit after window reactivation"
+        );
+    });
+}

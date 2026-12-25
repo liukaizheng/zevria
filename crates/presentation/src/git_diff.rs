@@ -1,15 +1,17 @@
 //! Frontend-neutral Git status and diff loading for read-only workspace review.
 use crate::file_view::is_svg_path;
 use crate::git_process::{
-    GIT_TIMEOUT, RepoInfo, RepoResolution, load_git_blob_text, load_worktree_text, resolve_repo,
-    run_git, run_unified_diff_with_fallback,
+    GIT_TIMEOUT, RepoLayout, RepoLayoutResolution, compute_empty_tree_oid, load_git_blob_text,
+    load_worktree_text, resolve_repo_layout, run_git, run_unified_diff_with_fallback,
 };
 pub use crate::git_process::{MAX_DIFF_BYTES, MAX_STATUS_BYTES};
 use anyhow::{Context as _, Result, anyhow};
+use sha2::{Digest as _, Sha256};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
+    thread,
 };
 use zevria_foundation::contained_read::{OpenedRoot, ReadError, RelativePath, read_regular};
 
@@ -149,6 +151,17 @@ impl GitChangedFile {
     pub fn is_conflicted(&self) -> bool {
         self.all_status == GitFileStatus::Conflicted
     }
+
+    pub fn matches_filter_lower(&self, query_lower: &str) -> bool {
+        if query_lower.is_empty() {
+            return true;
+        }
+        self.display_path.to_ascii_lowercase().contains(query_lower)
+            || self
+                .old_display_path
+                .as_deref()
+                .is_some_and(|old| old.to_ascii_lowercase().contains(query_lower))
+    }
 }
 
 /// Snapshot of the Git repository state for a workspace.
@@ -237,6 +250,111 @@ impl SvgDiffSources {
     }
 }
 
+/// Stable 32-byte fingerprint for a loaded file diff (and optional SVG sources),
+/// allowing the UI to keep scroll position, selection, and highlights intact when
+/// a refresh produces byte-identical diff content.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffContentDigest(pub [u8; 32]);
+
+fn hash_str(hasher: &mut Sha256, value: &str) {
+    hasher.update((value.len() as u64).to_le_bytes());
+    hasher.update(value.as_bytes());
+}
+
+fn hash_opt_str(hasher: &mut Sha256, value: Option<&str>) {
+    match value {
+        Some(s) => {
+            hasher.update([1]);
+            hash_str(hasher, s);
+        }
+        None => hasher.update([0]),
+    }
+}
+
+fn hash_svg_blob(hasher: &mut Sha256, blob: &SvgBlobContent) {
+    match blob {
+        SvgBlobContent::Missing => hasher.update([0]),
+        SvgBlobContent::Text(text) => {
+            hasher.update([1]);
+            hash_str(hasher, text);
+        }
+        SvgBlobContent::TooLarge { limit_bytes } => {
+            hasher.update([2]);
+            hasher.update((*limit_bytes as u64).to_le_bytes());
+        }
+        SvgBlobContent::Invalid(msg) => {
+            hasher.update([3]);
+            hash_str(hasher, msg);
+        }
+    }
+}
+
+/// Compute a deterministic SHA-256 content fingerprint for a loaded diff and its optional SVG sources.
+pub fn diff_content_digest(
+    diff: &LoadedFileDiff,
+    svg: Option<&SvgDiffSources>,
+) -> DiffContentDigest {
+    let mut hasher = Sha256::new();
+    match diff {
+        LoadedFileDiff::Patch {
+            patch,
+            full_context,
+        } => {
+            hasher.update([1, u8::from(*full_context)]);
+            hash_str(&mut hasher, patch);
+        }
+        LoadedFileDiff::Empty(msg) => {
+            hasher.update([2]);
+            hash_str(&mut hasher, msg);
+        }
+        LoadedFileDiff::Binary(msg) => {
+            hasher.update([3]);
+            hash_str(&mut hasher, msg);
+        }
+        LoadedFileDiff::TooLarge { limit_bytes } => {
+            hasher.update([4]);
+            hasher.update((*limit_bytes as u64).to_le_bytes());
+        }
+    }
+    match svg {
+        Some(sources) => {
+            hasher.update([1]);
+            hash_opt_str(&mut hasher, sources.before_path.as_deref());
+            hash_opt_str(&mut hasher, sources.after_path.as_deref());
+            hash_svg_blob(&mut hasher, &sources.before);
+            hash_svg_blob(&mut hasher, &sources.after);
+        }
+        None => hasher.update([0]),
+    }
+    DiffContentDigest(hasher.finalize().into())
+}
+
+/// Active view selection passed into [`load_status_and_diff`] so the selected
+/// file's diff can be prefetched in parallel with line-stat numstats.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GitDiffRefreshRequest {
+    pub scope: GitDiffScope,
+    pub selected_path: Option<String>,
+    pub filter_query: String,
+}
+
+/// Prefetched diff for the active target file produced alongside [`GitStatusResult`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrefetchedFileDiff {
+    pub repo_path: String,
+    pub scope: GitDiffScope,
+    pub diff: Result<LoadedFileDiff, String>,
+    pub svg: Option<SvgDiffSources>,
+    pub digest: Option<DiffContentDigest>,
+}
+
+/// Combined output of a 2-stage parallel status + active-file diff refresh.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitDiffRefreshOutput {
+    pub status: GitStatusResult,
+    pub prefetched: Option<PrefetchedFileDiff>,
+}
+
 /// Parse a local `/diff [all|staged|unstaged]` command.
 /// Only matches when the entire single-line draft is the command itself.
 pub fn diff_command(input: &str) -> Option<Option<GitDiffScope>> {
@@ -260,13 +378,14 @@ pub fn diff_command(input: &str) -> Option<Option<GitDiffScope>> {
 /// Runs only a single `git status --porcelain=v1 -z` without line-stat diffs.
 /// Returns `Ok(None)` when `workspace` is not a Git repository or Git is unavailable.
 pub fn load_tree_status(workspace: &Path) -> Result<Option<crate::file_tree::GitTreeStatus>> {
-    let RepoInfo {
+    let RepoLayout {
         repo_root,
         workspace_prefix,
-        ..
-    } = match resolve_repo(workspace, false)? {
-        RepoResolution::Ready(info) => info,
-        RepoResolution::NotAGitRepo | RepoResolution::GitUnavailable(_) => return Ok(None),
+    } = match resolve_repo_layout(workspace)? {
+        RepoLayoutResolution::Ready(layout) => layout,
+        RepoLayoutResolution::NotAGitRepo | RepoLayoutResolution::GitUnavailable(_) => {
+            return Ok(None);
+        }
     };
 
     let mut status_args: Vec<&str> = vec![
@@ -297,70 +416,215 @@ pub fn load_tree_status(workspace: &Path) -> Result<Option<crate::file_tree::Git
 
 /// Inspect the Git repository and working-tree status for `workspace`.
 pub fn load_status(workspace: &Path) -> Result<GitStatusResult> {
-    let RepoInfo {
+    Ok(load_status_internal(workspace, None)?.status)
+}
+
+/// Inspect the Git repository status and prefetch the active target file's diff
+/// in parallel within a 2-stage pipeline (layout+status in Stage 1, deduplicated
+/// numstats + active-file diff in Stage 2).
+pub fn load_status_and_diff(
+    workspace: &Path,
+    request: GitDiffRefreshRequest,
+) -> Result<GitDiffRefreshOutput> {
+    load_status_internal(workspace, Some(request))
+}
+
+fn load_status_internal(
+    workspace: &Path,
+    prefetch: Option<GitDiffRefreshRequest>,
+) -> Result<GitDiffRefreshOutput> {
+    // Stage 1: resolve repo layout and run porcelain v2 + branch status in parallel.
+    let (layout_res, status_res) = thread::scope(|scope| {
+        let layout_handle = scope.spawn(|| resolve_repo_layout(workspace));
+        let status_handle = scope.spawn(|| {
+            run_git(
+                workspace,
+                [
+                    "-c",
+                    "core.quotepath=false",
+                    "status",
+                    "--porcelain=v2",
+                    "--branch",
+                    "-z",
+                    "--untracked-files=all",
+                    "--",
+                    ".",
+                ],
+                MAX_STATUS_BYTES,
+                GIT_TIMEOUT,
+            )
+        });
+        (
+            layout_handle.join().expect("resolve_repo_layout panicked"),
+            status_handle.join().expect("git status panicked"),
+        )
+    });
+
+    let RepoLayout {
         repo_root,
         workspace_prefix,
-        has_head,
-        empty_tree_oid,
-        branch,
-        ..
-    } = match resolve_repo(workspace, false)? {
-        RepoResolution::Ready(info) => info,
-        RepoResolution::NotAGitRepo => return Ok(GitStatusResult::NotAGitRepo),
-        RepoResolution::GitUnavailable(msg) => return Ok(GitStatusResult::GitUnavailable(msg)),
+    } = match layout_res? {
+        RepoLayoutResolution::Ready(layout) => layout,
+        RepoLayoutResolution::NotAGitRepo => {
+            return Ok(GitDiffRefreshOutput {
+                status: GitStatusResult::NotAGitRepo,
+                prefetched: None,
+            });
+        }
+        RepoLayoutResolution::GitUnavailable(msg) => {
+            return Ok(GitDiffRefreshOutput {
+                status: GitStatusResult::GitUnavailable(msg),
+                prefetched: None,
+            });
+        }
     };
 
-    let mut status_args: Vec<&str> = vec![
-        "-c",
-        "core.quotepath=false",
-        "status",
-        "--porcelain=v1",
-        "-z",
-        "--untracked-files=all",
-    ];
-    if !workspace_prefix.is_empty() {
-        status_args.push("--");
-        status_args.push(&workspace_prefix);
-    }
-
-    let status_out = run_git(&repo_root, status_args, MAX_STATUS_BYTES, GIT_TIMEOUT)
-        .map_err(|err| anyhow!("Failed to read git status: {err}"))?;
+    let status_out = status_res.map_err(|err| anyhow!("Failed to read git status: {err}"))?;
     if !status_out.status.success() {
         let stderr = String::from_utf8_lossy(&status_out.stderr);
         return Err(anyhow!("git status failed: {}", stderr.trim()));
     }
 
-    let mut files = parse_porcelain_z(&status_out.stdout, &workspace_prefix);
+    let ParsedPorcelainV2 {
+        has_head,
+        branch,
+        mut files,
+    } = parse_porcelain_v2_z(&status_out.stdout, &workspace_prefix);
+
+    files.sort_by(|a, b| a.display_path.cmp(&b.display_path));
+
+    let empty_tree_oid = if !has_head {
+        compute_empty_tree_oid(&repo_root)
+    } else {
+        None
+    };
 
     let has_tracked = files.iter().any(|f| !f.is_untracked());
     let has_staged = files.iter().any(|f| f.staged_status.is_some());
     let has_unstaged_tracked = files
         .iter()
         .any(|f| f.unstaged_status.is_some() && !f.is_untracked());
+    let has_conflicted = files.iter().any(|f| f.is_conflicted());
 
-    let all_numstats = if has_tracked {
-        let base_ref = if has_head {
+    // Deduplicate identical numstat queries when only one side has tracked changes:
+    // - No staged changes and no conflicts => HEAD == index => `git diff HEAD` == `git diff`.
+    // - Only staged changes and no conflicts => index == worktree => `git diff HEAD` == `git diff --cached`.
+    let reuse_unstaged_for_all =
+        has_tracked && !has_staged && has_unstaged_tracked && !has_conflicted;
+    let reuse_staged_for_all =
+        has_tracked && has_staged && !has_unstaged_tracked && !has_conflicted;
+    let all_base_ref = if has_tracked && !reuse_unstaged_for_all && !reuse_staged_for_all {
+        if has_head {
             Some("HEAD")
         } else {
             empty_tree_oid.as_deref()
-        };
-        base_ref
-            .map(|rev| load_numstats(&repo_root, &[rev], &workspace_prefix))
-            .unwrap_or_default()
+        }
     } else {
-        HashMap::new()
+        None
     };
 
-    let staged_numstats = if has_staged {
-        load_numstats(&repo_root, &["--cached"], &workspace_prefix)
-    } else {
-        HashMap::new()
+    let prefetch_target = prefetch.and_then(|req| {
+        let query_lower = req.filter_query.trim().to_ascii_lowercase();
+        let mut first_visible: Option<&GitChangedFile> = None;
+        let mut matched_selected: Option<&GitChangedFile> = None;
+        for file in files
+            .iter()
+            .filter(|f| f.in_scope(req.scope) && f.matches_filter_lower(&query_lower))
+        {
+            if first_visible.is_none() {
+                first_visible = Some(file);
+            }
+            if req.selected_path.as_deref() == Some(file.repo_path.as_str()) {
+                matched_selected = Some(file);
+                break;
+            }
+        }
+        matched_selected
+            .or(first_visible)
+            .cloned()
+            .map(|file| (req.scope, file))
+    });
+
+    let base_snapshot = GitRepoSnapshot {
+        repo_root: repo_root.clone(),
+        workspace_prefix: workspace_prefix.clone(),
+        branch: branch.clone(),
+        has_head,
+        empty_tree_oid: empty_tree_oid.clone(),
+        files: Vec::new(),
     };
 
-    let unstaged_numstats = if has_unstaged_tracked {
-        load_numstats(&repo_root, &[], &workspace_prefix)
+    // Stage 2: run only needed numstat diffs and the active file's diff in parallel.
+    let (all_numstats_raw, staged_numstats, unstaged_numstats, prefetched) =
+        thread::scope(|scope| {
+            let all_handle = all_base_ref.map(|rev| {
+                let root = &repo_root;
+                let prefix = workspace_prefix.as_str();
+                scope.spawn(move || load_numstats(root, &[rev], prefix))
+            });
+            let staged_handle = has_staged.then(|| {
+                let root = &repo_root;
+                let prefix = workspace_prefix.as_str();
+                scope.spawn(move || load_numstats(root, &["--cached"], prefix))
+            });
+            let unstaged_handle = has_unstaged_tracked.then(|| {
+                let root = &repo_root;
+                let prefix = workspace_prefix.as_str();
+                scope.spawn(move || load_numstats(root, &[], prefix))
+            });
+            let diff_handle = prefetch_target.map(|(diff_scope, target_file)| {
+                let snap = &base_snapshot;
+                scope.spawn(move || {
+                    let repo_path = target_file.repo_path.clone();
+                    match load_file_diff(snap, &target_file, diff_scope) {
+                        Ok(loaded) => {
+                            let is_svg = is_svg_path(&target_file.repo_path)
+                                || target_file
+                                    .old_repo_path
+                                    .as_deref()
+                                    .is_some_and(is_svg_path);
+                            let svg = (is_svg && !matches!(loaded, LoadedFileDiff::Empty(_)))
+                                .then(|| load_svg_diff_sources(snap, &target_file, diff_scope))
+                                .filter(SvgDiffSources::has_any_side);
+                            let digest = diff_content_digest(&loaded, svg.as_ref());
+                            PrefetchedFileDiff {
+                                repo_path,
+                                scope: diff_scope,
+                                diff: Ok(loaded),
+                                svg,
+                                digest: Some(digest),
+                            }
+                        }
+                        Err(err) => PrefetchedFileDiff {
+                            repo_path,
+                            scope: diff_scope,
+                            diff: Err(format!("{err:#}")),
+                            svg: None,
+                            digest: None,
+                        },
+                    }
+                })
+            });
+
+            let all_map = all_handle
+                .map(|h| h.join().expect("all numstat panicked"))
+                .unwrap_or_default();
+            let staged_map = staged_handle
+                .map(|h| h.join().expect("staged numstat panicked"))
+                .unwrap_or_default();
+            let unstaged_map = unstaged_handle
+                .map(|h| h.join().expect("unstaged numstat panicked"))
+                .unwrap_or_default();
+            let prefetched = diff_handle.map(|h| h.join().expect("prefetched file diff panicked"));
+            (all_map, staged_map, unstaged_map, prefetched)
+        });
+
+    let all_numstats = if reuse_unstaged_for_all {
+        &unstaged_numstats
+    } else if reuse_staged_for_all {
+        &staged_numstats
     } else {
-        HashMap::new()
+        &all_numstats_raw
     };
 
     for file in &mut files {
@@ -369,16 +633,17 @@ pub fn load_status(workspace: &Path) -> Result<GitStatusResult> {
         file.unstaged_stats = unstaged_numstats.get(&file.repo_path).copied();
     }
 
-    files.sort_by(|a, b| a.display_path.cmp(&b.display_path));
-
-    Ok(GitStatusResult::Ready(GitRepoSnapshot {
-        repo_root,
-        workspace_prefix,
-        branch,
-        has_head,
-        empty_tree_oid,
-        files,
-    }))
+    Ok(GitDiffRefreshOutput {
+        status: GitStatusResult::Ready(GitRepoSnapshot {
+            repo_root,
+            workspace_prefix,
+            branch,
+            has_head,
+            empty_tree_oid,
+            files,
+        }),
+        prefetched,
+    })
 }
 
 fn load_numstats(
@@ -441,6 +706,182 @@ pub(crate) fn strip_workspace_prefix(path: &str, workspace_prefix: &str) -> Stri
     }
 }
 
+fn combine_staged_unstaged_status(
+    staged: Option<GitFileStatus>,
+    unstaged: Option<GitFileStatus>,
+) -> GitFileStatus {
+    match (staged, unstaged) {
+        (Some(GitFileStatus::Added), Some(GitFileStatus::Deleted)) => GitFileStatus::Deleted,
+        (Some(GitFileStatus::Added), _) => GitFileStatus::Added,
+        (Some(GitFileStatus::Renamed), Some(GitFileStatus::Deleted))
+        | (Some(GitFileStatus::Copied), Some(GitFileStatus::Deleted)) => GitFileStatus::Deleted,
+        (Some(GitFileStatus::Renamed), _) => GitFileStatus::Renamed,
+        (Some(GitFileStatus::Copied), _) => GitFileStatus::Copied,
+        (Some(GitFileStatus::Deleted), _) | (_, Some(GitFileStatus::Deleted)) => {
+            GitFileStatus::Deleted
+        }
+        (Some(GitFileStatus::TypeChanged), _) | (_, Some(GitFileStatus::TypeChanged)) => {
+            GitFileStatus::TypeChanged
+        }
+        (Some(s), _) => s,
+        (None, Some(u)) => u,
+        (None, None) => GitFileStatus::Modified,
+    }
+}
+
+fn nth_space_tail(bytes: &[u8], spaces: usize) -> Option<&[u8]> {
+    let mut seen = 0usize;
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == b' ' {
+            seen += 1;
+            if seen == spaces {
+                return Some(&bytes[idx + 1..]);
+            }
+        }
+    }
+    None
+}
+
+pub(crate) struct ParsedPorcelainV2 {
+    pub has_head: bool,
+    pub branch: String,
+    pub files: Vec<GitChangedFile>,
+}
+
+/// Parse `git status --porcelain=v2 --branch -z` bytes into branch metadata and changed files.
+pub(crate) fn parse_porcelain_v2_z(bytes: &[u8], workspace_prefix: &str) -> ParsedPorcelainV2 {
+    let mut head_oid: Option<String> = None;
+    let mut branch_head: Option<String> = None;
+    let mut files = Vec::new();
+    let mut tokens = bytes.split(|&b| b == 0);
+
+    while let Some(token) = tokens.next() {
+        if token.is_empty() {
+            continue;
+        }
+        if let Some(rest) = token.strip_prefix(b"# ") {
+            if let Some(oid) = rest.strip_prefix(b"branch.oid ") {
+                let text = String::from_utf8_lossy(oid).trim().to_owned();
+                if !text.is_empty() && text != "(initial)" {
+                    head_oid = Some(text);
+                }
+            } else if let Some(head) = rest.strip_prefix(b"branch.head ") {
+                let text = String::from_utf8_lossy(head).trim().to_owned();
+                if !text.is_empty() {
+                    branch_head = Some(text);
+                }
+            }
+            continue;
+        }
+
+        match token[0] {
+            b'1' if token.len() > 4 && token[1] == b' ' && token[4] == b' ' => {
+                let Some(path_bytes) = nth_space_tail(token, 8) else {
+                    continue;
+                };
+                let repo_path = String::from_utf8_lossy(path_bytes).into_owned();
+                let staged_status = status_from_char(token[2]);
+                let unstaged_status = status_from_char(token[3]);
+                let all_status = combine_staged_unstaged_status(staged_status, unstaged_status);
+                let display_path = strip_workspace_prefix(&repo_path, workspace_prefix);
+                files.push(GitChangedFile {
+                    repo_path,
+                    display_path,
+                    old_repo_path: None,
+                    old_display_path: None,
+                    staged_status,
+                    unstaged_status,
+                    all_status,
+                    all_stats: None,
+                    staged_stats: None,
+                    unstaged_stats: None,
+                });
+            }
+            b'2' if token.len() > 4 && token[1] == b' ' && token[4] == b' ' => {
+                let Some(path_bytes) = nth_space_tail(token, 9) else {
+                    let _ = tokens.next();
+                    continue;
+                };
+                let old_repo_path = tokens
+                    .next()
+                    .map(|raw| String::from_utf8_lossy(raw).into_owned());
+                let repo_path = String::from_utf8_lossy(path_bytes).into_owned();
+                let staged_status = status_from_char(token[2]);
+                let unstaged_status = status_from_char(token[3]);
+                let all_status = combine_staged_unstaged_status(staged_status, unstaged_status);
+                let display_path = strip_workspace_prefix(&repo_path, workspace_prefix);
+                let old_display_path = old_repo_path
+                    .as_deref()
+                    .map(|p| strip_workspace_prefix(p, workspace_prefix));
+                files.push(GitChangedFile {
+                    repo_path,
+                    display_path,
+                    old_repo_path,
+                    old_display_path,
+                    staged_status,
+                    unstaged_status,
+                    all_status,
+                    all_stats: None,
+                    staged_stats: None,
+                    unstaged_stats: None,
+                });
+            }
+            b'u' if token.len() > 4 && token[1] == b' ' && token[4] == b' ' => {
+                let Some(path_bytes) = nth_space_tail(token, 10) else {
+                    continue;
+                };
+                let repo_path = String::from_utf8_lossy(path_bytes).into_owned();
+                let display_path = strip_workspace_prefix(&repo_path, workspace_prefix);
+                files.push(GitChangedFile {
+                    repo_path,
+                    display_path,
+                    old_repo_path: None,
+                    old_display_path: None,
+                    staged_status: None,
+                    unstaged_status: Some(GitFileStatus::Conflicted),
+                    all_status: GitFileStatus::Conflicted,
+                    all_stats: None,
+                    staged_stats: None,
+                    unstaged_stats: None,
+                });
+            }
+            b'?' if token.len() > 2 && token[1] == b' ' => {
+                let repo_path = String::from_utf8_lossy(&token[2..]).into_owned();
+                let display_path = strip_workspace_prefix(&repo_path, workspace_prefix);
+                files.push(GitChangedFile {
+                    repo_path,
+                    display_path,
+                    old_repo_path: None,
+                    old_display_path: None,
+                    staged_status: None,
+                    unstaged_status: Some(GitFileStatus::Untracked),
+                    all_status: GitFileStatus::Untracked,
+                    all_stats: None,
+                    staged_stats: None,
+                    unstaged_stats: None,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    let has_head = head_oid.is_some();
+    let branch = match branch_head.as_deref() {
+        Some("(detached)") => match &head_oid {
+            Some(oid) => format!("detached @ {}", &oid[..oid.len().min(7)]),
+            None => "Unborn branch".into(),
+        },
+        Some(name) if !name.is_empty() => name.to_owned(),
+        _ => "Unborn branch".into(),
+    };
+
+    ParsedPorcelainV2 {
+        has_head,
+        branch,
+        files,
+    }
+}
+
 /// Parse `git status --porcelain=v1 -z` bytes.
 pub(crate) fn parse_porcelain_z(bytes: &[u8], workspace_prefix: &str) -> Vec<GitChangedFile> {
     let mut files = Vec::new();
@@ -479,27 +920,7 @@ pub(crate) fn parse_porcelain_z(bytes: &[u8], workspace_prefix: &str) -> Vec<Git
         } else {
             let staged = status_from_char(x);
             let unstaged = status_from_char(y);
-            let combined = match (staged, unstaged) {
-                (Some(GitFileStatus::Added), Some(GitFileStatus::Deleted)) => {
-                    GitFileStatus::Deleted
-                }
-                (Some(GitFileStatus::Added), _) => GitFileStatus::Added,
-                (Some(GitFileStatus::Renamed), Some(GitFileStatus::Deleted))
-                | (Some(GitFileStatus::Copied), Some(GitFileStatus::Deleted)) => {
-                    GitFileStatus::Deleted
-                }
-                (Some(GitFileStatus::Renamed), _) => GitFileStatus::Renamed,
-                (Some(GitFileStatus::Copied), _) => GitFileStatus::Copied,
-                (Some(GitFileStatus::Deleted), _) | (_, Some(GitFileStatus::Deleted)) => {
-                    GitFileStatus::Deleted
-                }
-                (Some(GitFileStatus::TypeChanged), _) | (_, Some(GitFileStatus::TypeChanged)) => {
-                    GitFileStatus::TypeChanged
-                }
-                (Some(s), _) => s,
-                (None, Some(u)) => u,
-                (None, None) => GitFileStatus::Modified,
-            };
+            let combined = combine_staged_unstaged_status(staged, unstaged);
             (staged, unstaged, combined)
         };
 
@@ -1267,5 +1688,135 @@ mod tests {
             Some(&GitFileStatus::Untracked)
         );
         assert_eq!(sub_status.dirs.get("src"), Some(&GitFileStatus::Modified));
+    }
+
+    #[test]
+    fn porcelain_v2_parses_branch_detached_conflicts_renames_and_untracked() {
+        let raw = concat!(
+            "# branch.oid 0123456789abcdef0123456789abcdef01234567\0",
+            "# branch.head (detached)\0",
+            "1 MM N... 100644 100644 100644 aaaa bbbb crates/app/src/lib.rs\0",
+            "2 R. N... 100644 100644 100644 aaaa bbbb R100 crates/app/new name.rs\0crates/app/old name.rs\0",
+            "u UU N... 100644 100644 100644 100644 1111 2222 3333 crates/app/conflict.rs\0",
+            "? crates/app/untracked file.txt\0",
+            "! crates/app/ignored.log\0",
+        );
+        let parsed = parse_porcelain_v2_z(raw.as_bytes(), "crates/app/");
+        assert!(parsed.has_head);
+        assert_eq!(parsed.branch, "detached @ 0123456");
+        assert_eq!(parsed.files.len(), 4);
+
+        assert_eq!(parsed.files[0].display_path, "src/lib.rs");
+        assert_eq!(parsed.files[0].staged_status, Some(GitFileStatus::Modified));
+        assert_eq!(
+            parsed.files[0].unstaged_status,
+            Some(GitFileStatus::Modified)
+        );
+
+        assert_eq!(parsed.files[1].display_path, "new name.rs");
+        assert_eq!(
+            parsed.files[1].old_display_path.as_deref(),
+            Some("old name.rs")
+        );
+        assert_eq!(parsed.files[1].all_status, GitFileStatus::Renamed);
+
+        assert_eq!(parsed.files[2].display_path, "conflict.rs");
+        assert_eq!(parsed.files[2].all_status, GitFileStatus::Conflicted);
+
+        assert_eq!(parsed.files[3].display_path, "untracked file.txt");
+        assert_eq!(parsed.files[3].all_status, GitFileStatus::Untracked);
+
+        let unborn = parse_porcelain_v2_z(
+            b"# branch.oid (initial)\0# branch.head main\0? hello.txt\0",
+            "",
+        );
+        assert!(!unborn.has_head);
+        assert_eq!(unborn.branch, "main");
+        assert_eq!(unborn.files.len(), 1);
+    }
+
+    #[test]
+    fn load_status_and_diff_deduplicates_numstats_and_prefetches_active_file() {
+        let dir = init_repo();
+        fs::write(dir.path().join("a.rs"), "fn a() -> i32 { 1 }\n").unwrap();
+        fs::write(dir.path().join("b.rs"), "fn b() -> i32 { 1 }\n").unwrap();
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-m", "initial"]);
+
+        // Case 1: unstaged-only changes (deduplicated numstat reused for All & Unstaged).
+        fs::write(dir.path().join("a.rs"), "fn a() -> i32 { 2 }\n// extra\n").unwrap();
+        let out1 = load_status_and_diff(
+            dir.path(),
+            GitDiffRefreshRequest {
+                scope: GitDiffScope::All,
+                selected_path: Some("a.rs".into()),
+                filter_query: String::new(),
+            },
+        )
+        .unwrap();
+        let GitStatusResult::Ready(snap1) = out1.status else {
+            panic!("expected ready status");
+        };
+        assert_eq!(snap1.files.len(), 1);
+        assert_eq!(snap1.files[0].all_stats, snap1.files[0].unstaged_stats);
+        assert_eq!(snap1.files[0].all_stats.unwrap().additions, 2);
+        assert_eq!(snap1.files[0].all_stats.unwrap().deletions, 1);
+        assert_eq!(snap1.files[0].staged_stats, None);
+        let pre1 = out1.prefetched.expect("prefetched a.rs diff");
+        assert_eq!(pre1.repo_path, "a.rs");
+        let digest1 = pre1.digest.clone().expect("digest");
+
+        // Repeat with identical content -> identical digest.
+        let out1_repeat = load_status_and_diff(
+            dir.path(),
+            GitDiffRefreshRequest {
+                scope: GitDiffScope::All,
+                selected_path: Some("a.rs".into()),
+                filter_query: String::new(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            out1_repeat.prefetched.unwrap().digest,
+            Some(digest1.clone())
+        );
+
+        // Case 2: staged-only changes (deduplicated numstat reused for All & Staged).
+        git(dir.path(), &["add", "a.rs"]);
+        let out2 = load_status_and_diff(
+            dir.path(),
+            GitDiffRefreshRequest {
+                scope: GitDiffScope::Staged,
+                selected_path: Some("missing.rs".into()),
+                filter_query: String::new(),
+            },
+        )
+        .unwrap();
+        let GitStatusResult::Ready(snap2) = out2.status else {
+            panic!("expected ready status");
+        };
+        assert_eq!(snap2.files[0].all_stats, snap2.files[0].staged_stats);
+        assert_eq!(snap2.files[0].unstaged_stats, None);
+        // Selected path missing -> falls back to first visible file.
+        let pre2 = out2.prefetched.expect("fallback prefetch");
+        assert_eq!(pre2.repo_path, "a.rs");
+
+        // Case 3: edit a.rs further -> digest changes.
+        fs::write(
+            dir.path().join("a.rs"),
+            "fn a() -> i32 { 3 }\n// extra\n// more\n",
+        )
+        .unwrap();
+        let out3 = load_status_and_diff(
+            dir.path(),
+            GitDiffRefreshRequest {
+                scope: GitDiffScope::All,
+                selected_path: Some("a.rs".into()),
+                filter_query: String::new(),
+            },
+        )
+        .unwrap();
+        let pre3 = out3.prefetched.expect("updated prefetch");
+        assert_ne!(pre3.digest, Some(digest1));
     }
 }

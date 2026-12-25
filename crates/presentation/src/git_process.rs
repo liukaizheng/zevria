@@ -6,10 +6,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Condvar, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -49,11 +46,58 @@ impl std::fmt::Display for GitRunError {
 
 impl std::error::Error for GitRunError {}
 
+#[derive(Default)]
+struct PipeWaitState {
+    done_pipes: u8,
+    stdout_overflow: bool,
+    stderr_overflow: bool,
+}
+
+struct PipeWait {
+    state: Mutex<PipeWaitState>,
+    changed: Condvar,
+}
+
+impl PipeWait {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(PipeWaitState::default()),
+            changed: Condvar::new(),
+        })
+    }
+
+    fn mark_overflow(&self, is_stdout: bool) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if is_stdout {
+            state.stdout_overflow = true;
+        } else {
+            state.stderr_overflow = true;
+        }
+        self.changed.notify_all();
+    }
+
+    fn mark_done(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.done_pipes = state.done_pipes.saturating_add(1);
+        self.changed.notify_all();
+    }
+}
+
+struct PipeDoneGuard(Arc<PipeWait>);
+
+impl Drop for PipeDoneGuard {
+    fn drop(&mut self) {
+        self.0.mark_done();
+    }
+}
+
 fn read_bounded(
     mut stream: impl io::Read,
     cap: usize,
-    overflow: Arc<AtomicBool>,
+    wait: Arc<PipeWait>,
+    is_stdout: bool,
 ) -> io::Result<Result<Vec<u8>, usize>> {
+    let _done = PipeDoneGuard(Arc::clone(&wait));
     let mut out = Vec::new();
     let mut chunk = [0u8; 16 * 1024];
     loop {
@@ -62,7 +106,7 @@ fn read_bounded(
             return Ok(Ok(out));
         }
         if out.len().saturating_add(n) > cap {
-            overflow.store(true, Ordering::Relaxed);
+            wait.mark_overflow(is_stdout);
             return Ok(Err(cap));
         }
         out.extend_from_slice(&chunk[..n]);
@@ -100,32 +144,57 @@ where
 
     let stdout_pipe = child.stdout.take().expect("piped stdout");
     let stderr_pipe = child.stderr.take().expect("piped stderr");
-    let stdout_overflow = Arc::new(AtomicBool::new(false));
-    let stderr_overflow = Arc::new(AtomicBool::new(false));
+    let wait = PipeWait::new();
 
-    let out_flag = Arc::clone(&stdout_overflow);
-    let stdout_thread = thread::spawn(move || read_bounded(stdout_pipe, stdout_cap, out_flag));
-    let err_flag = Arc::clone(&stderr_overflow);
+    let out_wait = Arc::clone(&wait);
+    let stdout_thread =
+        thread::spawn(move || read_bounded(stdout_pipe, stdout_cap, out_wait, true));
+    let err_wait = Arc::clone(&wait);
     let stderr_thread =
-        thread::spawn(move || read_bounded(stderr_pipe, MAX_STDERR_BYTES, err_flag));
+        thread::spawn(move || read_bounded(stderr_pipe, MAX_STDERR_BYTES, err_wait, false));
 
     let deadline = Instant::now() + timeout;
+    {
+        let mut guard = wait.state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if guard.stdout_overflow {
+                drop(guard);
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_thread.join();
+                let _ = stderr_thread.join();
+                return Err(GitRunError::OutputLimit(stdout_cap));
+            }
+            if guard.stderr_overflow {
+                drop(guard);
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_thread.join();
+                let _ = stderr_thread.join();
+                return Err(GitRunError::OutputLimit(MAX_STDERR_BYTES));
+            }
+            if guard.done_pipes >= 2 {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                drop(guard);
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_thread.join();
+                let _ = stderr_thread.join();
+                return Err(GitRunError::TimedOut(timeout));
+            }
+            let (next_guard, _) = wait
+                .changed
+                .wait_timeout(guard, remaining)
+                .unwrap_or_else(|e| e.into_inner());
+            guard = next_guard;
+        }
+    }
+
     let mut sleep_ms = 1u64;
     let status = loop {
-        if stdout_overflow.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = stdout_thread.join();
-            let _ = stderr_thread.join();
-            return Err(GitRunError::OutputLimit(stdout_cap));
-        }
-        if stderr_overflow.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = stdout_thread.join();
-            let _ = stderr_thread.join();
-            return Err(GitRunError::OutputLimit(MAX_STDERR_BYTES));
-        }
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {
@@ -137,7 +206,7 @@ where
                     return Err(GitRunError::TimedOut(timeout));
                 }
                 thread::sleep(Duration::from_millis(sleep_ms));
-                sleep_ms = (sleep_ms * 2).min(10);
+                sleep_ms = (sleep_ms * 2).min(5);
             }
             Err(err) => {
                 let _ = child.kill();
@@ -171,6 +240,19 @@ where
         stdout,
         stderr,
     })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RepoLayout {
+    pub repo_root: PathBuf,
+    pub workspace_prefix: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RepoLayoutResolution {
+    Ready(RepoLayout),
+    NotAGitRepo,
+    GitUnavailable(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -234,7 +316,7 @@ pub(crate) fn resolve_branch(repo_root: &Path, has_head: bool) -> String {
     "Unborn branch".into()
 }
 
-pub(crate) fn resolve_repo(workspace: &Path, always_empty_tree: bool) -> Result<RepoResolution> {
+pub(crate) fn resolve_repo_layout(workspace: &Path) -> Result<RepoLayoutResolution> {
     let rev_parse = match run_git(
         workspace,
         [
@@ -248,7 +330,7 @@ pub(crate) fn resolve_repo(workspace: &Path, always_empty_tree: bool) -> Result<
     ) {
         Ok(output) => output,
         Err(GitRunError::NotFound) => {
-            return Ok(RepoResolution::GitUnavailable(
+            return Ok(RepoLayoutResolution::GitUnavailable(
                 "Git is not installed or could not be found on PATH.".into(),
             ));
         }
@@ -256,7 +338,7 @@ pub(crate) fn resolve_repo(workspace: &Path, always_empty_tree: bool) -> Result<
     };
 
     if !rev_parse.status.success() {
-        return Ok(RepoResolution::NotAGitRepo);
+        return Ok(RepoLayoutResolution::NotAGitRepo);
     }
 
     let rev_text = String::from_utf8_lossy(&rev_parse.stdout);
@@ -265,14 +347,30 @@ pub(crate) fn resolve_repo(workspace: &Path, always_empty_tree: bool) -> Result<
         .split('\n')
         .map(|l| l.trim_end_matches('\r'));
     let Some(toplevel) = lines.next().filter(|s| !s.is_empty()) else {
-        return Ok(RepoResolution::NotAGitRepo);
+        return Ok(RepoLayoutResolution::NotAGitRepo);
     };
     let workspace_prefix = lines.next().unwrap_or_default().to_owned();
     let inside = lines.next().unwrap_or_default();
     if inside != "true" {
-        return Ok(RepoResolution::NotAGitRepo);
+        return Ok(RepoLayoutResolution::NotAGitRepo);
     }
-    let repo_root = PathBuf::from(toplevel);
+    Ok(RepoLayoutResolution::Ready(RepoLayout {
+        repo_root: PathBuf::from(toplevel),
+        workspace_prefix,
+    }))
+}
+
+pub(crate) fn resolve_repo(workspace: &Path, always_empty_tree: bool) -> Result<RepoResolution> {
+    let RepoLayout {
+        repo_root,
+        workspace_prefix,
+    } = match resolve_repo_layout(workspace)? {
+        RepoLayoutResolution::Ready(layout) => layout,
+        RepoLayoutResolution::NotAGitRepo => return Ok(RepoResolution::NotAGitRepo),
+        RepoLayoutResolution::GitUnavailable(msg) => {
+            return Ok(RepoResolution::GitUnavailable(msg));
+        }
+    };
 
     let head_oid = run_git(
         &repo_root,
