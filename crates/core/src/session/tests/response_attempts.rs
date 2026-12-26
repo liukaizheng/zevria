@@ -180,6 +180,7 @@ async fn every_model_exit_flushes_retry_trail_before_terminal_publication() {
             Arc::new(SkillCatalog::default()),
         )
         .unwrap();
+        engine.commit(saved_checkpoint()).unwrap();
         let (events, mut receiver) = session_event_channel(256);
         engine
             .handle_command(
@@ -195,6 +196,16 @@ async fn every_model_exit_flushes_retry_trail_before_terminal_publication() {
             .unwrap();
         assert!(dropped.load(Ordering::SeqCst));
         let items = zevria_transcript::transcript::load(&path).unwrap();
+        // Only a committed native reply counts, not partial output or hosted
+        // activity retained for display after failure or cancellation.
+        let mut restored = ContextAccounting::default();
+        restored.recompute_arming(&items);
+        for context in [&engine.context, &restored] {
+            assert_eq!(
+                context.is_armed(ModelRole::Build),
+                exit == Outcome::Completed
+            );
+        }
         let attempts = items
             .iter()
             .filter_map(|item| {

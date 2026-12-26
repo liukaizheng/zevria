@@ -1054,6 +1054,90 @@ async fn manual_compaction_without_a_prompt_makes_no_model_request_or_checkpoint
     );
 }
 
+#[test]
+fn arming_depends_on_the_last_checkpoint_or_output_not_batch_boundaries() {
+    let (artifact, _) = ready_plan_fixture();
+    let pending = [
+        TranscriptItem::Plan(Box::new(PlanRecord::Handoff {
+            handoff: PlanHandoff::new(
+                zevria_workflow::PlanImplementationId::new(),
+                artifact,
+                "source",
+            ),
+        })),
+        TranscriptItem::Ensemble(Box::new(EnsembleRecord::ReportsReady {
+            run_id: EnsembleRunId::from_string("reports"),
+            synthesis_input: Message::user("pending synthesis"),
+            agents: vec![],
+        })),
+        TranscriptItem::Message(Message::user("pending input")),
+        TranscriptItem::Error {
+            error: "provider failure".into(),
+        },
+    ];
+    let result = successful_tool_result("call", "echo", "done");
+    for output in [
+        TranscriptItem::Message(Message::assistant("reply")),
+        TranscriptItem::Message(result.message().unwrap().clone()),
+        result,
+    ] {
+        let mut history = vec![output.clone(), saved_checkpoint()];
+        history.extend_from_slice(&pending);
+        let mut context = ContextAccounting::default();
+        context.on_committed(&history, |_| true);
+        assert!(!context.is_armed(ModelRole::Build));
+        let split = history.len();
+        history.push(output);
+        history.extend_from_slice(&pending);
+        context.on_committed(&history[split..], |_| true);
+        let mut restored = ContextAccounting::default();
+        restored.recompute_arming(&history);
+        for role in ModelRole::ALL {
+            assert!(context.is_armed(role));
+            assert!(restored.is_armed(role));
+        }
+    }
+}
+
+#[test]
+fn mode_changes_preserve_role_specific_arming_and_required_replies_rearm_all() {
+    let (_directory, writer) = test_transcript();
+    let mut engine = SessionEngine::new(
+        ScriptedProvider::new([]),
+        ToolServer::new().run(),
+        test_policies(),
+        writer,
+        test_skills(),
+    )
+    .unwrap()
+    .with_mode_management();
+    engine.commit(saved_checkpoint()).unwrap();
+    engine.context.reset_for_model_update(ModelRole::Build);
+    engine
+        .commit(RecordChange::anchored(
+            TurnAnchor::Append,
+            vec![TranscriptItem::Message(Message::user("pending"))],
+            SessionMode::Build,
+        ))
+        .unwrap();
+    for role in ModelRole::ALL {
+        assert_eq!(engine.context.is_armed(role), role == ModelRole::Build);
+    }
+    // Deferred workflow replies use the required (not record_completed) path.
+    engine
+        .commit(RecordChange::anchored(
+            TurnAnchor::Append,
+            vec![TranscriptItem::Message(Message::assistant("review"))],
+            SessionMode::Plan,
+        ))
+        .unwrap();
+    assert!(
+        ModelRole::ALL
+            .into_iter()
+            .all(|role| engine.context.is_armed(role))
+    );
+}
+
 #[tokio::test]
 async fn successful_checkpoint_is_not_automatically_recompacted_before_new_work() {
     let provider = ScriptedProvider::new([
@@ -1098,6 +1182,7 @@ async fn successful_checkpoint_is_not_automatically_recompacted_before_new_work(
         )
         .await
         .unwrap();
+    assert!(!engine.context.is_armed(ModelRole::Build));
     engine
         .handle_command(
             SessionCommand::Turn(crate::session::TurnCommand::Submit {
@@ -1112,6 +1197,7 @@ async fn successful_checkpoint_is_not_automatically_recompacted_before_new_work(
         .unwrap();
 
     assert_eq!(requests.lock().expect("requests").len(), 3);
+    assert!(engine.context.is_armed(ModelRole::Build));
 }
 
 #[tokio::test]

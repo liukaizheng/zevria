@@ -172,7 +172,8 @@ pub enum HistoryEntry {
     ImplementationFix(ImplementationFixHistory),
     JobNotice(zevria_foundation::CommandJobNotice, Option<NativeHeader>),
     Ensemble(EnsembleHistory),
-    CompactionDivider,
+    Compaction(crate::compaction::CompactionEntry),
+    CompactionIssue(crate::compaction::CompactionIssue),
     Error(String),
 }
 
@@ -317,8 +318,11 @@ impl HistoryEntry {
             Self::Conversation(entry) => entry.blocks.len(),
             Self::PlanArtifact(_) | Self::PlanHandoff(..) | Self::JobNotice(..) => 1,
             Self::Ensemble(ensemble) => ensemble.workers.len().saturating_add(1),
-            Self::CompactionDivider => 0,
-            Self::Error(_) | Self::ImplementationReviewStart(_) | Self::ImplementationFix(_) => 1,
+            Self::Compaction(_) => 0,
+            Self::CompactionIssue(_)
+            | Self::Error(_)
+            | Self::ImplementationReviewStart(_)
+            | Self::ImplementationFix(_) => 1,
         }
     }
 
@@ -332,7 +336,7 @@ impl HistoryEntry {
                 .blocks
                 .get(index)
                 .is_some_and(|block| block.visible(diagnostics_visible)),
-            Self::CompactionDivider => false,
+            Self::Compaction(_) => false,
             _ => index < self.selectable_upper_bound(),
         }
     }
@@ -451,11 +455,15 @@ fn selected_plain_text(entry: &HistoryEntry, content_index: usize) -> Option<Str
             Some(worker.copy_text())
         }
         HistoryEntry::JobNotice(notice, _) if content_index == 0 => Some(notice.text().to_owned()),
+        HistoryEntry::CompactionIssue(issue) if content_index == 0 => {
+            Some(issue.detail().to_owned())
+        }
         HistoryEntry::Error(error) if content_index == 0 => Some(error.clone()),
         HistoryEntry::PlanArtifact(_)
         | HistoryEntry::PlanHandoff(..)
         | HistoryEntry::JobNotice(..)
-        | HistoryEntry::CompactionDivider
+        | HistoryEntry::Compaction(_)
+        | HistoryEntry::CompactionIssue(_)
         | HistoryEntry::Error(_)
         | HistoryEntry::ImplementationReviewStart(_)
         | HistoryEntry::ImplementationFix(_) => None,
@@ -1040,10 +1048,6 @@ impl ConversationState {
         header: Option<NativeHeader>,
     ) {
         self.push_entry(HistoryEntry::JobNotice(notice, header));
-    }
-
-    pub fn push_compaction_divider(&mut self) {
-        self.push_entry(HistoryEntry::CompactionDivider);
     }
 
     pub fn push_user_turn(&mut self, message: Message, turn: DisplayTurn) {
@@ -1943,7 +1947,7 @@ mod tests {
             &[visible, empty]
         );
         assert!(conversation.represents_header(header));
-        conversation.commit_edit(empty, false);
+        conversation.commit_edit(empty, None);
         assert_eq!(conversation.represented_header_indices(header), &[visible]);
         assert!(conversation.represents_header(header));
     }
@@ -2002,7 +2006,7 @@ mod tests {
             ToolCallStatus::Finished,
         );
         conversation.push_entry(HistoryEntry::Error("error".into()));
-        conversation.push_entry(HistoryEntry::CompactionDivider);
+        conversation.push_entry(HistoryEntry::Compaction(crate::compaction::TEST_CHECKPOINT));
         let first = conversation.turn_starts(false);
         assert_eq!(first.len(), 1);
         assert_eq!(first[0].history_index, 0);
@@ -2022,7 +2026,7 @@ mod tests {
                 content_index: 0
             })
         );
-        conversation.commit_edit(second.history_index, false);
+        conversation.commit_edit(second.history_index, None);
         assert_eq!(conversation.reconcile_turn_start(second), None);
     }
 
@@ -2273,12 +2277,12 @@ mod tests {
             AgentRunStatus::Queued,
             None,
         );
-        let mut change = conversation.commit_edit(1, true);
+        let mut change = conversation.commit_edit(1, Some(crate::compaction::TEST_CHECKPOINT));
         assert_eq!(change.invalidate_from(), Some(1));
         assert_eq!(change.take_removed_ensemble_runs(), vec![run_id]);
         assert!(matches!(
             conversation.history().last(),
-            Some(HistoryEntry::CompactionDivider)
+            Some(HistoryEntry::Compaction(_))
         ));
     }
 }

@@ -78,6 +78,7 @@ mod native {
         ImageRead,
         CodeHeavy,
         TranscriptFolds,
+        Compaction,
         CodingSession,
         CodingSessionExpanded,
         Plan,
@@ -120,6 +121,7 @@ mod native {
                 Self::ImageRead => "image-read",
                 Self::CodeHeavy => "code-heavy-answer",
                 Self::TranscriptFolds => "transcript-folds",
+                Self::Compaction => "compaction",
                 Self::CodingSession => "coding-session",
                 Self::CodingSessionExpanded => "coding-session-expanded",
                 Self::Plan => "plan-review",
@@ -144,6 +146,20 @@ mod native {
             });
         std::fs::create_dir_all(&directory)?;
         let light = zevria_theme::ZEVRIA_GRAPHITE_LIGHT;
+        if std::env::var_os("ZEVRIA_DESKTOP_GALLERY_COMPACTION_ONLY").is_some() {
+            for (width, height) in [(720., 520.), (1240., 840.)] {
+                for (suffix, theme) in [("", zevria_theme::ZEVRIA_GRAPHITE), ("-light", light)] {
+                    capture(
+                        Scene::Compaction,
+                        width,
+                        height,
+                        theme,
+                        &directory.join(format!("compaction{suffix}-{width}.png")),
+                    )?;
+                }
+            }
+            return Ok(());
+        }
         if std::env::var_os("ZEVRIA_DESKTOP_GALLERY_FOLDS_ONLY").is_some() {
             for width in [720., 1240.] {
                 for (suffix, theme) in [("", zevria_theme::ZEVRIA_GRAPHITE), ("-light", light)] {
@@ -616,6 +632,17 @@ mod native {
                     cx.notify();
                 });
             }
+            if scene == Scene::Compaction {
+                controller.update(cx, |c, cx| {
+                    let turn_id = TurnId::new(1);
+                    for event in [
+                        TurnEvent::Started { turn_id, mode: SessionMode::Build, message: Message::user("Check whether reopening a session changes the next request."), file_selections: Default::default(), references: vec![] },
+                        TurnEvent::ModelCallStarted { turn_id, call: 1 },
+                        TurnEvent::Intermediate { turn_id, attempt_id: None, message: Message::assistant("The two histories match. I’ll compare the requests sent for counting next.") },
+                        TurnEvent::CompactionStarted { turn_id, trigger: zevria_model::CompactionTrigger::AutomaticMidTurn },
+                    ] { c.fixture_event(E::Turn(event), cx); }
+                });
+            }
             if scene == Scene::TranscriptFolds {
                 controller.update(cx, |c, cx| {
                     c.active_mut().unwrap().model.root.conversation.restore(fold_items());
@@ -934,6 +961,26 @@ references: Vec::new(), }), cx);
                 })?;
                 settle(&mut cx, window)?;
             }
+        }
+        if scene == Scene::Compaction {
+            let stem = output.file_stem().unwrap().to_string_lossy();
+            let live: image::RgbaImage = cx.capture_screenshot(window)?;
+            live.save(output.with_file_name(format!("{stem}-live.png")))?;
+            controller.update(&mut cx, |c, cx| {
+                let turn_id = TurnId::new(1);
+                for event in [
+                    TurnEvent::CompactionCompleted { turn_id, trigger: zevria_model::CompactionTrigger::AutomaticMidTurn, backend: zevria_model::CompactionBackend::LocalSummary },
+                    TurnEvent::ModelCallStarted { turn_id, call: 2 },
+                    TurnEvent::Completed { turn_id, attempt_id: None, message: Message::assistant("The requests match, including the instructions, tool declarations and message order.") },
+                ] { c.fixture_event(E::Turn(event), cx); }
+            });
+            settle(&mut cx, window)?;
+            let closed: image::RgbaImage = cx.capture_screenshot(window)?;
+            closed.save(output.with_file_name(format!("{stem}-closed.png")))?;
+            cx.update_window(window, |_, w, cx| {
+                w.within("context-boundary").click("block-disclosure", cx)
+            })?;
+            settle(&mut cx, window)?;
         }
         if scene == Scene::TranscriptFolds {
             for (mode, key) in [("earlier", "shift-cmd-r"), ("older", "alt-shift-cmd-r")] {

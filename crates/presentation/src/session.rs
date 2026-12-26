@@ -130,7 +130,11 @@ struct NetworkNotice {
 pub enum ActivePhase {
     AwaitingStart,
     Running(TurnTail),
-    Compacting { trigger: CompactionTrigger },
+    Compacting {
+        trigger: CompactionTrigger,
+        // Manual compaction can publish a fresh context before completion.
+        refreshed: Option<ModelRole>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -551,7 +555,8 @@ impl SessionState {
             active.phase,
             ActivePhase::Running(_)
                 | ActivePhase::Compacting {
-                    trigger: CompactionTrigger::AutomaticMidTurn
+                    trigger: CompactionTrigger::AutomaticMidTurn,
+                    ..
                 }
         ))
         .then_some((active.id, active.mode))
@@ -913,7 +918,10 @@ impl SessionState {
             kind,
             mode,
             role,
-            phase: ActivePhase::Compacting { trigger },
+            phase: ActivePhase::Compacting {
+                trigger,
+                refreshed: None,
+            },
         });
         Some(CompactionTransition { kind, trigger })
     }
@@ -926,15 +934,22 @@ impl SessionState {
         let SessionActivity::ActiveTurn(active) = &mut self.activity else {
             return None;
         };
-        if active.id != id
-            || !matches!(
-                active.phase,
-                ActivePhase::Compacting {
-                    trigger: active_trigger
-                } if active_trigger == trigger
-            )
-        {
+        let ActivePhase::Compacting {
+            trigger: active_trigger,
+            refreshed,
+        } = active.phase
+        else {
             return None;
+        };
+        if active.id != id || active_trigger != trigger {
+            return None;
+        }
+        // All roles now project different history. Keep measured responses,
+        // but never display a pre-checkpoint projection as the new context.
+        for role in ModelRole::ALL {
+            if refreshed != Some(role) {
+                self.telemetry[role.index()].context = None;
+            }
         }
         let transition = CompactionTransition {
             kind: active.kind,
@@ -1181,6 +1196,17 @@ impl SessionState {
     pub fn update_context_usage(&mut self, id: TurnId, snapshot: ContextTokenSnapshot) -> bool {
         if !self.accepts_active(id) {
             return false;
+        }
+        if let SessionActivity::ActiveTurn(ActiveTurn {
+            phase:
+                ActivePhase::Compacting {
+                    trigger: CompactionTrigger::Manual,
+                    refreshed,
+                },
+            ..
+        }) = &mut self.activity
+        {
+            *refreshed = Some(snapshot.model_role);
         }
         let slot = &mut self.telemetry[snapshot.model_role.index()];
         slot.observe_profile(&snapshot.profile);
@@ -1632,6 +1658,38 @@ mod tests {
             }
             assert_eq!(state.elapsed(), None);
         }
+    }
+
+    #[test]
+    fn checkpoint_invalidates_old_projections_but_preserves_a_manual_refresh() {
+        let mut state = SessionState::default();
+        let role = ModelRole::Build;
+        let snapshot = |tokens| ContextTokenSnapshot {
+            profile: ModelProfileRef::new("provider", "model"),
+            model_role: role,
+            projected_input_tokens: Some(tokens),
+            known_input_tokens: tokens,
+            unresolved_media: Default::default(),
+            source: zevria_model::ContextTokenSource::Exact,
+            automatic_trigger: 80_000,
+            input_token_limit: 100_000,
+            context_window_tokens: 128_000,
+        };
+        state.start_turn(TURN, SessionMode::Build, role).unwrap();
+        assert!(state.update_context_usage(TURN, snapshot(90_000)));
+        state.finish(TURN).unwrap();
+        let manual = CompactionTrigger::Manual;
+        state.compaction_started(TURN, manual, role).unwrap();
+        assert_eq!(state.telemetry(role).context(), Some(&snapshot(90_000)));
+        assert!(state.update_context_usage(TURN, snapshot(12_000)));
+        state.compaction_completed(TURN, manual).unwrap();
+        assert_eq!(state.telemetry(role).context(), Some(&snapshot(12_000)));
+        let auto = CompactionTrigger::AutomaticPreTurn;
+        state.compaction_started(TURN, auto, role).unwrap();
+        state.compaction_completed(TURN, auto).unwrap();
+        assert!(state.telemetry(role).context().is_none());
+        assert!(state.update_context_usage(TURN, snapshot(9_000)));
+        assert_eq!(state.telemetry(role).context(), Some(&snapshot(9_000)));
     }
 
     #[test]

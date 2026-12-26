@@ -4,6 +4,7 @@
 pub mod agents;
 pub mod blocks;
 pub mod command;
+pub mod compaction;
 pub mod completion;
 pub mod conversation;
 pub mod draft;

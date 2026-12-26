@@ -5,9 +5,14 @@ use super::{
     Message, NativeHeader, PlanRecord, ToolCallStatus, TranscriptItem, UserContent,
     tool_call_round,
 };
+use crate::compaction::{CompactionEntry, CompactionIssue};
 
 impl ConversationState {
-    pub fn commit_edit(&mut self, target_index: usize, compacted: bool) -> ConversationChange {
+    pub fn commit_edit(
+        &mut self,
+        target_index: usize,
+        checkpoint: Option<CompactionEntry>,
+    ) -> ConversationChange {
         let anchor = self
             .history
             .get(target_index)
@@ -71,12 +76,13 @@ impl ConversationState {
                 | HistoryEntry::JobNotice(..)
                 | HistoryEntry::ImplementationReviewStart(_)
                 | HistoryEntry::ImplementationFix(_)
-                | HistoryEntry::CompactionDivider
+                | HistoryEntry::Compaction(_)
+                | HistoryEntry::CompactionIssue(_)
                 | HistoryEntry::Error(_) => None,
             })
             .collect();
-        if compacted {
-            self.push_entry(HistoryEntry::CompactionDivider);
+        if let Some(checkpoint) = checkpoint {
+            self.push_entry(HistoryEntry::Compaction(checkpoint));
         }
         self.executing_tool_calls.clear();
         self.hosted_attempts.clear();
@@ -380,10 +386,21 @@ impl ConversationState {
                     | EnsembleRecord::ControlResult { .. }
                     | EnsembleRecord::Completed { .. } => {}
                 },
-                TranscriptItem::Compaction(_) => {
-                    self.push_entry(HistoryEntry::CompactionDivider);
+                TranscriptItem::Compaction(checkpoint) => {
+                    self.push_entry(HistoryEntry::Compaction(CompactionEntry {
+                        trigger: checkpoint.trigger,
+                        backend: checkpoint.backend,
+                    }));
                 }
-                TranscriptItem::CompactionError { error } => self.push_error(error),
+                TranscriptItem::CompactionError { error } => {
+                    // Only the manual maintenance record owns this cancellation marker.
+                    let issue = if error == "turn cancelled by the user" {
+                        CompactionIssue::Cancelled
+                    } else {
+                        CompactionIssue::Failed(error)
+                    };
+                    self.push_entry(HistoryEntry::CompactionIssue(issue));
+                }
                 TranscriptItem::Error { error } => {
                     if error == crate::blocks::TURN_CANCELLED {
                         self.discard_inferred_turn_answer();

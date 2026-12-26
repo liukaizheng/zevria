@@ -112,7 +112,15 @@ Running steps have static mode-colored dots, even when several are active.
 Failures and warnings use feedback colors. Notices and ensemble statuses align
 their first line with the node.
 The line starts at the first node and ends at the last, with no line for a
-single node. A new turn or a compaction divider breaks the connection.
+single node. A new turn or a **Context compacted** boundary breaks the connection.
+
+Expand a boundary with a click, Enter or Space to see whether compaction was
+manual, automatic before a turn, or automatic during a turn, and whether it used
+a model summary or provider-native compaction. This is a change in what the
+model sees, not a deletion of earlier messages. The summary itself stays out of
+the timeline. A failed or cancelled operation does not create a boundary. A
+successful checkpoint may still be followed by **Message not sent** if the new
+request cannot be accepted.
 
 - **Pencil:** upright serif thinking in theme-derived pencil ink. A folded note
   shows a single plain-text preview. An expanded note stays indented below
@@ -306,8 +314,10 @@ the status bar instead. The strip disappears when the turn ends.
 The live strip and status bar share one vocabulary: **Waiting for the model**,
 **Thinking**, **Writing**, **Running command** (or another tool name), **Running
 subtasks**, **Searching the web**, **Opening a page**, **Finding in page**,
-**Reconnecting** with attempt and countdown, **Compacting context**, and
-**Stopping**. Opaque-only progress stays **Waiting for the model**; it doesn't
+**Reconnecting** with attempt and countdown, **Compacting**, and **Stopping**.
+During compaction, the strip shows why the context is changing and the elapsed
+operation time. Context usage refreshes from the next available measurement;
+separate request snapshots are not subtracted to estimate savings. Opaque-only progress stays **Waiting for the model**; it doesn't
 create a thinking row.
 
 ### Web activity and Sources
@@ -770,6 +780,10 @@ The model picker and conversion-warning scenes also have dark/light minimum-size
 captures. To capture just model controls at 720×520, 1240×840 and 1920×1080 under
 Graphite, Graphite Light and a generated configured theme, set
 `ZEVRIA_DESKTOP_GALLERY_MODELS_ONLY=1` on the same gallery command.
+
+Set `ZEVRIA_DESKTOP_GALLERY_COMPACTION_ONLY=1` to render the live strip,
+collapsed boundary and expanded details at 720×520 and 1240×840 in both
+Graphite palettes using scripted turn events.
 
 Set `ZEVRIA_DESKTOP_GALLERY_SOURCES_ONLY=1` to click a real Markdown source
 link in each conversation and capture the two reading layouts at 720×520,

@@ -2074,8 +2074,22 @@ recovery and never exposes partial calls to tools. Recovery checks replay,
 persistence and cancellation, installs one checkpoint, resets continuation,
 reassesses, and retries only the pending completion. A second size rejection,
 body-size 413, exhausted/disarmed allowance, unsafe upstream outcome, or failed
-compaction stops. Only established successful model/tool progress rearms it.
-Synthetic summaries and transport retries have separate finite limits. See
+compaction stops. Synthetic summaries and transport retries have separate finite limits.
+
+Automatic compaction eligibility is separate from that per-round allowance.
+It starts armed. A committed checkpoint (manual or automatic) disarms it, even
+if the checkpoint retains earlier replies. One subsequent committed assistant
+reply (plain or provider-native), tool result, or background job `Update`
+rearms it for all roles. User and skill prompts, job `Continuation` inputs,
+Plan tasks, ensemble synthesis inputs, directives, declarations, failed attempts
+and display or workflow metadata do not change eligibility. Plan and ensemble
+replies count through their actual assistant and tool records, not lifecycle
+markers. No record can refund a pending round's spent allowance.
+
+Both commit paths apply this rule to the installed suffix only. Resume and
+history replacement apply it to the installed history; edit admission uses the
+retained prefix, never discarded work. A model or accounting policy change
+still rearms only the affected role. No eligibility flag is persisted. See
 [image accounting](image-input.md#model-aware-context-accounting) for policies,
 best-effort tradeoffs, and provider limitations.
 

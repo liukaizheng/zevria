@@ -269,6 +269,7 @@ fn render_conversation(
         parts.mcp_loading,
         parts.display_turn,
         parts.assistant_header.map(|header| header.turn()),
+        usize::from(wrap_width),
     );
     if let Some((message, warning)) = &parts.network_status {
         status_lines.push(Line::from(Span::styled(
@@ -508,6 +509,7 @@ fn operation_status_lines(
     mcp_loading: bool,
     turn: Option<crate::presentation::DisplayTurn>,
     assistant_turn: Option<crate::presentation::DisplayTurn>,
+    width: usize,
 ) -> Vec<Line<'static>> {
     let spinner = |elapsed, ink| {
         Span::styled(
@@ -538,11 +540,31 @@ fn operation_status_lines(
                 ),
             ])];
         }
-        ConversationTail::Compacting { elapsed } => (
-            elapsed,
-            "Compacting context…".to_string(),
-            theme().text.muted,
-        ),
+        ConversationTail::Compacting { trigger, elapsed } => {
+            use crate::text::display_width;
+            use zevria_presentation::compaction::{COMPACTING, activity_hint};
+            let muted = Style::new().fg(theme().text.muted);
+            let indicator = spinner(*elapsed, theme().feedback.info);
+            if width <= 2 {
+                return vec![Line::from(indicator)];
+            }
+            let mut headline = format!("{COMPACTING} · {}", format_elapsed(*elapsed));
+            if display_width(&headline) + 2 > width {
+                headline = truncate_display_width("Compacting…", width - 2);
+            }
+            let mut lines = vec![Line::from(vec![
+                indicator,
+                Span::styled(
+                    format!(" {headline}"),
+                    Style::new().fg(theme().text.secondary),
+                ),
+            ])];
+            let hint = activity_hint(*trigger);
+            if display_width(hint) + 2 <= width {
+                lines.push(Line::styled(format!("  {hint}"), muted));
+            }
+            return lines;
+        }
         ConversationTail::Retrying {
             notice,
             countdown,

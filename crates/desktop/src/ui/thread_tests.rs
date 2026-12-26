@@ -82,7 +82,9 @@ fn work_thread_line_runs_only_between_nodes(cx: &mut TestAppContext) {
                 AssistantContent::text("The nodes are connected."),
             ]))),
         ]);
-        conversation.push_compaction_divider();
+        conversation.push_entry(zevria_presentation::conversation::HistoryEntry::Compaction(
+            zevria_presentation::compaction::TEST_CHECKPOINT,
+        ));
         conversation.push_error("After compaction".into());
         cx.notify();
     });
@@ -364,6 +366,53 @@ fn settled_tools_return_the_strip_to_waiting_without_a_new_model_call(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn context_boundary_opens_in_place_and_closes_from_the_keyboard(cx: &mut TestAppContext) {
+    use zevria_model::{CompactionBackend, CompactionTrigger};
+    let (window, view, controller, _receiver) = setup(cx);
+    let turn_id = TurnId::new(81);
+    let trigger = CompactionTrigger::Manual;
+    event(
+        &controller,
+        E::Turn(TurnEvent::CompactionStarted { turn_id, trigger }),
+        cx,
+    );
+    interact(window, cx, |window, _| {
+        assert_live_activity(window, "turn-live-activity", "Compacting context…");
+        assert_status_activity(window, "Compacting", true);
+    });
+    event(
+        &controller,
+        E::Turn(TurnEvent::CompactionCompleted {
+            turn_id,
+            trigger,
+            backend: CompactionBackend::LocalSummary,
+        }),
+        cx,
+    );
+    let rows = data(&view, cx);
+    assert_eq!(rows.len(), 1);
+    assert!(!rows[0].expanded);
+    assert!(rows[0].thread.is_none());
+    interact(window, cx, |window, cx| {
+        let mut boundary = window.within("context-boundary");
+        assert!(boundary.try_find("context-details").is_none());
+        assert_eq!(
+            boundary.find("block-disclosure").label(),
+            Some("Context compacted. Manual. Model summary.")
+        );
+        boundary.click("block-disclosure", cx);
+    });
+    interact(window, cx, |window, cx| {
+        assert!(window.find("context-details").visible());
+        window.press("enter", cx);
+    });
+    interact(window, cx, |window, _| {
+        assert!(window.try_find("context-details").is_none())
+    });
+    assert_eq!(data(&view, cx).len(), 1);
+}
+
+#[gpui_kit::test]
 fn live_activity_strip_stays_fixed_across_all_turn_phases(cx: &mut TestAppContext) {
     use rig_core::message::{CallId, ToolCall, ToolFunction, ToolName};
     use std::time::Duration;
@@ -461,7 +510,7 @@ fn live_activity_strip_stays_fixed_across_all_turn_phases(cx: &mut TestAppContex
     ] {
         event(&controller, E::Turn(update), cx);
     }
-    assert_frame("Compacting context", 4, cx);
+    assert_frame("Compacting context…", 4, cx);
     for update in [
         TurnEvent::CompactionCompleted {
             turn_id,

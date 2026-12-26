@@ -636,63 +636,60 @@ async fn quoted_user_turn_survives_first_dispatch_window_rejection() {
     );
 }
 
+fn mid_turn_recovery_provider(reject_again: bool) -> ScriptedProvider {
+    let rejection = || {
+        Err(
+            zevria_model::ModelInputTooLarge::pre_execution(anyhow::anyhow!(
+                "synthetic pre-execution token rejection"
+            ))
+            .into(),
+        )
+    };
+    ScriptedProvider::with_model_responses([
+        response(
+            Message::Assistant(rig_core::message::AssistantMessage::new(vec![tool_call(
+                "once", "echo",
+            )])),
+            true,
+        ),
+        rejection(),
+        response(Message::assistant("compact summary"), false),
+        if reject_again {
+            rejection()
+        } else {
+            response(Message::assistant("done after recovery"), true)
+        },
+    ])
+}
+
+fn recovery_engine(
+    provider: ScriptedProvider,
+    transcript: TranscriptWriter,
+    calls: &Arc<Mutex<Vec<String>>>,
+) -> SessionEngine<ScriptedProvider> {
+    SessionEngine::new(
+        provider,
+        ToolServer::new()
+            .tool(EchoTool {
+                calls: calls.clone(),
+            })
+            .run(),
+        test_policies(),
+        transcript,
+        Arc::new(SkillCatalog::default()),
+    )
+    .unwrap()
+    .with_compaction_policy(test_compaction_policy(1_000_000, 90, 20_000))
+}
+
 #[tokio::test]
 async fn safe_token_rejection_compacts_and_retries_only_the_pending_round() {
     for reject_again in [false, true] {
         let (_directory, transcript) = test_transcript();
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let tools = ToolServer::new()
-            .tool(EchoTool {
-                calls: calls.clone(),
-            })
-            .run();
-        let rejection = || {
-            Err(
-                zevria_model::ModelInputTooLarge::pre_execution(anyhow::anyhow!(
-                    "synthetic pre-execution token rejection"
-                ))
-                .into(),
-            )
-        };
-        let responses = vec![
-            response(
-                Message::Assistant(rig_core::message::AssistantMessage::new(vec![tool_call(
-                    "once", "echo",
-                )])),
-                true,
-            ),
-            rejection(),
-            response(Message::assistant("compact summary"), false),
-            if reject_again {
-                rejection()
-            } else {
-                response(Message::assistant("done after recovery"), true)
-            },
-        ];
-        let provider = ScriptedProvider::with_model_responses(responses);
-        let mut engine = SessionEngine::new(
-            provider,
-            tools,
-            test_policies(),
-            transcript,
-            Arc::new(SkillCatalog::default()),
-        )
-        .unwrap()
-        .with_compaction_policy(test_compaction_policy(1_000_000, 90, 20_000));
-        let (events, mut receiver) = session_event_channel(256);
-        engine
-            .handle_command(
-                SessionCommand::Turn(TurnCommand::Submit {
-                    behavior: zevria_foundation::RequestBehavior::Standard,
-                    text: image_prompt(),
-                    mode: SessionMode::Build,
-                    references: Vec::new(),
-                }),
-                &events,
-            )
-            .await
-            .unwrap();
-        let updates = collect_events(&mut receiver).await;
+        let calls = Arc::default();
+        let mut engine =
+            recovery_engine(mid_turn_recovery_provider(reject_again), transcript, &calls);
+        let updates = submit_for_recovery(&mut engine, image_prompt()).await;
         assert_eq!(
             calls.lock().unwrap().len(),
             1,
@@ -754,6 +751,156 @@ async fn safe_token_rejection_compacts_and_retries_only_the_pending_round() {
                 Some(12_000)
             );
         }
+    }
+}
+
+async fn submit_for_recovery(
+    engine: &mut SessionEngine<ScriptedProvider>,
+    text: zevria_content::UserPrompt,
+) -> Vec<SessionEvent> {
+    let (events, mut receiver) = session_event_channel(256);
+    engine
+        .handle_command(
+            SessionCommand::Turn(TurnCommand::Submit {
+                behavior: zevria_foundation::RequestBehavior::Standard,
+                text,
+                mode: SessionMode::Build,
+                references: Vec::new(),
+            }),
+            &events,
+        )
+        .await
+        .unwrap();
+    collect_events(&mut receiver).await
+}
+
+async fn assert_admission_after_recovery(retry_succeeded: bool, failed_prompts: usize) {
+    let (directory, transcript) = test_transcript();
+    let calls = Arc::default();
+    let mut live = recovery_engine(
+        mid_turn_recovery_provider(!retry_succeeded),
+        transcript,
+        &calls,
+    );
+    submit_for_recovery(&mut live, image_prompt()).await;
+    for index in 0..failed_prompts {
+        live.provider
+            .responses
+            .push_back(Err(anyhow::anyhow!("failed response")));
+        let updates = submit_for_recovery(&mut live, format!("follow-up {index}").into()).await;
+        assert!(matches!(
+            updates.last(),
+            Some(SessionEvent::Turn(TurnEvent::Failed { .. }))
+        ));
+    }
+    let previous = {
+        let requests = live.provider.requests.lock().unwrap();
+        assert_eq!(requests.len(), 4 + failed_prompts);
+        requests.last().unwrap().clone()
+    };
+    // Structural equality alone would miss a change in declaration key order.
+    let prefix_bytes = |request: &CapturedRequest| {
+        serde_json::to_vec(&(
+            &request.instructions,
+            &request.tools,
+            &request.input[..previous.input.len()],
+        ))
+        .unwrap()
+    };
+    let path = directory.path().join("copy.jsonl");
+    std::fs::copy(live.conversation.path(), &path).unwrap();
+    let mut resumed = recovery_engine(
+        ScriptedProvider::new([]),
+        TranscriptWriter::append_to(path).unwrap(),
+        &calls,
+    );
+    assert_eq!(live.conversation.items(), resumed.conversation.items());
+
+    // New media forces the same exact measurement even with a live usage baseline.
+    let mut first_count = None;
+    for engine in [&mut live, &mut resumed] {
+        let armed = engine.context.is_armed(ModelRole::Build);
+        let records = engine.conversation.items().len();
+        let requests = engine.provider.requests.lock().unwrap().len();
+        let counts = engine.provider.counted_requests.lock().unwrap().len();
+        engine.provider.input_counts.extend([
+            Ok(InputTokenCount::Exact(1_100_000)),
+            Ok(InputTokenCount::Exact(16_000)),
+        ]);
+        engine.provider.responses.extend([
+            response(Message::assistant("next summary"), false),
+            response(Message::assistant("next answer"), true),
+        ]);
+        let updates = submit_for_recovery(engine, image_prompt()).await;
+        let counted = engine.provider.counted_requests.lock().unwrap();
+        let measured = &counted[counts..];
+        if let Some(live_request) = &first_count {
+            assert_eq!(live_request, &measured[0]);
+        } else {
+            first_count = Some(measured[0].clone());
+        }
+        assert_eq!(prefix_bytes(&measured[0]), prefix_bytes(&previous));
+        let expected = usize::from(retry_succeeded);
+        assert_eq!(
+            updates
+                .iter()
+                .filter(|event| matches!(event, SessionEvent::Turn(TurnEvent::Started { .. })))
+                .count(),
+            expected
+        );
+        assert_eq!(
+            updates
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    SessionEvent::Turn(TurnEvent::CompactionCompleted { .. })
+                ))
+                .count(),
+            expected
+        );
+        assert_eq!(
+            engine
+                .conversation
+                .items()
+                .iter()
+                .filter(|item| matches!(item, TranscriptItem::Compaction(_)))
+                .count(),
+            1 + expected
+        );
+        assert_eq!(measured.len(), 1 + expected);
+        assert_eq!(
+            engine.provider.requests.lock().unwrap().len(),
+            requests + 2 * expected
+        );
+        assert_eq!(calls.lock().unwrap().len(), 1);
+        assert_eq!(armed, retry_succeeded);
+        if retry_succeeded {
+            assert!(matches!(
+                updates.last(),
+                Some(SessionEvent::Turn(TurnEvent::Completed { .. }))
+            ));
+            assert_eq!(
+                engine.provider.requests.lock().unwrap().last().unwrap(),
+                &measured[1]
+            );
+        } else {
+            assert!(
+                matches!(updates.last(), Some(SessionEvent::Turn(TurnEvent::Rejected { error, .. })) if error.contains("prompt was not committed"))
+            );
+            assert_eq!(engine.conversation.items().len(), records);
+        }
+    }
+}
+
+#[tokio::test]
+async fn resumed_mid_turn_checkpoint_rearms_after_one_final_answer() {
+    assert_admission_after_recovery(true, 0).await;
+}
+
+#[tokio::test]
+async fn resumed_mid_turn_checkpoint_stays_disarmed_after_failed_prompts() {
+    for failed_prompts in 0..=2 {
+        assert_admission_after_recovery(false, failed_prompts).await;
     }
 }
 
@@ -987,17 +1134,7 @@ async fn rejection_recovery_stops_for_resumed_disarm_spent_predictive_budget_or_
             transcript
                 .rewrite(&[
                     TranscriptItem::SessionMode(SessionMode::Build),
-                    TranscriptItem::Compaction(Box::new(
-                        zevria_model::CompactionCheckpoint::new(
-                            zevria_model::CompactionTrigger::AutomaticPreTurn,
-                            zevria_model::CompactionBackend::LocalSummary,
-                            vec![zevria_model::OwnedModelRequestItem::message(Message::user(
-                                "saved checkpoint summary",
-                            ))],
-                            vec![],
-                        )
-                        .unwrap(),
-                    )),
+                    saved_checkpoint(),
                 ])
                 .unwrap();
         }
@@ -1080,6 +1217,11 @@ async fn rejection_recovery_stops_for_resumed_disarm_spent_predictive_budget_or_
             "{case}"
         );
         assert_eq!(engine.conversation.items().iter().filter(|item| matches!(item,TranscriptItem::IncompleteResponse(record) if record.input_rejection.is_some())).count(),1,"{case}");
+        assert_eq!(
+            engine.context.is_armed(ModelRole::Build),
+            case == "summary_failure",
+            "{case}"
+        );
     }
 }
 

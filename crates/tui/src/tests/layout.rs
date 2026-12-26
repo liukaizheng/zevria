@@ -1172,7 +1172,9 @@ fn non_chat_artifacts_keep_their_surrounding_gap_rows_blank() {
     }));
     app.seed_history_entry(HistoryEntry::Error("error boundary".to_string()));
     app.seed_history_entry(history_message(Message::user("before compaction")));
-    app.seed_history_entry(HistoryEntry::CompactionDivider);
+    app.seed_history_entry(HistoryEntry::Compaction(
+        zevria_presentation::compaction::TEST_CHECKPOINT,
+    ));
     app.seed_history_entry(history_message(Message::assistant("before handoff")));
     app.seed_history_entry(HistoryEntry::PlanHandoff(handoff, None));
     app.seed_history_entry(history_message(Message::System {
@@ -1229,12 +1231,14 @@ fn timer_only_tails_reuse_one_blank_history_gap_without_a_leading_gap() {
                     Some(HistoryEntry::Error(
                         "committed error that wraps narrowly".into(),
                     )),
-                    Some(HistoryEntry::CompactionDivider),
+                    Some(HistoryEntry::Compaction(
+                        zevria_presentation::compaction::TEST_CHECKPOINT,
+                    )),
                 ] {
                     let mut app = App::new();
                     let selectable = entry
                         .as_ref()
-                        .is_some_and(|entry| !matches!(entry, HistoryEntry::CompactionDivider));
+                        .is_some_and(|entry| !matches!(entry, HistoryEntry::Compaction(_)));
                     if let Some(entry) = entry {
                         app.seed_history_entry(entry);
                         if selectable {

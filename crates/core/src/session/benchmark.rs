@@ -225,6 +225,5 @@ impl AdmissionFixture {
     }
     pub fn account_completed(&mut self, items: &[TranscriptItem]) {
         self.engine.append_context_estimates(items);
-        self.engine.context.arm_all();
     }
 }

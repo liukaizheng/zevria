@@ -14,7 +14,8 @@ use gpui_kit::{prelude::*, *};
 use std::time::Instant;
 use zevria_foundation::ModelRole;
 use zevria_presentation::{
-    ConversationTail, SessionModel, session::OperationKind, status_icon::StatusIcon, subtasks,
+    ConversationTail, SessionModel, compaction, session::OperationKind, status_icon::StatusIcon,
+    subtasks,
 };
 #[cfg(test)]
 use zevria_session_api::TurnEvent;
@@ -585,7 +586,7 @@ pub fn working_activity(model: &SessionModel, cancelling: bool) -> String {
         return "Stopping".into();
     }
     let streamed = match model.tail(Instant::now()) {
-        ConversationTail::Compacting { .. } => return "Compacting context".into(),
+        ConversationTail::Compacting { .. } => return "Compacting".into(),
         ConversationTail::Retrying {
             notice,
             retrying_for,
@@ -719,7 +720,7 @@ pub(super) fn live_activity_row(
     active_ink: Hsla,
     animate: bool,
     cx: &App,
-) -> impl IntoElement {
+) -> impl IntoElement + ParentElement {
     let t = palette(cx);
     let indicator = if animate {
         div()
@@ -887,6 +888,47 @@ impl DesktopWindow {
         if !model.session.has_turn_work() || (root && controller.awaiting_user_question()) {
             return None;
         }
+        let cancelling = root && controller.active().is_some_and(|slot| slot.cancelling);
+        let animate = !controller.capturing_dialog();
+        let id = "turn-live-activity";
+        let strip = match model.tail(model.session.observed_at()) {
+            ConversationTail::Compacting { trigger, elapsed } if !cancelling => {
+                let t = palette(cx);
+                // Keep the dock at its normal height: trim the explanation before
+                // the status or clock when the conversation column narrows.
+                live_activity_row(
+                    id,
+                    compaction::COMPACTING.into(),
+                    t.feedback.info,
+                    animate,
+                    cx,
+                )
+                .child(
+                    style::LABEL
+                        .apply(div())
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(t.text.muted)
+                        .child(style::observed_text(compaction::activity_hint(trigger))),
+                )
+                .child(
+                    style::step_icon(gpui_kit::assets::IconName::FoldHorizontal, t.feedback.info)
+                        .flex_shrink_0(),
+                )
+                .child(style::step_badge(
+                    format!("{}s", elapsed.as_secs()),
+                    t.text.secondary,
+                ))
+            }
+            _ => live_activity_row(
+                id,
+                working_activity(model, cancelling),
+                accent(model, cx),
+                animate,
+                cx,
+            ),
+        };
         Some(
             div()
                 .flex_shrink_0()
@@ -895,16 +937,7 @@ impl DesktopWindow {
                 .px(px(style::COLUMN_INSET))
                 .pt(px(style::SPACE_S))
                 .when(!has_bottom_dock, |d| d.pb(px(style::SPACE_M)))
-                .child(style::Measure::column().child(live_activity_row(
-                    "turn-live-activity",
-                    working_activity(
-                        model,
-                        root && controller.active().is_some_and(|slot| slot.cancelling),
-                    ),
-                    accent(model, cx),
-                    !controller.capturing_dialog(),
-                    cx,
-                )))
+                .child(style::Measure::column().child(strip))
                 .into_any_element(),
         )
     }

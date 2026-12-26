@@ -130,7 +130,9 @@ mod tests {
         let mut conversation = ConversationState::default();
         conversation.push_entry(message("body"));
         conversation.push_entry(HistoryEntry::Error("error".into()));
-        conversation.push_entry(HistoryEntry::CompactionDivider);
+        conversation.push_entry(HistoryEntry::Compaction(
+            zevria_presentation::compaction::TEST_CHECKPOINT,
+        ));
         assert_eq!(
             for_selection(&conversation, selection(0, 0), SelectionScope::Block, false),
             Some(FoldKey::Block {
@@ -515,7 +517,7 @@ mod tests {
             .unwrap(),
             prompt("first", 1),
             HistoryEntry::PlanArtifact(artifact.clone()),
-            HistoryEntry::CompactionDivider,
+            HistoryEntry::Compaction(zevria_presentation::compaction::TEST_CHECKPOINT),
         ]);
         conversation.complete_response(Message::assistant("Plan prose"), None, None);
         conversation.push_entry(HistoryEntry::PlanHandoff(
@@ -745,7 +747,7 @@ mod tests {
                 ])
             );
             if truncate {
-                conversation.commit_edit(3, false);
+                conversation.commit_edit(3, None);
             } else {
                 let Some(HistoryEntry::Conversation(entry)) = conversation.entry_mut(3) else {
                     unreachable!()
@@ -793,10 +795,10 @@ mod tests {
         let mut folds = FoldState::default();
         folds.fold_turns(&conversation, false, TurnFold::AllFinals);
         assert_eq!(folds.span_containing(1), Some((0, 1)));
-        conversation.commit_edit(1, true);
+        conversation.commit_edit(1, Some(zevria_presentation::compaction::TEST_CHECKPOINT));
         assert!(matches!(
             conversation.entry(1),
-            Some(HistoryEntry::CompactionDivider)
+            Some(HistoryEntry::Compaction(_))
         ));
         folds.reconcile(&conversation);
         assert_eq!(folds.span_containing(1), None);
@@ -824,7 +826,7 @@ mod tests {
                 .iter()
                 .all(|key| matches!(key, FoldKey::Message { .. }))
         );
-        conversation.commit_edit(2, true);
+        conversation.commit_edit(2, Some(zevria_presentation::compaction::TEST_CHECKPOINT));
         folds.reconcile(&conversation);
         assert_eq!(folds.keys().len(), 2);
         assert!(folds.entry(0).is_message_folded());

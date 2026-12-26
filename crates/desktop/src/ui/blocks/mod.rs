@@ -1,4 +1,5 @@
 //! Retained renderers for the desktop timeline. Wire data is only used for copy.
+mod compaction;
 mod job_notice;
 mod source_links;
 mod svg_fence;
@@ -648,7 +649,7 @@ impl BlockView {
         let focus = self.disclosure_focus.clone();
         let open = self.row.expanded;
         let focus_visible = focus.is_focused(window) && window.last_input_was_keyboard();
-        AccordionTrigger::new("block-disclosure")
+        let trigger = AccordionTrigger::new("block-disclosure")
             .open(open)
             .key_context("ZevriaDisclosure")
             .track_focus(&focus)
@@ -679,28 +680,35 @@ impl BlockView {
                     cx.emit(DisclosureChanged { expanded: !open });
                     cx.stop_propagation();
                 }
-            }))
-            .child(div().flex_shrink_0().flex().child(style::step_icon(
-                if open {
-                    Lucide::ChevronDown
-                } else {
-                    Lucide::ChevronRight
-                },
-                palette(cx).text.muted,
-            )))
-            .child(contents)
-            .when(focus_visible, |trigger| {
-                trigger.child(
-                    div()
-                        .id("disclosure-focus-ring")
-                        .test_support()
-                        .absolute()
-                        .inset_0()
-                        .rounded(px(style::RADIUS_M))
-                        .border_2()
-                        .border_color(tones(cx).focus),
-                )
-            })
+            }));
+        let chevron = div().flex_shrink_0().flex().child(style::step_icon(
+            if open {
+                Lucide::ChevronDown
+            } else {
+                Lucide::ChevronRight
+            },
+            palette(cx).text.muted,
+        ));
+        let trigger = if matches!(
+            self.data.kind,
+            BlockKind::Compaction(_) | BlockKind::CompactionIssue(_)
+        ) {
+            trigger.child(contents).child(chevron)
+        } else {
+            trigger.child(chevron).child(contents)
+        };
+        trigger.when(focus_visible, |trigger| {
+            trigger.child(
+                div()
+                    .id("disclosure-focus-ring")
+                    .test_support()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(style::RADIUS_M))
+                    .border_2()
+                    .border_color(tones(cx).focus),
+            )
+        })
     }
 
     fn has_copy_feedback(&self) -> bool {
@@ -2580,15 +2588,12 @@ impl Render for BlockView {
             } => self
                 .jobs_notice(*kind, finished, running, window, cx)
                 .into_any_element(),
-            BlockKind::Divider => div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .py(px(6.))
-                .child(div().flex_1().h(px(1.)).bg(tones(cx).hairline))
-                .child(style::step_badge("Context compacted", t.text.muted))
-                .child(div().flex_1().h(px(1.)).bg(tones(cx).hairline))
-                .into_any_element(),
+            BlockKind::Compaction(checkpoint) => {
+                self.compaction(*checkpoint, window, cx).into_any_element()
+            }
+            BlockKind::CompactionIssue(issue) => {
+                self.compaction_issue(issue, window, cx).into_any_element()
+            }
             BlockKind::Notice(level) => {
                 let (icon, ink) = match level {
                     NoticeLevel::Error => (Lucide::CircleX, t.feedback.error),
@@ -2644,7 +2649,9 @@ impl Render for BlockView {
             .tab_stop(false)
             .on_action(
                 cx.listener(|this, _: &gpui_kit::component::input::Copy, window, cx| {
-                    if this.has_disclosure_focus(window) {
+                    if this.has_disclosure_focus(window)
+                        && !matches!(this.data.kind, BlockKind::Compaction(_))
+                    {
                         this.copy_primary(cx);
                     } else {
                         cx.propagate();

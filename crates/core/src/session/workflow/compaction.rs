@@ -98,32 +98,6 @@ pub(in crate::session) fn append_plan_context(
     }
 }
 
-pub(in crate::session) fn automatic_compaction_armed_for(items: &[TranscriptItem]) -> bool {
-    items
-        .iter()
-        .enumerate()
-        .rev()
-        .find_map(|(index, item)| matches!(item, TranscriptItem::Compaction(_)).then_some(index))
-        .is_none_or(|index| {
-            // A checkpoint followed only by the prompt it was prepared for
-            // is still the post-compaction request. Arm again once a provider
-            // response or another model-visible item extends that request.
-            items[index.saturating_add(1)..]
-                .iter()
-                .filter(|item| {
-                    item.model_request_item().is_some()
-                        && !matches!(
-                            item,
-                            TranscriptItem::Directive(_)
-                                | TranscriptItem::RequestDirective(_)
-                                | TranscriptItem::ToolDeclarations(_)
-                        )
-                })
-                .nth(1)
-                .is_some()
-        })
-}
-
 pub(in crate::session) struct CompactionRequest {
     pub(in crate::session) instructions: Arc<str>,
     pub(in crate::session) tools: Arc<ToolDeclarations>,

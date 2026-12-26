@@ -2,6 +2,7 @@
 use crate::{
     PromptPaint, PromptPreview,
     blocks::{NativeHeader, PresentationBlockId, ProjectionEpoch},
+    compaction::{CompactionEntry, CompactionIssue},
     conversation::{self, ConversationChange, ConversationState, HistoryEntry, ToolCallStatus},
     session::*,
     workflow::WorkflowState,
@@ -88,7 +89,7 @@ pub struct Reduction {
 #[derive(Debug)]
 pub struct PendingEdit {
     pub target_index: usize,
-    pub compacted: bool,
+    pub checkpoint: Option<CompactionEntry>,
 }
 #[derive(Debug)]
 struct DisplayAttempt {
@@ -216,16 +217,21 @@ impl SessionModel {
                 }
             }
             SessionEvent::Turn(TurnEvent::CompactionCompleted {
-                turn_id, trigger, ..
+                turn_id, trigger, backend
             }) => {
                 let Some(transition) = self.session.compaction_completed(turn_id, trigger) else {
                     return effects;
                 };
-                self.conversation.push_compaction_divider();
+                let checkpoint = CompactionEntry { trigger, backend };
                 if transition.kind.is_transcript_edit()
                     && trigger == CompactionTrigger::AutomaticPreTurn
                     && let Some(edit) = &mut self.pending_edit
-                { edit.compacted = true; }
+                {
+                    // The replacement owns this boundary, not the old tail.
+                    edit.checkpoint = Some(checkpoint);
+                } else {
+                    self.conversation.push_entry(HistoryEntry::Compaction(checkpoint));
+                }
             }
             SessionEvent::Turn(TurnEvent::Started {
                 turn_id,
@@ -488,6 +494,8 @@ impl SessionModel {
                 self.conversation.interrupt_executing_tool_calls();
             }
             SessionEvent::Turn(TurnEvent::Rejected { turn_id, error }) => {
+                let compacting = self.session.is_compacting();
+                let after_checkpoint = matches!(self.session.activity(), SessionActivity::ActiveTurn(ActiveTurn { phase: ActivePhase::AwaitingStart, .. }));
                 let Some((kind, _)) = self.finish_turn(turn_id) else {
                     return effects;
                 };
@@ -498,11 +506,16 @@ impl SessionModel {
                 }
                 // The old transcript tail is authoritative; no accepted tool
                 // execution belongs to this rejected operation.
-                if kind != OperationKind::JobContinuation {
+                if compacting {
+                    self.conversation.push_entry(HistoryEntry::CompactionIssue(CompactionIssue::Failed(error)));
+                } else if after_checkpoint {
+                    self.conversation.push_entry(HistoryEntry::CompactionIssue(CompactionIssue::MessageNotSent(error)));
+                } else if kind != OperationKind::JobContinuation {
                     self.conversation.push_error(error);
                 }
             }
             SessionEvent::Turn(TurnEvent::Failed { turn_id, error }) => {
+                let compacting = self.session.is_compacting();
                 let Some((kind, _)) = self.finish_turn(turn_id) else {
                     return effects;
                 };
@@ -512,9 +525,14 @@ impl SessionModel {
                     self.workflow.restore_dialog_after_failure();
                 }
                 self.conversation.interrupt_executing_tool_calls();
-                self.conversation.push_error(error);
+                if compacting {
+                    self.conversation.push_entry(HistoryEntry::CompactionIssue(CompactionIssue::Failed(error)));
+                } else {
+                    self.conversation.push_error(error);
+                }
             }
             SessionEvent::Turn(TurnEvent::Cancelled { turn_id }) => {
+                let compacting = self.session.is_compacting();
                 let Some((kind, _)) = self.finish_turn(turn_id) else {
                     return effects;
                 };
@@ -524,8 +542,11 @@ impl SessionModel {
                     self.workflow.restore_dialog_after_failure();
                 }
                 self.conversation.interrupt_executing_tool_calls();
-                self.conversation
-                    .push_error(crate::blocks::TURN_CANCELLED.to_string());
+                if compacting {
+                    self.conversation.push_entry(HistoryEntry::CompactionIssue(CompactionIssue::Cancelled));
+                } else {
+                    self.conversation.push_error(crate::blocks::TURN_CANCELLED.to_string());
+                }
             }
             SessionEvent::Turn(TurnEvent::NetworkStatus { turn_id, call, attempt, transport, status }) => {
                 self.session.network_status(turn_id, call, attempt, transport, status);
@@ -613,6 +634,7 @@ pub const fn replacement_role(replacement: &TranscriptEditReplacement) -> ModelR
 pub enum ConversationTail<'a> {
     None,
     Compacting {
+        trigger: CompactionTrigger,
         elapsed: Duration,
     },
     Waiting {
@@ -766,7 +788,7 @@ impl SessionModel {
     fn commit_edit(&mut self, edit: PendingEdit) -> ConversationChange {
         let change = self
             .conversation
-            .commit_edit(edit.target_index, edit.compacted);
+            .commit_edit(edit.target_index, edit.checkpoint);
         if self.scope.is_root() {
             // Native blocks already own the original correlated Rig values. Do
             // not retain a second transcript or an unbounded history index.
@@ -1068,7 +1090,7 @@ impl SessionModel {
     pub fn stage_edit(&mut self, target_index: usize) {
         self.pending_edit = Some(PendingEdit {
             target_index,
-            compacted: false,
+            checkpoint: None,
         });
     }
     pub fn edit_transcript(
@@ -1314,19 +1336,25 @@ impl SessionModel {
 impl<'a> ConversationTail<'a> {
     pub fn observe(session: &'a SessionState, now: Instant) -> Self {
         let elapsed = session.elapsed().unwrap_or_default();
-        let pending_manual = session.operation_kind() == Some(OperationKind::ManualCompaction)
-            && matches!(session.activity(), SessionActivity::PendingTurn(_));
-        if session.is_compacting() || pending_manual {
-            return ConversationTail::Compacting { elapsed };
-        }
         match session.activity() {
             SessionActivity::Idle | SessionActivity::Managing(_) => ConversationTail::None,
+            SessionActivity::PendingTurn(pending)
+                if pending.kind == OperationKind::ManualCompaction =>
+            {
+                ConversationTail::Compacting {
+                    trigger: CompactionTrigger::Manual,
+                    elapsed,
+                }
+            }
             SessionActivity::PendingTurn(pending) if pending.kind.is_plan_decision() => {
                 ConversationTail::None
             }
             SessionActivity::PendingTurn(_) => ConversationTail::Waiting { elapsed },
             SessionActivity::ActiveTurn(active) => match &active.phase {
-                ActivePhase::Compacting { .. } => ConversationTail::Compacting { elapsed },
+                ActivePhase::Compacting { trigger, .. } => ConversationTail::Compacting {
+                    trigger: *trigger,
+                    elapsed,
+                },
                 ActivePhase::AwaitingStart | ActivePhase::Running(TurnTail::Waiting) => {
                     ConversationTail::Waiting { elapsed }
                 }

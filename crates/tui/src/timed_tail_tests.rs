@@ -480,11 +480,16 @@ fn live_tail_markers_and_text_keep_distinct_semantic_inks() {
             assert_eq!(buffer[(x + 1, y)].symbol(), " ");
             assert_eq!(
                 buffer[(x, y)].fg,
-                crate::theme::chrome_colors().running_summary
+                if phase == "compacting" {
+                    ink.feedback.info
+                } else {
+                    crate::theme::chrome_colors().running_summary
+                }
             );
             assert_eq!(
                 buffer[(x + 2, y)].fg,
                 match phase {
+                    "compacting" => ink.text.secondary,
                     "retrying" => ink.feedback.warning,
                     _ => ink.text.muted,
                 }

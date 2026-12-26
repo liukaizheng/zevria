@@ -284,6 +284,9 @@ async fn checkpoint_versions_reuse_preparation_and_identity_with_one_remeasureme
             assert_eq!(work.plan_prefix_replays, usize::from(edit));
             assert_eq!(work.measurements, 2);
             assert_eq!(work.projections, 2);
+            // An installed checkpoint plus only skill input stays disarmed.
+            // Only a rejected edit still has its original, unmodified branch.
+            assert_eq!(engine.context.is_armed(ModelRole::Build), edit && rejected);
             let commits = usize::from(!edit) + usize::from(!rejected);
             assert_eq!(work.replay_installations, commits);
             assert_eq!(replay.proposals, commits);
@@ -358,6 +361,52 @@ async fn checkpoint_versions_reuse_preparation_and_identity_with_one_remeasureme
                     .unwrap();
                 assert!(compacted < mode && mode < started);
             }
+        }
+    }
+}
+
+#[tokio::test]
+async fn edit_compaction_eligibility_comes_from_the_retained_prefix() {
+    for retain_checkpoint in [true, false] {
+        let (_dir, mut engine) = fixture();
+        let answer = TranscriptItem::Message(Message::assistant("answer"));
+        let mut items = vec![
+            TranscriptItem::Message(Message::user("keep")),
+            saved_checkpoint(),
+            TranscriptItem::Message(Message::user("replace")),
+            answer,
+        ];
+        if !retain_checkpoint {
+            items.swap(1, 3);
+        }
+        engine.commit(items).unwrap();
+        assert_eq!(engine.context.is_armed(ModelRole::Build), retain_checkpoint);
+        let before = std::fs::read(engine.conversation.path()).unwrap();
+        engine.provider = ScriptedProvider::new([Ok(Message::assistant("summary"))])
+            .with_input_counts([
+                Ok(InputTokenCount::Exact(21_000)),
+                Ok(InputTokenCount::Exact(42)),
+            ]);
+        let (events, _receiver) = session_event_channel(64);
+        let turn = TurnContext::new(TurnId::new(1), SessionMode::Build, CancellationToken::new());
+        let result = engine
+            .prepare_and_accept_prompt(
+                TurnAnchor::ReplaceFrom(2),
+                input(false, "new ".repeat(20_000)),
+                SessionMode::Build,
+                &events,
+                &turn,
+            )
+            .await;
+        if retain_checkpoint {
+            assert!(matches!(result, Err(Rejection::Rejected(_))));
+            assert!(engine.provider.requests.lock().unwrap().is_empty());
+            assert_eq!(std::fs::read(engine.conversation.path()).unwrap(), before);
+            assert!(engine.context.is_armed(ModelRole::Build));
+        } else {
+            assert!(result.unwrap().compaction_attempted_for_first_dispatch);
+            assert_eq!(engine.provider.requests.lock().unwrap().len(), 1);
+            assert!(!engine.context.is_armed(ModelRole::Build));
         }
     }
 }

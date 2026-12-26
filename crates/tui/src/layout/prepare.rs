@@ -26,7 +26,7 @@ use crate::viewport::RowRange;
 
 pub(super) use content::SummaryText;
 use content::render_presentation_block;
-pub(crate) use content::{push_plain_text, render_error};
+pub(crate) use content::{push_plain_text, render_compaction_issue, render_error};
 use roles::{append_native_header, fit_role_header};
 pub(crate) use roles::{
     native_assistant_header, presentation_role, render_compaction_divider, role_header,

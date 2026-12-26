@@ -2076,7 +2076,7 @@ fn edited_pre_turn_compaction_moves_its_marker_before_the_revised_prompt() {
     }));
 
     assert_eq!(app.history().len(), 4);
-    assert!(matches!(&app.history()[2], HistoryEntry::CompactionDivider));
+    assert!(matches!(&app.history()[2], HistoryEntry::Compaction(_)));
     assert!(conversation_has_role(
         &app.history()[3],
         PresentationRole::User

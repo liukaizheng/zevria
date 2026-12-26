@@ -423,7 +423,8 @@ mod tests {
         terminal.draw(|frame| app.render(frame)).unwrap();
         // Deliberately bypass normal geometry invalidation to exercise the
         // final semantic guard against stale index-based cache coordinates.
-        *app.conversation.entry_mut(1).unwrap() = crate::app::HistoryEntry::CompactionDivider;
+        *app.conversation.entry_mut(1).unwrap() =
+            crate::app::HistoryEntry::Compaction(zevria_presentation::compaction::TEST_CHECKPOINT);
         let before = (app.view.scroll(), app.view.follow());
         let now = Instant::now();
         app.handle_normal_action(crate::input::Action::Select);

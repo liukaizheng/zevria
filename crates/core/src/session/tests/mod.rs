@@ -1408,6 +1408,20 @@ fn test_transcript() -> (tempfile::TempDir, TranscriptWriter) {
     (directory, writer)
 }
 
+fn saved_checkpoint() -> TranscriptItem {
+    TranscriptItem::Compaction(Box::new(
+        CompactionCheckpoint::new(
+            CompactionTrigger::AutomaticPreTurn,
+            CompactionBackend::LocalSummary,
+            vec![OwnedModelRequestItem::message(Message::user(
+                "saved checkpoint summary",
+            ))],
+            vec![],
+        )
+        .unwrap(),
+    ))
+}
+
 fn conversation_records(items: &[TranscriptItem]) -> Vec<TranscriptItem> {
     items
         .iter()

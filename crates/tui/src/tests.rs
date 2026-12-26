@@ -942,7 +942,7 @@ fn streaming_handoff_app(with_compaction: bool) -> App {
             trigger: CompactionTrigger::AutomaticMidTurn,
             backend: CompactionBackend::LocalSummary,
         }));
-        assert!(matches!(app.history()[1], HistoryEntry::CompactionDivider));
+        assert!(matches!(app.history()[1], HistoryEntry::Compaction(_)));
     }
     app.reduce_without_effects(SessionEvent::Turn(TurnEvent::Intermediate {
         turn_id: TEST_TURN_ID,

@@ -73,7 +73,10 @@ pub fn live_and_restored() -> [(ConversationState, [usize; 2]); 2] {
         }));
         live.conversation.update_response_attempt(trailing.clone());
         live.conversation.push_error("trailing notice".into());
-        live.conversation.push_compaction_divider();
+        live.conversation
+            .push_entry(crate::conversation::HistoryEntry::Compaction(
+                crate::compaction::TEST_CHECKPOINT,
+            ));
         saved.extend([
             TranscriptItem::Message(prompt),
             TranscriptItem::Message(tool_round()),

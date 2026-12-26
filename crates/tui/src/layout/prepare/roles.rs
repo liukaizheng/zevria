@@ -37,11 +37,44 @@ pub(crate) fn role_header(label: &str, color: Color) -> Line<'static> {
     ))
 }
 
-pub(crate) fn render_compaction_divider(lines: &mut Vec<Line<'static>>) {
-    lines.push(Line::styled(
-        "── Context compacted ──".to_string(),
-        Style::default().fg(theme().text.muted),
-    ));
+/// A checkpoint is a single, non-selectable row even in a narrow split pane.
+pub(crate) fn render_compaction_divider(
+    checkpoint: zevria_presentation::compaction::CompactionEntry,
+    width: u16,
+) -> Line<'static> {
+    use crate::text::{display_width, truncate_display_width};
+    use zevria_presentation::compaction::COMPACTED;
+    let width = usize::from(width);
+    let muted = Style::new().fg(theme().text.muted);
+    let rule = Style::new().fg(theme().surfaces.border);
+    let prefix = "──┤├─ ";
+    let fixed = display_width(prefix) + display_width(COMPACTED) + 2;
+    let available = width.saturating_sub(fixed);
+    let label = if available
+        >= display_width(checkpoint.reason()) + display_width(checkpoint.method()) + 14
+    {
+        format!("{}  {}", checkpoint.method(), checkpoint.reason())
+    } else if available >= display_width(checkpoint.label()) + 2 {
+        checkpoint.label().to_owned()
+    } else {
+        let text = if width >= display_width(COMPACTED) + 3 {
+            format!("┤├ {COMPACTED}")
+        } else if width >= display_width(COMPACTED) {
+            COMPACTED.to_owned()
+        } else {
+            truncate_display_width("Compacted", width)
+        };
+        return Line::styled(text, muted);
+    };
+    Line::from(vec![
+        Span::styled(prefix, muted),
+        Span::styled(COMPACTED, Style::new().fg(theme().text.secondary)),
+        Span::styled(
+            format!(" {} ", "─".repeat(available - display_width(&label))),
+            rule,
+        ),
+        Span::styled(label, muted),
+    ])
 }
 
 pub(super) fn append_native_header(header: &mut Line<'static>, identity: Option<NativeHeader>) {

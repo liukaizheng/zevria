@@ -189,6 +189,16 @@ impl ActivityDigest {
                     self.add_status(StatusIcon::agent(worker.status));
                 }
             }
+            HistoryEntry::CompactionIssue(issue) => {
+                self.notices += 1;
+                self.add_status(
+                    if matches!(issue, crate::compaction::CompactionIssue::Cancelled) {
+                        StatusIcon::Interrupted
+                    } else {
+                        StatusIcon::Failed
+                    },
+                );
+            }
             HistoryEntry::Error(error) => {
                 self.notices += 1;
                 self.add_status(if error == TURN_CANCELLED {
@@ -202,7 +212,7 @@ impl ActivityDigest {
             | HistoryEntry::PlanHandoff(..)
             | HistoryEntry::ImplementationReviewStart(_)
             | HistoryEntry::ImplementationFix(_) => self.notes += 1,
-            HistoryEntry::CompactionDivider => {}
+            HistoryEntry::Compaction(_) => {}
         }
     }
 
@@ -519,10 +529,7 @@ impl FoldState {
                     .map(|(_, output)| output);
                 let protected = result.filter(|_| protect_output);
                 let in_place = growing.contains(&index);
-                if protected.is_some()
-                    || in_place
-                    || matches!(entry, HistoryEntry::CompactionDivider)
-                {
+                if protected.is_some() || in_place || matches!(entry, HistoryEntry::Compaction(_)) {
                     self.finish_span(&mut span);
                 }
                 if !entry.message_fold_eligible(diagnostics_visible) {
@@ -811,7 +818,7 @@ impl FoldState {
                         .any(|entry| entry.selectable_upper_bound() > 0)
                         && !entries
                             .iter()
-                            .any(|entry| matches!(entry, HistoryEntry::CompactionDivider))
+                            .any(|entry| matches!(entry, HistoryEntry::Compaction(_)))
                 });
             changed |= !live;
             if live && let Some(answer) = &mut span.answer {

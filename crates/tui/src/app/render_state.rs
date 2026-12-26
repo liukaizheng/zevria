@@ -239,8 +239,6 @@ impl App {
                 unsubmitted_draft: workflow.has_unsubmitted_draft(),
             })
         });
-        let pending_manual = session.operation_kind() == Some(OperationKind::ManualCompaction)
-            && matches!(session.activity(), SessionActivity::PendingTurn(_));
         let native = pane.appearance() == crate::presentation::TranscriptAppearance::Native;
         let assistant_header = native.then(|| session.call_header()).flatten();
         let pending_header =
@@ -292,7 +290,7 @@ impl App {
         };
 
         let role_name = role.map_or("ACP", role_label);
-        let activity_primary = if session.is_compacting() || pending_manual {
+        let activity_primary = if matches!(tail, ConversationTail::Compacting { .. }) {
             Some(format!("{role_name} · Compacting"))
         } else {
             match session.activity() {

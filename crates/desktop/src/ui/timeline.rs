@@ -14,6 +14,7 @@ use zevria_foundation::{CommandJobNoticeKind, SubtaskDescriptor};
 use zevria_presentation::{
     ConversationTail, PromptPreview, SessionModel,
     blocks::*,
+    compaction::{CompactionEntry, CompactionIssue},
     conversation::{ConversationState, HistoryEntry, ToolCallStatus},
     fold::FoldState,
     jobs::{JobsInspector, NoticeJobRow, structured_notice_rows},
@@ -176,7 +177,8 @@ pub enum BlockKind {
     Ensemble {
         status: Option<StatusIcon>,
     },
-    Divider,
+    Compaction(CompactionEntry),
+    CompactionIssue(CompactionIssue),
 }
 
 impl BlockKind {
@@ -186,7 +188,7 @@ impl BlockKind {
             Self::Summary(_)
                 | Self::Prompt { .. }
                 | Self::ImplementationPrompt { .. }
-                | Self::Divider
+                | Self::Compaction(_)
         )
     }
 
@@ -204,7 +206,7 @@ impl BlockKind {
             Self::Summary(_)
             | Self::Prompt { .. }
             | Self::ImplementationPrompt { .. }
-            | Self::Divider => return None,
+            | Self::Compaction(_) => return None,
             Self::ThoughtGroup(_) => ThreadNode::Hollow,
             Self::Step(Step::Tool(tool))
                 if tool.status == StatusIcon::Running
@@ -216,7 +218,12 @@ impl BlockKind {
             }
             Self::Step(step) => static_status(step.status()),
             Self::Jobs { finished, .. } => ThreadNode::Status(job_notice_status(finished)),
-            Self::Notice(NoticeLevel::Error) => ThreadNode::Status(StatusIcon::Failed),
+            Self::CompactionIssue(CompactionIssue::Cancelled) => {
+                ThreadNode::Status(StatusIcon::Interrupted)
+            }
+            Self::CompactionIssue(_) | Self::Notice(NoticeLevel::Error) => {
+                ThreadNode::Status(StatusIcon::Failed)
+            }
             Self::Notice(NoticeLevel::Warning) => ThreadNode::Status(StatusIcon::Interrupted),
             Self::Ensemble {
                 status: Some(status),
@@ -288,6 +295,10 @@ impl BlockData {
                 BlockKind::Summary(_)
                     | BlockKind::Step(_)
                     | BlockKind::Jobs { .. }
+                    | BlockKind::Compaction(_)
+                    | BlockKind::CompactionIssue(
+                        CompactionIssue::Failed(_) | CompactionIssue::MessageNotSent(_)
+                    )
                     | BlockKind::ImplementationPrompt { .. }
             )
     }
@@ -307,9 +318,11 @@ impl BlockData {
             {
                 tool.status == StatusIcon::Running
             }
-            BlockKind::Summary(_) | BlockKind::Step(_) | BlockKind::ImplementationPrompt { .. } => {
-                false
-            }
+            BlockKind::Compaction(_)
+            | BlockKind::CompactionIssue(_)
+            | BlockKind::Summary(_)
+            | BlockKind::Step(_)
+            | BlockKind::ImplementationPrompt { .. } => false,
             _ => true,
         }
     }
@@ -968,7 +981,18 @@ fn project_entry(
             data.primary = error.as_str().into();
             vec![data]
         }
-        HistoryEntry::CompactionDivider => vec![BlockData::new(key, index, BlockKind::Divider, "")],
+        HistoryEntry::Compaction(checkpoint) => vec![BlockData::new(
+            key,
+            index,
+            BlockKind::Compaction(*checkpoint),
+            "",
+        )],
+        HistoryEntry::CompactionIssue(issue) => vec![BlockData::new(
+            key,
+            index,
+            BlockKind::CompactionIssue(issue.clone()),
+            issue.detail(),
+        )],
     };
     fragments.extend(structural.into_iter().enumerate().map(|(i, mut data)| {
         data.revision = stamp;
@@ -986,7 +1010,7 @@ fn project_entry(
         header,
         starts_turn: entry.has_prompt_header(),
         interrupted,
-        divider: matches!(entry, HistoryEntry::CompactionDivider),
+        divider: matches!(entry, HistoryEntry::Compaction(_)),
     }
 }
 
@@ -1322,7 +1346,7 @@ impl<'a> Timeline<'a> {
                 )
             }) {
                 16
-            } else if matches!(row.data.kind, BlockKind::Divider) {
+            } else if matches!(row.data.kind, BlockKind::Compaction(_)) {
                 14
             } else {
                 8
@@ -2135,7 +2159,9 @@ mod tests {
         conv.push_entry(entry(tool("second")));
         conv.push_entry(entry(Message::assistant("Let's check the result.")));
         conv.push_entry(entry(tool("third")));
-        conv.push_compaction_divider();
+        conv.push_entry(HistoryEntry::Compaction(
+            zevria_presentation::compaction::TEST_CHECKPOINT,
+        ));
         conv.push_entry(entry(tool("fourth")));
         let rows = presented(
             &mut Projector::default(),
@@ -2165,7 +2191,9 @@ mod tests {
         conv.push_entry(entry(tool("first")));
         conv.push_entry(entry(Message::assistant("Found it.")));
         conv.push_error(zevria_presentation::TURN_CANCELLED.into());
-        conv.push_compaction_divider();
+        conv.push_entry(HistoryEntry::Compaction(
+            zevria_presentation::compaction::TEST_CHECKPOINT,
+        ));
         conv.push_entry(entry(Message::assistant("After compaction")));
         conv.push_user_turn(Message::user("Continue"), DisplayTurn(2));
         let rows = Projector::default()
@@ -2234,7 +2262,9 @@ mod tests {
             row
         };
         let continuous = project(BlockKind::Prose { plain: false });
-        let interrupted = project(BlockKind::Divider);
+        let interrupted = project(BlockKind::Compaction(
+            zevria_presentation::compaction::TEST_CHECKPOINT,
+        ));
         assert!(!continuous.thread.unwrap().ends);
         assert!(interrupted.thread.unwrap().ends);
         assert_eq!(continuous.data.key, interrupted.data.key);

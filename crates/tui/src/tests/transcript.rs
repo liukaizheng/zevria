@@ -6370,6 +6370,67 @@ fn retry_notice_is_replaced_by_accepted_progress() {
 }
 
 #[test]
+fn compaction_rows_adapt_on_resize_without_growing_or_exposing_history() {
+    let mut app = App::new();
+    let turn_id = TurnId::new(21);
+    let trigger = CompactionTrigger::AutomaticMidTurn;
+    app.reduce_without_effects(SessionEvent::Turn(TurnEvent::CompactionStarted {
+        turn_id,
+        trigger,
+    }));
+    let running = rendered_text(&mut app, 100, 15);
+    assert!(running.contains("Making room to continue this turn."));
+    app.reduce_without_effects(SessionEvent::Turn(TurnEvent::CompactionCompleted {
+        turn_id,
+        trigger,
+        backend: CompactionBackend::OpenaiResponsesCompact,
+    }));
+    for width in [110, 46, 28, 18, 110] {
+        let text = rendered_text(&mut app, width, 15);
+        assert_eq!(app.view_cache().entries()[0].height, 1, "{width}: {text}");
+        if width == 110 {
+            assert!(text.contains("Provider-native compaction"));
+            assert!(text.contains("Automatic, during turn"));
+        } else if width == 46 {
+            assert!(text.contains("Context compacted") && text.contains("Auto"));
+        } else if width == 18 {
+            assert!(text.contains("Compacted"), "{text}");
+        }
+        assert!(!text.contains("Making room"));
+    }
+}
+
+#[test]
+fn failed_and_cancelled_compactions_are_not_boundaries() {
+    for cancelled in [false, true] {
+        let mut app = App::new();
+        let turn_id = TurnId::new(51);
+        app.reduce_without_effects(SessionEvent::Turn(TurnEvent::CompactionStarted {
+            turn_id,
+            trigger: CompactionTrigger::Manual,
+        }));
+        app.reduce_without_effects(SessionEvent::Turn(if cancelled {
+            TurnEvent::Cancelled { turn_id }
+        } else {
+            TurnEvent::Failed {
+                turn_id,
+                error: "summary unavailable".into(),
+            }
+        }));
+        let text = rendered_text(&mut app, 80, 16);
+        assert!(!text.contains("Context compacted"));
+        assert!(!text.contains("Compacting context"));
+        assert_eq!(text.contains("Compaction cancelled"), cancelled);
+        assert_eq!(text.contains("Compaction failed"), !cancelled);
+        assert_eq!(
+            text.contains("Previous context is still active."),
+            !cancelled
+        );
+        assert_eq!(text.contains("summary unavailable"), !cancelled);
+    }
+}
+
+#[test]
 fn manual_compaction_busy_state_ends_on_completion_and_adds_one_marker() {
     let mut app = App::new();
     let turn_id = TurnId::new(11);
@@ -6392,7 +6453,7 @@ fn manual_compaction_busy_state_ends_on_completion_and_adds_one_marker() {
     assert_eq!(
         app.history()
             .iter()
-            .filter(|entry| matches!(entry, HistoryEntry::CompactionDivider))
+            .filter(|entry| matches!(entry, HistoryEntry::Compaction(_)))
             .count(),
         1
     );
@@ -6424,7 +6485,7 @@ fn automatic_compaction_completion_keeps_the_surrounding_turn_active() {
     assert_eq!(app.active_turn_id(), Some(turn_id));
     assert!(matches!(
         app.history().last(),
-        Some(HistoryEntry::CompactionDivider)
+        Some(HistoryEntry::Compaction(_))
     ));
 }
 
@@ -6440,7 +6501,7 @@ fn restored_checkpoint_shows_only_the_marker_and_never_its_summary() {
     assert_eq!(app.history().len(), 3);
     assert!(matches!(
         app.history().last(),
-        Some(HistoryEntry::CompactionDivider)
+        Some(HistoryEntry::Compaction(_))
     ));
     assert!(!format!("{:?}", app.history()).contains("hidden summary"));
     rendered_text(&mut app, 100, 20);

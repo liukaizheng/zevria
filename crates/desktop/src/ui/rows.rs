@@ -126,7 +126,7 @@ mod tests {
         let mut conversation = ConversationState::default();
         conversation.push_error("a".into());
         let before = fingerprint(&conversation, 0);
-        conversation.commit_edit(0, true);
+        conversation.commit_edit(0, Some(zevria_presentation::compaction::TEST_CHECKPOINT));
         assert_ne!(before, fingerprint(&conversation, 0));
         let artifact = zevria_workflow::PlanArtifact {
             version: zevria_workflow::PlanVersion {

@@ -225,7 +225,9 @@ fn user_jumps_group_native_text_and_images_and_skip_non_user_entries() {
         None,
     ));
     app.seed_history_entry(HistoryEntry::Error("failure".into()));
-    app.seed_history_entry(HistoryEntry::CompactionDivider);
+    app.seed_history_entry(HistoryEntry::Compaction(
+        zevria_presentation::compaction::TEST_CHECKPOINT,
+    ));
     app.seed_history_entry(history_message(Message::User {
         content: vec![
             image.to_user_content(),
@@ -535,7 +537,9 @@ fn message_navigation_skips_entries_without_visible_selectable_blocks() {
     let mut hidden = plain_block(0, PresentationRole::Assistant, "hidden");
     hidden.visibility = BlockVisibility::Diagnostics;
     app.seed_history_entry(history_message(Message::user("first")));
-    app.seed_history_entry(HistoryEntry::CompactionDivider);
+    app.seed_history_entry(HistoryEntry::Compaction(
+        zevria_presentation::compaction::TEST_CHECKPOINT,
+    ));
     app.seed_history_entry(HistoryEntry::Conversation(ConversationEntry {
         file_selections: Default::default(),
         references: Vec::new(),
@@ -1175,7 +1179,7 @@ fn cached_ranges_exclude_headers_separators_gaps_dividers_and_hidden_blocks() {
                 plain_block(3, PresentationRole::Assistant, ""),
             ],
         }),
-        HistoryEntry::CompactionDivider,
+        HistoryEntry::Compaction(zevria_presentation::compaction::TEST_CHECKPOINT),
         HistoryEntry::Error("failure".into()),
     ];
     let mut cache = ConversationCache::default();
@@ -1273,7 +1277,9 @@ fn single_row_headers_separators_and_dividers_do_not_substitute_nearby_items() {
                 plain_block(1, PresentationRole::Assistant, "second"),
             ],
         }));
-        app.seed_history_entry(HistoryEntry::CompactionDivider);
+        app.seed_history_entry(HistoryEntry::Compaction(
+            zevria_presentation::compaction::TEST_CHECKPOINT,
+        ));
         app.seed_history_entry(history_message(Message::user("last")));
         app.set_view_for_test(row, false);
         rendered_text(&mut app, 80, 1);
@@ -1288,7 +1294,9 @@ fn single_row_headers_separators_and_dividers_do_not_substitute_nearby_items() {
 #[test]
 fn nonselectable_only_windows_do_not_fall_back_or_detach_follow() {
     let mut divider = App::new();
-    divider.seed_history_entry(HistoryEntry::CompactionDivider);
+    divider.seed_history_entry(HistoryEntry::Compaction(
+        zevria_presentation::compaction::TEST_CHECKPOINT,
+    ));
     rendered_text(&mut divider, 80, 10);
     assert_no_target(&mut divider);
 

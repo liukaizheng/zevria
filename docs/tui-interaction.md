@@ -532,6 +532,14 @@ sources. Layout resolves entry extents and block decoration geometry, excludes
 leading separators and hidden zero-height targets, and merges stops sharing one
 folded start. Navigation preserves folds rather than expanding them.
 
+During compaction the activity indicator keeps the operation clock and, when
+space permits, explains why compaction is running. The **Context compacted** row
+marks an installed checkpoint, not a new turn. It fits on one line: wide panes
+show the method and trigger, narrower panes show Auto or Manual, and the
+smallest panes keep just the result. It remains visible across turn folds and
+is not a selection or copy target. Failure and cancellation are notices, not
+checkpoints. A subsequent message rejection does not undo an installed boundary.
+
 Successful turn jumps remain Normal, leave draft/cursor/selection untouched, detach
 bottom-follow, and align the destination header with the **first conversation
 content row**, not the status/header area. A conversation-local trailing blank

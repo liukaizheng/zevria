@@ -4,6 +4,7 @@
 use crate::session::SessionEngine;
 use crate::session::kernel::accounting::{
     CapacityAssessment, CapacityBand, CapacityCandidates, TurnInputCountState,
+    compaction_armed_after_history,
 };
 use crate::session::kernel::capacity::{
     CapacityCompactionState, prepared_fixed_tokens, prepared_request_identity,
@@ -882,8 +883,14 @@ impl<P: ModelProvider> SessionEngine<P> {
                 .await?
         };
         let due = self.side_chat.is_none()
-            && self.context.is_armed(role)
-            && initial.assessment.band != CapacityBand::Fits;
+            && initial.assessment.band != CapacityBand::Fits
+            && match prepared.anchor {
+                TurnAnchor::Append => self.context.is_armed(role),
+                // A discarded tail can neither authorize nor block this edit.
+                TurnAnchor::ReplaceFrom(index) => {
+                    compaction_armed_after_history(&self.conversation.items()[..index])
+                }
+            };
         // At most one checkpoint attempt. An unavailable checkpoint does not
         // change the request and must not repeat an Unsupported exact count.
         let checkpoint = {

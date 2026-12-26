@@ -18,6 +18,44 @@ use super::web::render_web_activity;
 use super::workflow::render_presented_plan;
 use super::{FoldHeader, fold_body_rows};
 
+pub(crate) fn render_compaction_issue(
+    issue: &zevria_presentation::compaction::CompactionIssue,
+    lines: &mut Vec<Line<'static>>,
+    width: u16,
+    folded: FoldMode,
+) {
+    use zevria_presentation::compaction::CompactionIssue;
+    let cancelled = matches!(issue, CompactionIssue::Cancelled);
+    let ink = if cancelled {
+        theme().text.muted
+    } else {
+        theme().feedback.error
+    };
+    let mark = if cancelled { "–" } else { "×" };
+    let title = crate::text::truncate_display_width(
+        &format!("{mark} {}", issue.title()),
+        usize::from(width),
+    );
+    lines.push(Line::styled(title, Style::new().fg(ink)));
+    if cancelled {
+        return;
+    }
+    let start = lines.len();
+    if let Some(hint) = issue.explanation() {
+        lines.push(Line::styled(
+            format!("  {hint}"),
+            Style::new().fg(theme().text.secondary),
+        ));
+    }
+    lines.extend(
+        issue
+            .detail()
+            .lines()
+            .map(|line| Line::styled(format!("  {line}"), Style::new().fg(ink))),
+    );
+    fold_body_rows(lines, start, width, None, None, None, folded);
+}
+
 pub(crate) fn render_error(
     error: &str,
     lines: &mut Vec<Line<'static>>,

@@ -268,7 +268,9 @@ fn native_prompt_kinds_are_destinations_live_and_restored_but_metadata_is_not() 
                 }
                 app.seed_history_entry(HistoryEntry::PlanArtifact(test_plan_artifact()));
                 app.seed_history_entry(HistoryEntry::Error("diagnostic".into()));
-                app.seed_history_entry(HistoryEntry::CompactionDivider);
+                app.seed_history_entry(HistoryEntry::Compaction(
+                    zevria_presentation::compaction::TEST_CHECKPOINT,
+                ));
                 app.reduce_without_effects(SessionEvent::Plan(PlanEvent::HandoffStarted {
                     turn_id: TurnId::new(4),
                     handoff: Box::new(handoff.clone()),
@@ -550,7 +552,7 @@ fn accepted_tail_edits_and_worker_retirement_discard_alignment_and_queued_jumps(
     assert_first_row(&mut app, 80, 20, "You · #3");
     app.handle_event(Event::Resize(70, 22));
     jump(&mut app, ']');
-    let change = app.conversation_projection_mut().commit_edit(4, false);
+    let change = app.conversation_projection_mut().commit_edit(4, None);
     app.apply_conversation_change(change);
     let conversation = app.conversation_projection_mut();
     let turn = conversation.allocate_turn();

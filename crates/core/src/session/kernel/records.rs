@@ -187,11 +187,11 @@ impl<P: ModelProvider> SessionEngine<P> {
                 self.record_error(error)
             })?;
         let committed = Committed {
-            range: if reestimate { 0 } else { start }..self.conversation.items().len(),
+            range: if history_replaced { 0 } else { start }..self.conversation.items().len(),
             history_replaced,
             reestimate,
         };
-        self.after_commit(&committed, false)?;
+        self.after_commit(&committed)?;
         Ok(committed)
     }
 
@@ -216,7 +216,7 @@ impl<P: ModelProvider> SessionEngine<P> {
             reestimate: false,
         };
         if !committed.range.is_empty() {
-            self.after_commit(&committed, true)?;
+            self.after_commit(&committed)?;
         }
         result.map_err(|error| self.record_error(error))?;
         Ok(committed)
@@ -230,7 +230,7 @@ impl<P: ModelProvider> SessionEngine<P> {
         }
     }
 
-    fn after_commit(&mut self, committed: &Committed, completed: bool) -> Result<(), RecordError> {
+    fn after_commit(&mut self, committed: &Committed) -> Result<(), RecordError> {
         // Replay failure takes precedence over storage failure. Never refresh
         // policy, account, or start any external work from invalid evidence.
         self.replay_changed()?;
@@ -242,6 +242,10 @@ impl<P: ModelProvider> SessionEngine<P> {
             }
             self.provider.reset();
             self.context.recompute_arming(self.conversation.items());
+        } else if committed.reestimate {
+            // A mode change invalidates estimates but still only appends records.
+            self.context
+                .advance_arming(&self.conversation.items()[committed.range.clone()]);
         }
         if committed.reestimate {
             tracing::debug!(
@@ -257,21 +261,6 @@ impl<P: ModelProvider> SessionEngine<P> {
             self.append_committed_estimates(committed.range.clone());
         }
         self.publish_fork();
-        if completed
-            && self.conversation.items()[committed.range.clone()]
-                .iter()
-                .any(|item| {
-                    item.model_request_item().is_some()
-                        && !matches!(
-                            item,
-                            TranscriptItem::Directive(_)
-                                | TranscriptItem::RequestDirective(_)
-                                | TranscriptItem::ToolDeclarations(_)
-                        )
-                })
-        {
-            self.context.arm_all();
-        }
         Ok(())
     }
 

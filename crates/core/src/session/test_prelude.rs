@@ -39,8 +39,7 @@ pub(super) use crate::session::turn::tools::{
 };
 pub(super) use crate::session::workflow::compaction::{
     CheckpointPlacement, CompactionRequest, CompactionSource, append_plan_context,
-    append_task_snapshot_context, automatic_compaction_armed_for, snapshot_conversation_input,
-    snapshot_model_input,
+    append_task_snapshot_context, snapshot_conversation_input, snapshot_model_input,
 };
 pub(super) use crate::session::workflow::ensemble::{
     RecoveredEnsembleSynthesis, invalid_plan_outcomes, invalid_plan_summaries,

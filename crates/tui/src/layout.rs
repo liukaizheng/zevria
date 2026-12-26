@@ -452,7 +452,8 @@ impl EntryLayout {
                 HistoryEntry::PlanArtifact(_)
                 | HistoryEntry::PlanHandoff(..)
                 | HistoryEntry::JobNotice(..)
-                | HistoryEntry::CompactionDivider
+                | HistoryEntry::Compaction(_)
+                | HistoryEntry::CompactionIssue(_)
                 | HistoryEntry::Error(_) => {
                     self.conversation_blocks.is_none()
                         && (revision.is_none() || self.revision == revision)
@@ -732,21 +733,23 @@ impl EntryLayout {
                     .collect(),
                 None,
             ),
-            HistoryEntry::CompactionDivider => {
-                render_compaction_divider(&mut lines);
+            HistoryEntry::Compaction(checkpoint) => {
+                lines.push(render_compaction_divider(*checkpoint, width));
                 (Vec::new(), None)
             }
-            HistoryEntry::Error(error) => {
-                render_error(
-                    error,
-                    &mut lines,
-                    width,
-                    if message_folded.is_folded() {
-                        message_folded
-                    } else {
-                        entry_folds.item_mode(0)
-                    },
-                );
+            HistoryEntry::CompactionIssue(_) | HistoryEntry::Error(_) => {
+                let folded = if message_folded.is_folded() {
+                    message_folded
+                } else {
+                    entry_folds.item_mode(0)
+                };
+                match entry {
+                    HistoryEntry::CompactionIssue(issue) => {
+                        prepare::render_compaction_issue(issue, &mut lines, width, folded)
+                    }
+                    HistoryEntry::Error(error) => render_error(error, &mut lines, width, folded),
+                    _ => unreachable!(),
+                }
                 let start = if message_folded.is_folded() {
                     wrapped_height(&lines[..1], width)
                 } else {
@@ -1772,7 +1775,7 @@ mod tests {
                 baseline: None,
             }),
             HistoryEntry::Error("A visible error.".into()),
-            HistoryEntry::CompactionDivider,
+            HistoryEntry::Compaction(zevria_presentation::compaction::TEST_CHECKPOINT),
         ]
     }
 

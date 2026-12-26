@@ -154,7 +154,8 @@ impl ConversationState {
             | HistoryEntry::ImplementationFix(_)
             | HistoryEntry::JobNotice(..)
             | HistoryEntry::Ensemble(_)
-            | HistoryEntry::CompactionDivider
+            | HistoryEntry::Compaction(_)
+            | HistoryEntry::CompactionIssue(_)
             | HistoryEntry::Error(_) => None,
         }
     }

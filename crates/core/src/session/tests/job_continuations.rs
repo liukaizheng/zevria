@@ -89,6 +89,38 @@ fn notice_in(request: &CapturedRequest) -> String {
 }
 
 #[tokio::test]
+async fn job_updates_rearm_compaction_but_continuation_inputs_do_not() {
+    let jobs = jobs();
+    let job = job(&jobs, 1, b"output").await;
+    finish(&job).await;
+    let mut context = ContextAccounting::default();
+    let mut history = vec![saved_checkpoint()];
+    context.recompute_arming(&history);
+    for kind in [
+        CommandJobNoticeKind::Continuation,
+        CommandJobNoticeKind::Update,
+    ] {
+        let notice = zevria_foundation::CommandJobNotice::new(
+            kind,
+            vec![job.snapshot()],
+            vec![],
+            "finished".into(),
+        );
+        let item = TranscriptItem::CommandJobNotice(Box::new(notice));
+        context.on_committed(std::slice::from_ref(&item), |_| true);
+        history.push(item);
+        let mut restored = ContextAccounting::default();
+        restored.recompute_arming(&history);
+        for state in [&context, &restored] {
+            assert_eq!(
+                state.is_armed(ModelRole::Build),
+                kind == CommandJobNoticeKind::Update
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn listed_job_with_detached_output_still_delivers_its_note_and_unread_output() {
     let (_directory, transcript) = test_transcript();
     let path = transcript.path().to_path_buf();

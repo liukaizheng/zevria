@@ -755,7 +755,9 @@ fn turn_folds_respect_leading_headerless_run_dividers_and_acp_panes() {
         }
         start_span_turn(&mut app, 1, "numbered prompt");
         span_call(&mut app, 1, 1, Message::assistant("first call"), false);
-        app.seed_history_entry(HistoryEntry::CompactionDivider);
+        app.seed_history_entry(HistoryEntry::Compaction(
+            zevria_presentation::compaction::TEST_CHECKPOINT,
+        ));
         app.seed_history_entry(HistoryEntry::PlanArtifact(test_plan_artifact()));
         app.seed_history_entry(HistoryEntry::Error("turn error".into()));
         span_call(&mut app, 1, 2, Message::assistant("last call"), true);
@@ -1007,7 +1009,7 @@ fn zm_keeps_new_entries_expanded_and_survives_edits() {
         "the new final stays outside the recomputed span"
     );
     rendered_text(&mut app, 60, 25);
-    let change = app.conversation_projection_mut().commit_edit(2, false);
+    let change = app.conversation_projection_mut().commit_edit(2, None);
     assert!(app.apply_conversation_change(change).is_empty());
     rendered_text(&mut app, 60, 25);
     assert_eq!(app.history().len(), 2);
@@ -1511,7 +1513,9 @@ fn plan_artifact_handoff_error_and_ensemble_items_fold_and_unfold() {
         None,
     ));
     app.seed_history_entry(HistoryEntry::Error(numbered_lines(6)));
-    app.seed_history_entry(HistoryEntry::CompactionDivider);
+    app.seed_history_entry(HistoryEntry::Compaction(
+        zevria_presentation::compaction::TEST_CHECKPOINT,
+    ));
     rendered_text(&mut app, 120, 30);
     let heights = app
         .view_cache()

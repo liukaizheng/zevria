@@ -160,7 +160,7 @@ fn job_notice_rows_restore_copy_full_text_and_do_not_enter_recall_or_prompt_ordi
         model.conversation.recallable_selection(selection),
         Some((_, TranscriptEditTarget::PromptOrdinal(1)))
     ));
-    model.conversation.commit_edit(0, false);
+    model.conversation.commit_edit(0, None);
     assert!(model.conversation.history().is_empty());
     model.reduce(E::Job(JobEvent::ContinuationChanged {
         mode: Some(SessionMode::Build),
@@ -613,7 +613,7 @@ fn pending_append_survives_preturn_compaction_until_the_matching_turn_starts() {
     assert_eq!(model.pending_prompt().unwrap().id(), pending_id);
     assert!(matches!(
         model.conversation.history(),
-        [HistoryEntry::CompactionDivider]
+        [HistoryEntry::Compaction(_)]
     ));
     let stale = TurnId::new(TURN.get() - 1);
     assert!(
@@ -649,7 +649,7 @@ fn pending_append_survives_preturn_compaction_until_the_matching_turn_starts() {
         error: "after acceptance".into(),
     }));
     let [
-        HistoryEntry::CompactionDivider,
+        HistoryEntry::Compaction(_),
         HistoryEntry::Conversation(committed),
         HistoryEntry::Error(_),
     ] = model.conversation.history()
@@ -657,6 +657,136 @@ fn pending_append_survives_preturn_compaction_until_the_matching_turn_starts() {
         panic!("committed prompt retained after failure");
     };
     assert_eq!(committed.blocks[0].primary_copy(), "canonical");
+}
+
+#[test]
+fn checkpoint_metadata_survives_edits_and_restore_without_copying_summary() {
+    use crate::compaction::CompactionEntry;
+    use zevria_model::{
+        CompactionBackend, CompactionCheckpoint, CompactionTrigger, OwnedModelRequestItem,
+    };
+    use zevria_transcript::TranscriptItem;
+    let trigger = CompactionTrigger::AutomaticPreTurn;
+    let backend = CompactionBackend::OpenaiResponsesCompact;
+    let checkpoint = CompactionEntry { trigger, backend };
+    let mut model = SessionModel::default();
+    model.restore_transcript(vec![TranscriptItem::Message(Message::user("old"))]);
+    assert!(model.session.begin_operation(
+        OperationKind::TranscriptEdit,
+        SessionMode::Build,
+        zevria_foundation::ModelRole::Build
+    ));
+    model.stage_edit(0);
+    model.reduce(E::Turn(TurnEvent::CompactionStarted {
+        turn_id: TURN,
+        trigger,
+    }));
+    for _ in 0..2 {
+        model.reduce(E::Turn(TurnEvent::CompactionCompleted {
+            turn_id: TURN,
+            trigger,
+            backend,
+        }));
+        assert!(matches!(
+            model.conversation.history(),
+            [HistoryEntry::Conversation(_)]
+        ));
+    }
+    start(&mut model);
+    let verify = |model: &SessionModel| {
+        let [
+            HistoryEntry::Compaction(entry),
+            HistoryEntry::Conversation(_),
+        ] = model.conversation.history()
+        else {
+            panic!("expected a single boundary before the edited prompt");
+        };
+        assert_eq!(*entry, checkpoint);
+        assert_eq!(entry.method(), "Provider-native compaction");
+        assert_eq!(model.conversation.turn_starts(false).len(), 1);
+        assert!(!format!("{:?}", model.conversation.history()).contains("hidden summary"));
+    };
+    verify(&model);
+    model.restore_transcript(vec![
+        TranscriptItem::Compaction(Box::new(
+            CompactionCheckpoint::new(
+                trigger,
+                backend,
+                vec![OwnedModelRequestItem::message(Message::user(
+                    "hidden summary",
+                ))],
+                vec![],
+            )
+            .unwrap(),
+        )),
+        TranscriptItem::Message(Message::user("new")),
+    ]);
+    verify(&model);
+}
+
+#[test]
+fn compaction_issues_do_not_imply_a_checkpoint_or_erase_one() {
+    use crate::compaction::CompactionIssue;
+    use zevria_model::{CompactionBackend, CompactionTrigger};
+    use zevria_transcript::TranscriptItem;
+    for cancelled in [false, true] {
+        let mut model = SessionModel::default();
+        model.compact().unwrap();
+        model.reduce(E::Turn(TurnEvent::CompactionStarted {
+            turn_id: TURN,
+            trigger: CompactionTrigger::Manual,
+        }));
+        model.reduce(E::Turn(if cancelled {
+            TurnEvent::Cancelled { turn_id: TURN }
+        } else {
+            TurnEvent::Failed {
+                turn_id: TURN,
+                error: "offline".into(),
+            }
+        }));
+        let expected = if cancelled {
+            CompactionIssue::Cancelled
+        } else {
+            CompactionIssue::Failed("offline".into())
+        };
+        let verify = |model: &SessionModel| {
+            assert!(
+                matches!(model.conversation.history(), [HistoryEntry::CompactionIssue(issue)] if *issue == expected)
+            )
+        };
+        verify(&model);
+        model.restore_transcript(vec![TranscriptItem::CompactionError {
+            error: if cancelled {
+                "turn cancelled by the user"
+            } else {
+                "offline"
+            }
+            .into(),
+        }]);
+        verify(&model);
+    }
+    let mut model = SessionModel::default();
+    model
+        .submit("large".into(), RequestBehavior::Standard)
+        .unwrap();
+    let trigger = CompactionTrigger::AutomaticPreTurn;
+    model.reduce(E::Turn(TurnEvent::CompactionStarted {
+        turn_id: TURN,
+        trigger,
+    }));
+    model.reduce(E::Turn(TurnEvent::CompactionCompleted {
+        turn_id: TURN,
+        trigger,
+        backend: CompactionBackend::LocalSummary,
+    }));
+    model.reduce(E::Turn(TurnEvent::Rejected {
+        turn_id: TURN,
+        error: "still too large".into(),
+    }));
+    assert!(
+        matches!(model.conversation.history(), [HistoryEntry::Compaction(_), HistoryEntry::CompactionIssue(CompactionIssue::MessageNotSent(error))] if error == "still too large")
+    );
+    assert!(model.conversation.turn_starts(false).is_empty());
 }
 
 #[test]

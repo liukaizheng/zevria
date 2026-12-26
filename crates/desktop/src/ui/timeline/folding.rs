@@ -373,7 +373,9 @@ mod tests {
             markdown: "\n## [Plan](doc.md) `body`\nDetails".into(),
             source_turn_id: zevria_foundation::TurnId::new(1),
         }));
-        conversation.push_compaction_divider();
+        conversation.push_entry(HistoryEntry::Compaction(
+            zevria_presentation::compaction::TEST_CHECKPOINT,
+        ));
         conversation.push_user_turn(Message::user("Next"), DisplayTurn(2));
         conversation.commit_response(
             Message::assistant("Interim"),
@@ -389,7 +391,7 @@ mod tests {
         assert_eq!(rows[0].data.body.as_ref(), "Lead");
         assert_eq!(rows[2].data.body.as_ref(), "Plan body");
         assert_eq!(rows[2].data.summary().unwrap().counts, "");
-        assert!(matches!(rows[3].data.kind, BlockKind::Divider));
+        assert!(matches!(rows[3].data.kind, BlockKind::Compaction(_)));
         assert_eq!(rows[5].data.summary().unwrap().counts, "1 note · 1 notice");
         assert_eq!(
             rows[5].data.summary().unwrap().status,
@@ -399,7 +401,7 @@ mod tests {
         let rows = project(&conversation, &folds);
         assert!(matches!(rows[2].data.kind, BlockKind::Document { .. }));
         // A parked pane can miss the intervening shortened history entirely.
-        conversation.commit_edit(4, false);
+        conversation.commit_edit(4, None);
         conversation.push_user_turn(Message::user("Replacement"), DisplayTurn(2));
         conversation.complete_response(Message::assistant("New"), None, None);
         conversation.push_error("new notice".into());

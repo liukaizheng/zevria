@@ -1,7 +1,8 @@
 //! Single owner of usage baselines, count state, capacity assessment and arming.
 use crate::session::kernel::state::RequestShapeFingerprint;
-use crate::session::workflow::compaction::automatic_compaction_armed_for;
+use rig_core::message::{Message, UserContent};
 use std::collections::HashMap;
+use zevria_foundation::CommandJobNoticeKind;
 use zevria_foundation::config::ModelProfileRef;
 use zevria_foundation::policy::{ModelRole, TurnId};
 use zevria_model::compaction::ContextTokenEstimate;
@@ -114,6 +115,47 @@ impl TurnInputCountState {
     }
 }
 
+/// Only the last checkpoint or completed work matters. No such record in an
+/// appended batch means *preserve* the current (possibly role-specific) state.
+fn compaction_arming_change(items: &[TranscriptItem]) -> Option<bool> {
+    items.iter().rev().find_map(|item| match item {
+        TranscriptItem::Compaction(_) => Some(false),
+        TranscriptItem::Message(Message::Assistant(_))
+        | TranscriptItem::ProviderMessage(_)
+        | TranscriptItem::ToolResults { .. } => Some(true),
+        // Bare histories can carry tool results without typed sidecars.
+        TranscriptItem::Message(Message::User { content }) => content
+            .iter()
+            .any(|part| matches!(part, UserContent::ToolResult(_)))
+            .then_some(true),
+        TranscriptItem::CommandJobNotice(notice) => match notice.kind() {
+            CommandJobNoticeKind::Update => Some(true),
+            CommandJobNoticeKind::Continuation => None,
+        },
+        // Plan tasks and ensemble synthesis input are pending requests. The
+        // actual root replies/results are separate records, even in one batch.
+        TranscriptItem::Plan(_)
+        | TranscriptItem::Ensemble(_)
+        | TranscriptItem::Message(Message::System { .. })
+        | TranscriptItem::RequestPrompt { .. }
+        | TranscriptItem::SkillInvocation(_)
+        | TranscriptItem::Directive(_)
+        | TranscriptItem::RequestDirective(_)
+        | TranscriptItem::ToolDeclarations(_)
+        | TranscriptItem::SessionModels(_)
+        | TranscriptItem::SessionMode(_)
+        | TranscriptItem::SideChatOrigin(_)
+        | TranscriptItem::SideChatForkBoundary
+        | TranscriptItem::IncompleteResponse(_)
+        | TranscriptItem::CompactionError { .. }
+        | TranscriptItem::Error { .. } => None,
+    })
+}
+
+pub(in crate::session) fn compaction_armed_after_history(items: &[TranscriptItem]) -> bool {
+    compaction_arming_change(items).unwrap_or(true)
+}
+
 pub(in crate::session) struct ContextAccounting {
     pub(in crate::session) usage: HashMap<ModelProfileRef, ContextUsageTracker>,
     pub(in crate::session) last_snapshots: HashMap<ModelRole, ContextTokenSnapshot>,
@@ -133,15 +175,17 @@ impl Default for ContextAccounting {
     }
 }
 impl ContextAccounting {
-    pub(in crate::session) fn arm_all(&mut self) {
-        self.automatic_compaction_armed.fill(true);
+    pub(in crate::session) fn advance_arming(&mut self, items: &[TranscriptItem]) {
+        if let Some(armed) = compaction_arming_change(items) {
+            self.automatic_compaction_armed.fill(armed);
+        }
     }
     pub(in crate::session) fn arm(&mut self, role: ModelRole) {
         self.automatic_compaction_armed[role.index()] = true;
     }
     pub(in crate::session) fn recompute_arming(&mut self, items: &[TranscriptItem]) {
         self.automatic_compaction_armed
-            .fill(automatic_compaction_armed_for(items));
+            .fill(compaction_armed_after_history(items));
     }
     pub(in crate::session) fn is_armed(&self, role: ModelRole) -> bool {
         self.automatic_compaction_armed[role.index()]
@@ -389,6 +433,7 @@ impl ContextAccounting {
         items: &[TranscriptItem],
         tool_append_preserves_prefix: impl Fn(&ModelProfileRef) -> bool,
     ) -> bool {
+        self.advance_arming(items);
         let changed = items.iter().any(|item| {
             matches!(
                 item,
