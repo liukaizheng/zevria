@@ -297,6 +297,10 @@ impl HistoryEntry {
     /// navigation, including handoffs and job continuations. These are not the
     /// editable transcript prompt ordinals; metadata and worker rows are excluded.
     pub fn has_prompt_header(&self) -> bool {
+        self.prompt_header().is_some()
+    }
+
+    pub fn prompt_header(&self) -> Option<NativeHeader> {
         let header = match self {
             Self::Conversation(entry) => entry.header,
             Self::Ensemble(entry) => entry.header,
@@ -305,7 +309,7 @@ impl HistoryEntry {
             Self::ImplementationFix(fix) => Some(fix.header),
             _ => None,
         };
-        matches!(header, Some(NativeHeader::Prompt(_)))
+        header.filter(|header| matches!(header, NativeHeader::Prompt(_)))
     }
 
     pub fn selectable_upper_bound(&self) -> usize {
@@ -648,6 +652,9 @@ pub struct ConversationState {
     history: Vec<HistoryEntry>,
     // Parallel to history so immutable variants don't need their own wrapper.
     entry_revisions: Vec<u64>,
+    // Unlike entry_revisions, these survive in-place tool and status updates.
+    // A parked view can distinguish a reused history index after an edit.
+    entry_created: Vec<u64>,
     entries_by_revision: BTreeMap<u64, usize>,
     revision: u64,
     structure_revision: u64,
@@ -836,6 +843,12 @@ impl ConversationState {
         self.structure_revision
     }
 
+    pub(crate) fn existed_at(&self, index: usize, revision: u64) -> bool {
+        self.entry_created
+            .get(index)
+            .is_some_and(|created| *created <= revision)
+    }
+
     pub fn entry_revision(&self, index: usize) -> u64 {
         self.entry_revisions[index]
     }
@@ -978,6 +991,7 @@ impl ConversationState {
         self.entry_revisions.push(0);
         self.block_indices.push(OnceLock::new());
         self.touch_entry(index);
+        self.entry_created.push(self.revision);
         index
     }
 

@@ -2284,7 +2284,7 @@ mod tests {
         assert_eq!(blocks[1].rows.len(), 1);
         cache.refresh(&history, None, 80, false, &folds);
         assert_eq!(cache.block_rebuilds, rebuilt + 1);
-        folds.unfold_all(&[]);
+        folds.clear();
         cache.refresh(&history, None, 80, false, &folds);
         assert_eq!(cache.block_rebuilds, rebuilt + 2);
     }

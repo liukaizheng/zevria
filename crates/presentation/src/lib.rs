@@ -8,6 +8,7 @@ pub mod completion;
 pub mod conversation;
 pub mod draft;
 pub mod edit;
+pub mod fold;
 pub mod jobs;
 pub mod markdown_doc;
 pub mod mcp;

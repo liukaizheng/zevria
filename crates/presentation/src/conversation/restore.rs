@@ -46,6 +46,7 @@ impl ConversationState {
         for revision in self.entry_revisions.drain(target_index..) {
             self.entries_by_revision.remove(&revision);
         }
+        self.entry_created.truncate(target_index);
         self.block_indices.truncate(target_index);
         self.represented_headers.retain(|_, indices| {
             indices.truncate(indices.partition_point(|&index| index < target_index));

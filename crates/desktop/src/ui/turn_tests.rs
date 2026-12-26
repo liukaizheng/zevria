@@ -132,7 +132,19 @@ fn turn_shortcuts_from_composer_chain_strict_boundaries_without_changing_draft_o
     assert!(
         !transcript(&view, cx).read_with(cx, |v, cx| v.scroller().read(cx).is_following_tail())
     );
-    press(window, Shortcut::COLLAPSE_ALL.key(), cx);
+    press(window, Shortcut::FOLD_EARLIER.key(), cx);
+    assert_eq!(top(&view, cx), (6, px(0.)));
+    for _ in 0..2 {
+        press(window, Shortcut::FOLD_OLDER.key(), cx);
+        assert_eq!(top(&view, cx), (4, px(0.)));
+        assert_eq!(crate::turns::turn_rows(&rows(&view, cx)), [0, 2, 4]);
+        assert_eq!(rows(&view, cx)[1].data.body.as_ref(), "Answer 0.");
+    }
+    press(window, Shortcut::FOLD_EARLIER.key(), cx);
+    assert_eq!(top(&view, cx), (6, px(0.)));
+    press(window, Shortcut::UNFOLD_ALL.key(), cx);
+    assert!(rows(&view, cx).iter().all(|r| r.data.summary().is_none()));
+    press(window, Shortcut::FOLD_EARLIER.key(), cx);
     press(window, Shortcut::PREVIOUS_TURN.key(), cx);
     assert_eq!(top(&view, cx), (3, px(0.)));
     press(window, Shortcut::NEXT_TURN.key(), cx);
@@ -786,7 +798,7 @@ fn command_stays_collapsed_at_a_stable_height_and_copies_original_input_and_outp
         assert!(window.try_find("command-stdout").is_none());
         assert_eq!(
             window.find("toggle-details").label(),
-            Some("Expand details")
+            Some("Fold earlier content")
         );
         window
             .within(finished.data.key.clone())
@@ -797,7 +809,7 @@ fn command_stays_collapsed_at_a_stable_height_and_copies_original_input_and_outp
     cx.update_window(window.into(), |_, window, cx| {
         assert_eq!(
             window.find("toggle-details").label(),
-            Some("Collapse details")
+            Some("Fold earlier content")
         );
         assert!(window.try_find("command-stdout").is_some());
         assert!(window.try_find("command-stderr").is_some());
@@ -855,13 +867,48 @@ fn command_stays_collapsed_at_a_stable_height_and_copies_original_input_and_outp
     });
     render(window, cx);
     assert!(rows(&view, cx).is_empty());
+    controller.update(cx, |c, cx| {
+        c.active_mut()
+            .unwrap()
+            .model
+            .children
+            .last_mut()
+            .unwrap()
+            .model
+            .conversation
+            .restore(vec![
+                TranscriptItem::Message(Message::user("Child prompt")),
+                TranscriptItem::Message(Message::assistant("Child answer")),
+            ]);
+        cx.notify();
+    });
+    render(window, cx);
+    dispatch(window, actions::FoldOlder, cx);
+    assert!(rows(&view, cx)[0].data.summary().is_some());
     controller.update(cx, |c, cx| c.select_pane(None, cx));
     render(window, cx);
     assert!(command_row(&view, cx).expanded);
-    press(window, Shortcut::COLLAPSE_ALL.key(), cx);
+    press(window, Shortcut::FOLD_EARLIER.key(), cx);
+    let folded = rows(&view, cx);
+    assert!(folded.iter().all(|row| row.data.key != finished.data.key));
+    assert!(folded.iter().any(|row| {
+        row.data
+            .summary()
+            .is_some_and(|s| s.counts == "1 tool call")
+    }));
+    press(window, Shortcut::UNFOLD_ALL.key(), cx);
     assert!(!command_row(&view, cx).expanded);
-    press(window, Shortcut::EXPAND_ALL.key(), cx);
-    assert!(command_row(&view, cx).expanded);
+    assert!(
+        rows(&view, cx)
+            .iter()
+            .all(|row| row.data.summary().is_none())
+    );
+    controller.update(cx, |c, cx| c.select_pane(Some(child.clone()), cx));
+    render(window, cx);
+    assert!(rows(&view, cx)[0].data.summary().is_some());
+    controller.update(cx, |c, cx| c.select_pane(None, cx));
+    render(window, cx);
+    dispatch(window, actions::FoldEarlier, cx);
     restore(&controller, vec![TranscriptItem::Message(command())], cx);
     assert!(
         !command_row(&view, cx).expanded,
@@ -1005,4 +1052,184 @@ fn detail_shortcuts_change_only_thoughts_and_the_focused_step(cx: &mut TestAppCo
             .filter(|r| !r.data.is_disclosure())
             .all(|r| r.expanded)
     );
+}
+
+#[gpui_kit::test]
+fn summary_opens_the_group_but_reset_discards_even_hidden_choices(cx: &mut TestAppContext) {
+    let (window, view, controller, _) = setup_at_size(cx, 720., 900.);
+    restore(
+        &controller,
+        vec![
+            TranscriptItem::Message(Message::user("\n查一下离线安装步骤\n保留原文。")),
+            TranscriptItem::Message(Message::Assistant(AssistantMessage::new(vec![
+                AssistantContent::Reasoning(Reasoning::new("Check requirements")),
+            ]))),
+            TranscriptItem::Message(command()),
+            TranscriptItem::Message(Message::assistant("## **已确认**支持离线安装。\n先下载……")),
+            TranscriptItem::Message(Message::user("Only a question")),
+        ],
+        cx,
+    );
+    render(window, cx);
+    let defaults = |cx: &TestAppContext| {
+        rows(&view, cx)
+            .into_iter()
+            .map(|r| r.fingerprint)
+            .collect::<Vec<_>>()
+    };
+    let initial = defaults(cx);
+    let tool = command_row(&view, cx).data.key.clone();
+    let click = |key: &str, cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.within(key.to_owned()).click("block-disclosure", cx)
+        })
+        .unwrap();
+        render(window, cx);
+    };
+    click(&tool, cx);
+    assert!(command_row(&view, cx).expanded);
+    dispatch(window, actions::UnfoldAll, cx);
+    assert_eq!(defaults(cx), initial);
+    for action in ["space", "enter", "click"] {
+        click(&tool, cx);
+        dispatch(window, actions::FoldOlder, cx);
+        let folded = rows(&view, cx);
+        assert_eq!(folded.len(), 3, "no empty activity after the question");
+        assert_eq!(folded[0].data.body.as_ref(), "#1  查一下离线安装步骤");
+        assert!(folded[0].data.primary_copy().contains("保留原文。"));
+        let summary = &folded[1].data;
+        assert_eq!(summary.body.as_ref(), "已确认支持离线安装。");
+        assert_eq!(summary.summary().unwrap().counts, "1 thought · 1 tool call");
+        cx.update_window(window.into(), |_, window, cx| {
+            let row = window.within(summary.key.clone()).find("block-disclosure");
+            assert_eq!(row.focused(), Some(true));
+            window.press(Shortcut::COPY_DISCLOSURE.key(), cx);
+            let copy = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+            assert!(copy.contains("Check requirements") && copy.contains(COMMAND_INPUT));
+            assert!(copy.contains("## **已确认**支持离线安装。\n先下载……"));
+        })
+        .unwrap();
+        if action == "click" {
+            click(&summary.key, cx);
+        } else {
+            press(window, action, cx);
+        }
+        assert!(command_row(&view, cx).expanded);
+        assert!(rows(&view, cx)[0].data.summary().is_some());
+        assert!(!rows(&view, cx)[1].expanded);
+        press(window, Shortcut::FOLD_EARLIER.key(), cx);
+        assert_eq!(
+            rows(&view, cx)[2].data.body.as_ref(),
+            "## **已确认**支持离线安装。\n先下载……"
+        );
+        cx.update_window(window.into(), |_, window, cx| {
+            window.click("toggle-details", cx)
+        })
+        .unwrap();
+        render(window, cx);
+        assert_eq!(defaults(cx), initial);
+        press(window, Shortcut::UNFOLD_ALL.key(), cx);
+        assert_eq!(defaults(cx), initial);
+    }
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("toggle-details", cx)
+    })
+    .unwrap();
+    render(window, cx);
+    assert!(rows(&view, cx)[0].data.summary().is_some());
+}
+
+#[gpui_kit::test]
+fn resetting_a_live_thought_follows_default_on_commit_and_does_not_refold_new_snapshots(
+    cx: &mut TestAppContext,
+) {
+    let (window, view, controller, _) = setup(cx);
+    let turn_id = begin_command_turn(&controller, cx);
+    let stream = |text: &str, cx: &mut TestAppContext| {
+        event(
+            &controller,
+            SessionStreamState::new(
+                turn_id,
+                zevria_content::AssistantStreamSnapshot {
+                    message: Some(Message::Assistant(AssistantMessage::new(vec![
+                        AssistantContent::Reasoning(Reasoning::new(text)),
+                    ]))),
+                    attempt: None,
+                },
+            ),
+            cx,
+        );
+        render(window, cx);
+    };
+    stream("Read", cx);
+    assert!(rows(&view, cx)[1].expanded);
+    press(window, Shortcut::COLLAPSE_THINKING.key(), cx);
+    assert!(!rows(&view, cx)[1].expanded);
+    press(window, Shortcut::FOLD_OLDER.key(), cx);
+    assert_eq!(
+        rows(&view, cx)[1].data.summary().unwrap().counts,
+        "1 thought"
+    );
+    press(window, Shortcut::UNFOLD_ALL.key(), cx);
+    assert!(rows(&view, cx)[1].expanded);
+    press(window, Shortcut::FOLD_EARLIER.key(), cx);
+    stream("Read source", cx);
+    let live = rows(&view, cx);
+    assert!(live[0].data.summary().is_some());
+    assert!(live[1].expanded && live[1].data.thought().is_some());
+    press(window, Shortcut::FOLD_EARLIER.key(), cx);
+    event(
+        &controller,
+        E::Turn(TurnEvent::Completed {
+            turn_id,
+            message: Message::Assistant(AssistantMessage::new(vec![
+                AssistantContent::Reasoning(Reasoning::new("Read source")),
+                AssistantContent::text("Done."),
+            ])),
+            attempt_id: None,
+        }),
+        cx,
+    );
+    render(window, cx);
+    let committed = rows(&view, cx);
+    assert!(committed[0].data.summary().is_some());
+    assert!(!committed[1].expanded && committed[1].data.thought().is_some());
+    assert_eq!(committed[2].data.body.as_ref(), "Done.");
+}
+
+#[gpui_kit::test]
+fn both_turn_commands_reopen_manually_folded_answers(cx: &mut TestAppContext) {
+    let (window, view, controller, _) = setup(cx);
+    restore(
+        &controller,
+        vec![
+            TranscriptItem::Message(Message::user("Read this")),
+            TranscriptItem::Message(Message::assistant("## Result\nDetails")),
+        ],
+        cx,
+    );
+    render(window, cx);
+    for action in [Shortcut::FOLD_EARLIER, Shortcut::FOLD_OLDER] {
+        let answer = rows(&view, cx)[1].data.clone();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.focus(
+                &view
+                    .read(cx)
+                    .transcript
+                    .read(cx)
+                    .test_focus(&answer.key, cx),
+                cx,
+            );
+        })
+        .unwrap();
+        render(window, cx);
+        press(window, Shortcut::FOLD.key(), cx);
+        assert_eq!(rows(&view, cx)[1].data.body.as_ref(), "Result");
+        assert!(!transcript(&view, cx).read_with(cx, |v, _| v.has_turn_folds()));
+        press(window, action.key(), cx);
+        let folded = rows(&view, cx);
+        assert_eq!(folded.len(), 2);
+        assert_eq!(folded[1].data.body.as_ref(), "## Result\nDetails");
+        press(window, Shortcut::UNFOLD_ALL.key(), cx);
+    }
 }

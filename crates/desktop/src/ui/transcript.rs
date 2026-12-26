@@ -9,7 +9,9 @@ use crate::{
     actions::Shortcut,
     controller::{Phase, SessionController, SlotId},
     disclosure::DisclosureState,
-    timeline::{BlockKind, Projector, ThreadLine, ThreadNode, ThreadPart, TimelineRow},
+    timeline::{
+        BlockKind, Projector, SummaryTarget, ThreadLine, ThreadNode, ThreadPart, TimelineRow,
+    },
     turns::{self, TurnDirection},
 };
 use gpui_kit::component::{
@@ -25,6 +27,7 @@ use std::{
 use zevria_foundation::{SideChatId, SubtaskId};
 use zevria_presentation::{
     blocks::{NativeHeader, ProjectionEpoch},
+    fold::{FoldKey, FoldState, TurnFold},
     status_icon::StatusIcon,
 };
 
@@ -48,6 +51,8 @@ struct PaneView {
     indices: HashMap<String, usize>,
     projector: Projector,
     blocks: HashMap<String, RetainedBlock>,
+    folds: FoldState,
+    fold_revision: u64,
     disclosures: DisclosureState,
     conversation_revision: u64,
     structure_revision: u64,
@@ -74,6 +79,8 @@ impl PaneView {
             indices: HashMap::new(),
             projector: Projector::default(),
             blocks: HashMap::new(),
+            folds: FoldState::default(),
+            fold_revision: 0,
             disclosures: DisclosureState::default(),
             conversation_revision: u64::MAX,
             structure_revision: u64::MAX,
@@ -284,6 +291,7 @@ impl TranscriptView {
         let replaced = Some(epoch) != self.pane.epoch;
         if !replaced
             && !pane_changed
+            && self.pane.fold_revision == self.pane.folds.revision()
             && self.pane.conversation_revision == revision
             && self.pane.structure_revision == structure
             && self.pane.stream_snapshot == snapshot
@@ -301,50 +309,98 @@ impl TranscriptView {
         if replaced {
             self.pane.epoch = Some(epoch);
             self.pane.projector = Projector::default();
-            self.pane.disclosures = DisclosureState::default();
+            self.pane.folds = FoldState::default();
+            self.pane.disclosures.clear();
             self.pane.blocks.clear();
             self.pane.jobs_generation = 0;
             self.pane.can_inspect_jobs = false;
         }
+        if structure != self.pane.structure_revision || revision != self.pane.conversation_revision
+        {
+            self.pane.folds.reconcile(&model.conversation);
+        }
+        if !self.pane.folds.stream_is_folded(snapshot) {
+            self.pane.folds.fold_stream(None);
+        }
+        let folds_changed = self.pane.fold_revision != self.pane.folds.revision();
+        self.pane.fold_revision = self.pane.folds.revision();
         let mut projection = self.pane.projector.project_timeline(
             model,
             &format!("{epoch:?}"),
             awaiting_question,
             live_attempt,
             &self.pane.rows,
+            &self.pane.folds,
         );
         let start = projection.start_row;
         let old_suffix = &self.pane.rows[start..];
-        let valid: HashSet<_> = projection
+        let visible: HashSet<_> = projection
             .rows
             .iter()
             .map(|row| row.data.key.as_str())
             .collect();
+        let originals: HashMap<_, _> = projection
+            .rows
+            .iter()
+            .enumerate()
+            .flat_map(|(i, row)| {
+                row.data
+                    .originals()
+                    .map(move |(key, _, _)| (key, start + i))
+            })
+            .collect();
         let mut aliases = HashMap::new();
         if !replaced {
-            let old_keys: HashSet<_> = old_suffix.iter().map(|row| row.data.key.as_str()).collect();
+            let old_keys: HashSet<_> = old_suffix
+                .iter()
+                .flat_map(|row| row.data.originals().map(|(key, _, _)| key))
+                .collect();
             aliases.extend(
                 projection
                     .transfers
                     .into_iter()
                     .filter(|(_, new)| !old_keys.contains(new.as_str())),
             );
-            for old in old_suffix {
-                if let Some(anchor) = old.data.source {
+            for (key, source, _) in old_suffix.iter().flat_map(|row| row.data.originals()) {
+                if let Some(anchor) = source {
                     let resolved = model.conversation.resolved_identity(anchor);
                     if let Some(new) = projection.anchors.get(&resolved) {
                         // A known anchor takes precedence over a live ordinal match.
-                        aliases.remove(&old.data.key);
-                        if *new != old.data.key
-                            && !valid.contains(old.data.key.as_str())
+                        aliases.remove(key);
+                        if new != key
+                            && !originals.contains_key(key)
                             && (resolved != anchor || !old_keys.contains(new.as_str()))
                         {
-                            aliases.insert(old.data.key.clone(), new.clone());
+                            aliases.insert(key.to_owned(), new.clone());
                         }
                     }
                 }
             }
         }
+        let representative = |row: &TimelineRow| {
+            row.data.originals().find_map(|(key, _, _)| {
+                originals
+                    .get(aliases.get(key).map_or(key, String::as_str))
+                    .copied()
+            })
+        };
+        let scroller = self.pane.scroller.read(cx);
+        let mut top = scroller.logical_scroll_top();
+        let keep_top = if !replaced
+            && folds_changed
+            && !scroller.is_following_tail()
+            && let Some(row) = self.pane.rows.get(top.item_ix)
+            && let Some(next) = representative(row)
+        {
+            if row.data.key != projection.rows[next - start].data.key {
+                top.offset_in_item = px(0.);
+            }
+            top.item_ix = next;
+            Some(top)
+        } else {
+            None
+        };
+        let mut focus_row = None;
         for (old, new) in &aliases {
             self.rekey(old, new, window, cx);
         }
@@ -354,11 +410,19 @@ impl TranscriptView {
             self.pane.live_rows.remove(&row.data.key);
             self.pane.job_rows.remove(&row.data.key);
             self.pane.prompt_rows.remove(&row.data.key);
-            if !valid.contains(row.data.key.as_str()) {
-                if let Some(block) = self.pane.blocks.remove(&row.data.key) {
-                    reset_focus |= block.view.read(cx).contains_focus(window, cx);
+            if !visible.contains(row.data.key.as_str())
+                && let Some(block) = self.pane.blocks.remove(&row.data.key)
+                && block.view.read(cx).contains_focus(window, cx)
+            {
+                reset_focus = true;
+                if !replaced && !pane_changed {
+                    focus_row = representative(row);
                 }
-                self.pane.disclosures.remove(&row.data.key);
+            }
+            for (key, _, _) in row.data.originals() {
+                if !originals.contains_key(key) {
+                    self.pane.disclosures.remove(key);
+                }
             }
         }
         let jobs = (self.is_root()).then(|| self.controller.read(cx).model().root.jobs_inspector());
@@ -431,7 +495,15 @@ impl TranscriptView {
                 }
             }
         }
-        if reset_focus {
+        if let Some(top) = keep_top {
+            self.pane
+                .scroller
+                .update(cx, |list, cx| list.scroll_to_offset(top, cx));
+        }
+        if let Some(index) = focus_row {
+            let block = self.retained(self.pane.rows[index].clone(), window, cx);
+            window.focus(&block.read(cx).row_focus(), cx);
+        } else if reset_focus {
             window.focus(&self.window_focus, cx);
         }
         for (_, key) in aliases {
@@ -571,42 +643,48 @@ impl TranscriptView {
             .update(cx, |list, cx| list.scroll_to_item(row, cx))
     }
 
-    pub fn has_expanded_details(&self) -> bool {
-        self.pane.disclosures.has_any_expanded(
-            self.pane
-                .rows
-                .iter()
-                .filter(|row| row.data.is_disclosure())
-                .map(|row| (row.data.key.as_str(), row.default_expanded())),
-        )
+    pub fn has_turn_folds(&self) -> bool {
+        self.pane.folds.has_bulk()
     }
-    pub fn toggle_all_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.has_expanded_details() {
-            self.collapse_all(window, cx);
+
+    pub fn fold_turns(&mut self, mode: TurnFold, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync(window, cx);
+        let Some(model) = Self::target_model(self.controller.read(cx), self.side) else {
+            return;
+        };
+        self.pane.folds.fold_turns(&model.conversation, false, mode);
+        self.pane.folds.fold_stream(model.session.stream_snapshot());
+        self.sync(window, cx);
+    }
+
+    pub fn unfold_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Desktop restores dynamic defaults. In particular, do not pin a live
+        // thought open after it commits or revive an old tool override.
+        self.pane.disclosures.clear();
+        self.pane.folds.clear();
+        if self.pane.fold_revision != self.pane.folds.revision() {
+            self.sync(window, cx);
         } else {
-            self.expand_all(window, cx);
+            self.update_disclosures(0..self.pane.rows.len(), window, cx);
         }
     }
-    pub fn expand_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.pane.disclosures.expand_keys(
-            self.pane
-                .rows
-                .iter()
-                .filter(|r| r.data.is_disclosure())
-                .map(|r| r.data.key.clone()),
-        );
-        self.update_disclosures(0..self.pane.rows.len(), window, cx);
+
+    fn open_summary(&mut self, target: SummaryTarget, window: &mut Window, cx: &mut Context<Self>) {
+        let folds = &mut self.pane.folds;
+        match target {
+            SummaryTarget::Stream => folds.fold_stream(None),
+            SummaryTarget::History(key) => {
+                let Some(model) = Self::target_model(self.controller.read(cx), self.side) else {
+                    return;
+                };
+                for member in folds.group(model.conversation.history(), key, false) {
+                    folds.unfold(member);
+                }
+            }
+        }
+        self.sync(window, cx);
     }
-    pub fn collapse_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.pane.disclosures.collapse_all(
-            self.pane
-                .rows
-                .iter()
-                .filter(|r| r.data.is_disclosure() && r.default_expanded())
-                .map(|r| r.data.key.clone()),
-        );
-        self.update_disclosures(0..self.pane.rows.len(), window, cx);
-    }
+
     pub fn set_all_thinking(
         &mut self,
         expanded: bool,
@@ -617,8 +695,9 @@ impl TranscriptView {
             .pane
             .rows
             .iter()
-            .filter(|r| r.data.thought().is_some())
-            .map(|r| r.data.key.clone());
+            .flat_map(|row| row.data.originals())
+            .filter(|(_, _, thought)| *thought)
+            .map(|(key, _, _)| key.to_owned());
         if expanded {
             self.pane.disclosures.expand_keys(keys);
         } else {
@@ -632,17 +711,42 @@ impl TranscriptView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let key = self.pane.blocks.iter().find_map(|(key, block)| {
-            block
-                .view
-                .read(cx)
-                .has_disclosure_focus(window)
-                .then(|| key.clone())
-        });
-        let Some(index) = key.as_ref().and_then(|k| self.pane.indices.get(k)).copied() else {
+        let Some(index) = self.pane.blocks.iter().find_map(|(key, block)| {
+            let view = block.view.read(cx);
+            let index = *self.pane.indices.get(key)?;
+            (view.has_disclosure_focus(window)
+                || (!self.pane.rows[index].data.is_disclosure() && view.contains_focus(window, cx)))
+            .then_some(index)
+        }) else {
             return;
         };
-        let key = key.unwrap();
+        let data = &self.pane.rows[index].data;
+        // A focused answer or Plan has no nested detail panel: fold its
+        // semantic block instead. TurnFold can then reopen protected outputs.
+        if !data.is_disclosure() {
+            if matches!(action, LocalFold::Open) {
+                return;
+            }
+            let history_index = data.history_index;
+            let key = match (&data.kind, data.source) {
+                (BlockKind::Prose { .. }, Some((_, id))) => FoldKey::Block { history_index, id },
+                (BlockKind::Document { .. }, _) => FoldKey::Item {
+                    history_index,
+                    content_index: 0,
+                },
+                _ => return,
+            };
+            self.pane.folds.fold(key);
+            self.sync(window, cx);
+            return;
+        }
+        let key = data.key.clone();
+        if let Some(summary) = self.pane.rows[index].data.summary() {
+            if !matches!(action, LocalFold::Close) {
+                self.open_summary(summary.target, window, cx);
+            }
+            return;
+        }
         match action {
             LocalFold::Toggle => self
                 .pane
@@ -722,6 +826,12 @@ impl TranscriptView {
                     .is_some_and(|retained| retained.view == *entity)
                     && let Some(&index) = this.pane.indices.get(&key)
                 {
+                    if let Some(summary) = this.pane.rows[index].data.summary() {
+                        if event.expanded {
+                            this.open_summary(summary.target, window, cx);
+                        }
+                        return;
+                    }
                     this.pane.disclosures.set(key, event.expanded);
                     this.update_disclosures(index..index + 1, window, cx);
                 }
@@ -970,7 +1080,7 @@ impl TranscriptView {
     }
     #[cfg(test)]
     pub(super) fn test_focus(&self, key: &str, cx: &App) -> FocusHandle {
-        self.pane.blocks[key].view.read(cx).disclosure_focus()
+        self.pane.blocks[key].view.read(cx).row_focus()
     }
     #[cfg(test)]
     pub(super) fn test_prepared(&self, key: &str, cx: &App) -> bool {

@@ -575,7 +575,14 @@ fn answer_sources_update_independently_and_restore_with_working_chips(cx: &mut T
     );
     cx.update_window(window.into(), |_, window, cx| {
         assert!(window.try_find("popup-menu").is_none());
-        window.press(Shortcut::COLLAPSE_ALL.key(), cx);
+        window.press(Shortcut::FOLD_EARLIER.key(), cx);
+    })
+    .unwrap();
+    frame(window, cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        // This is still an uncommitted attempt, even though it has citations.
+        assert!(window.try_find("answer-sources").is_none());
+        window.press(Shortcut::UNFOLD_ALL.key(), cx);
     })
     .unwrap();
     frame(window, cx);

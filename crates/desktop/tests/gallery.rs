@@ -144,6 +144,20 @@ mod native {
             });
         std::fs::create_dir_all(&directory)?;
         let light = zevria_theme::ZEVRIA_GRAPHITE_LIGHT;
+        if std::env::var_os("ZEVRIA_DESKTOP_GALLERY_FOLDS_ONLY").is_some() {
+            for width in [720., 1240.] {
+                for (suffix, theme) in [("", zevria_theme::ZEVRIA_GRAPHITE), ("-light", light)] {
+                    capture(
+                        Scene::TranscriptFolds,
+                        width,
+                        1600.,
+                        theme,
+                        &directory.join(format!("transcript-folds{suffix}-{width}.png")),
+                    )?;
+                }
+            }
+            return Ok(());
+        }
         if std::env::var_os("ZEVRIA_DESKTOP_GALLERY_SHORTCUTS_ONLY").is_some() {
             return capture_shortcuts(&directory);
         }
@@ -371,13 +385,15 @@ mod native {
                 &directory.join(format!("{}-light-1240.png", scene.name())),
             )?;
         }
-        capture(
-            Scene::TranscriptFolds,
-            1240.,
-            1600.,
-            light,
-            &directory.join("transcript-folds-light-1240.png"),
-        )?;
+        for width in [720., 1240.] {
+            capture(
+                Scene::TranscriptFolds,
+                width,
+                1600.,
+                light,
+                &directory.join(format!("transcript-folds-light-{width}.png")),
+            )?;
+        }
         for scene in [
             Scene::Empty,
             Scene::Working,
@@ -919,6 +935,30 @@ references: Vec::new(), }), cx);
                 settle(&mut cx, window)?;
             }
         }
+        if scene == Scene::TranscriptFolds {
+            for (mode, key) in [("earlier", "shift-cmd-r"), ("older", "alt-shift-cmd-r")] {
+                cx.update_window(window, |_, window, cx| window.press(key, cx))?;
+                settle(&mut cx, window)?;
+                cx.update_window(window, |_, window, _| {
+                    assert_eq!(window.find("toggle-details").label(), Some("Unfold all"));
+                    assert_eq!(
+                        window.try_find("answer-sources").is_some(),
+                        mode == "earlier"
+                    );
+                })?;
+                let stem = output.file_stem().unwrap().to_string_lossy();
+                let screenshot: image::RgbaImage = cx.capture_screenshot(window)?;
+                screenshot.save(output.with_file_name(format!("{stem}-{mode}.png")))?;
+            }
+            cx.update_window(window, |_, window, cx| window.click("toggle-details", cx))?;
+            settle(&mut cx, window)?;
+            cx.update_window(window, |_, window, _| {
+                assert_eq!(
+                    window.find("toggle-details").label(),
+                    Some("Fold earlier content")
+                );
+            })?;
+        }
         if scene == Scene::Confirm {
             // A native action opens the authoritative inline confirmation layer.
             cx.update_window(window, |_, window, cx| {
@@ -1071,17 +1111,19 @@ references: Vec::new(), }), cx);
                 }
                 assert!(window.find("status-cache-hit").visible());
                 let visible_texts = texts(window);
+                // desktop_panels supplies 9,960 cached of 12,000 input tokens
+                // and a projected context of 15,360 out of 128,000.
                 assert!(
                     visible_texts.iter().any(|text| {
                         text.visible()
-                            && matches!(text.text(), "Cache 82.9% (10.2k/12.3k)" | "Cache 82.9%")
+                            && matches!(text.text(), "Cache 83.0% (10k/12k)" | "Cache 83.0%")
                     }),
                     "missing Cache telemetry"
                 );
                 assert!(
                     visible_texts
                         .iter()
-                        .any(|text| text.visible() && text.text() == "Ctx 14.8k/128k (11.6%)"),
+                        .any(|text| text.visible() && text.text() == "Ctx 15.4k/128k (12.0%)"),
                     "missing Ctx telemetry"
                 );
             })?;
@@ -1216,7 +1258,15 @@ references: Vec::new(), }), cx);
                     unified_diff: "--- a/transcript.rs\n+++ b/transcript.rs\n@@ -1 +1,2 @@\n-lines.take(16)\n+lines\n+    .find_map(prompt_preview)\n".into(), move_path: None,
                 }}])),
             }], skill_applications: vec![] },
-            T::Message(Message::assistant("The preview now finds the first readable prompt, including sessions with a long metadata prefix. The restore test passes.")),
+            T::provider_message(zevria_model::ProviderReplay::openai_responses(
+                ModelProfileRef::new("fixture", "model"), vec![
+                    serde_json::json!({"type":"web_search_call","id":"lookup","status":"completed","action":{"type":"search","query":"Rust Iterator find_map"}}),
+                    serde_json::json!({"type":"message","id":"preview-answer","role":"assistant","status":"completed","content":[
+                        {"type":"output_text","text":"**会话预览已修复。** 即使记录开头包含多行元数据，列表也能显示用户输入的第一行文字，恢复历史会话时不再出现空白标题。"},
+                        {"type":"output_text","text":"find_map 会跳过元数据，直到找到第一条提示。恢复测试通过。","annotations":[{"type":"url_citation","title":"Iterator","url":"https://doc.rust-lang.org/std/iter/trait.Iterator.html","start_index":0,"end_index":8}]}
+                    ]}),
+                ],
+            )).unwrap(),
             T::Message(Message::user("Plan the regression coverage before adding it.")),
             T::Message(Message::assistant("I'll cover the restore boundary without changing the transcript format.")),
             thought("Include metadata, Unicode and an empty conversation."),

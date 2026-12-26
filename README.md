@@ -359,9 +359,13 @@ On Desktop, focus the corresponding disclosure or use the View menu.
 | `zc` / `zo` | **Fold** / **Unfold** (⌥⌘← / ⌥⌘→) | Fold the target or open everything its summary represents, preserving nested folds. |
 | `zm` | **Fold earlier content** (⇧⌘R, also in the title strip) | Show each turn’s final output, with a prompt preview and activity counts. |
 | `zM` | **Fold older turns** (⌥⇧⌘R) | Keep only the last turn’s final output expanded. Older turns show prompt and answer previews with activity counts. |
-| `zR` | **Unfold all** (⌥⌘R) | Clear every fold in the active pane. |
+| `zR` | **Unfold all** (⌥⌘R) | TUI expands everything. Desktop restores the current pane’s defaults. |
 
-`zm`, `zM`, and `zR` also work in TUI Normal mode and from the Desktop composer.
+The TUI commands also work in Normal mode. Desktop shortcuts work in the composer
+(Windows: `Ctrl+Shift+R`, `Alt+Shift+R`, `Ctrl+Shift+A`, respectively).
+Desktop **Unfold all** clears manual choices too: ordinary tools and completed
+thinking close, while live thinking stays open until it finishes.
+
 A final output is a completed answer (including its sources) or a submitted Plan.
 A folded prompt shows its first line. Adjacent activity collapses into one
 row, such as `2 thoughts · 3 searches · 1 page ✓`, even when work spans multiple

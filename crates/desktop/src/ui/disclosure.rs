@@ -1,5 +1,5 @@
 //! Desktop display phases, retained streaming identity, and per-pane user intent.
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use zevria_presentation::blocks::NativeHeader;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,26 +51,14 @@ impl DisclosureState {
         }
     }
 
-    pub fn collapse_all(&mut self, live_keys: impl IntoIterator<Item = String>) {
-        self.overrides
-            .retain(|_, value| *value == DisclosureOverride::Collapsed);
-        self.collapse_keys(live_keys);
-    }
-
-    pub fn has_any_expanded<'a>(&self, items: impl IntoIterator<Item = (&'a str, bool)>) -> bool {
-        items
-            .into_iter()
-            .any(|(key, default)| self.is_expanded(key, default))
+    pub fn clear(&mut self) {
+        self.overrides.clear();
     }
 
     pub fn rekey(&mut self, old: &str, new: &str) {
         if let Some(value) = self.overrides.remove(old) {
             self.overrides.insert(new.to_owned(), value);
         }
-    }
-
-    pub fn retain_keys(&mut self, valid: &HashSet<&str>) {
-        self.overrides.retain(|key, _| valid.contains(key.as_str()));
     }
 }
 
@@ -131,15 +119,16 @@ mod tests {
     }
 
     #[test]
-    fn bulk_actions_collapse_live_and_do_not_pin_future_items() {
+    fn clear_removes_both_kinds_of_override_without_freezing_defaults() {
         let mut state = DisclosureState::default();
-        state.expand_keys(["one".into(), "two".into()]);
-        assert!(state.has_any_expanded([("one", false), ("two", false)]));
-        state.collapse_all(["two".into()]);
-        assert!(!state.has_any_expanded([("one", false), ("two", true)]));
-        assert!(state.is_expanded("future", true));
-        state.retain_keys(&HashSet::new());
-        assert!(state.is_expanded("two", true));
+        state.expand_keys(["tool".into()]);
+        state.collapse_keys(["thought".into()]);
+        assert!(state.is_expanded("tool", false));
+        assert!(!state.is_expanded("thought", true));
+        state.clear();
+        assert!(!state.is_expanded("tool", false));
+        assert!(state.is_expanded("thought", true));
+        assert!(!state.is_expanded("thought", false));
     }
 
     #[test]

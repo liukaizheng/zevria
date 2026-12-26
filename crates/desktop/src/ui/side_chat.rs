@@ -115,6 +115,14 @@ pub(super) fn compute_side_chat_layout(
     }
 }
 
+impl SideChatPanelView {
+    pub(super) fn transcript(&self) -> Option<Entity<TranscriptView>> {
+        self.selected
+            .and_then(|key| self.transcripts.get(&key))
+            .cloned()
+    }
+}
+
 pub(super) struct SideChatResize;
 
 impl Render for SideChatResize {
@@ -287,7 +295,10 @@ impl DesktopWindow {
             .transcripts
             .entry((slot, id))
             .or_insert_with(|| {
-                cx.new(|cx| TranscriptView::new_side(controller, focus, (slot, id), window, cx))
+                let transcript = cx
+                    .new(|cx| TranscriptView::new_side(controller, focus, (slot, id), window, cx));
+                cx.observe(&transcript, |_, _, cx| cx.notify()).detach();
+                transcript
             });
         self.side_ui.input = Some(input);
         self.side_ui.input_subscription = Some(watch);
@@ -775,11 +786,7 @@ impl DesktopWindow {
                     .child(excerpt),
             );
         }
-        let transcript = self
-            .side_ui
-            .selected
-            .and_then(|key| self.side_ui.transcripts.get(&key))
-            .cloned();
+        let transcript = self.side_ui.transcript();
         panel = panel.child(
             div()
                 .flex_1()

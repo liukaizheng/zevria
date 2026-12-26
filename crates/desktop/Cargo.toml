@@ -64,6 +64,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_System_Console", "Win32_U
 embed-resource = "=3.0.12"
 
 [dev-dependencies]
+zevria-presentation = { workspace = true, features = ["test-support"] }
 image = { workspace = true }
 markdown = { workspace = true }
 zevria-host = { workspace = true, features = ["test-support"] }

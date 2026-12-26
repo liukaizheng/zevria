@@ -342,15 +342,29 @@ and omit a leading `www.`.
 
 ### Transcript folding and turn navigation
 
-Thinking, tool activity and job notices have pane-local disclosures. Prompts,
-answers and Plan documents remain readable when details are folded. Click a
-chevron or focus it and press Enter/Space. **Fold** and **Unfold** act on the
-focused disclosure. The title bar toggles between **Collapse details** and
-**Expand details**; the View menu also offers those actions separately, plus
-**Collapse all thinking** and **Expand all thinking**. Switching panes preserves
-choices; replacing a transcript resets them to their defaults. Folding does not
-change the draft, persisted history or model input, and Copy uses the original
-content rather than the preview.
+Use the **View** menu or the shortcuts below, including from the composer.
+The title bar offers **Fold earlier content**, then **Unfold all** while a
+bulk fold is active. These commands affect only the current conversation
+(main session, selected subtask or focused Side Chat).
+
+- **Fold earlier content** (TUI `zm`) shows each prompt’s first line, groups
+  adjacent activity into counts across calls, and keeps each completed answer
+  with its Sources or submitted Plan open.
+- **Fold older turns** (TUI `zM`) also previews older answers and Plans beside
+  the counts. Only the last turn keeps its full output. If it has none, no
+  earlier answer takes its place. Repeat either command to fold the current
+  content again. New output is not covered by an earlier fold.
+- **Unfold all** restores Desktop defaults, including for manually changed
+  items hidden inside summaries. It does not restore a snapshot or expand
+  everything like TUI `zR`. Completed thinking and ordinary tools default to
+  closed. Live thinking opens and closes automatically on completion.
+
+Click a chevron or focus it and press Enter/Space. Opening a summary reveals
+its group without changing individual disclosures. **Fold** and **Unfold** act
+on the focused item. **Collapse all thinking** and **Expand all thinking** are
+separate actions. Switching panes preserves choices; replacing a transcript
+resets them. Copy uses the original content, not the preview. Folding never
+changes the draft, persisted history or model input.
 
 **Previous turn** (⌥⌘↑) goes to the nearest start strictly above the live viewport
 top, or the current start if the top is mid-turn/mid-prompt. **Next turn** (⌥⌘↓)
@@ -655,7 +669,7 @@ model. It can query the same window on demand with `command_status`.
 
 **Background job** and **Background jobs** cards show finished command outcomes
 and the output captured in the notice. New cards start expanded; restored cards
-start collapsed. Click the header or use **Expand details** / **Collapse details**
+start collapsed. Click the header or use **Unfold** / **Fold** on it
 to read the breakdown, and **Show all lines** to expand a long output preview.
 **Copy notice** copies the exact text delivered to the model. A **Resumed** tag
 means Zevria continued a turn after a background job finished.
@@ -787,8 +801,8 @@ They render in Graphite at both widths and in Graphite Light at 1240×840.
 The `math` scene restores
 the shared Hölder proof fixture at 1240×3200 and 720×3200, plus a light-palette
 1240×3200 capture. The `transcript-folds` scene restores three turns and
-shows collapsed details. Its 1240×1600 and 720×1600 Graphite captures and
-1240×1600 Graphite Light capture show thought previews with answers left readable.
+captures both turn folds and the default view in Graphite and Graphite Light
+at 1240×1600 and 720×1600. Check the Chinese previews, Sources and Plan.
 The math scene contains all 15 inline and 11 display formulas, including
 large delimiters, boxes and an aligned derivation with a 2 mm row gap.
 
@@ -1002,7 +1016,9 @@ menus. Quit is in the Zevria menu on both platforms.
 | Jump to beginning / latest | ⌥⇧⌘↑ / ⌥⇧⌘↓ | `Ctrl+Shift+K` / `Ctrl+Shift+J` |
 | Fold / unfold focused item | ⌥⌘← / ⌥⌘→ | `Ctrl+Shift+F` / `Ctrl+Shift+U` |
 | Collapse / expand thinking | ⌥⇧⌘← / ⌥⇧⌘→ | `Ctrl+Shift+H` / `Ctrl+Shift+X` |
-| Collapse details / expand details | ⇧⌘R / ⌥⌘R | `Ctrl+Shift+R` / `Ctrl+Shift+A` |
+| Fold earlier content | ⇧⌘R | `Ctrl+Shift+R` |
+| Fold older turns | ⌥⇧⌘R | `Alt+Shift+R` |
+| Unfold all (restore defaults) | ⌥⌘R | `Ctrl+Shift+A` |
 
 Enter sends a draft (or queues it when a turn is running or a follow-up queue is
 active, or sends the next queued item when the composer is empty), Shift+Enter

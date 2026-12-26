@@ -1,5 +1,6 @@
 //! Semantic action dispatch. Key spelling and chords live in input/keymap.
 use super::*;
+use crate::fold::TerminalFolds;
 use crate::input::Action;
 use ratatui::crossterm::event::KeyCode;
 
@@ -691,7 +692,7 @@ impl App {
     fn selection_fold_key(&self, selection: Selection, scope: SelectionScope) -> Option<FoldKey> {
         let conversation = &self.model.conversation;
         let diagnostics = self.pane.diagnostics_visible();
-        let key = FoldKey::for_selection(conversation, selection, scope, diagnostics)?;
+        let key = crate::fold::for_selection(conversation, selection, scope, diagnostics)?;
         Some(
             self.folds
                 .representative(conversation.history(), key, diagnostics),

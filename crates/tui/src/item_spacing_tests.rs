@@ -1,6 +1,7 @@
 //! Measured spacing between visible top-level items, not their internal rows.
 use super::*;
 use crate::app::{FoldKey, FoldState};
+use crate::fold::TerminalFolds;
 use crate::layout::prepare::{ConversationBlockContext, render_conversation_block, wrapped_height};
 use crate::layout::{ConversationCache, EntryLayout};
 use crate::presentation::{

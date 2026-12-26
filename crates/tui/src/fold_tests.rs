@@ -3,6 +3,7 @@
 use super::selection_tests::{numbered_lines, plain_block};
 use super::*;
 use crate::app::{FoldKey, FoldState};
+use crate::fold::TerminalFolds;
 use crate::layout::ConversationCache;
 use crate::presentation::{
     AcpToolPresentation, ConversationEntry, PresentationBlockId, PresentedTool,

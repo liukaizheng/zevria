@@ -36,8 +36,9 @@ gpui_kit::actions!(
         Unfold,
         ExpandAllThinking,
         CollapseAllThinking,
-        CollapseAll,
-        ExpandAll,
+        FoldEarlier,
+        FoldOlder,
+        UnfoldAll,
         PreviousTurn,
         NextTurn,
         JumpToBeginning,
@@ -125,8 +126,9 @@ impl Shortcut {
     pub const UNFOLD: Self = Self::platform("alt-cmd-right", "ctrl-shift-u");
     pub const COLLAPSE_THINKING: Self = Self::platform("alt-shift-cmd-left", "ctrl-shift-h");
     pub const EXPAND_THINKING: Self = Self::platform("alt-shift-cmd-right", "ctrl-shift-x");
-    pub const COLLAPSE_ALL: Self = Self::platform("shift-cmd-r", "ctrl-shift-r");
-    pub const EXPAND_ALL: Self = Self::platform("alt-cmd-r", "ctrl-shift-a");
+    pub const FOLD_EARLIER: Self = Self::platform("shift-cmd-r", "ctrl-shift-r");
+    pub const FOLD_OLDER: Self = Self::platform("alt-shift-cmd-r", "alt-shift-r");
+    pub const UNFOLD_ALL: Self = Self::platform("alt-cmd-r", "ctrl-shift-a");
 
     // Contextual keys, including the bindings Kit already owns for text input,
     // native buttons, and focus traversal.
@@ -287,8 +289,12 @@ fn bindings() -> impl IntoIterator<Item = (Shortcut, KeyBinding)> {
         Shortcut::COPY_DISCLOSURE.bind(gpui_kit::component::input::Copy, Some("ZevriaDisclosure")),
         Shortcut::EXPAND_THINKING.bind(ExpandAllThinking, desktop),
         Shortcut::COLLAPSE_THINKING.bind(CollapseAllThinking, desktop),
-        Shortcut::COLLAPSE_ALL.bind(CollapseAll, desktop),
-        Shortcut::EXPAND_ALL.bind(ExpandAll, desktop),
+        Shortcut::FOLD_EARLIER.bind(FoldEarlier, desktop),
+        Shortcut::FOLD_OLDER.bind(FoldOlder, desktop),
+        Shortcut::UNFOLD_ALL.bind(UnfoldAll, desktop),
+        Shortcut::FOLD_EARLIER.bind(FoldEarlier, input),
+        Shortcut::FOLD_OLDER.bind(FoldOlder, input),
+        Shortcut::UNFOLD_ALL.bind(UnfoldAll, input),
         Shortcut::PREVIOUS_TURN.bind(PreviousTurn, desktop),
         Shortcut::NEXT_TURN.bind(NextTurn, desktop),
         Shortcut::JUMP_TO_BEGINNING.bind(JumpToBeginning, desktop),
@@ -577,15 +583,21 @@ pub(crate) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 "show reasoning",
             ),
             ShortcutEntry::new(
-                "Collapse all details",
-                "Fold all thinking, tools, and notices",
-                &[Shortcut::COLLAPSE_ALL],
+                "Fold earlier content",
+                "Keep each turn’s final answer or Plan and summarize activity (TUI zm)",
+                &[Shortcut::FOLD_EARLIER],
                 "hide disclosures",
             ),
             ShortcutEntry::new(
-                "Expand all details",
-                "Unfold all thinking, tools, and notices",
-                &[Shortcut::EXPAND_ALL],
+                "Fold older turns",
+                "Preview older answers and Plans, keeping the last turn’s output (TUI zM)",
+                &[Shortcut::FOLD_OLDER],
+                "history disclosures",
+            ),
+            ShortcutEntry::new(
+                "Unfold all",
+                "Restore this pane’s default view. TUI zR expands everything.",
+                &[Shortcut::UNFOLD_ALL],
                 "show disclosures",
             ),
         ],
@@ -738,8 +750,9 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::action("Expand all thinking", ExpandAllThinking),
             MenuItem::action("Collapse all thinking", CollapseAllThinking),
             MenuItem::separator(),
-            MenuItem::action("Collapse details", CollapseAll),
-            MenuItem::action("Expand details", ExpandAll),
+            MenuItem::action("Fold earlier content", FoldEarlier),
+            MenuItem::action("Fold older turns", FoldOlder),
+            MenuItem::action("Unfold all", UnfoldAll),
             MenuItem::separator(),
             MenuItem::action("Previous turn", PreviousTurn),
             MenuItem::action("Next turn", NextTurn),
@@ -773,7 +786,7 @@ mod tests {
             .iter()
             .flat_map(|group| group.entries)
             .collect::<Vec<_>>();
-        assert_eq!(entries.len(), 49);
+        assert_eq!(entries.len(), 50);
         for entry in entries {
             assert!(!entry.shortcuts.is_empty(), "{}", entry.title);
             for &shortcut in entry.shortcuts {
@@ -829,6 +842,9 @@ mod tests {
             (Shortcut::TOGGLE_SIDE_CHAT, "⇧⌘S", "Ctrl+Shift+L"),
             (Shortcut::TOGGLE_FILE_EXPLORER, "⇧⌘E", "Ctrl+Shift+E"),
             (Shortcut::EXPAND_THINKING, "⌥⇧⌘→", "Ctrl+Shift+X"),
+            (Shortcut::FOLD_EARLIER, "⇧⌘R", "Ctrl+Shift+R"),
+            (Shortcut::FOLD_OLDER, "⌥⇧⌘R", "Alt+Shift+R"),
+            (Shortcut::UNFOLD_ALL, "⌥⌘R", "Ctrl+Shift+A"),
             (Shortcut::ESCAPE, "⎋", "Esc"),
             (Shortcut::SHIFT_ENTER, "⇧⏎", "Shift+Enter"),
             (Shortcut::SHIFT_LEFT, "⇧←", "Shift+Left"),
@@ -856,8 +872,9 @@ mod tests {
             Shortcut::STOP,
             Shortcut::EXPAND_THINKING,
             Shortcut::COLLAPSE_THINKING,
-            Shortcut::COLLAPSE_ALL,
-            Shortcut::EXPAND_ALL,
+            Shortcut::FOLD_EARLIER,
+            Shortcut::FOLD_OLDER,
+            Shortcut::UNFOLD_ALL,
             Shortcut::PREVIOUS_TURN,
             Shortcut::NEXT_TURN,
             Shortcut::JUMP_TO_BEGINNING,

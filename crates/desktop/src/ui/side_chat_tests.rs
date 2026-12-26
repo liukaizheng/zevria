@@ -12,6 +12,56 @@ use zevria_foundation::{
 use zevria_session_api::{SideChatCommand, SideChatEvent};
 
 #[gpui_kit::test]
+fn side_composer_and_title_strip_fold_only_the_focused_conversation(cx: &mut TestAppContext) {
+    let (window, view, controller, _) = setup(cx);
+    let id = SideChatId::random();
+    event(&controller, created(id, "new side".into(), false), cx);
+    controller.update(cx, |c, cx| {
+        let model = &mut c.active_mut().unwrap().model;
+        for (name, pane) in [
+            ("main", &mut model.root),
+            ("side", &mut model.side_chats[0].model),
+        ] {
+            pane.conversation.push_user_turn(
+                Message::user(name),
+                zevria_presentation::blocks::DisplayTurn(1),
+            );
+        }
+        cx.notify();
+    });
+    cx.run_until_parked();
+    interact(window, cx, |window, cx| {
+        window.input("keep side draft", cx);
+        window.press(Shortcut::FOLD_OLDER.key(), cx);
+    });
+    let check = |folded, cx: &TestAppContext| {
+        view.read_with(cx, |view, cx| {
+            assert!(!view.transcript.read(cx).has_turn_folds());
+            assert_eq!(
+                view.side_ui.transcript().unwrap().read(cx).has_turn_folds(),
+                folded
+            );
+            assert_eq!(
+                view.side_ui
+                    .input
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .value()
+                    .as_ref(),
+                "keep side draft"
+            );
+        })
+    };
+    check(true, cx);
+    interact(window, cx, |window, cx| {
+        assert_eq!(window.find("toggle-details").label(), Some("Unfold all"));
+        window.click("toggle-details", cx);
+    });
+    check(false, cx);
+}
+
+#[gpui_kit::test]
 fn side_chat_ime_preedit_survives_controller_notifications_and_commits(cx: &mut TestAppContext) {
     let (window, view, controller, mut receiver) = setup(cx);
     let id = SideChatId::random();

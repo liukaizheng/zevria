@@ -36,7 +36,7 @@ fn shortcut_button_and_welcome_hint_open_and_all_close_paths_restore_focus(
         interact(window, cx, |window, cx| {
             assert!(window.find("shortcuts-sheet").visible());
             assert_ne!(window.focused(cx).as_ref(), Some(&composer));
-            assert!(painted(window, "49 shortcuts"));
+            assert!(painted(window, "50 shortcuts"));
             match dismissal {
                 "escape" => window.press(Shortcut::ESCAPE.key(), cx),
                 "toggle" => window.press(Shortcut::TOGGLE_SHORTCUTS.key(), cx),
@@ -98,7 +98,11 @@ fn search_combines_section_action_description_keywords_and_key_specs() {
     };
     let mac = ShortcutPlatform::MacOs;
     let win = ShortcutPlatform::Windows;
-    assert_eq!(titles("", mac).len(), 49);
+    assert_eq!(titles("", mac).len(), 50);
+    assert_eq!(titles("⌥⇧⌘R", mac), ["Fold older turns"]);
+    assert_eq!(titles("Alt+Shift+R", win), ["Fold older turns"]);
+    assert_eq!(titles("Ctrl+Shift+R", win), ["Fold earlier content"]);
+    assert_eq!(titles("Ctrl+Shift+A", win), ["Unfold all"]);
     assert_eq!(titles("file explorer", mac), ["Toggle file explorer"]);
     assert_eq!(titles("Ctrl+Shift+E", win), ["Toggle file explorer"]);
     assert_eq!(titles("⇧⌘E", mac), ["Toggle file explorer"]);
@@ -152,7 +156,7 @@ fn live_search_and_platform_preview_update_keycaps_in_place(cx: &mut TestAppCont
         window.click("shortcuts-clear-search", cx);
     });
     interact(window, cx, |window, cx| {
-        assert!(painted(window, "49 shortcuts"));
+        assert!(painted(window, "50 shortcuts"));
         assert!(painted(window, "Ctrl+/"));
         assert!(!painted(window, "⌘/"));
         if cfg!(target_os = "macos") {
@@ -302,7 +306,9 @@ fn shortcut_sheet_keeps_background_session_panel_plan_and_transcript_state(
             Shortcut::TOGGLE_FILE_EXPLORER,
             Shortcut::PREVIOUS_TURN,
             Shortcut::CONFIRM,
-            Shortcut::COLLAPSE_ALL,
+            Shortcut::FOLD_EARLIER,
+            Shortcut::FOLD_OLDER,
+            Shortcut::UNFOLD_ALL,
             Shortcut::TOGGLE_JOBS,
         ] {
             window.press(shortcut.key(), cx);
@@ -311,7 +317,9 @@ fn shortcut_sheet_keeps_background_session_panel_plan_and_transcript_state(
         for action in [
             Box::new(actions::OpenModels) as Box<dyn gpui_kit::Action>,
             Box::new(actions::ConfirmDecision),
-            Box::new(actions::CollapseAll),
+            Box::new(actions::FoldEarlier),
+            Box::new(actions::FoldOlder),
+            Box::new(actions::UnfoldAll),
             Box::new(actions::PreviousTurn),
         ] {
             window.dispatch_action(action, cx);

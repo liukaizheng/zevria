@@ -1045,8 +1045,20 @@ fn restored_legacy_notice_has_frozen_output_and_no_live_controls(cx: &mut TestAp
                 .as_deref(),
             Some(notice.text())
         );
+        window.press(Shortcut::FOLD_OLDER.key(), cx);
     })
     .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let rows = desktop.read(cx).transcript.read(cx).test_data(cx);
+        assert!(rows[0].data.summary().is_some());
+        assert_eq!(rows[0].data.primary_copy(), notice.text());
+        window.press(Shortcut::UNFOLD_ALL.key(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    desktop.read_with(cx, |_, cx| assert!(!notice_rows(&desktop, cx)[0].expanded));
 }
 
 #[gpui_kit::test]
@@ -1230,11 +1242,20 @@ fn live_notice_settles_without_history_changes_or_collapsing(cx: &mut TestAppCon
                 .is_some()
         );
         assert_eq!(window.find("block-disclosure").focused(), Some(true));
-        window.press(Shortcut::COLLAPSE_ALL.key(), cx);
+        window.press(Shortcut::FOLD_EARLIER.key(), cx);
     })
     .unwrap();
     cx.run_until_parked();
-    desktop.read_with(cx, |_, cx| assert!(!notice_rows(&desktop, cx)[0].expanded));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(notice_rows(&desktop, cx).is_empty());
+        let rows = desktop.read(cx).transcript.read(cx).test_data(cx);
+        assert_eq!(rows[1].data.summary().unwrap().counts, "1 notice");
+        window.press(Shortcut::UNFOLD_ALL.key(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    desktop.read_with(cx, |_, cx| assert!(notice_rows(&desktop, cx)[0].expanded));
 }
 
 #[gpui_kit::test]

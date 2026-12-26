@@ -15,9 +15,14 @@ use zevria_presentation::{
     ConversationTail, PromptPreview, SessionModel,
     blocks::*,
     conversation::{ConversationState, HistoryEntry, ToolCallStatus},
+    fold::FoldState,
     jobs::{JobsInspector, NoticeJobRow, structured_notice_rows},
     status_icon::StatusIcon,
 };
+
+#[path = "timeline/folding.rs"]
+mod folding;
+pub use folding::{Summary, SummaryTarget};
 
 #[path = "blocks/command.rs"]
 pub mod command;
@@ -139,6 +144,7 @@ impl Step {
 
 #[derive(Clone, Debug)]
 pub enum BlockKind {
+    Summary(Summary),
     Prompt {
         images: Vec<Attachment>,
         references: Vec<zevria_foundation::SideChatReferenceAttachment>,
@@ -177,7 +183,10 @@ impl BlockKind {
     fn breaks_thread(&self) -> bool {
         matches!(
             self,
-            Self::Prompt { .. } | Self::ImplementationPrompt { .. } | Self::Divider
+            Self::Summary(_)
+                | Self::Prompt { .. }
+                | Self::ImplementationPrompt { .. }
+                | Self::Divider
         )
     }
 
@@ -192,7 +201,10 @@ impl BlockKind {
             )
         };
         Some(match self {
-            Self::Prompt { .. } | Self::ImplementationPrompt { .. } | Self::Divider => return None,
+            Self::Summary(_)
+            | Self::Prompt { .. }
+            | Self::ImplementationPrompt { .. }
+            | Self::Divider => return None,
             Self::ThoughtGroup(_) => ThreadNode::Hollow,
             Self::Step(Step::Tool(tool))
                 if tool.status == StatusIcon::Running
@@ -263,6 +275,7 @@ impl BlockData {
     }
     pub fn primary_copy(&self) -> String {
         match &self.kind {
+            BlockKind::Summary(summary) => summary.copy(),
             BlockKind::ThoughtGroup(thought) => thought.text(),
             BlockKind::Step(Step::Web(web)) => web.copy_text(),
             _ => self.primary.to_string(),
@@ -272,7 +285,8 @@ impl BlockData {
         self.thought().is_some()
             || matches!(
                 self.kind,
-                BlockKind::Step(_)
+                BlockKind::Summary(_)
+                    | BlockKind::Step(_)
                     | BlockKind::Jobs { .. }
                     | BlockKind::ImplementationPrompt { .. }
             )
@@ -293,7 +307,9 @@ impl BlockData {
             {
                 tool.status == StatusIcon::Running
             }
-            BlockKind::Step(_) | BlockKind::ImplementationPrompt { .. } => false,
+            BlockKind::Summary(_) | BlockKind::Step(_) | BlockKind::ImplementationPrompt { .. } => {
+                false
+            }
             _ => true,
         }
     }
@@ -432,7 +448,8 @@ enum Fragment {
 
 struct Entry {
     stamp: u64,
-    fragments: Vec<Fragment>,
+    // Preserve original block indices, even across invisible diagnostics.
+    fragments: Vec<(usize, Fragment)>,
     header: Option<NativeHeader>,
     starts_turn: bool,
     interrupted: bool,
@@ -445,6 +462,7 @@ struct Checkpoint {
     row: usize,
     revision: u64,
     structure: u64,
+    fold_revision: u64,
     call: Option<NativeHeader>,
     busy: bool,
     awaiting_question: bool,
@@ -478,6 +496,7 @@ impl Projector {
         awaiting_question: bool,
         live_attempt: Option<NativeHeader>,
         old_rows: &[TimelineRow],
+        folds: &FoldState,
     ) -> Projection {
         let streaming = match model.tail(Instant::now()) {
             ConversationTail::Streaming { message, .. } => {
@@ -489,7 +508,8 @@ impl Projector {
         let call = model.session.call_header();
         let busy = model.session.has_turn_work();
         let checkpoint = self.checkpoint.filter(|checkpoint| {
-            checkpoint.history < conversation.history().len()
+            checkpoint.fold_revision == folds.revision()
+                && checkpoint.history < conversation.history().len()
                 && checkpoint.row < old_rows.len()
                 && checkpoint.structure == conversation.structure_revision()
                 && checkpoint.call == call
@@ -512,6 +532,8 @@ impl Projector {
             live_attempt,
             checkpoint,
             old_rows,
+            folds,
+            folds.stream_is_folded(model.session.stream_snapshot()),
         )
     }
 
@@ -540,6 +562,8 @@ impl Projector {
             live_attempt,
             None,
             &[],
+            &FoldState::default(),
+            false,
         )
     }
 
@@ -557,6 +581,8 @@ impl Projector {
         live_attempt: Option<NativeHeader>,
         checkpoint: Option<Checkpoint>,
         old_rows: &[TimelineRow],
+        folds: &FoldState,
+        folded_stream: bool,
     ) -> Projection {
         let history = conversation.history();
         let previous_len = self.entries.len();
@@ -612,6 +638,7 @@ impl Projector {
                     row: start_row + timeline.rows.len(),
                     revision: conversation.revision(),
                     structure: conversation.structure_revision(),
+                    fold_revision: folds.revision(),
                     call,
                     busy,
                     awaiting_question,
@@ -632,7 +659,8 @@ impl Projector {
             } else {
                 track_commit.then_some(&mut committed)
             };
-            timeline.push_entry(entry, live, bindings, |source| {
+            let covers = folding::covers(folds, history, index, entry, None);
+            timeline.push_entry(entry, covers, live, bindings, |source| {
                 if source.is_some_and(|id| unsaved.contains(&(conversation.epoch(), id))) {
                     Phase::Unsaved
                 } else if entry.interrupted {
@@ -684,7 +712,14 @@ impl Projector {
         }
         if let Some(stream) = stream {
             let entry = project_entry(epoch, history.len(), stream, 0, Some(call));
-            timeline.push_entry(&entry, true, Some(&mut next_live), |_| Phase::Working);
+            let covers = if folded_stream {
+                folding::covers(folds, history, history.len(), &entry, Some(stream))
+            } else {
+                vec![]
+            };
+            timeline.push_entry(&entry, covers, true, Some(&mut next_live), |_| {
+                Phase::Working
+            });
         }
         self.checkpoint = next_checkpoint;
         let previous = start_row.checked_sub(1).and_then(|i| old_rows.get(i));
@@ -739,30 +774,38 @@ fn project_entry(
                 && entry.blocks.iter().any(|block| {
                     zevria_presentation::incomplete_response_outcome(&block.kind).is_some()
                 });
-            let mut blocks = entry.blocks.iter().filter(|b| b.visible(false)).peekable();
+            let mut blocks = entry
+                .blocks
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| b.visible(false))
+                .peekable();
             let mut ordinal = 0usize;
-            while let Some(block) = blocks.next() {
+            while let Some((part, block)) = blocks.next() {
                 if is_prompt_content(block) {
                     let mut group = vec![block];
-                    while blocks.peek().is_some_and(|next| {
+                    while blocks.peek().is_some_and(|(_, next)| {
                         is_prompt_content(next)
                             && (entry.header.is_some()
                                 || (next.prompt.is_none()
                                     && next.prompt_group == block.prompt_group))
                     }) {
-                        group.push(blocks.next().unwrap());
+                        group.push(blocks.next().unwrap().1);
                     }
                     let revision =
                         hash(group.iter().map(|b| (b.id, b.revision)).collect::<Vec<_>>());
-                    fragments.push(Fragment::Prompt(prompt(
-                        format!("{epoch}-{}", block.id.0),
-                        index,
-                        &group,
-                        &entry.references,
-                        &entry.file_selections,
-                        false,
-                        revision,
-                    )));
+                    fragments.push((
+                        part,
+                        Fragment::Prompt(prompt(
+                            format!("{epoch}-{}", block.id.0),
+                            index,
+                            &group,
+                            &entry.references,
+                            &entry.file_selections,
+                            false,
+                            revision,
+                        )),
+                    ));
                     continue;
                 }
                 let tail_kind = match block.kind {
@@ -795,12 +838,15 @@ fn project_entry(
                         text,
                         phase: Phase::Finished,
                     };
-                    fragments.push(Fragment::Reasoning {
-                        segment,
-                        identity,
-                        history_index: index,
-                        source: streaming.is_none().then_some(block.id),
-                    });
+                    fragments.push((
+                        part,
+                        Fragment::Reasoning {
+                            segment,
+                            identity,
+                            history_index: index,
+                            source: streaming.is_none().then_some(block.id),
+                        },
+                    ));
                     continue;
                 }
                 let key = if streaming.is_some() {
@@ -815,10 +861,13 @@ fn project_entry(
                 if streaming.is_some() {
                     data.source = None;
                 }
-                fragments.push(Fragment::Row {
-                    data: Arc::new(data),
-                    identity,
-                });
+                fragments.push((
+                    part,
+                    Fragment::Row {
+                        data: Arc::new(data),
+                        identity,
+                    },
+                ));
             }
             vec![]
         }
@@ -920,12 +969,15 @@ fn project_entry(
         }
         HistoryEntry::CompactionDivider => vec![BlockData::new(key, index, BlockKind::Divider, "")],
     };
-    fragments.extend(structural.into_iter().map(|mut data| {
+    fragments.extend(structural.into_iter().enumerate().map(|(i, mut data)| {
         data.revision = stamp;
-        Fragment::Row {
-            data: Arc::new(data),
-            identity: None,
-        }
+        (
+            i,
+            Fragment::Row {
+                data: Arc::new(data),
+                identity: None,
+            },
+        )
     }));
     Entry {
         stamp,
@@ -1111,6 +1163,7 @@ impl<'a> Timeline<'a> {
     fn push_entry(
         &mut self,
         entry: &Entry,
+        covers: Vec<folding::Cover>,
         live: bool,
         mut bindings: Option<&mut Vec<Binding>>,
         phase: impl Fn(Option<PresentationBlockId>) -> Phase,
@@ -1123,7 +1176,14 @@ impl<'a> Timeline<'a> {
         }
         let last = entry.fragments.len().saturating_sub(1);
         let mut new_prompt = !entry.starts_turn;
-        for (index, fragment) in entry.fragments.iter().enumerate() {
+        let mut covers = covers.into_iter();
+        for (index, (_, fragment)) in entry.fragments.iter().enumerate() {
+            if let Some(cover) = covers.next()
+                && !matches!(cover, folding::Cover::Visible)
+            {
+                self.cover(cover, fragment, bindings.as_deref_mut());
+                continue;
+            }
             match fragment {
                 Fragment::Prompt(data) => {
                     if new_prompt {
@@ -1249,7 +1309,10 @@ impl<'a> Timeline<'a> {
                 16
             } else if row.turn_start {
                 24
-            } else if position.is_some_and(|p| !p.starts()) {
+            } else if position.is_some_and(|p| !p.starts())
+                || (row.data.summary().is_some()
+                    && previous.is_some_and(|p| p.data.summary().is_some()))
+            {
                 0
             } else if previous.is_some_and(|p| {
                 matches!(

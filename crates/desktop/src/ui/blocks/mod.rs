@@ -209,6 +209,13 @@ impl BlockView {
     pub(super) fn disclosure_focus(&self) -> FocusHandle {
         self.disclosure_focus.clone()
     }
+    pub(super) fn row_focus(&self) -> FocusHandle {
+        if self.data.is_disclosure() {
+            self.disclosure_focus()
+        } else {
+            self.block_focus.clone()
+        }
+    }
     pub(super) fn selected_diff(&self, cx: &App) -> Option<String> {
         let diff = self.diff.as_ref()?;
         let text = diff.read(cx).selected_text(cx);
@@ -944,6 +951,60 @@ impl BlockView {
             .child(self.disclosure(label, contents, window, cx))
             .child(self.floating_actions(width, window, cx))
             .children(controls)
+    }
+
+    fn turn_summary(
+        &self,
+        summary: &crate::timeline::Summary,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let t = palette(cx);
+        let preview = self.data.body.as_ref();
+        let label = format!("{preview} {}", summary.counts);
+        let contents = style::CHROME
+            .apply(div())
+            .min_w_0()
+            .flex_1()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .overflow_hidden()
+            .when(!preview.is_empty(), |line| {
+                line.child(
+                    div()
+                        .flex_shrink_0()
+                        .max_w_full()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(t.text.primary)
+                        .child(style::observed_text(preview.to_owned())),
+                )
+            })
+            .when(!summary.counts.is_empty(), |line| {
+                line.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(t.text.secondary)
+                        .child(style::observed_text(summary.counts.clone())),
+                )
+            })
+            .when_some(
+                summary.status.filter(|_| preview.is_empty()),
+                |line, icon| {
+                    line.child(div().flex().flex_shrink_0().child(style::step_status(
+                        icon,
+                        t.text.muted,
+                        cx,
+                    )))
+                },
+            );
+        div()
+            .id("turn-summary")
+            .test_support()
+            .group("timeline-block")
+            .child(self.disclosure_header(label.trim().to_owned(), contents, window, cx))
     }
 
     fn implementation_prompt(
@@ -2404,6 +2465,9 @@ impl Render for BlockView {
         let t = palette(cx);
         let data = self.data.clone();
         let contents = match &data.kind {
+            BlockKind::Summary(summary) => {
+                self.turn_summary(summary, window, cx).into_any_element()
+            }
             BlockKind::Prompt { preparing, .. } => {
                 self.prompt(*preparing, window, cx).into_any_element()
             }
@@ -2571,7 +2635,9 @@ impl Render for BlockView {
             .when(!matches!(data.kind, BlockKind::Prose { .. }), |row| {
                 row.children(self.side_answer_actions(cx))
             });
-        if self.side_chat.is_none() && !data.primary_copy().trim().is_empty() {
+        if self.side_chat.is_none()
+            && (data.summary().is_some() || !data.primary_copy().trim().is_empty())
+        {
             use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
             let block = cx.entity().downgrade();
             let controller = self.controller.downgrade();

@@ -22,6 +22,7 @@ use gpui_kit::component::{
 use gpui_kit::{prelude::*, *};
 use std::path::PathBuf;
 use zevria_host::SessionStart;
+use zevria_presentation::fold::TurnFold;
 
 pub(super) fn textarea_is_composing(
     input: &Entity<TextareaState>,
@@ -792,15 +793,22 @@ impl DesktopWindow {
         self.close_file(window, cx);
         parked
     }
+    fn focused_transcript(&self, window: &Window, cx: &App) -> Option<Entity<TranscriptView>> {
+        match self.focused_pane(window, cx)? {
+            Pane::Side => self.side_ui.transcript(),
+            Pane::Main => Some(self.transcript.clone()),
+            _ => None,
+        }
+    }
     fn with_transcript(
         &mut self,
+        window: &mut Window,
         cx: &mut Context<Self>,
-        f: impl FnOnce(&mut TranscriptView, &mut Context<TranscriptView>),
+        f: impl FnOnce(&mut TranscriptView, &mut Window, &mut Context<TranscriptView>),
     ) {
         let controller = self.controller.read(cx);
         let model = controller.model();
-        if !self.panels(cx).active(Pane::Main)
-            || controller.pending_quit()
+        if controller.pending_quit()
             || model.controls.models.is_open()
             || model.controls.question.is_some()
             || self.git_diff_open()
@@ -808,7 +816,9 @@ impl DesktopWindow {
         {
             return;
         }
-        self.transcript.update(cx, f);
+        if let Some(transcript) = self.focused_transcript(window, cx) {
+            transcript.update(cx, |view, cx| f(view, window, cx));
+        }
     }
     fn confirm_decision(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let controller = self.controller.read(cx);
@@ -860,6 +870,7 @@ impl DesktopWindow {
         sidebar_width: f32,
         explorer_active: bool,
         graph_file_diff: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = palette(cx);
@@ -1126,21 +1137,39 @@ impl DesktopWindow {
             );
         }
         if self.panels(cx).shows(Pane::Main) {
-            let (label, shortcut) = if self.transcript.read(cx).has_expanded_details() {
-                ("Collapse details", Shortcut::COLLAPSE_ALL)
+            let folded = self
+                .focused_transcript(window, cx)
+                .is_some_and(|view| view.read(cx).has_turn_folds());
+            let (label, shortcut, help) = if folded {
+                (
+                    "Unfold all",
+                    Shortcut::UNFOLD_ALL,
+                    "Restore this pane’s default view. TUI zR expands everything.",
+                )
             } else {
-                ("Expand details", Shortcut::EXPAND_ALL)
+                (
+                    "Fold earlier content",
+                    Shortcut::FOLD_EARLIER,
+                    "Keep each turn’s final output and summarize activity.",
+                )
             };
             main = main.child(title_bar_button(
                 Button::new("toggle-details")
                     .ghost()
                     .small()
+                    .tab_stop(false)
                     .icon(gpui_kit::assets::IconName::ChevronsUpDown)
                     .when(show_detail_label, |button| button.label(label))
                     .accessibility_label(label)
-                    .tooltip(format!("{label} {}", shortcut.label()))
+                    .tooltip(format!("{label} {} — {help}", shortcut.label()))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.with_transcript(cx, |view, cx| view.toggle_all_details(window, cx));
+                        this.with_transcript(window, cx, |view, window, cx| {
+                            if view.has_turn_folds() {
+                                view.unfold_all(window, cx);
+                            } else {
+                                view.fold_turns(TurnFold::AllFinals, window, cx);
+                            }
+                        });
                     })),
             ));
         }
@@ -1542,7 +1571,7 @@ impl Render for DesktopWindow {
             .on_action(background_action(
                 cx,
                 |this, _: &actions::ToggleFold, window, cx| {
-                    this.with_transcript(cx, |view, cx| {
+                    this.with_transcript(window, cx, |view, window, cx| {
                         view.fold_local(LocalFold::Toggle, window, cx)
                     });
                 },
@@ -1550,7 +1579,7 @@ impl Render for DesktopWindow {
             .on_action(background_action(
                 cx,
                 |this, _: &actions::Fold, window, cx| {
-                    this.with_transcript(cx, |view, cx| {
+                    this.with_transcript(window, cx, |view, window, cx| {
                         view.fold_local(LocalFold::Close, window, cx)
                     });
                 },
@@ -1558,7 +1587,7 @@ impl Render for DesktopWindow {
             .on_action(background_action(
                 cx,
                 |this, _: &actions::Unfold, window, cx| {
-                    this.with_transcript(cx, |view, cx| {
+                    this.with_transcript(window, cx, |view, window, cx| {
                         view.fold_local(LocalFold::Open, window, cx)
                     });
                 },
@@ -1566,25 +1595,39 @@ impl Render for DesktopWindow {
             .on_action(background_action(
                 cx,
                 |this, _: &actions::ExpandAllThinking, window, cx| {
-                    this.with_transcript(cx, |view, cx| view.set_all_thinking(true, window, cx));
+                    this.with_transcript(window, cx, |view, window, cx| {
+                        view.set_all_thinking(true, window, cx)
+                    });
                 },
             ))
             .on_action(background_action(
                 cx,
                 |this, _: &actions::CollapseAllThinking, window, cx| {
-                    this.with_transcript(cx, |view, cx| view.set_all_thinking(false, window, cx));
+                    this.with_transcript(window, cx, |view, window, cx| {
+                        view.set_all_thinking(false, window, cx)
+                    });
                 },
             ))
             .on_action(background_action(
                 cx,
-                |this, _: &actions::CollapseAll, window, cx| {
-                    this.with_transcript(cx, |view, cx| view.collapse_all(window, cx));
+                |this, _: &actions::FoldEarlier, window, cx| {
+                    this.with_transcript(window, cx, |view, window, cx| {
+                        view.fold_turns(TurnFold::AllFinals, window, cx)
+                    });
                 },
             ))
             .on_action(background_action(
                 cx,
-                |this, _: &actions::ExpandAll, window, cx| {
-                    this.with_transcript(cx, |view, cx| view.expand_all(window, cx));
+                |this, _: &actions::FoldOlder, window, cx| {
+                    this.with_transcript(window, cx, |view, window, cx| {
+                        view.fold_turns(TurnFold::LastFinal, window, cx)
+                    });
+                },
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::UnfoldAll, window, cx| {
+                    this.with_transcript(window, cx, TranscriptView::unfold_all);
                 },
             ))
             .on_action(background_action(
@@ -1701,6 +1744,7 @@ impl Render for DesktopWindow {
             sidebar_width,
             explorer_active,
             graph_file_diff,
+            window,
             cx,
         ));
         if panels.workspace == Workspace::Git {
