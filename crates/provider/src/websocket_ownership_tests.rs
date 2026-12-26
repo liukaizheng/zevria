@@ -246,6 +246,58 @@ async fn late_text_after_intermediate_answer_never_replaces_next_answer() {
     across_intermediate(false).await;
 }
 
+fn assert_full_tool_replay(initial: &Value, incremental: &Value, full: &Value) {
+    assert!(full.get("previous_response_id").is_none());
+    let mut expected = initial["input"].as_array().unwrap().clone();
+    expected.extend_from_slice(tool_a()["response"]["output"].as_array().unwrap());
+    expected.extend_from_slice(incremental["input"].as_array().unwrap());
+    assert_eq!(full["input"].as_array().unwrap(), &expected);
+    assert_eq!(
+        wire_request_properties(full),
+        wire_request_properties(incremental)
+    );
+    assert_eq!(full["prompt_cache_key"], "test-session");
+}
+
+#[tokio::test]
+async fn upstream_websocket_lost_after_reasoning_replays_without_rerunning_the_tool() {
+    let (mut client, mut socket, listener) = loopback().await;
+    client
+        .exchange(submit("run once"), async {
+            let initial = receive_json(&mut socket).await;
+            send_json(&mut socket, tool_a()).await;
+            let incremental = tool_result(&mut socket).await;
+            send_json(&mut socket, created("interrupted")).await;
+            send_json(
+                &mut socket,
+                json!({
+                    "type": "response.reasoning_summary_text.delta", "sequence_number": 1,
+                    "output_index": 0, "summary_index": 0, "item_id": "rs_1",
+                    "delta": "unfinished reasoning"
+                }),
+            )
+            .await;
+            send_json(
+                &mut socket,
+                json!({"type": "error", "error": {
+                    "type": "server_error", "code": "upstream_websocket_lost",
+                    "message": "Upstream websocket disconnected. The turn was not replayed \
+                                and its outcome may be unknown. Send a new response.create \
+                                with full conversation input without previous_response_id."
+                }}),
+            )
+            .await;
+            // The relay leaves the client socket open after losing its own upstream.
+            let mut fresh = accept(&listener).await;
+            let full = receive_json(&mut fresh).await;
+            assert_full_tool_replay(&initial, &incremental, &full);
+            send_json(&mut fresh, answer_b()).await;
+        })
+        .await;
+    assert_eq!(client.retries, 1);
+    client.assert_answer(1, 0);
+}
+
 #[tokio::test]
 async fn stale_id_replay_keeps_ownership_and_exact_logical_input() {
     #[derive(Clone, Copy, PartialEq)]
@@ -275,16 +327,7 @@ async fn stale_id_replay_keeps_ownership_and_exact_logical_input() {
                     send_json(&mut socket, done(tool_a())).await;
                 }
                 let full = receive_json(&mut socket).await;
-                assert!(full.get("previous_response_id").is_none());
-                let mut expected = initial["input"].as_array().unwrap().clone();
-                expected.extend_from_slice(tool_a()["response"]["output"].as_array().unwrap());
-                expected.extend_from_slice(incremental["input"].as_array().unwrap());
-                assert_eq!(full["input"].as_array().unwrap(), &expected);
-                assert_eq!(
-                    wire_request_properties(&full),
-                    wire_request_properties(&incremental)
-                );
-                assert_eq!(full["prompt_cache_key"], "test-session");
+                assert_full_tool_replay(&initial, &incremental, &full);
                 if position == AfterBinding {
                     send_json(&mut socket, created("resp_b")).await;
                 }

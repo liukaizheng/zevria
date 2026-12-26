@@ -222,11 +222,13 @@ configuration never re-probes, and other profile slots remain independent.
 Ordinary authentication/configuration errors, malformed protocol, non-transient
 semantic failures and input-size rejections remain terminal.
 
-An in-stream `error` reporting `stream closed before response.completed` is an
-`upstream_disconnect` on both transports. It does not identify which hop closed
-first. If budget remains, Zevria replays the full prepared input on a fresh
-WebSocket or over HTTP; it does not resume from the partial answer. A relay's
-`request_timeout` code alone is not this signal or a local header timeout.
+An in-stream `error` with code `upstream_websocket_lost` or a message reporting
+`stream closed before response.completed` signals `upstream_disconnect` on
+both transports. A relay can lose its upstream connection while keeping the
+client socket open. If budget remains, Zevria replays the full prepared input
+without `previous_response_id` on a fresh WebSocket or over HTTP; it does not
+resume from the partial answer. A relay's `request_timeout` code alone is not
+this signal or a local header timeout.
 
 Connection establishment and request-start work each default to 30-second
 limits. Request start means the WebSocket write acknowledgement or HTTP response
@@ -392,9 +394,9 @@ and typed `response_idle_timeout` failures use the shared recovery policy.
 A 429 with `error.code` or `error.type` of `insufficient_quota` stays terminal.
 `x-should-retry` overrides default status classification; structured input-size
 rejections take precedence. Both transports retry in-stream `server_error` and
-`rate_limit_exceeded` codes (`error` and `response.failed`), and upstream-disconnect
-prose. Other 4xx, malformed events and other semantic failed/incomplete responses
-remain terminal. Millisecond/decimal-second retry hints are honored; HTTP-date
+`rate_limit_exceeded` codes (`error` and `response.failed`), and `error` events
+reporting upstream disconnects. Other 4xx, malformed events and other semantic
+failures remain terminal. Millisecond/decimal-second retry hints are honored; HTTP-date
 hints and default HTTP 409 retries are out of scope. Error bodies are bounded to
 4 KiB. See the classification table in `responses-compatible.md`. Every transient
 attempt reuses the immutable prepared request: no retry metadata enters bodies,

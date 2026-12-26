@@ -42,7 +42,11 @@ fn size_event_cases() -> Vec<(Value, bool)> {
             false,
         ),
         (
-            json!({"code":"request_timeout","message":"request timed out"}),
+            json!({"type":"insufficient_quota","code":"upstream_websocket_lost"}),
+            false,
+        ),
+        (
+            json!({"type":"server_error","code":"request_timeout","message":"request timed out"}),
             false,
         ),
         (

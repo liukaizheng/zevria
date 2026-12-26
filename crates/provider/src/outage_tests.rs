@@ -276,6 +276,10 @@ async fn transient_sse_errors_and_failed_responses_replay_full_input() {
             "upstream_disconnect",
         ),
         (stream_closed_error(), "upstream_disconnect"),
+        (
+            json!({"type":"error","error":{"code":"upstream_websocket_lost"}}),
+            "upstream_disconnect",
+        ),
         // The marker follows a prefix longer than the diagnostic limit.
         (
             json!({"type":"error", "error":{"message":format!("{}: {STREAM_CLOSED_MESSAGE}", "x".repeat(4200))}}),

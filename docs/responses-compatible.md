@@ -732,18 +732,20 @@ that input-size rejection and Responses `insufficient_quota` stay terminal.
 | --- | --- |
 | Local header timeout | Retry with an escalating header deadline; inspect `request_start_timeout_seconds` |
 | Response inactivity | Retry; inspect `response_idle_timeout_seconds` for quiet models |
-| Connect, request, stream loss or upstream disconnect prose | Retry; check the network or proxy |
+| Connect, request, stream loss or upstream disconnect | Retry; check the network or proxy |
 | Command-provided API key: nonzero exit, helper timeout, or post-start I/O | Retry as `credential_helper`; check the helper's stderr, login state, network and `timeout_seconds` |
 | HTTP 408, 429 (except `insufficient_quota`), 5xx | Retry; provider unavailable/rate limited; honor server hints |
 | In-stream `server_error` / `rate_limit_exceeded`, including `response.failed` | Retry on HTTP and WebSocket |
 | Structured input-size rejection, ordinary other 4xx, malformed events, other semantic failures | Terminal; input size remains typed `ModelInputTooLarge` |
 
-On either transport, an `error` event whose `error.message` reports
-`stream closed before response.completed` signals `upstream_disconnect`, even
-with `error.code: request_timeout` or no code. A generic `request_timeout` alone
-is not sufficient. This is neither HTTP 408 nor a local header timeout; it does
-not increase the next header deadline. Text in model output or a semantic
-`response.failed` / `response.incomplete` does not trigger this rule.
+On either transport, an `error` event with `error.code: upstream_websocket_lost`
+signals `upstream_disconnect` even without a message. An `error.message` reporting
+`stream closed before response.completed` also qualifies, even with
+`error.code: request_timeout` or no code. Neither a generic `request_timeout`
+code nor `error.type: server_error` alone is sufficient. This is neither HTTP 408
+nor a local header timeout; it does not increase the next header deadline. Text
+in model output or a semantic `response.failed` / `response.incomplete` does not
+trigger this rule.
 
 Recovery **replays the prepared input**, not the partial answer. Two interrupted
 WebSockets followed by this SSE error can now lead to one more full request if

@@ -575,6 +575,9 @@ fn classify_server_error(error: &ErrorEvent) -> (Option<RetryCategory>, String) 
         None
     } else if fields.contains(&Some("rate_limit_exceeded")) {
         Some(RetryCategory::RateLimitExceeded)
+    } else if let Some(code @ "upstream_websocket_lost") = code {
+        // The relay can keep our socket open after losing its own. Report only the fixed code.
+        return (Some(RetryCategory::UpstreamDisconnect), code.to_owned());
     } else if let Some(marker) = error
         .error
         .message
