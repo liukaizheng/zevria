@@ -8,7 +8,6 @@ use futures_util::StreamExt;
 use rig_core::error::ProviderError as CompletionError;
 use zevria_model::ModelResponse;
 use zevria_model::RetryCategory;
-use zevria_responses::protocol::ResponseProgress;
 use zevria_session_api::event::NetworkStatus;
 
 use crate::{
@@ -226,15 +225,10 @@ pub(super) async fn run_http_model_request_inner(
         .status(NetworkStatus::AwaitingResponse)
         .await;
     let mut clock = ProgressClock::new(policy, attempt_progress);
-    let response_progress = ResponseProgress::default();
-    let mut driver = ResponseDriver::new(
-        DriverTransport::Http {
-            request_attempt,
-            upstream_request_id: &upstream_request_id,
-        },
-        None,
-        response_progress,
-    );
+    let mut driver = ResponseDriver::new(DriverTransport::Http {
+        request_attempt,
+        upstream_request_id: &upstream_request_id,
+    });
 
     loop {
         let event = state
@@ -284,7 +278,7 @@ pub(super) async fn run_http_model_request_inner(
         })?;
         if let Some(response) = driver
             .process(
-                DriverContext {
+                &mut DriverContext {
                     openai,
                     state,
                     prepared,

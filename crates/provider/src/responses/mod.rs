@@ -251,20 +251,15 @@ impl ModelProvider for OpenAiProvider {
             self.responses_transport
                 .ws
                 .invalidate_continuation("engine_reset");
-            self.responses_transport.ws.pending_done_response_id = None;
         }
     }
 
     fn cancel(&mut self) {
         if self.transport() == OpenAiTransport::WebSocket {
-            self.responses_transport
-                .ws
-                .session
-                .terminate(OpenAiWebSocketTerminalCategory::LocalCancellation);
-            self.responses_transport
-                .ws
-                .invalidate_continuation("turn_cancelled");
-            self.responses_transport.ws.pending_done_response_id = None;
+            self.responses_transport.ws.retire(
+                OpenAiWebSocketTerminalCategory::LocalCancellation,
+                "turn_cancelled",
+            );
         }
     }
 }

@@ -628,6 +628,10 @@ async fn stale_continuation_keeps_native_search_replay_and_attempt_identity() {
         assert_eq!(chained["tools"], first["tools"]);
         send_json(&mut socket, json!({"type":"response.web_search_call.searching","item_id":"retry-search","output_index":0})).await;
         send_json(&mut socket, json!({"type":"error","error":{"code":"previous_response_not_found","message":"previous response no longer cached"}})).await;
+        // Hosted search activity already started the response. Unlike a
+        // pre-response rejection, this retry must isolate the old pump.
+        let (replacement, _) = listener.accept().await.unwrap();
+        let mut socket = accept_async(replacement).await.unwrap();
         let full = receive_json(&mut socket).await;
         assert!(full.get("previous_response_id").is_none());
         assert_eq!(full["tools"], first["tools"]);
@@ -655,6 +659,7 @@ async fn stale_continuation_keeps_native_search_replay_and_attempt_identity() {
         .await
         .unwrap();
     server.await.unwrap();
+    assert_eq!(openai.responses_transport.ws.socket_generation, 1);
     let attempts = progress.drain_attempts();
     assert_eq!(attempts.len(), 3);
     assert!(attempts.windows(2).all(|pair| pair[0].id != pair[1].id));

@@ -52,7 +52,6 @@ diagnostic_data!(
     TransmissionDiagnostics,
     Option<crate::cache_diagnostics::FullReason>
 );
-diagnostic_data!(ObserverDiagnostics, Option<String>);
 
 #[derive(Default)]
 pub(crate) struct RouterDiagnostics {
@@ -102,9 +101,6 @@ impl Diagnostics {
     }
     pub(crate) fn identifier(value: &str) -> &str {
         crate::cache_diagnostics::identifier(value)
-    }
-    pub(crate) fn observer(prior: Option<String>) -> ObserverDiagnostics {
-        prior
     }
     pub(crate) fn selection(reason: &str) -> TransmissionDiagnostics {
         Some(crate::cache_diagnostics::FullReason::selection(reason))
@@ -165,10 +161,10 @@ impl Diagnostics {
         openai: &mut OpenAiProvider,
         event: &serde_json::Value,
         bytes: usize,
-        prior: &ObserverDiagnostics,
+        excluded: bool,
         upstream: Option<&str>,
     ) {
-        crate::cache_diagnostics::observe_value(openai, event, bytes, prior.as_deref(), upstream);
+        crate::cache_diagnostics::observe_value(openai, event, bytes, excluded, upstream);
     }
     pub(crate) fn terminal(
         openai: &mut OpenAiProvider,
@@ -261,9 +257,6 @@ impl Diagnostics {
     pub(crate) fn identifier(value: &str) -> &str {
         value
     }
-    pub(crate) fn observer(prior: Option<String>) -> ObserverDiagnostics {
-        ObserverDiagnostics::default()
-    }
     pub(crate) fn selection(reason: &str) -> TransmissionDiagnostics {
         TransmissionDiagnostics::default()
     }
@@ -308,7 +301,7 @@ impl Diagnostics {
         openai: &mut OpenAiProvider,
         event: &serde_json::Value,
         bytes: usize,
-        prior: &ObserverDiagnostics,
+        excluded: bool,
         upstream: Option<&str>,
     ) {
     }
@@ -356,6 +349,5 @@ mod tests {
         assert_eq!(std::mem::size_of::<SocketDiagnostics>(), 0);
         assert_eq!(std::mem::size_of::<RequestDiagnostics>(), 0);
         assert_eq!(std::mem::size_of::<TransmissionDiagnostics>(), 0);
-        assert_eq!(std::mem::size_of::<ObserverDiagnostics>(), 0);
     }
 }

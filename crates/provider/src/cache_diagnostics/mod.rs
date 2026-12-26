@@ -481,8 +481,7 @@ pub(crate) fn connection(openai: &OpenAiProvider, event: &'static str) {
         websocket_connection_request_id = ?openai.responses_transport.ws.websocket_connection_request_id.as_deref().map(identifier), "cache diagnostics");
 }
 
-// Invoked before *existing* suppression. It neither consumes events nor changes
-// operational markers/usage. A bounded response-ID ledger owns late terminals.
+// Tests can exercise diagnostic attribution without a live response driver.
 #[cfg(test)]
 pub(crate) fn observe_raw(
     openai: &mut OpenAiProvider,
@@ -490,8 +489,9 @@ pub(crate) fn observe_raw(
     prior_id: Option<&str>,
     upstream: Option<&str>,
 ) {
-    if let Ok(event) = serde_json::from_str(message) {
-        observe_value(openai, &event, message.len(), prior_id, upstream);
+    if let Ok(event) = serde_json::from_str::<serde_json::Value>(message) {
+        let excluded = prior_id.is_some() && prior_id == event["response"]["id"].as_str();
+        observe_value(openai, &event, message.len(), excluded, upstream);
     }
 }
 
@@ -499,7 +499,7 @@ pub(crate) fn observe_value(
     openai: &mut OpenAiProvider,
     event: &serde_json::Value,
     bytes: usize,
-    prior_id: Option<&str>,
+    prior_terminal: bool,
     upstream: Option<&str>,
 ) {
     if bytes > 16 * 1024 * 1024 {
@@ -510,8 +510,6 @@ pub(crate) fn observe_value(
     let Some(raw) = Observation::parse_value(event) else {
         return;
     };
-    let prior_terminal = prior_id.is_some()
-        && raw.response_identity == prior_id.map(|id| fingerprint::bytes(id.as_bytes()));
     let state = &mut openai.cache_diagnostics;
     let seen = state.recent.iter().rev().find(|old| {
         raw.response_identity.is_some()

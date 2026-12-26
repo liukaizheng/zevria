@@ -18,7 +18,7 @@ use crate::{
     credential::{
         ApiKeyCommandError, ApiKeySource, CredentialRefresh, Unauthorized, rejected_after_refresh,
     },
-    websocket_session::OpenAiWebSocketSession,
+    websocket_session::{OpenAiWebSocketSession, OpenAiWebSocketTerminalCategory},
 };
 
 pub(crate) type OpenAiWebSocketStream = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
@@ -291,13 +291,53 @@ pub(crate) fn retryable_connect_error(error: &anyhow::Error) -> bool {
     }
 }
 
+/// Exact, non-evicting history for one physical socket. Evicting an old ID
+/// would allow a delayed duplicate to claim a subsequent request.
+pub(crate) struct FinishedResponses {
+    ids: std::collections::HashSet<Box<str>>,
+    max_ids: usize,
+    remaining_bytes: usize,
+}
+
+impl Default for FinishedResponses {
+    fn default() -> Self {
+        Self::new(4096, 256 * 1024)
+    }
+}
+
+impl FinishedResponses {
+    pub(crate) fn new(max_ids: usize, max_bytes: usize) -> Self {
+        Self {
+            ids: Default::default(),
+            max_ids,
+            remaining_bytes: max_bytes,
+        }
+    }
+
+    pub(crate) fn contains(&self, id: &str) -> bool {
+        self.ids.contains(id)
+    }
+
+    /// False means this was the last request allowed on this generation.
+    #[must_use]
+    pub(crate) fn record(&mut self, id: &str) -> bool {
+        if id.len() > self.remaining_bytes || self.ids.len() >= self.max_ids {
+            return false;
+        }
+        if self.ids.insert(id.into()) {
+            self.remaining_bytes -= id.len();
+        }
+        self.ids.len() < self.max_ids && self.remaining_bytes > 0
+    }
+}
+
 pub(crate) struct OpenAiParkedWebSocket {
     pub(crate) session: OpenAiWebSocketSession,
     pub(crate) config: OpenAiWebSocketConfig,
     pub(crate) socket_generation: u64,
     pub(crate) websocket_connection_request_id: Option<String>,
     pub(crate) continuation: Option<ContinuationState>,
-    pub(crate) pending_done_response_id: Option<String>,
+    pub(crate) finished: FinishedResponses,
     /// When the socket last carried a completed request. Idle duration is
     /// observational; a healthy pumped socket is trusted until it closes.
     pub(crate) last_activity: std::time::Instant,
@@ -313,8 +353,8 @@ impl OpenAiParkedWebSocket {
     /// Replace the parked socket with a freshly connected one.
     /// Continuation IDs are socket-scoped, so a successful replacement starts
     /// a new generation and forces the next request to replay complete local
-    /// history. A failed handshake leaves the old socket and all its state
-    /// intact.
+    /// history. A failed handshake never resets the history or revives a
+    /// retired pump.
     pub(crate) async fn reconnect_with_refresh(
         &mut self,
         refresh: &mut CredentialRefresh,
@@ -335,8 +375,17 @@ impl OpenAiParkedWebSocket {
         self.socket_generation = next_generation;
         self.websocket_connection_request_id = connection.websocket_connection_request_id;
         self.invalidate_continuation("reconnect");
-        self.pending_done_response_id = None;
+        self.finished = FinishedResponses::default();
         Ok(())
+    }
+
+    pub(crate) fn retire(
+        &mut self,
+        category: OpenAiWebSocketTerminalCategory,
+        reason: &'static str,
+    ) {
+        self.session.terminate(category);
+        self.invalidate_continuation(reason);
     }
 
     /// Clear a usable continuation and record only a bounded reason, never
@@ -628,7 +677,7 @@ impl OpenAiProvider {
                     socket_generation: 0,
                     websocket_connection_request_id: None,
                     continuation: None,
-                    pending_done_response_id: None,
+                    finished: FinishedResponses::default(),
                     last_activity: std::time::Instant::now(),
                 },
                 transport,
@@ -747,10 +796,7 @@ impl OpenAiProvider {
         };
         self.responses_transport
             .ws
-            .session
-            .terminate(crate::websocket_session::OpenAiWebSocketTerminalCategory::HttpFallback);
-        self.responses_transport.ws.invalidate_continuation(reason);
-        self.responses_transport.ws.pending_done_response_id = None;
+            .retire(OpenAiWebSocketTerminalCategory::HttpFallback, reason);
         Diagnostics::transport_fallback(self);
         let http_log_url = redacted_url_for_logging(self.responses_url.as_str());
         tracing::warn!(

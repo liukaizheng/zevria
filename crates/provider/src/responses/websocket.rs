@@ -1,10 +1,9 @@
-//! Responses websocket responsibilities.
+//! Responses WebSocket dispatch, framing and socket reuse.
 use crate::diagnostics::Diagnostics;
-use crate::recovery::{AttemptProgress, ProgressClock, RecoveryPolicy};
+use crate::recovery::{AttemptError, AttemptProgress, ProgressClock, RecoveryPolicy};
 use rig_core::error::ProviderError as CompletionError;
 use tokio_tungstenite::tungstenite::Message as WebSocketMessage;
 use zevria_model::ModelResponse;
-use zevria_responses::protocol::ResponseProgress;
 use zevria_session_api::ProgressReporter;
 use zevria_session_api::event::NetworkStatus;
 
@@ -15,13 +14,11 @@ use crate::{
     websocket_session::{OpenAiWebSocketInbound, OpenAiWebSocketTerminalCategory},
 };
 
-use super::continuation::Transmission;
-use super::continuation::full_transmission;
-use super::continuation::select_transmission;
+use super::continuation::{Transmission, full_transmission, select_transmission};
 use super::driver::{DriverContext, DriverTransport, ResponseDriver, run_with_attempt_stream};
 use super::errors::WebSocketDisconnected;
 use super::prepare::PreparedRequest;
-use crate::recovery::AttemptError;
+
 pub(super) async fn send_prepared_request(
     prepared: &PreparedRequest,
     transmission: &Transmission<'_>,
@@ -56,53 +53,37 @@ pub(super) async fn send_prepared_request(
         transmission.full_reason,
         Some(payload.as_bytes()),
     );
+    let ws = &mut openai.responses_transport.ws;
     match tokio::time::timeout(
         send_timeout,
-        openai
-            .responses_transport
-            .ws
-            .session
-            .send(WebSocketMessage::text(payload)),
+        ws.session.send(WebSocketMessage::text(payload)),
     )
     .await
     {
-        Ok(Ok(())) => {}
+        Ok(Ok(())) => Ok(()),
         Ok(Err(error)) => {
-            openai
-                .responses_transport
-                .ws
-                .session
-                .terminate(OpenAiWebSocketTerminalCategory::SendError);
-            return Err(WebSocketDisconnected::new(
-                "sending the request",
-                error,
-                OpenAiWebSocketTerminalCategory::SendError,
-            )
-            .into());
+            let category = OpenAiWebSocketTerminalCategory::SendError;
+            ws.retire(category, "send_error");
+            Err(WebSocketDisconnected::new("sending the request", error, category).into())
         }
         Err(_) => {
-            openai
-                .responses_transport
-                .ws
-                .session
-                .terminate(OpenAiWebSocketTerminalCategory::SendTimeout);
-            return Err(WebSocketDisconnected::without_source(
+            let category = OpenAiWebSocketTerminalCategory::SendTimeout;
+            ws.retire(category, "send_timeout");
+            Err(WebSocketDisconnected::without_source(
                 "waiting for the request send to be acknowledged",
-                OpenAiWebSocketTerminalCategory::SendTimeout,
+                category,
             )
-            .into());
+            .into())
         }
     }
-
-    Ok(())
 }
 
-/// Reset only the in-flight attempt and its late-`done` marker. A completed
-/// continuation remains usable on this socket until a concrete invalidation
-/// or a successful reconnect replaces the socket generation.
-pub(super) fn abandon_attempt(openai: &mut OpenAiProvider, state: &mut AttemptState) {
-    state.reset_result();
-    openai.responses_transport.ws.pending_done_response_id = None;
+/// Orthogonal to retryability: a terminal error can leave a clean socket,
+/// while a non-retryable decode error must retire it.
+pub(super) enum ResponseBoundary {
+    Unknown,
+    Rejected,
+    Terminal,
 }
 
 pub(super) async fn run_model_request(
@@ -114,193 +95,126 @@ pub(super) async fn run_model_request(
     attempt_progress: AttemptProgress<'_>,
 ) -> Result<ModelResponse, AttemptError> {
     run_with_attempt_stream(prepared, openai, state, progress, async |openai, state| {
-        run_model_request_inner(prepared, openai, state, progress, policy, attempt_progress).await
+        state.reset_result();
+        let mut telemetry = crate::telemetry::RequestTelemetry::new();
+        let transmission = if std::mem::take(&mut state.stale_replay) {
+            full_transmission(prepared)
+        } else {
+            select_transmission(prepared, openai)
+        };
+        let mut driver = ResponseDriver::new(DriverTransport::WebSocket {
+            request_mode: transmission.mode,
+            socket_generation: openai.responses_transport.ws.socket_generation,
+            previous_response: transmission.previous_response_id.is_some(),
+        });
+        send_prepared_request(prepared, &transmission, openai, policy.send_timeout).await?;
+        attempt_progress
+            .status(NetworkStatus::AwaitingResponse)
+            .await;
+        let mut clock = ProgressClock::new(policy, attempt_progress);
+        let result = receive_response(
+            &mut driver,
+            DriverContext {
+                openai,
+                state,
+                prepared,
+                progress,
+                telemetry: &mut telemetry,
+                clock: &mut clock,
+            },
+        )
+        .await;
+
+        // All post-send exits pass here, including framing and accumulator
+        // errors. Never rely on draining the pump: queued frames can lack IDs.
+        let ws = &mut openai.responses_transport.ws;
+        let id = driver.response_progress.into_response_id();
+        match (driver.boundary, id.as_deref()) {
+            (ResponseBoundary::Terminal, Some(id)) => {
+                if result.is_err() {
+                    ws.invalidate_continuation("response_failed");
+                }
+                if !ws.finished.record(id) {
+                    ws.retire(
+                        OpenAiWebSocketTerminalCategory::PumpStopped,
+                        "response_history_full",
+                    );
+                }
+            }
+            (ResponseBoundary::Rejected, _) => {}
+            _ => ws.retire(
+                OpenAiWebSocketTerminalCategory::PumpStopped,
+                "unknown_response_boundary",
+            ),
+        }
+        if result.is_err() {
+            // This exclusion also crosses a reconnect within one complete().
+            state.response_ids.extend(id);
+            state.reset_result();
+        }
+        result
     })
     .await
 }
 
-pub(super) async fn run_model_request_inner(
-    prepared: &PreparedRequest,
-    openai: &mut OpenAiProvider,
-    state: &mut AttemptState,
-    progress: &ProgressReporter,
-    policy: &RecoveryPolicy,
-    attempt_progress: AttemptProgress<'_>,
+async fn receive_response(
+    driver: &mut ResponseDriver<'_>,
+    mut ctx: DriverContext<'_, '_>,
 ) -> Result<ModelResponse, AttemptError> {
-    state.reset_result();
-    let mut telemetry = crate::telemetry::RequestTelemetry::new();
-    // Remember the prior terminal even if selecting this transmission must
-    // invalidate continuation. Late duplicate terminals belong to that old
-    // attempt, not to the new search trail or answer accumulator.
-    let prior_terminal_id = openai
-        .responses_transport
-        .ws
-        .pending_done_response_id
-        .clone()
-        .or_else(|| {
-            openai
-                .responses_transport
-                .ws
-                .continuation
-                .as_ref()
-                .map(|continuation| continuation.response_id.clone())
-        });
-
-    let transmission = if std::mem::take(&mut state.stale_replay) {
-        full_transmission(prepared)
-    } else {
-        select_transmission(prepared, openai)
-    };
-    let request_mode = transmission.mode;
-    let socket_generation = openai.responses_transport.ws.socket_generation;
-    let previous_response_id = transmission.previous_response_id.clone();
-    if let Err(error) =
-        send_prepared_request(prepared, &transmission, openai, policy.send_timeout).await
-    {
-        abandon_attempt(openai, state);
-        return Err(error);
-    }
-    attempt_progress
-        .status(NetworkStatus::AwaitingResponse)
-        .await;
-    let mut clock = ProgressClock::new(policy, attempt_progress);
-    let mut response_progress = ResponseProgress::new(prior_terminal_id.clone());
-    for id in &state.response_ids {
-        response_progress.exclude_response(id.clone());
-    }
-
-    let mut driver = ResponseDriver::new(
-        DriverTransport::WebSocket {
-            request_mode,
-            socket_generation,
-            previous_response: previous_response_id.is_some(),
-        },
-        prior_terminal_id,
-        response_progress,
-    );
-
     loop {
-        let inbound = match state
-            .next_event(
-                clock.next(openai.responses_transport.ws.session.next()),
-                progress,
-            )
+        let session = &mut ctx.openai.responses_transport.ws.session;
+        let inbound = ctx
+            .state
+            .next_event(ctx.clock.next(session.next()), ctx.progress)
             .await
-        {
-            Ok(inbound) => inbound,
-            Err(error) => {
-                openai
-                    .responses_transport
-                    .ws
-                    .session
-                    .terminate(OpenAiWebSocketTerminalCategory::ResponseIdleTimeout);
-                openai
-                    .responses_transport
-                    .ws
-                    .invalidate_continuation("response_idle_timeout");
-                abandon_attempt(openai, state);
-                return Err(error.into());
-            }
-        };
-
-        let Some(inbound) = inbound else {
-            let error = openai
-                .responses_transport
-                .ws
-                .session
-                .terminal_status()
-                .map(|terminal| {
-                    WebSocketDisconnected::from_terminal("waiting for the turn to finish", terminal)
-                })
-                .unwrap_or_else(|| {
-                    WebSocketDisconnected::without_source(
-                        "waiting for the turn to finish",
-                        OpenAiWebSocketTerminalCategory::PumpStopped,
-                    )
-                });
-            abandon_attempt(openai, state);
-            return Err(error.into());
-        };
-
+            .inspect_err(|_| {
+                session.terminate(OpenAiWebSocketTerminalCategory::ResponseIdleTimeout)
+            })?;
         let message = match inbound {
-            OpenAiWebSocketInbound::Message(message) => message,
-            OpenAiWebSocketInbound::Error(error) => {
-                let terminal_category = openai
-                    .responses_transport
-                    .ws
-                    .session
+            None => {
+                let category = session
                     .terminal_status()
-                    .unwrap_or(OpenAiWebSocketTerminalCategory::ReadError);
-                openai
-                    .responses_transport
-                    .ws
-                    .session
-                    .terminate(OpenAiWebSocketTerminalCategory::ReadError);
-                abandon_attempt(openai, state);
-                return Err(WebSocketDisconnected::new(
-                    "reading the response",
-                    error,
-                    terminal_category,
+                    .unwrap_or(OpenAiWebSocketTerminalCategory::PumpStopped);
+                return Err(WebSocketDisconnected::from_terminal(
+                    "waiting for the turn to finish",
+                    category,
                 )
                 .into());
             }
+            Some(OpenAiWebSocketInbound::Error(error)) => {
+                let category = session
+                    .terminal_status()
+                    .unwrap_or(OpenAiWebSocketTerminalCategory::ReadError);
+                session.terminate(category);
+                return Err(
+                    WebSocketDisconnected::new("reading the response", error, category).into(),
+                );
+            }
+            Some(OpenAiWebSocketInbound::Message(message)) => message,
         };
-
         if let WebSocketMessage::Close(frame) = &message {
             let reason = frame
                 .as_ref()
                 .map(|frame| frame.reason.to_string())
                 .unwrap_or_default();
-            openai
-                .responses_transport
-                .ws
-                .session
-                .terminate(OpenAiWebSocketTerminalCategory::CloseFrame);
-            abandon_attempt(openai, state);
+            let category = OpenAiWebSocketTerminalCategory::CloseFrame;
+            session.terminate(category);
+            let action = "reading the response (the server closed the connection)";
             let error = if reason.is_empty() {
-                WebSocketDisconnected::without_source(
-                    "reading the response (the server closed the connection)",
-                    OpenAiWebSocketTerminalCategory::CloseFrame,
-                )
+                WebSocketDisconnected::without_source(action, category)
             } else {
-                WebSocketDisconnected::from_server_reason(
-                    "reading the response (the server closed the connection)",
-                    reason,
-                    OpenAiWebSocketTerminalCategory::CloseFrame,
-                )
+                WebSocketDisconnected::from_server_reason(action, reason, category)
             };
             return Err(error.into());
         }
-
-        let message = match websocket_message_to_text(&message) {
-            Ok(Some(message)) => message,
-            Ok(None) => continue,
-            Err(error) => {
-                abandon_attempt(openai, state);
-                return Err(error.into());
-            }
+        let Some(message) = websocket_message_to_text(&message)? else {
+            continue;
         };
-
         if message.trim().is_empty() || message.trim() == "[DONE]" {
             continue;
         }
-        let raw: serde_json::Value =
-            serde_json::from_str(message).map_err(CompletionError::from)?;
-        if let Some(response) = driver
-            .process(
-                DriverContext {
-                    openai,
-                    state,
-                    prepared,
-                    progress,
-                    telemetry: &mut telemetry,
-                    clock: &mut clock,
-                },
-                raw,
-                message.len(),
-            )
-            .await?
-        {
+        let raw = serde_json::from_str(message).map_err(CompletionError::from)?;
+        if let Some(response) = driver.process(&mut ctx, raw, message.len()).await? {
             return Ok(response);
         }
     }

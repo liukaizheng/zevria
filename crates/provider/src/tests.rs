@@ -85,6 +85,8 @@ mod summaries;
 mod web_search_tests;
 #[path = "websocket_keepalive_tests.rs"]
 mod websocket_keepalive;
+#[path = "websocket_ownership_tests.rs"]
+mod websocket_ownership;
 use crate::connection::ContinuationState;
 use std::{
     collections::BTreeMap,
@@ -679,31 +681,32 @@ fn responses_gateway_accepts_arbitrary_model_families_for_every_role() {
     }
 }
 
-fn test_session(
-    socket: OpenAiWebSocketStream,
-    pending_done_response_id: Option<&str>,
-) -> OpenAiProvider {
-    test_session_with_url("ws://127.0.0.1:0", socket, pending_done_response_id)
+fn test_session(socket: OpenAiWebSocketStream, finished_id: Option<&str>) -> OpenAiProvider {
+    test_session_with_url("ws://127.0.0.1:0", socket, finished_id)
 }
 
 fn test_session_with_url(
     url: &str,
     socket: OpenAiWebSocketStream,
-    pending_done_response_id: Option<&str>,
+    finished_id: Option<&str>,
 ) -> OpenAiProvider {
     test_session_with_pump(
         url,
         OpenAiWebSocketSession::new(socket, std::time::Duration::ZERO),
-        pending_done_response_id,
+        finished_id,
     )
 }
 
 fn test_session_with_pump(
     url: &str,
     session: OpenAiWebSocketSession,
-    pending_done_response_id: Option<&str>,
+    finished_id: Option<&str>,
 ) -> OpenAiProvider {
     let endpoints = OpenAiResponseEndpoints::parse(url).expect("test endpoint");
+    let mut finished = crate::connection::FinishedResponses::default();
+    if let Some(id) = finished_id {
+        assert!(finished.record(id));
+    }
     OpenAiProvider {
         cache_diagnostics: Default::default(),
         slot_cache: Default::default(),
@@ -738,7 +741,7 @@ fn test_session_with_pump(
                 socket_generation: 0,
                 websocket_connection_request_id: None,
                 continuation: None,
-                pending_done_response_id: pending_done_response_id.map(ToOwned::to_owned),
+                finished,
                 last_activity: std::time::Instant::now(),
             },
             OpenAiTransport::WebSocket,
@@ -1247,7 +1250,7 @@ async fn initial_and_replacement_handshakes_use_only_configured_headers() {
         socket_generation: 0,
         websocket_connection_request_id: connection.websocket_connection_request_id,
         continuation: None,
-        pending_done_response_id: None,
+        finished: Default::default(),
         last_activity: std::time::Instant::now(),
     };
 
@@ -1840,8 +1843,8 @@ async fn provider_cancellation_terminates_the_socket_and_invalidates_continuatio
         openai
             .responses_transport
             .ws
-            .pending_done_response_id
-            .is_none()
+            .finished
+            .contains("pending-done")
     );
     server.await.expect("server task should finish");
 }
@@ -3387,14 +3390,7 @@ async fn run_turn_chains_incrementally_and_ignores_late_done() {
     );
     assert_eq!(state.history.len(), 2);
     assert_eq!(continuation_response_id(&openai), Some("resp_1"));
-    assert_eq!(
-        openai
-            .responses_transport
-            .ws
-            .pending_done_response_id
-            .as_deref(),
-        Some("resp_1")
-    );
+    assert!(openai.responses_transport.ws.finished.contains("resp_1"));
 
     run_turn(
         "second question",
@@ -3412,14 +3408,8 @@ async fn run_turn_chains_incrementally_and_ignores_late_done() {
     );
     assert_eq!(state.history.len(), 4);
     assert_eq!(continuation_response_id(&openai), Some("resp_2"));
-    assert_eq!(
-        openai
-            .responses_transport
-            .ws
-            .pending_done_response_id
-            .as_deref(),
-        Some("resp_2")
-    );
+    assert!(openai.responses_transport.ws.finished.contains("resp_1"));
+    assert!(openai.responses_transport.ws.finished.contains("resp_2"));
 
     server.await.expect("server task should finish");
 }
@@ -4243,13 +4233,19 @@ async fn run_turn_retries_missing_response_id_with_full_history_once() {
     );
     assert_eq!(state.history.len(), 4);
     assert_eq!(continuation_response_id(&openai), Some("resp_fresh"));
-    assert_eq!(
+    assert!(
         openai
             .responses_transport
             .ws
-            .pending_done_response_id
-            .as_deref(),
-        Some("resp_fresh")
+            .finished
+            .contains("resp_stale")
+    );
+    assert!(
+        openai
+            .responses_transport
+            .ws
+            .finished
+            .contains("resp_fresh")
     );
     let history = serde_json::to_string(&state.history).expect("history should serialize");
     assert_eq!(history.matches("new question").count(), 1);
@@ -4377,7 +4373,13 @@ async fn run_turn_discards_partial_result_on_failed_done() {
     assert!(state.result.is_empty());
     assert_eq!(state.history.len(), 2);
     assert!(openai.responses_transport.ws.continuation.is_none());
-    assert_eq!(openai.responses_transport.ws.pending_done_response_id, None);
+    assert!(
+        openai
+            .responses_transport
+            .ws
+            .finished
+            .contains("resp_failed")
+    );
 
     server.await.expect("server task should finish");
 }
@@ -4439,7 +4441,13 @@ async fn missing_native_output_fails_without_committing_or_continuing() {
         "no new prompt or assistant was committed"
     );
     assert!(openai.responses_transport.ws.continuation.is_none());
-    assert_eq!(openai.responses_transport.ws.pending_done_response_id, None);
+    assert!(
+        openai
+            .responses_transport
+            .ws
+            .finished
+            .contains("resp_missing_native")
+    );
 
     server.await.expect("server task should finish");
 }
@@ -4512,7 +4520,13 @@ async fn unconvertible_native_output_fails_without_committing_or_continuing() {
         "no new prompt or assistant was committed"
     );
     assert!(openai.responses_transport.ws.continuation.is_none());
-    assert_eq!(openai.responses_transport.ws.pending_done_response_id, None);
+    assert!(
+        openai
+            .responses_transport
+            .ws
+            .finished
+            .contains("resp_invalid_native")
+    );
 
     server.await.expect("server task should finish");
 }
@@ -4529,9 +4543,17 @@ async fn engine_reset_invalidates_a_live_continuation() {
             .await
             .expect("server should upgrade websocket");
         let _request = receive_json(&mut socket).await;
+        let mut prior = completed_event("resp_reset", "msg_reset", "answer");
+        send_json(&mut socket, prior.clone()).await;
+        let full = receive_json(&mut socket).await;
+        assert!(full.get("previous_response_id").is_none());
+        assert!(full["input"].to_string().contains("answer"));
+        assert!(full["input"].to_string().contains("next question"));
+        prior["type"] = "response.done".into();
+        send_json(&mut socket, prior).await;
         send_json(
             &mut socket,
-            completed_event("resp_reset", "msg_reset", "answer"),
+            completed_event("resp_next", "msg_next", "new answer"),
         )
         .await;
     });
@@ -4545,18 +4567,19 @@ async fn engine_reset_invalidates_a_live_continuation() {
         .await
         .expect("turn should establish continuation");
     assert_eq!(continuation_response_id(&openai), Some("resp_reset"));
-    assert_eq!(
-        openai
-            .responses_transport
-            .ws
-            .pending_done_response_id
-            .as_deref(),
-        Some("resp_reset")
-    );
-
-    <OpenAiProvider as zevria_session_api::ModelProvider>::reset(&mut openai);
+    openai.reset();
     assert!(openai.responses_transport.ws.continuation.is_none());
-    assert_eq!(openai.responses_transport.ws.pending_done_response_id, None);
+    // Real complete() calls do not share retry state across requests.
+    let mut next = AttemptState {
+        history: state.history,
+        history_replays: state.history_replays,
+        ..Default::default()
+    };
+    run_turn("next question", &mut openai, &mut next, &discard_updates())
+        .await
+        .unwrap();
+    assert_eq!(continuation_response_id(&openai), Some("resp_next"));
+    assert_eq!(attempt_message(&next), Message::assistant("new answer"));
 
     server.await.expect("server task should finish");
 }
@@ -4601,7 +4624,14 @@ async fn run_turn_rejects_completed_done_without_response_id() {
     assert!(error.to_string().contains("did not include a response ID"));
     assert!(state.result.is_empty());
     assert!(openai.responses_transport.ws.continuation.is_none());
-    assert_eq!(openai.responses_transport.ws.pending_done_response_id, None);
+    assert!(
+        openai
+            .responses_transport
+            .ws
+            .session
+            .terminal_status()
+            .is_some()
+    );
 
     server.await.expect("server task should finish");
 }
@@ -4755,7 +4785,7 @@ async fn stalled_continuation_does_not_repeat_completed_tools_or_execute_partial
                 socket_generation: 0,
                 websocket_connection_request_id: None,
                 continuation: None,
-                pending_done_response_id: None,
+                finished: Default::default(),
                 last_activity: std::time::Instant::now(),
             },
             OpenAiTransport::WebSocket,
@@ -5710,11 +5740,13 @@ async fn failed_replacement_handshake_preserves_all_socket_scoped_state() {
         .websocket_connection_request_id = Some("ws_preserved".to_string());
     let generation = openai.responses_transport.ws.socket_generation;
     let response_id = continuation_response_id(&openai).map(ToOwned::to_owned);
-    let pending_done = openai
-        .responses_transport
-        .ws
-        .pending_done_response_id
-        .clone();
+    assert!(
+        openai
+            .responses_transport
+            .ws
+            .finished
+            .contains("resp_preserved")
+    );
     let last_activity = openai.responses_transport.ws.last_activity;
     assert!(
         openai
@@ -5734,9 +5766,12 @@ async fn failed_replacement_handshake_preserves_all_socket_scoped_state() {
 
     assert_eq!(openai.responses_transport.ws.socket_generation, generation);
     assert_eq!(continuation_response_id(&openai), response_id.as_deref());
-    assert_eq!(
-        openai.responses_transport.ws.pending_done_response_id,
-        pending_done
+    assert!(
+        openai
+            .responses_transport
+            .ws
+            .finished
+            .contains("resp_preserved")
     );
     assert_eq!(
         openai

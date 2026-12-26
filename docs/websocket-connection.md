@@ -332,6 +332,33 @@ updates are ignored; ACP-only panes receive no fabricated native timer. Syntheti
 suppressing provider progress and retries: compaction shows its elapsed line,
 not internal summary-request recovery details.
 
+### Response ownership on a reused WebSocket
+
+A continuation decides **what to send**, not which response owns a frame. Each
+physical socket remembers every identified `response.completed`,
+`response.failed`, `response.incomplete`, or terminal `response.done`, even if
+local output validation prevents a continuation. There is no wait for an
+optional `done`. A logical `reset` (including a local summary), changed request
+properties, and full replay on the same socket invalidate or bypass the chain
+without forgetting finished IDs.
+
+Before binding the current response or updating the watchdog, attempt, preview,
+native output or usage, the driver rejects frames whose `response.id` or
+`response_id` belongs to a finished response, an earlier attempt of this same
+completion, or a different response once bound. A gateway may omit `created`
+and start with an identified terminal. This assumes IDs are unique within a
+socket generation. Frames without IDs can still carry real progress, but cannot
+be reliably attributed after an ambiguous exit.
+
+A framing, decoding or accumulation error before an identified terminal, a
+stream interruption, or a non-terminal `error` after response activity retires
+the pump and its queue. Cancellation and HTTP fallback also terminate the old
+socket. This does not turn a terminal error into a retry or grant extra attempts.
+The history is bounded at 4,096 IDs and 256 KiB of ID bytes. Reaching either
+limit (or receiving an ID that would exceed it) finishes the current request
+and retires the socket rather than evicting an older ID. Only a successful
+handshake installs a fresh history; a failed one cannot revive a retired socket.
+
 ### Live stale response IDs
 
 If a live socket reports `previous_response_not_found` (or a clearly equivalent
@@ -340,7 +367,8 @@ relay error), the slot:
 1. invalidates continuation with `stale_response_id`;
 2. clears the partial preview;
 3. spends the next attempt on the already prepared complete request, on the same
-   socket only if the WebSocket recovery allowance and shared controller permit it.
+   socket only if the rejection preceded all response activity and the WebSocket
+   recovery allowance and shared controller permit it.
 
 A replacement socket never receives an old response ID first; reconnect always
 starts with complete replay. Recovery is a fresh generation attempt, **not**

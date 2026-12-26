@@ -131,11 +131,15 @@ mod progress_tests {
 
     #[test]
     fn duplicate_and_regressive_statuses_do_not_advance_even_with_new_sequences() {
-        let mut progress = ResponseProgress::new(Some("old".into()));
+        let mut progress = ResponseProgress::default();
         assert_eq!(
-            progress.observe(&json!({"type":"response.completed","response":{"id":"old"}})),
+            progress.observe_excluding(
+                &json!({"type":"response.completed","response":{"id":"old"}}),
+                |id| id == "old"
+            ),
             OtherResponse
         );
+        assert!(!progress.started());
         assert_eq!(
             progress.observe(&json!({"type":"relay.metadata","response":{"id":"metadata"}})),
             Unchanged
@@ -171,6 +175,30 @@ mod progress_tests {
             );
             assert_eq!(progress.observe(&event), expected);
         }
+    }
+
+    #[test]
+    fn excluded_frames_cannot_start_bind_or_advance_the_current_response() {
+        let mut progress = ResponseProgress::default();
+        let excluded = |id: &str| matches!(id, "old" | "older");
+        for frame in [
+            json!({"type":"response.output_text.delta","response_id":"older","delta":"old","sequence_number":99}),
+            json!({"type":"response.done","response":{"id":"old"}}),
+        ] {
+            assert_eq!(progress.observe_excluding(&frame, excluded), OtherResponse);
+        }
+        assert!(!progress.started());
+        assert_eq!(
+            progress.observe(&json!({"type":"response.output_text.delta","delta":""})),
+            Unchanged
+        );
+        assert!(progress.started());
+        assert_eq!(progress.observe_excluding(&json!({"type":"response.output_text.delta","response_id":"active","sequence_number":1,"delta":"new"}), excluded), Advanced);
+        assert_eq!(
+            progress.observe(&json!({"type":"response.completed","response":{"id":"other"}})),
+            OtherResponse
+        );
+        assert_eq!(progress.into_response_id().as_deref(), Some("active"));
     }
 
     #[test]
@@ -236,7 +264,7 @@ fn is_hosted_progress_event(kind: &str) -> bool {
 #[derive(Default)]
 pub struct ResponseProgress {
     response_id: Option<String>,
-    excluded_responses: std::collections::HashSet<String>,
+    started: bool,
     sequence: Option<u64>,
     advancements: std::collections::HashMap<ProgressKey, u8>,
 }
@@ -260,25 +288,34 @@ pub enum ProgressObservation {
 }
 
 impl ResponseProgress {
-    pub fn new(previous_response_id: Option<String>) -> Self {
-        Self {
-            excluded_responses: previous_response_id.into_iter().collect(),
-            ..Self::default()
-        }
+    /// Even ID-less activity that does not advance the watchdog rules out
+    /// treating a subsequent error as a pre-response rejection.
+    pub fn started(&self) -> bool {
+        self.started
     }
 
-    pub fn exclude_response(&mut self, id: String) {
-        self.excluded_responses.insert(id);
+    pub fn into_response_id(self) -> Option<String> {
+        self.response_id
     }
 
     pub fn observe(&mut self, event: &serde_json::Value) -> ProgressObservation {
+        self.observe_excluding(event, |_| false)
+    }
+
+    /// Check ownership before binding an ID or mutating progress. The caller
+    /// can consult socket and retry history in place, without snapshotting it.
+    pub fn observe_excluding(
+        &mut self,
+        event: &serde_json::Value,
+        excluded: impl FnOnce(&str) -> bool,
+    ) -> ProgressObservation {
         use ProgressObservation::*;
         let kind = event["type"].as_str().unwrap_or_default();
         let id = event["response"]["id"]
             .as_str()
             .or_else(|| event["response_id"].as_str());
         if let Some(id) = id
-            && (self.excluded_responses.contains(id)
+            && (excluded(id)
                 || self
                     .response_id
                     .as_deref()
@@ -292,6 +329,7 @@ impl ResponseProgress {
         {
             return Unchanged;
         }
+        self.started = true;
         if self.response_id.is_none() {
             self.response_id = id.map(ToOwned::to_owned);
         }

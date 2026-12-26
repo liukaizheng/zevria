@@ -122,7 +122,7 @@ use super::{
         upstream_disconnect_marker,
     },
     prepare::PreparedRequest,
-    websocket::abandon_attempt,
+    websocket::ResponseBoundary,
 };
 /// These differences are transport policy, not codec duplication.
 #[derive(Clone, Copy)]
@@ -185,30 +185,31 @@ pub(super) struct DriverContext<'a, 'clock> {
 
 pub(super) struct ResponseDriver<'a> {
     transport: DriverTransport<'a>,
-    response_progress: ResponseProgress,
-    prior_terminal_id: crate::diagnostics::ObserverDiagnostics,
+    pub(super) response_progress: ResponseProgress,
+    pub(super) boundary: ResponseBoundary,
 }
 impl<'a> ResponseDriver<'a> {
-    pub(super) fn new(
-        transport: DriverTransport<'a>,
-        _prior_terminal_id: Option<String>,
-        response_progress: ResponseProgress,
-    ) -> Self {
+    pub(super) fn new(transport: DriverTransport<'a>) -> Self {
         Self {
             transport,
-            response_progress,
-            prior_terminal_id: Diagnostics::observer(_prior_terminal_id),
+            response_progress: ResponseProgress::default(),
+            boundary: ResponseBoundary::Unknown,
         }
     }
 
     fn terminal(
-        &self,
+        &mut self,
         ctx: &mut DriverContext<'_, '_>,
         status: &str,
         id: Option<&str>,
         usage: Option<TokenUsage>,
         cache_write_tokens: Option<u64>,
     ) {
+        // A decoded terminal ends the wire response even if local output
+        // conversion or construction of the next continuation later fails.
+        if id.is_some_and(|id| !id.trim().is_empty()) {
+            self.boundary = ResponseBoundary::Terminal;
+        }
         let (transport, request_mode, retry_number, socket_generation, upstream_request_id) =
             match self.transport {
                 DriverTransport::WebSocket {
@@ -251,16 +252,9 @@ impl<'a> ResponseDriver<'a> {
         );
     }
 
-    fn terminal_error(
-        &self,
-        ctx: &mut DriverContext<'_, '_>,
-        error: anyhow::Error,
-    ) -> AttemptError {
+    fn terminal_error(&self, error: anyhow::Error) -> AttemptError {
         match self.transport {
-            DriverTransport::WebSocket { .. } => {
-                abandon_attempt(ctx.openai, ctx.state);
-                AttemptError::terminal(error)
-            }
+            DriverTransport::WebSocket { .. } => AttemptError::terminal(error),
             DriverTransport::Http {
                 upstream_request_id,
                 ..
@@ -273,7 +267,6 @@ impl<'a> ResponseDriver<'a> {
         ctx: &mut DriverContext<'_, '_>,
         response_id: String,
         usage: Option<TokenUsage>,
-        done: bool,
     ) -> Result<ModelResponse, AttemptError> {
         if let DriverTransport::Http {
             upstream_request_id,
@@ -290,7 +283,11 @@ impl<'a> ResponseDriver<'a> {
             );
         }
         let ws = &mut ctx.openai.responses_transport.ws;
-        ws.pending_done_response_id = (!done).then(|| response_id.clone());
+        if response_id.trim().is_empty() {
+            return Err(AttemptError::terminal(anyhow::anyhow!(
+                "OpenAI response ID was empty"
+            )));
+        }
         ws.touch();
         let response = finalize_native_response(&ctx.openai.profile, ctx.state, usage).map_err(|error| {
             let reason = error.reason();
@@ -311,26 +308,10 @@ impl<'a> ResponseDriver<'a> {
     fn failed_terminal(
         &self,
         ctx: &mut DriverContext<'_, '_>,
-        id: Option<String>,
-        done: bool,
         error: AttemptError,
     ) -> AttemptError {
         match self.transport {
-            DriverTransport::WebSocket { .. } => {
-                if done {
-                    abandon_attempt(ctx.openai, ctx.state);
-                } else {
-                    ctx.state.reset_result();
-                }
-                ctx.openai
-                    .responses_transport
-                    .ws
-                    .invalidate_continuation("response_failed");
-                if !done {
-                    ctx.openai.responses_transport.ws.pending_done_response_id = id;
-                }
-                error
-            }
+            DriverTransport::WebSocket { .. } => error,
             DriverTransport::Http {
                 upstream_request_id,
                 ..
@@ -345,18 +326,27 @@ impl<'a> ResponseDriver<'a> {
         }
     }
 
-    fn server_error(&self, ctx: &mut DriverContext<'_, '_>, error: ErrorEvent) -> AttemptError {
+    fn server_error(&mut self, ctx: &mut DriverContext<'_, '_>, error: ErrorEvent) -> AttemptError {
         let code = error.error.code.as_deref();
+        if !self.response_progress.started()
+            && [
+                code,
+                error.error.kind.as_deref(),
+                error.error.message.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|field| !field.trim().is_empty())
+        {
+            self.boundary = ResponseBoundary::Rejected;
+        }
         // Structured size evidence wins over disconnect prose, connection
         // limits, stale response IDs, and generic transient classification.
         if input_size_code(code) {
-            return self.terminal_error(
-                ctx,
-                classify_input_size(
-                    true,
-                    CompletionError::Provider(diagnostic_detail(&error.to_string())).into(),
-                ),
-            );
+            return self.terminal_error(classify_input_size(
+                true,
+                CompletionError::Provider(diagnostic_detail(&error.to_string())).into(),
+            ));
         }
         let (category, detail) = classify_server_error(&error);
         if let DriverTransport::Http {
@@ -372,7 +362,6 @@ impl<'a> ResponseDriver<'a> {
                 None => AttemptError::terminal_response(error, upstream_request_id),
             };
         }
-        abandon_attempt(ctx.openai, ctx.state);
         let ws = &mut ctx.openai.responses_transport.ws;
         if error_reports_websocket_connection_limit(code) {
             let terminal = OpenAiWebSocketTerminalCategory::ConnectionLimit;
@@ -415,15 +404,24 @@ impl<'a> ResponseDriver<'a> {
     /// HTTP status/auth recovery, socket fencing setup and attempt lifetime.
     pub(super) async fn process(
         &mut self,
-        mut ctx: DriverContext<'_, '_>,
+        ctx: &mut DriverContext<'_, '_>,
         mut raw: serde_json::Value,
         _payload_len: usize,
     ) -> Result<Option<ModelResponse>, AttemptError> {
+        let observation = match self.transport {
+            DriverTransport::WebSocket { .. } => {
+                self.response_progress.observe_excluding(&raw, |id| {
+                    ctx.openai.responses_transport.ws.finished.contains(id)
+                        || ctx.state.response_ids.contains(id)
+                })
+            }
+            DriverTransport::Http { .. } => self.response_progress.observe(&raw),
+        };
         Diagnostics::observe_value(
             ctx.openai,
             &raw,
             _payload_len,
-            &self.prior_terminal_id,
+            observation == ProgressObservation::OtherResponse,
             match self.transport {
                 DriverTransport::Http {
                     upstream_request_id,
@@ -432,23 +430,14 @@ impl<'a> ResponseDriver<'a> {
                 _ => None,
             },
         );
-        ctx.telemetry.observe_event();
-        let cache_write_tokens = response_cache_write_tokens_value(&raw);
-        match self.response_progress.observe(&raw) {
-            ProgressObservation::OtherResponse => return Ok(None),
-            ProgressObservation::Advanced => {
-                if matches!(self.transport, DriverTransport::WebSocket { .. })
-                    && let Some(id) = raw["response"]["id"]
-                        .as_str()
-                        .or_else(|| raw["response_id"].as_str())
-                {
-                    ctx.state.response_ids.insert(id.to_owned());
-                }
-                ctx.clock.advanced(tokio::time::Instant::now()).await;
-            }
-            ProgressObservation::Unchanged => {}
+        if observation == ProgressObservation::OtherResponse {
+            return Ok(None);
         }
         ctx.telemetry.observe_openai(&raw);
+        let cache_write_tokens = response_cache_write_tokens_value(&raw);
+        if observation == ProgressObservation::Advanced {
+            ctx.clock.advanced(tokio::time::Instant::now()).await;
+        }
         ctx.state.observe_attempt_value(&raw);
         match raw["type"].as_str() {
             Some("response.output_item.done") => {
@@ -460,7 +449,7 @@ impl<'a> ResponseDriver<'a> {
             _ => {}
         }
         let event = parse_server_event_value(raw)
-            .map_err(|error| self.terminal_error(&mut ctx, CompletionError::from(error).into()))?;
+            .map_err(|error| self.terminal_error(CompletionError::from(error).into()))?;
         let Some(event) = event else {
             ctx.state.publish_stream(ctx.progress);
             return Ok(None);
@@ -470,7 +459,7 @@ impl<'a> ResponseDriver<'a> {
                 ctx.state
                     .result
                     .record_item_with_attempt(item, ctx.state.attempt.is_some())
-                    .map_err(|error| self.terminal_error(&mut ctx, error))?;
+                    .map_err(|error| self.terminal_error(error))?;
                 ctx.state.publish_stream(ctx.progress);
             }
             ResponsesWebSocketEvent::Response(chunk) => {
@@ -479,8 +468,8 @@ impl<'a> ResponseDriver<'a> {
                     ResponseChunkKind::ResponseCompleted => {
                         let id = chunk.response.id.clone();
                         let usage = response_token_usage(&chunk.response);
-                        self.terminal(&mut ctx, "completed", Some(&id), usage, cache_write_tokens);
-                        return self.success(&mut ctx, id, usage, false).map(Some);
+                        self.terminal(ctx, "completed", Some(&id), usage, cache_write_tokens);
+                        return self.success(ctx, id, usage).map(Some);
                     }
                     ResponseChunkKind::ResponseFailed | ResponseChunkKind::ResponseIncomplete => {
                         let id = chunk.response.id.clone();
@@ -490,64 +479,44 @@ impl<'a> ResponseDriver<'a> {
                             "incomplete"
                         };
                         self.terminal(
-                            &mut ctx,
+                            ctx,
                             status,
                             Some(&id),
                             response_token_usage(&chunk.response),
                             cache_write_tokens,
                         );
-                        return Err(self.failed_terminal(
-                            &mut ctx,
-                            Some(id),
-                            false,
-                            response_failure_error(&chunk.response),
-                        ));
+                        return Err(
+                            self.failed_terminal(ctx, response_failure_error(&chunk.response))
+                        );
                     }
                     ResponseChunkKind::ResponseCreated | ResponseChunkKind::ResponseInProgress => {}
                 }
             }
-            ResponsesWebSocketEvent::Error(error) => return Err(self.server_error(&mut ctx, error)),
+            ResponsesWebSocketEvent::Error(error) => return Err(self.server_error(ctx, error)),
             ResponsesWebSocketEvent::Done(done) => {
                 let response_id = done.response_id().map(ToOwned::to_owned);
                 let value = done.response.get("status").ok_or_else(|| {
-                    self.terminal_error(
-                        &mut ctx,
-                        anyhow::anyhow!("OpenAI response.done did not include a response status"),
-                    )
+                    self.terminal_error(anyhow::anyhow!(
+                        "OpenAI response.done did not include a response status"
+                    ))
                 })?;
                 let status = <ResponseStatus as serde::Deserialize>::deserialize(value)
-                    .map_err(|error| self.terminal_error(&mut ctx, error.into()))?;
+                    .map_err(|error| self.terminal_error(error.into()))?;
                 match status {
                     ResponseStatus::Completed => {
                         let Some(id) = response_id else {
                             if matches!(self.transport, DriverTransport::Http { .. }) {
-                                self.terminal(
-                                    &mut ctx,
-                                    "completed",
-                                    None,
-                                    None,
-                                    cache_write_tokens,
-                                );
+                                self.terminal(ctx, "completed", None, None, cache_write_tokens);
                             }
-                            let error = self.terminal_error(
-                                &mut ctx,
-                                anyhow::anyhow!(
-                                    "OpenAI response.done did not include a response ID"
-                                ),
-                            );
-                            if matches!(self.transport, DriverTransport::WebSocket { .. }) {
-                                ctx.openai
-                                    .responses_transport
-                                    .ws
-                                    .invalidate_continuation("response_failed");
-                            }
-                            return Err(error);
+                            return Err(self.terminal_error(anyhow::anyhow!(
+                                "OpenAI response.done did not include a response ID"
+                            )));
                         };
                         let response =
                             serde_json::from_value::<OpenAiCompletionResponse>(done.response).ok();
                         let usage = response.as_ref().and_then(response_token_usage);
-                        self.terminal(&mut ctx, "completed", Some(&id), usage, cache_write_tokens);
-                        return self.success(&mut ctx, id, usage, true).map(Some);
+                        self.terminal(ctx, "completed", Some(&id), usage, cache_write_tokens);
+                        return self.success(ctx, id, usage).map(Some);
                     }
                     ResponseStatus::Failed
                     | ResponseStatus::Incomplete
@@ -563,28 +532,22 @@ impl<'a> ResponseDriver<'a> {
                             )
                             .ok();
                         self.terminal(
-                            &mut ctx,
+                            ctx,
                             status_name,
-                            Some(response_id.as_deref().unwrap_or("<missing response ID>")),
+                            response_id.as_deref(),
                             response.as_ref().and_then(response_token_usage),
                             cache_write_tokens,
                         );
-                        return Err(self.failed_terminal(
-                            &mut ctx,
-                            response_id,
-                            true,
-                            done_failure_error(&done.response, &status),
-                        ));
+                        return Err(
+                            self.failed_terminal(ctx, done_failure_error(&done.response, &status))
+                        );
                     }
                     ResponseStatus::InProgress
                     | ResponseStatus::Queued
                     | ResponseStatus::Other(_) => {
-                        return Err(self.terminal_error(
-                            &mut ctx,
-                            anyhow::anyhow!(
-                                "OpenAI response.done carried non-terminal status {status:?}"
-                            ),
-                        ));
+                        return Err(self.terminal_error(anyhow::anyhow!(
+                            "OpenAI response.done carried non-terminal status {status:?}"
+                        )));
                     }
                 }
             }
