@@ -866,7 +866,7 @@ impl TranscriptView {
         }
         .cloned();
         let inset = if self.side.is_some() {
-            12.
+            style::SIDE_COLUMN_INSET
         } else {
             style::COLUMN_INSET
         };
@@ -890,7 +890,7 @@ impl TranscriptView {
             .w_full()
             .px(px(inset))
             .pt(px(gap))
-            .when(last, |r| r.pb(px(16.)))
+            .when(last, |r| r.pb(px(style::SPACE_XL)))
             .child(column.child(div().flex_1().min_w_0().child(block)))
             .when_some(paint, |row, paint| {
                 // List measurement and overscan are not visible paints.
@@ -919,12 +919,12 @@ impl TranscriptView {
         let mut body = style::Measure::column()
             .flex()
             .flex_col()
-            .gap(px(16.))
+            .gap(px(style::SPACE_XL))
             .child(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(6.))
+                .gap(px(style::SPACE_S))
                 .child(
                     style::DISPLAY
                         .apply(div())
@@ -940,8 +940,15 @@ impl TranscriptView {
             && !controller.sessions.is_empty()
         {
             let now = SystemTime::now();
-            let mut sessions = div().w_full().max_w(px(480.)).flex().flex_col().gap(px(4.));
-            for (index, session) in controller.sessions.iter().take(4).enumerate() {
+            const RECENT_SESSIONS: usize = 4;
+            const RECENT_LIST_WIDTH: f32 = 480.;
+            let mut sessions = div()
+                .w_full()
+                .max_w(px(RECENT_LIST_WIDTH))
+                .flex()
+                .flex_col()
+                .gap(px(style::SPACE_XS));
+            for (index, session) in controller.sessions.iter().take(RECENT_SESSIONS).enumerate() {
                 let first = index == 0;
                 let title = super::sidebar::session_preview(session);
                 let time = super::time::relative(now, session.modified);
@@ -959,7 +966,7 @@ impl TranscriptView {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
+                    .gap(px(style::SPACE_XXS))
                     .when(first, |row| {
                         row.child(style::label().text_color(t.text.primary).child(label))
                     })
@@ -967,7 +974,7 @@ impl TranscriptView {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.))
+                            .gap(px(style::SPACE_M))
                             .child(
                                 style::CHROME
                                     .apply(div())
@@ -995,7 +1002,7 @@ impl TranscriptView {
                         .w_full()
                         .h_auto()
                         .px(px(10.))
-                        .py(px(6.))
+                        .py(px(style::SPACE_S))
                         .when(first, |button| button.bg(t.surfaces.panel))
                         .disabled(controller.model().controls.models.is_open())
                         .accessibility_label(format!("{label}: {title}, {time}"))
@@ -1020,14 +1027,14 @@ impl TranscriptView {
             .overflow_y_scroll()
             .px(px(style::COLUMN_INSET))
             .pt(px(40.))
-            .pb(px(16.))
+            .pb(px(style::SPACE_XL))
             .child(
                 body.child(
                     div()
                         .flex()
                         .flex_wrap()
                         .items_center()
-                        .gap(px(12.))
+                        .gap(px(style::SPACE_L))
                         .child(style::key_hint(
                             Shortcut::OPEN_WORKSPACE,
                             "Open workspace",
@@ -1040,7 +1047,7 @@ impl TranscriptView {
                                 Button::new("empty-open-shortcuts")
                                     .ghost()
                                     .h(px(24.))
-                                    .px(px(6.))
+                                    .px(px(style::SPACE_S))
                                     .accessibility_label("All shortcuts")
                                     .child(style::key_hint(
                                         Shortcut::TOGGLE_SHORTCUTS,
@@ -1157,7 +1164,7 @@ impl Render for TranscriptView {
                 .id("side-transcript-empty")
                 .test_support()
                 .size_full()
-                .p(px(16.))
+                .p(px(style::SPACE_XL))
                 .child(
                     style::body()
                         .text_color(palette(cx).text.muted)

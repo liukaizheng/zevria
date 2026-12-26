@@ -172,6 +172,38 @@ fn markdown_extensions_outline_find_and_link_history(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn split_uses_content_width_on_toggle_and_resize(cx: &mut TestAppContext) {
+    let (window, view, controller, _) = setup_at_size(cx, 1500., 800.);
+    let dir = workspace(&controller, cx);
+    std::fs::write(dir.path().join("guide.md"), "# Guide").unwrap();
+    open(window, &view, "guide.md", cx);
+    for (width, toggle, expected) in [
+        (640., true, FileViewMode::Source),
+        (641., true, FileViewMode::Split),
+        (640., false, FileViewMode::Preview),
+    ] {
+        interact(window, cx, |_, cx| {
+            view.update(cx, |v, cx| {
+                v.files.custom_width = Some(width);
+                cx.notify();
+            });
+        });
+        interact(window, cx, |w, cx| {
+            assert_eq!(view.read(cx).geometry(w, cx).file, width);
+            if toggle {
+                w.press(Shortcut::MARKDOWN_SPLIT.key(), cx);
+            }
+        });
+        interact(window, cx, |_, cx| {
+            assert_eq!(
+                view.read(cx).files.viewer.as_ref().unwrap().view_mode(),
+                expected
+            );
+        });
+    }
+}
+
+#[gpui_kit::test]
 fn split_scrolls_both_ways_and_can_be_unlocked(cx: &mut TestAppContext) {
     let (window, view, controller, _) = setup_at_size(cx, 1500., 800.);
     let dir = workspace(&controller, cx);

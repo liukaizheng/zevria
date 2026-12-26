@@ -5,13 +5,14 @@ use super::{
     button::{ActionButton, ButtonRole, ButtonSize},
     git_diff::GitWorkspaceTab,
     git_diff_surface::{
-        DiffControlIds, DiffSplitState, DiffSplitTarget, ParsedFileDiff, SvgDiffState,
-        SvgDiffViewMode, centered_state, format_unix_utc, line_stats_view, parse_loaded_file_diff,
-        relative_unix_time, render_diff_controls, render_svg_diff_mode_toggle,
-        render_svg_diff_surface, split_display_path, status_color, svg_fallback_banner,
+        COLLAPSED_CONTEXT_LINES, DiffControlIds, DiffSplitState, DiffSplitTarget, ParsedFileDiff,
+        SvgDiffState, SvgDiffViewMode, WIDTH_CHANGE_EPSILON, centered_state, format_unix_utc,
+        line_stats_view, parse_loaded_file_diff, relative_unix_time, render_diff_controls,
+        render_svg_diff_mode_toggle, render_svg_diff_surface, split_display_path, status_color,
+        svg_fallback_banner,
     },
     sidebar::{middle_path, workspace_name},
-    style,
+    style::{self, TreeIndent},
     theme::{palette, tones},
     window::DesktopWindow,
 };
@@ -65,26 +66,48 @@ struct GraphColumns {
 }
 
 impl GraphColumns {
+    const ROW_INSET: f32 = 8.;
+    const GAP: f32 = 8.;
+    const AUTHOR_WIDTH: f32 = 120.;
+    const DATE_WIDTH: f32 = 92.;
+    const SHA_WIDTH: f32 = 64.;
+
+    fn row() -> Div {
+        div()
+            .px(px(Self::ROW_INSET))
+            .flex()
+            .items_center()
+            .gap(px(Self::GAP))
+    }
+
     fn new(available: f32, lanes: usize, filtered: bool, offset: f32) -> Self {
+        const FILTERED_WIDTH: f32 = 28.;
+        const MIN_LANE_VIEWPORT: f32 = 110.;
+        const SUBJECT_RESERVE: f32 = 290.;
+        const DATE_MIN_ROOM: f32 = 380.;
+        const SHA_MIN_ROOM: f32 = 480.;
+        const AUTHOR_MIN_ROOM: f32 = 620.;
+        const BADGE_BUDGET_RATIO: f32 = 0.54;
         let lane_width = |count: usize| count as f32 * LANE_WIDTH + GRAPH_PAD_X * 2.;
         let full_width = if filtered {
-            28.
+            FILTERED_WIDTH
         } else {
             lane_width(lanes.max(1))
         };
         // Even with the sidebar forced open, leave room for a badge and subject.
         let width = full_width
             .min(lane_width(MAX_VISIBLE_LANES))
-            .min((available - 290.).max(110.));
+            .min((available - SUBJECT_RESERVE).max(MIN_LANE_VIEWPORT));
         let max_offset = full_width - width;
-        let remaining = available - width - 24.; // row insets and graph gap
-        let show_date = remaining >= 380.;
-        let show_sha = remaining >= 480.;
-        let show_author = remaining >= 620.;
+        let remaining = available - width - (2. * Self::ROW_INSET + Self::GAP);
+        let show_date = remaining >= DATE_MIN_ROOM;
+        let show_sha = remaining >= SHA_MIN_ROOM;
+        let show_author = remaining >= AUTHOR_MIN_ROOM;
+        let slot = |shown: bool, width| if shown { width + Self::GAP } else { 0. };
         let commit_width = remaining
-            - if show_date { 100. } else { 0. }
-            - if show_sha { 72. } else { 0. }
-            - if show_author { 128. } else { 0. };
+            - slot(show_date, Self::DATE_WIDTH)
+            - slot(show_sha, Self::SHA_WIDTH)
+            - slot(show_author, Self::AUTHOR_WIDTH);
         Self {
             width,
             max_offset,
@@ -93,11 +116,37 @@ impl GraphColumns {
             show_author,
             show_date,
             show_sha,
-            badge_budget: commit_width * 0.54,
+            badge_budget: commit_width * BADGE_BUDGET_RATIO,
         }
     }
 }
 
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn metadata_fits_after_lanes_insets_and_gap() {
+    for (remaining, date, sha, author, reserved) in [
+        (379., false, false, false, 0.),
+        (380., true, false, false, 100.),
+        (479., true, false, false, 100.),
+        (480., true, true, false, 172.),
+        (619., true, true, false, 172.),
+        (620., true, true, true, 300.),
+    ] {
+        // One lane occupies 40 px; a filtered graph uses a fixed 28 px.
+        for (filtered, graph) in [(false, 40.), (true, 28.)] {
+            let columns = GraphColumns::new(remaining + graph + 24., 1, filtered, 0.);
+            assert_eq!(columns.width, graph);
+            assert_eq!(
+                (columns.show_date, columns.show_sha, columns.show_author),
+                (date, sha, author)
+            );
+            assert_eq!(columns.badge_budget, (remaining - reserved) * 0.54);
+        }
+    }
+}
+
+const DETAIL_SIDE_BY_SIDE_WIDTH: f32 = 640.;
+const DETAIL_HEIGHT_CHANGE: f32 = 0.5;
 const DETAIL_DEFAULT_HEIGHT: f32 = 250.;
 const DETAIL_MIN_HEIGHT: f32 = 150.;
 const DETAIL_MAX_HEIGHT: f32 = 520.;
@@ -105,13 +154,19 @@ const DETAIL_SPLIT_COMMIT_DEFAULT: f32 = 0.45;
 const DETAIL_SPLIT_COMPARE_DEFAULT: f32 = 0.38;
 const DETAIL_META_MIN_WIDTH: f32 = 220.;
 const DETAIL_FILES_MIN_WIDTH: f32 = 220.;
+
+fn clamp_detail_width(available: f32, desired: f32) -> f32 {
+    let max = (available - DETAIL_FILES_MIN_WIDTH).max(DETAIL_META_MIN_WIDTH);
+    desired.clamp(DETAIL_META_MIN_WIDTH, max)
+}
+
 const DIFF_FILE_RAIL_DEFAULT_WIDTH: f32 = 224.;
 const DIFF_FILE_RAIL_MIN_WIDTH: f32 = 160.;
 const DIFF_FILE_RAIL_MAX_WIDTH: f32 = 520.;
 const DIFF_SURFACE_MIN_WIDTH: f32 = 360.;
 const DIFF_FILE_RAIL_MIN_AVAIL_WIDTH: f32 = 760.;
-const TREE_INDENT_STEP: f32 = 16.;
-const RAIL_TREE_INDENT_STEP: f32 = 12.;
+const DETAIL_PARENT_PATH_CHARS: usize = 32;
+const DETAIL_TREE_INDENT: TreeIndent = TreeIndent { step: 16. };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum GraphCopyTarget {
@@ -318,9 +373,10 @@ impl GraphFileDiffLayout {
         self.has_files_button() && self.workspace_width < DIFF_FILE_RAIL_MIN_AVAIL_WIDTH
     }
 
-    fn max_rail_width(&self) -> f32 {
-        (self.workspace_width - DIFF_SURFACE_MIN_WIDTH)
-            .clamp(DIFF_FILE_RAIL_MIN_WIDTH, DIFF_FILE_RAIL_MAX_WIDTH)
+    fn clamp_rail_width(&self, desired: f32) -> f32 {
+        let max = (self.workspace_width - DIFF_SURFACE_MIN_WIDTH)
+            .clamp(DIFF_FILE_RAIL_MIN_WIDTH, DIFF_FILE_RAIL_MAX_WIDTH);
+        desired.clamp(DIFF_FILE_RAIL_MIN_WIDTH, max)
     }
 
     pub(super) fn code_bounds(&self) -> (Pixels, f32) {
@@ -554,10 +610,8 @@ impl GitGraphView {
     }
 
     pub(super) fn detail_meta_width(&self, avail_width: f32, default_ratio: f32) -> f32 {
-        let min_w = DETAIL_META_MIN_WIDTH;
-        let max_w = (avail_width - DETAIL_FILES_MIN_WIDTH).max(min_w);
         let ratio = self.detail_split_ratio.unwrap_or(default_ratio);
-        (avail_width * ratio).clamp(min_w, max_w)
+        clamp_detail_width(avail_width, avail_width * ratio)
     }
 
     // A Graph file diff owns the full Git workspace width. Only a docked file
@@ -575,9 +629,7 @@ impl GitGraphView {
                 .as_ref()
                 .is_some_and(|o| !o.file_rail_collapsed)
         {
-            layout.rail_width = self
-                .diff_file_rail_width
-                .clamp(DIFF_FILE_RAIL_MIN_WIDTH, layout.max_rail_width());
+            layout.rail_width = layout.clamp_rail_width(self.diff_file_rail_width);
         }
         layout
     }
@@ -1420,7 +1472,7 @@ impl DesktopWindow {
                         let state = cx.new(|cx| {
                             DiffState::new(files, cx)
                                 .with_mode(mode)
-                                .with_context_lines(Some(3))
+                                .with_context_lines(Some(COLLAPSED_CONTEXT_LINES))
                         });
                         CommitFileDiffLoad::Loaded {
                             state,
@@ -1654,7 +1706,7 @@ impl DesktopWindow {
     fn resize_git_graph_detail(&mut self, pointer_from_bottom: Pixels, cx: &mut Context<Self>) {
         let target = f32::from(pointer_from_bottom + self.git_graph.detail_drag_grab)
             .clamp(DETAIL_MIN_HEIGHT, DETAIL_MAX_HEIGHT);
-        if (self.git_graph.detail_height - target).abs() > 0.5 {
+        if (self.git_graph.detail_height - target).abs() > DETAIL_HEIGHT_CHANGE {
             self.git_graph.detail_height = target;
             cx.notify();
         }
@@ -1669,16 +1721,18 @@ impl DesktopWindow {
         if container_width <= 0. {
             return;
         }
-        let min_w = DETAIL_META_MIN_WIDTH;
-        let max_w = (container_width - DETAIL_FILES_MIN_WIDTH).max(min_w);
+        // Limit the stored fraction as well as the current pixel width so a
+        // later resize cannot make either half disappear on very wide screens.
+        const MIN_DETAIL_RATIO: f32 = 0.05;
+        const MAX_DETAIL_RATIO: f32 = 0.95;
         let desired = f32::from(pointer_from_left - self.git_graph.detail_split_drag_grab);
-        let clamped = desired.clamp(min_w, max_w);
-        let ratio = (clamped / container_width).clamp(0.05, 0.95);
+        let clamped = clamp_detail_width(container_width, desired);
+        let ratio = (clamped / container_width).clamp(MIN_DETAIL_RATIO, MAX_DETAIL_RATIO);
         let prev_w = self
             .git_graph
             .detail_split_ratio
-            .map(|r| (container_width * r).clamp(min_w, max_w));
-        if prev_w.is_none_or(|prev| (prev - clamped).abs() > 0.25) {
+            .map(|r| clamp_detail_width(container_width, container_width * r));
+        if prev_w.is_none_or(|prev| (prev - clamped).abs() > WIDTH_CHANGE_EPSILON) {
             self.git_graph.detail_split_ratio = Some(ratio);
             cx.notify();
         }
@@ -1703,15 +1757,17 @@ impl DesktopWindow {
             return;
         }
         let desired = f32::from(pointer_x - self.git_graph.diff_file_rail_drag_grab);
-        let clamped = desired.clamp(DIFF_FILE_RAIL_MIN_WIDTH, layout.max_rail_width());
-        if (layout.rail_width - clamped).abs() > 0.25 {
+        let clamped = layout.clamp_rail_width(desired);
+        if (layout.rail_width - clamped).abs() > WIDTH_CHANGE_EPSILON {
             self.git_graph.diff_file_rail_width = clamped;
             cx.notify();
         }
     }
 
     fn reset_git_graph_diff_file_rail(&mut self, cx: &mut Context<Self>) {
-        if (self.git_graph.diff_file_rail_width - DIFF_FILE_RAIL_DEFAULT_WIDTH).abs() > 0.25 {
+        if (self.git_graph.diff_file_rail_width - DIFF_FILE_RAIL_DEFAULT_WIDTH).abs()
+            > WIDTH_CHANGE_EPSILON
+        {
             self.git_graph.diff_file_rail_width = DIFF_FILE_RAIL_DEFAULT_WIDTH;
             cx.notify();
         }
@@ -2669,14 +2725,10 @@ impl DesktopWindow {
                 }))
         };
 
-        let col_header = div()
+        let col_header = GraphColumns::row()
             .id("git-graph-columns")
             .flex_shrink_0()
             .h(px(26.))
-            .px(px(8.))
-            .flex()
-            .items_center()
-            .gap(px(8.))
             .bg(t.surfaces.panel)
             .border_b_1()
             .border_color(tone.hairline)
@@ -2719,7 +2771,7 @@ impl DesktopWindow {
             .when(columns.show_author, |row| {
                 row.child(
                     style::meta()
-                        .w(px(120.))
+                        .w(px(GraphColumns::AUTHOR_WIDTH))
                         .flex_shrink_0()
                         .text_color(t.text.muted)
                         .child("Author"),
@@ -2728,7 +2780,7 @@ impl DesktopWindow {
             .when(columns.show_date, |row| {
                 row.child(
                     style::meta()
-                        .w(px(92.))
+                        .w(px(GraphColumns::DATE_WIDTH))
                         .flex_shrink_0()
                         .text_color(t.text.muted)
                         .child("Date"),
@@ -2737,7 +2789,7 @@ impl DesktopWindow {
             .when(columns.show_sha, |row| {
                 row.child(
                     style::meta()
-                        .w(px(64.))
+                        .w(px(GraphColumns::SHA_WIDTH))
                         .flex_shrink_0()
                         .text_right()
                         .text_color(t.text.muted)
@@ -2983,15 +3035,11 @@ impl DesktopWindow {
         match &row.kind {
             GitGraphRowKind::Uncommitted(summary) => {
                 let detail = format_uncommitted_counts(*summary);
-                let mut row_el = div()
+                let mut row_el = GraphColumns::row()
                     .id(("git-graph-row", list_ix))
                     .test_support()
                     .w_full()
                     .h(px(ROW_HEIGHT))
-                    .px(px(8.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
                     .bg(row_bg)
                     .hover(move |s| {
                         s.bg(if is_selected {
@@ -3030,12 +3078,12 @@ impl DesktopWindow {
                             ),
                     );
                 if columns.show_author {
-                    row_el = row_el.child(div().w(px(120.)).flex_shrink_0());
+                    row_el = row_el.child(div().w(px(GraphColumns::AUTHOR_WIDTH)).flex_shrink_0());
                 }
                 if columns.show_date {
                     row_el = row_el.child(
                         style::meta()
-                            .w(px(92.))
+                            .w(px(GraphColumns::DATE_WIDTH))
                             .flex_shrink_0()
                             .text_color(t.text.muted)
                             .child("Local"),
@@ -3044,7 +3092,7 @@ impl DesktopWindow {
                 row_el = row_el.when(columns.show_sha, |row| {
                     row.child(
                         style::mono()
-                            .w(px(64.))
+                            .w(px(GraphColumns::SHA_WIDTH))
                             .flex_shrink_0()
                             .text_right()
                             .text_color(t.feedback.warning)
@@ -3069,15 +3117,11 @@ impl DesktopWindow {
                     commit.subject, commit.short_oid, commit.author_name, utc_time
                 );
 
-                let mut row_el = div()
+                let mut row_el = GraphColumns::row()
                     .id(("git-graph-row", list_ix))
                     .test_support()
                     .w_full()
                     .h(px(ROW_HEIGHT))
-                    .px(px(8.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
                     .bg(row_bg)
                     .hover(move |s| {
                         s.bg(if is_selected {
@@ -3136,7 +3180,7 @@ impl DesktopWindow {
                 if columns.show_author {
                     row_el = row_el.child(
                         style::meta()
-                            .w(px(120.))
+                            .w(px(GraphColumns::AUTHOR_WIDTH))
                             .flex_shrink_0()
                             .truncate()
                             .text_color(t.text.muted)
@@ -3146,7 +3190,7 @@ impl DesktopWindow {
                 if columns.show_date {
                     row_el = row_el.child(
                         style::meta()
-                            .w(px(92.))
+                            .w(px(GraphColumns::DATE_WIDTH))
                             .flex_shrink_0()
                             .truncate()
                             .text_color(t.text.muted)
@@ -3156,7 +3200,7 @@ impl DesktopWindow {
                 row_el = row_el.when(columns.show_sha, |row| {
                     row.child(
                         style::mono()
-                            .w(px(64.))
+                            .w(px(GraphColumns::SHA_WIDTH))
                             .flex_shrink_0()
                             .text_right()
                             .text_color(if commit.is_head {
@@ -3370,7 +3414,7 @@ impl DesktopWindow {
     ) -> AnyElement {
         let t = palette(cx);
         let tone = tones(cx);
-        let side_by_side = avail_width >= 640.;
+        let side_by_side = avail_width >= DETAIL_SIDE_BY_SIDE_WIDTH;
 
         let sha_for_copy = detail.oid.clone();
         let sha_for_tooltip = detail.oid.clone();
@@ -3612,7 +3656,7 @@ impl DesktopWindow {
     ) -> AnyElement {
         let t = palette(cx);
         let tone = tones(cx);
-        let side_by_side = avail_width >= 640.;
+        let side_by_side = avail_width >= DETAIL_SIDE_BY_SIDE_WIDTH;
 
         let meta_width = self
             .git_graph
@@ -3833,7 +3877,7 @@ impl DesktopWindow {
                 selected_path,
                 "git-graph-detail-folder",
                 "git-graph-detail-file",
-                TREE_INDENT_STEP,
+                DETAIL_TREE_INDENT,
                 true,
                 cx,
             ));
@@ -3896,7 +3940,10 @@ impl DesktopWindow {
                                                 .w_full()
                                                 .truncate()
                                                 .text_color(t.text.muted)
-                                                .child(middle_path(parent, 32))
+                                                .child(middle_path(
+                                                    parent,
+                                                    DETAIL_PARENT_PATH_CHARS,
+                                                ))
                                         })),
                                 )
                                 .child(line_stats_view(file.stats, cx)),
@@ -3929,7 +3976,7 @@ impl DesktopWindow {
         selected_path: Option<&str>,
         folder_id_prefix: &'static str,
         file_id_prefix: &'static str,
-        indent_step: f32,
+        indent: TreeIndent,
         show_stats: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -3974,8 +4021,8 @@ impl DesktopWindow {
                             })
                             .relative()
                             .w_full()
-                            .h(px(24.))
-                            .px(px(6.))
+                            .h(px(TreeIndent::ROW_HEIGHT))
+                            .px(px(TreeIndent::INSET))
                             .rounded(px(style::RADIUS_S))
                             .flex()
                             .items_center()
@@ -3985,13 +4032,13 @@ impl DesktopWindow {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.toggle_git_graph_folder(toggle_key.clone(), cx);
                             }))
-                            .children(render_tree_indent_guides(depth, indent_step, tone.hairline))
+                            .children(indent.guides(depth, tone.hairline))
                             .when(depth > 0, |r| {
-                                r.child(div().w(px(depth as f32 * indent_step)).flex_shrink_0())
+                                r.child(div().w(px(indent.width(depth))).flex_shrink_0())
                             })
                             .child(
                                 div()
-                                    .w(px(12.))
+                                    .w(px(TreeIndent::DISCLOSURE))
                                     .flex_shrink_0()
                                     .flex()
                                     .items_center()
@@ -4002,7 +4049,7 @@ impl DesktopWindow {
                                         } else {
                                             Lucide::ChevronRight
                                         })
-                                        .size(px(12.))
+                                        .size(px(TreeIndent::DISCLOSURE))
                                         .text_color(t.text.muted),
                                     ),
                             )
@@ -4012,8 +4059,8 @@ impl DesktopWindow {
                                 } else {
                                     Lucide::Folder
                                 })
-                                .size(px(13.))
-                                .ml(px(3.))
+                                .size(px(TreeIndent::FILE_ICON))
+                                .ml(px(TreeIndent::ICON_GAP))
                                 .flex_shrink_0()
                                 .text_color(t.text.muted),
                             )
@@ -4065,8 +4112,8 @@ impl DesktopWindow {
                             })
                             .relative()
                             .w_full()
-                            .h(px(24.))
-                            .px(px(6.))
+                            .h(px(TreeIndent::ROW_HEIGHT))
+                            .px(px(TreeIndent::INSET))
                             .rounded(px(style::RADIUS_S))
                             .flex()
                             .items_center()
@@ -4083,15 +4130,15 @@ impl DesktopWindow {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_git_graph_file_diff(clicked_file.clone(), window, cx);
                             }))
-                            .children(render_tree_indent_guides(depth, indent_step, tone.hairline))
+                            .children(indent.guides(depth, tone.hairline))
                             .when(depth > 0, |r| {
-                                r.child(div().w(px(depth as f32 * indent_step)).flex_shrink_0())
+                                r.child(div().w(px(indent.width(depth))).flex_shrink_0())
                             })
-                            .child(div().w(px(12.)).flex_shrink_0())
+                            .child(div().w(px(TreeIndent::DISCLOSURE)).flex_shrink_0())
                             .child(
                                 Icon::new(Lucide::File)
-                                    .size(px(13.))
-                                    .ml(px(3.))
+                                    .size(px(TreeIndent::FILE_ICON))
+                                    .ml(px(TreeIndent::ICON_GAP))
                                     .flex_shrink_0()
                                     .text_color(t.text.muted),
                             )
@@ -4521,7 +4568,7 @@ impl DesktopWindow {
                     Some(overlay.selected_path.as_str()),
                     "git-graph-diff-rail-folder",
                     "git-graph-diff-rail-file",
-                    RAIL_TREE_INDENT_STEP,
+                    TreeIndent::COMPACT,
                     false,
                     cx,
                 ));
@@ -4645,20 +4692,6 @@ impl DesktopWindow {
     }
 }
 
-fn render_tree_indent_guides(depth: usize, indent_step: f32, color: Hsla) -> Vec<Div> {
-    (0..depth)
-        .map(|level| {
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(px(6. + level as f32 * indent_step + 6.))
-                .w(px(1.))
-                .bg(color)
-        })
-        .collect()
-}
-
 fn tree_line_stats_view(stats: Option<FileLineStats>, cx: &App) -> Option<Div> {
     let FileLineStats {
         additions,
@@ -4767,10 +4800,19 @@ fn render_ref_badges(
     }
     badges.retain(|(r, ..)| !paired.contains(r.full_name.as_str()));
     badges.sort_by_key(|(_, _, _, selected)| !selected);
-    let count = ((budget / 108.) as usize).clamp(1, 3).min(badges.len());
+    // Estimate how many ref names will fit before reserving a +N overflow badge.
+    const TYPICAL_BADGE_WIDTH: f32 = 108.;
+    const MAX_VISIBLE_BADGES: usize = 3;
+    const OVERFLOW_WIDTH: f32 = 42.;
+    const MIN_BADGE_WIDTH: f32 = 64.;
+    const MAX_BADGE_WIDTH: f32 = 160.;
+    let count = ((budget / TYPICAL_BADGE_WIDTH) as usize)
+        .clamp(1, MAX_VISIBLE_BADGES)
+        .min(badges.len());
     let extra = badges.len() - count;
-    let reserve = if extra > 0 { 42. } else { 0. };
-    let badge_width = ((budget - reserve) / count as f32 - 5.).clamp(64., 160.);
+    let reserve = if extra > 0 { OVERFLOW_WIDTH } else { 0. };
+    let badge_width =
+        ((budget - reserve) / count as f32 - 5.).clamp(MIN_BADGE_WIDTH, MAX_BADGE_WIDTH);
     let mut elements = Vec::new();
     for (index, (r, label, tip, _)) in badges.iter().take(count).enumerate() {
         let kind = r.kind;

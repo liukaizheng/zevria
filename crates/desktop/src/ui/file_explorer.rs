@@ -6,7 +6,7 @@ use super::{
     git_diff_surface::status_color,
     layout::{self, Pane, Workspace},
     sidebar::{LeftSidebarTab, workspace_name},
-    style,
+    style::{self, TreeIndent},
     theme::{palette, tones},
     window::DesktopWindow,
 };
@@ -38,8 +38,7 @@ use zevria_presentation::{
     workspace_files::Index,
 };
 
-const ROW_HEIGHT: f32 = 24.;
-const INDENT_STEP: f32 = 12.;
+const TREE_FOCUS_OUTSET: f32 = 1.;
 
 struct PreviousSidebarState {
     tab: LeftSidebarTab,
@@ -1416,6 +1415,7 @@ impl DesktopWindow {
     ) -> AnyElement {
         let t = palette(cx);
         let tone = tones(cx);
+        let indent = TreeIndent::COMPACT;
         let depth = row.depth;
         let is_filtered = self.file_explorer.has_filter();
 
@@ -1424,15 +1424,15 @@ impl DesktopWindow {
                 .id(("file-explorer-notice", list_ix))
                 .relative()
                 .w_full()
-                .h(px(ROW_HEIGHT))
-                .px(px(6.))
+                .h(px(TreeIndent::ROW_HEIGHT))
+                .px(px(TreeIndent::INSET))
                 .flex()
                 .items_center()
-                .children(render_indent_guides(depth, tone.hairline))
+                .children(indent.guides(depth, tone.hairline))
                 .when(depth > 0, |r| {
-                    r.child(div().w(px(depth as f32 * INDENT_STEP)).flex_shrink_0())
+                    r.child(div().w(px(indent.width(depth))).flex_shrink_0())
                 })
-                .child(div().w(px(12.)).flex_shrink_0())
+                .child(div().w(px(TreeIndent::DISCLOSURE)).flex_shrink_0())
                 .child(
                     style::meta()
                         .ml(px(4.))
@@ -1498,8 +1498,8 @@ impl DesktopWindow {
                     .aria_selected(is_selected)
                     .relative()
                     .w_full()
-                    .h(px(ROW_HEIGHT))
-                    .px(px(6.))
+                    .h(px(TreeIndent::ROW_HEIGHT))
+                    .px(px(TreeIndent::INSET))
                     .rounded(px(style::RADIUS_S))
                     .flex()
                     .items_center()
@@ -1522,13 +1522,13 @@ impl DesktopWindow {
                             cx.notify();
                         }
                     }))
-                    .children(render_indent_guides(depth, tone.hairline))
+                    .children(indent.guides(depth, tone.hairline))
                     .when(depth > 0, |r| {
-                        r.child(div().w(px(depth as f32 * INDENT_STEP)).flex_shrink_0())
+                        r.child(div().w(px(indent.width(depth))).flex_shrink_0())
                     })
                     .child(
                         div()
-                            .w(px(12.))
+                            .w(px(TreeIndent::DISCLOSURE))
                             .flex_shrink_0()
                             .flex()
                             .items_center()
@@ -1540,15 +1540,15 @@ impl DesktopWindow {
                                     } else {
                                         Lucide::ChevronRight
                                     })
-                                    .size(px(12.))
+                                    .size(px(TreeIndent::DISCLOSURE))
                                     .text_color(t.text.muted),
                                 )
                             }),
                     )
                     .child(
                         Icon::new(folder_icon)
-                            .size(px(13.))
-                            .ml(px(3.))
+                            .size(px(TreeIndent::FILE_ICON))
+                            .ml(px(TreeIndent::ICON_GAP))
                             .flex_shrink_0()
                             .text_color(if ignored {
                                 t.text.muted
@@ -1590,7 +1590,7 @@ impl DesktopWindow {
                         r.child(style::control_focus_ring(
                             "file-explorer-focus-ring",
                             style::RADIUS_S,
-                            1.,
+                            TREE_FOCUS_OUTSET,
                             cx,
                         ))
                     });
@@ -1704,8 +1704,8 @@ impl DesktopWindow {
                     .aria_selected(is_active || is_selected)
                     .relative()
                     .w_full()
-                    .h(px(ROW_HEIGHT))
-                    .px(px(6.))
+                    .h(px(TreeIndent::ROW_HEIGHT))
+                    .px(px(TreeIndent::INSET))
                     .rounded(px(style::RADIUS_S))
                     .flex()
                     .items_center()
@@ -1716,15 +1716,15 @@ impl DesktopWindow {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_file_from_explorer(click_path.clone(), window, cx);
                     }))
-                    .children(render_indent_guides(depth, tone.hairline))
+                    .children(indent.guides(depth, tone.hairline))
                     .when(depth > 0, |r| {
-                        r.child(div().w(px(depth as f32 * INDENT_STEP)).flex_shrink_0())
+                        r.child(div().w(px(indent.width(depth))).flex_shrink_0())
                     })
-                    .child(div().w(px(12.)).flex_shrink_0())
+                    .child(div().w(px(TreeIndent::DISCLOSURE)).flex_shrink_0())
                     .child(
                         Icon::new(file_icon(&name, symlink))
-                            .size(px(13.))
-                            .ml(px(3.))
+                            .size(px(TreeIndent::FILE_ICON))
+                            .ml(px(TreeIndent::ICON_GAP))
                             .flex_shrink_0()
                             .text_color(icon_ink),
                     )
@@ -1764,7 +1764,7 @@ impl DesktopWindow {
                         r.child(style::control_focus_ring(
                             "file-explorer-focus-ring",
                             style::RADIUS_S,
-                            1.,
+                            TREE_FOCUS_OUTSET,
                             cx,
                         ))
                     });
@@ -1826,20 +1826,6 @@ fn explorer_empty_state(message: &str, ink: Hsla) -> AnyElement {
         .text_color(ink)
         .child(style::observed_text(message.to_owned()))
         .into_any_element()
-}
-
-fn render_indent_guides(depth: usize, color: Hsla) -> Vec<Div> {
-    (0..depth)
-        .map(|level| {
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(px(6. + level as f32 * INDENT_STEP + 6.))
-                .w(px(1.))
-                .bg(color)
-        })
-        .collect()
 }
 
 const fn git_tree_badge(status: GitFileStatus) -> &'static str {

@@ -12,9 +12,13 @@ use zevria_presentation::{
     workspace::WorkspaceReduction,
 };
 use zevria_session_api::{
-    ControlCommand, JobEvent, ModeSelectionResult, SessionCommand, SessionEvent, SessionUpdate,
-    SideChatCommand, SideChatEvent, TurnEvent,
+    ControlCommand, JobEvent, ModeSelectionResult, SessionCommand, SessionEvent,
+    SessionEventReceiver, SessionUpdate, SideChatCommand, SideChatEvent, TurnEvent,
 };
+
+// Includes the first update returned by the blocking receive.
+const MAX_UPDATES_PER_BATCH: usize = 64;
+const FULL_BATCH_DELAY: Duration = Duration::from_millis(1);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum QueueDispatchOutcome {
@@ -36,9 +40,18 @@ impl SessionController {
         let slot = self.slot_mut(id).expect("installing session slot");
         let running = slot.running.as_mut().expect("live running session");
         slot.command = Some(running.command_sender());
-        let mut receiver = running.take_event_receiver().expect("sole receiver");
-        let mut exits = running.take_exit_receiver().expect("sole exit receiver");
-        slot.pump = Some(cx.spawn(async move |owner, cx| {
+        let receiver = running.take_event_receiver().expect("sole receiver");
+        let exits = running.take_exit_receiver().expect("sole exit receiver");
+        slot.pump = Some(Self::spawn_pump(id, receiver, exits, cx));
+    }
+
+    fn spawn_pump(
+        id: SlotId,
+        mut receiver: SessionEventReceiver,
+        mut exits: tokio::sync::mpsc::UnboundedReceiver<zevria_host::RuntimeTaskExit>,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Task<()> {
+        cx.spawn(async move |owner, cx| {
             let mut ready = None;
             loop {
                 // Consume any ready acceptance before settling a disconnected runtime.
@@ -69,24 +82,22 @@ impl SessionController {
                         break;
                     }
                 };
-                let mut batch = Vec::with_capacity(64);
+                let mut batch = Vec::with_capacity(MAX_UPDATES_PER_BATCH);
                 batch.push(first);
-                for _ in 1..64 {
+                for _ in 1..MAX_UPDATES_PER_BATCH {
                     match receiver.try_recv() {
                         Ok(update) => batch.push(update),
                         Err(_) => break,
                     }
                 }
-                let saturated = batch.len() == 64;
+                let saturated = batch.len() == MAX_UPDATES_PER_BATCH;
                 let keep_going = owner.update(cx, |this, cx| this.apply_batch(id, batch, cx));
                 if !matches!(keep_going, Ok(true)) {
                     break;
                 }
                 if saturated {
                     // Pace sustained lifecycle floods.
-                    cx.background_executor()
-                        .timer(Duration::from_millis(1))
-                        .await;
+                    cx.background_executor().timer(FULL_BATCH_DELAY).await;
                 } else if let Ok(update) = receiver.try_recv() {
                     // A watch stream can be continuously ready with only one
                     // update per batch. Let GPUI paint and handle input before
@@ -95,7 +106,7 @@ impl SessionController {
                     tokio::task::yield_now().await;
                 }
             }
-        }));
+        })
     }
 
     pub(super) fn apply_batch(
@@ -641,6 +652,54 @@ impl SessionSlot {
             )
         {
             self.orchestrate = false;
+        }
+    }
+}
+
+#[cfg(test)]
+#[gpui_kit::test]
+fn buffered_updates_precede_disconnect_and_only_full_batches_wait(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use gpui_kit::AppContext as _;
+    use tokio::sync::mpsc::unbounded_channel;
+
+    for count in [63, 64, 65] {
+        let (commands, _rx) = unbounded_channel();
+        let (events, receiver) = zevria_session_api::session_event_channel(count);
+        let (exit, exits) = unbounded_channel();
+        for n in 1..=count {
+            events
+                .try_send(SessionEvent::PersistenceChanged {
+                    path: "test".into(),
+                    error: Some(format!("update {n}")),
+                })
+                .unwrap();
+        }
+        // Both streams close before the first poll. The biased receive must
+        // consume even the last partial batch before reporting the exit.
+        drop(events);
+        drop(exit);
+        let owner = cx.new(|cx| {
+            let mut controller = SessionController::fixture(commands, cx);
+            let id = controller.active_slot_id().unwrap();
+            controller.slot_mut(id).unwrap().pump =
+                Some(SessionController::spawn_pump(id, receiver, exits, cx));
+            controller
+        });
+        let check = |cx: &gpui_kit::TestAppContext, last, disconnected| {
+            owner.read_with(cx, |controller, _| {
+                assert_eq!(matches!(controller.phase(), Phase::Failed(_)), disconnected);
+                let warning = controller.model().root.session.persistence_error().unwrap();
+                assert!(warning.ends_with(&format!("update {last}")), "{warning}");
+            });
+        };
+        cx.run_until_parked();
+        check(cx, count.min(64), count < 64);
+        if count >= 64 {
+            cx.executor().advance_clock(Duration::from_millis(1));
+            cx.run_until_parked();
+            check(cx, count, true);
         }
     }
 }

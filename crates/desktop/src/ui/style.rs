@@ -13,6 +13,22 @@ use gpui_kit::{prelude::*, *};
 use std::{f32::consts::TAU, sync::Arc, time::Duration};
 use zevria_presentation::{shell::ShellToken, status_icon::StatusIcon};
 
+// Shared chrome dimensions in logical pixels. Keep pane budgets and hit
+// targets separate from this spacing scale even when the values coincide.
+pub const SPACE_XXS: f32 = 2.;
+pub const SPACE_XS: f32 = 4.;
+pub const SPACE_S: f32 = 6.;
+pub const SPACE_M: f32 = 8.;
+pub const SPACE_L: f32 = 12.;
+pub const SPACE_XL: f32 = 16.;
+pub const ICON_SMALL: f32 = 12.;
+pub const ICON_INLINE: f32 = 14.;
+pub const ICON_ACTION: f32 = 16.;
+pub const CONTROL_FOCUS_OUTSET: f32 = 2.;
+const SHEET_FOCUS_OUTSET: f32 = 4.;
+pub const INSPECTOR_INSET: f32 = 20.;
+pub const SIDE_COLUMN_INSET: f32 = 12.;
+
 pub const SIDEBAR: f32 = 256.;
 pub const SIDEBAR_MIN: f32 = 220.;
 pub const SIDEBAR_MAX: f32 = 480.;
@@ -149,39 +165,75 @@ pub fn pencil(cx: &App) -> Div {
         .font_family(DOCUMENT_FONT)
         .text_color(tones(cx).pencil)
 }
-pub fn focus_ring(radius: f32, cx: &App) -> Div {
+/// Paint outside the bounds without changing the measured size.
+pub(super) fn focus_outline(radius: f32, outset: f32, cx: &App) -> Div {
     div()
         .absolute()
-        .top(px(-4.))
-        .bottom(px(-4.))
-        .left(px(-4.))
-        .right(px(-4.))
+        .inset(px(-outset))
+        .rounded(px(radius + outset))
         .border_2()
         .border_color(tones(cx).focus)
-        .rounded(px(radius + 4.))
 }
-/// Paint an explicit keyboard ring without changing the control's measured size.
+
+pub(super) fn focus_ring(radius: f32, cx: &App) -> Div {
+    focus_outline(radius, SHEET_FOCUS_OUTSET, cx)
+}
+
 pub(super) fn control_focus_ring(
     id: &'static str,
     radius: f32,
     outset: f32,
     cx: &App,
 ) -> impl IntoElement + use<> {
-    div()
-        .id(id)
-        .test_support()
-        .absolute()
-        .top(px(-outset))
-        .bottom(px(-outset))
-        .left(px(-outset))
-        .right(px(-outset))
-        .rounded(px(radius + outset))
-        .border_2()
-        .border_color(tones(cx).focus)
+    focus_outline(radius, outset, cx).id(id).test_support()
+}
+
+/// Geometry shared by the explorer and Git trees. Each guide runs through
+/// the center of the ancestor disclosure slot, including on leaf rows.
+#[derive(Clone, Copy)]
+pub(super) struct TreeIndent {
+    pub step: f32,
+}
+
+impl TreeIndent {
+    pub const COMPACT: Self = Self { step: 12. };
+    pub const ROW_HEIGHT: f32 = 24.;
+    pub const INSET: f32 = 6.;
+    pub const DISCLOSURE: f32 = 12.;
+    pub const FILE_ICON: f32 = 13.;
+    pub const ICON_GAP: f32 = 3.;
+
+    pub fn width(self, depth: usize) -> f32 {
+        depth as f32 * self.step
+    }
+
+    fn guide_x(self, level: usize) -> f32 {
+        Self::INSET + self.width(level) + Self::DISCLOSURE / 2.
+    }
+
+    pub fn guides(self, depth: usize, color: Hsla) -> impl Iterator<Item = Div> {
+        (0..depth).map(move |level| {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(self.guide_x(level)))
+                .w(px(1.))
+                .bg(color)
+        })
+    }
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn tree_guides_center_on_ancestor_disclosures() {
+    assert_eq!(TreeIndent::COMPACT.guide_x(0), 12.);
+    assert_eq!(TreeIndent::COMPACT.guide_x(2), 36.);
+    assert_eq!(TreeIndent { step: 16. }.guide_x(2), 44.);
 }
 
 pub fn step_icon(icon: Lucide, ink: Hsla) -> Icon {
-    Icon::new(icon).size(px(14.)).text_color(ink)
+    Icon::new(icon).size(px(ICON_INLINE)).text_color(ink)
 }
 
 pub const SPINNER_PERIOD: Duration = Duration::from_millis(750);
@@ -351,7 +403,11 @@ pub fn running_spinner(size: Pixels, ink: Hsla, cx: &App) -> SyncedSpinner {
 
 /// Static active indicator centered in the same box as a status icon.
 pub fn active_dot(size: Pixels, ink: Hsla) -> Div {
-    let dot = if size <= px(12.) { px(5.) } else { px(6.) };
+    let dot = if size <= px(ICON_SMALL) {
+        px(5.)
+    } else {
+        px(6.)
+    };
     div()
         .flex_shrink_0()
         .size(size)
@@ -379,17 +435,17 @@ pub fn status_icon(status: StatusIcon, size: Pixels, ink: Hsla, cx: &App) -> Any
 }
 
 pub fn step_status(status: StatusIcon, ink: Hsla, cx: &App) -> AnyElement {
-    status_icon(status, px(14.), ink, cx)
+    status_icon(status, px(ICON_INLINE), ink, cx)
 }
 
 pub(super) fn inspector_status(status: StatusIcon, ink: Hsla, cx: &App) -> AnyElement {
     let glyph = match status {
         StatusIcon::Done | StatusIcon::Updated => Lucide::CircleCheck,
         StatusIcon::Interrupted | StatusIcon::Dismissed => Lucide::CircleMinus,
-        _ => return status_icon(status, px(12.), ink, cx),
+        _ => return status_icon(status, px(ICON_SMALL), ink, cx),
     };
     Icon::new(glyph)
-        .size(px(12.))
+        .size(px(ICON_SMALL))
         .text_color(status_color(status, ink, cx))
         .into_any_element()
 }
@@ -411,7 +467,7 @@ pub(super) fn key_hint(shortcut: Shortcut, label: &'static str, cx: &App) -> Div
     meta()
         .flex()
         .items_center()
-        .gap(px(4.))
+        .gap(px(SPACE_XS))
         .text_color(palette(cx).text.muted)
         .child(
             META.apply(gpui_kit::component::kbd::Kbd::new(shortcut.keystroke()))
@@ -431,7 +487,7 @@ pub fn group_label(text: impl Into<SharedString>, cx: &App) -> Div {
         .apply(div())
         .text_color(palette(cx).text.muted)
         .px(px(10.))
-        .pt(px(2.))
+        .pt(px(SPACE_XXS))
         .pb(px(3.))
         .child(observed_text(text))
 }
@@ -460,8 +516,8 @@ pub fn tag(text: impl Into<SharedString>, ink: Hsla, cx: &App) -> Div {
     label()
         .text_color(ink)
         .bg(palette(cx).surfaces.panel)
-        .px(px(6.))
-        .py(px(2.))
+        .px(px(SPACE_S))
+        .py(px(SPACE_XXS))
         .rounded(px(RADIUS_S))
         .child(text.into())
 }
@@ -738,13 +794,13 @@ pub(super) fn inspector_header(
         .items_center()
         .justify_between()
         .flex_shrink_0()
-        .px(px(20.))
-        .py(px(12.))
+        .px(px(INSPECTOR_INSET))
+        .py(px(SPACE_L))
         .child(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(2.))
+                .gap(px(SPACE_XXS))
                 .child(
                     HEADINGS[0]
                         .apply(div())
@@ -770,7 +826,7 @@ pub fn sheet(cx: &App) -> Div {
     div()
         .flex()
         .flex_col()
-        .gap(px(16.))
+        .gap(px(SPACE_XL))
         .p(px(24.))
         .rounded(px(RADIUS_L))
         .bg(palette(cx).surfaces.overlay)
@@ -778,6 +834,16 @@ pub fn sheet(cx: &App) -> Div {
         .border_color(tones(cx).hairline)
         .shadow_lg()
 }
+/// Centered search sheets leave headroom for the focus ring and shadow.
+pub(super) fn search_sheet(window: &Window, cx: &App) -> Div {
+    const MAX_WIDTH_RATIO: f32 = 0.92;
+    const VERTICAL_MARGIN: f32 = 18.;
+    sheet(cx)
+        .max_w(relative(MAX_WIDTH_RATIO))
+        .max_h((window.viewport_size().height - px(2. * VERTICAL_MARGIN)).max(px(0.)))
+        .min_h_0()
+}
+
 pub(super) fn sheet_search_field(
     search: &Entity<TextareaState>,
     label: &'static str,
@@ -799,14 +865,14 @@ pub(super) fn sheet_search_field(
         .items_center()
         .flex_shrink_0()
         .h(px(40.))
-        .pl(px(16.))
+        .pl(px(SPACE_XL))
         .pr(if clear.is_some() {
             px(10.)
         } else {
-            px(16.) - padding
+            px(SPACE_XL) - padding
         })
         // The frameless editor still supplies its own input padding.
-        .gap(px(12.) - padding)
+        .gap(px(SPACE_L) - padding)
         .bg(t.surfaces.panel)
         .rounded(px(RADIUS_M))
         .border_2()
@@ -816,7 +882,7 @@ pub(super) fn sheet_search_field(
         })
         .child(
             Icon::new(Lucide::Search)
-                .size(px(16.))
+                .size(px(ICON_ACTION))
                 .flex_shrink_0()
                 .text_color(t.text.secondary),
         )
@@ -835,8 +901,8 @@ pub(super) fn keycap(label: impl Into<SharedString>, cx: &App) -> Div {
     LABEL
         .apply(div())
         .min_w(px(26.))
-        .px(px(6.))
-        .py(px(2.))
+        .px(px(SPACE_S))
+        .py(px(SPACE_XXS))
         .text_center()
         .whitespace_nowrap()
         .rounded(px(RADIUS_S))
@@ -913,7 +979,7 @@ pub fn markdown(cx: &App, is_document: bool) -> TextViewStyle {
                 .text_color(t.content.code)
                 .bg(t.surfaces.overlay)
                 .rounded(px(RADIUS_S))
-                .px(px(4.)),
+                .px(px(SPACE_XS)),
         )
         .with_blockquote_style(
             StyleRefinement::default()
@@ -954,7 +1020,7 @@ pub fn thought_markdown(cx: &App) -> TextViewStyle {
                 .text_color(tone.pencil)
                 .bg(t.surfaces.panel)
                 .rounded(px(RADIUS_S))
-                .px(px(4.)),
+                .px(px(SPACE_XS)),
         )
         .with_code_block(code_block_style(t.surfaces.panel).text_color(tone.pencil))
         .with_blockquote_style(

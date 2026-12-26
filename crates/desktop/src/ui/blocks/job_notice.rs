@@ -24,7 +24,6 @@ use zevria_presentation::{
     status_icon::StatusIcon,
 };
 
-const PREVIEW_LINES: usize = 16;
 const SNAPSHOT_TOOLTIP: &str = "Status recorded when this notice was delivered. Background processes do not persist across sessions.";
 
 struct ActionFocus {
@@ -255,11 +254,7 @@ impl BlockView {
         cx: &mut Context<Self>,
     ) -> Div {
         let t = palette(cx);
-        let mut budget = if self.show_all_output {
-            usize::MAX
-        } else {
-            PREVIEW_LINES
-        };
+        let mut budget = super::output_budget(self.show_all_output);
         let mut lines = 0;
         let mut finished_rows =
             div()
@@ -300,7 +295,7 @@ impl BlockView {
             .pt(px(4.))
             .pb(px(10.))
             .child(finished_rows)
-            .when(lines > PREVIEW_LINES, |details| {
+            .when(super::output_needs_toggle(lines), |details| {
                 details.child(self.output_toggle(lines, cx))
             })
             .when(!running.is_empty(), |details| {

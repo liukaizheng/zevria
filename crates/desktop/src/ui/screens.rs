@@ -14,22 +14,26 @@ use gpui_kit::{prelude::*, *};
 
 impl DesktopWindow {
     pub(super) fn screen(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        const SCREEN_MAX_WIDTH: f32 = 480.;
+        const INDICATOR_SIZE: f32 = 24.;
+        const ERROR_MAX_HEIGHT: f32 = 180.;
         let controller = self.controller.read(cx);
         let t = palette(cx);
         let mut block = div()
             .w_full()
-            .max_w(px(480.))
+            .max_w(px(SCREEN_MAX_WIDTH))
             .flex()
             .flex_col()
             .items_start()
-            .gap(px(16.));
+            .gap(px(style::SPACE_XL));
         let icon = |name: IconName| {
             Icon::new(name)
-                .size(px(24.))
+                .size(px(INDICATOR_SIZE))
                 .text_color(t.text.secondary)
                 .into_any_element()
         };
-        let spinner = || style::running_spinner(px(24.), t.text.secondary, cx).into_any_element();
+        let spinner =
+            || style::running_spinner(px(INDICATOR_SIZE), t.text.secondary, cx).into_any_element();
         let (title, body, indicator) = if controller.is_quitting() {
             (
                 "Stopping sessions",
@@ -84,8 +88,8 @@ impl DesktopWindow {
             block = block.child(
                 div()
                     .w_full()
-                    .max_h(px(180.))
-                    .p(px(12.))
+                    .max_h(px(ERROR_MAX_HEIGHT))
+                    .p(px(style::SPACE_L))
                     .rounded(px(style::RADIUS_M))
                     .bg(t.surfaces.panel)
                     .child(
@@ -96,7 +100,7 @@ impl DesktopWindow {
                     ),
             );
         }
-        let mut actions = div().flex().items_center().gap(px(8.));
+        let mut actions = div().flex().items_center().gap(px(style::SPACE_M));
         if controller.is_quitting() {
             // The close request stays with the controller until leases are released.
         } else if controller.config_error.is_some() {
@@ -172,6 +176,7 @@ impl DesktopWindow {
         )
     }
     pub(super) fn confirm_quit(&self, cx: &mut Context<Self>) -> AnyElement {
+        const QUIT_SHEET_WIDTH: f32 = 420.;
         let work = self.controller.read(cx).active_work_summary();
         let summary = match (work.active_sessions, work.queued_sessions) {
             (0, 0) => "All sessions have finished. Zevria can now quit safely.".into(),
@@ -196,7 +201,7 @@ impl DesktopWindow {
             .track_focus(&self.quit_focus)
             .child(
                 style::sheet(cx)
-                    .w(px(420.))
+                    .w(px(QUIT_SHEET_WIDTH))
                     .child(
                         style::HEADINGS[0]
                             .apply(div())
@@ -208,13 +213,17 @@ impl DesktopWindow {
                             .apply(div())
                             .text_color(palette(cx).text.secondary)
                             .child(style::observed_text(summary))
-                            .children(details.into_iter().map(|text| div().mt(px(4.)).child(text))),
+                            .children(
+                                details
+                                    .into_iter()
+                                    .map(|text| div().mt(px(style::SPACE_XS)).child(text)),
+                            ),
                     )
                     .child(
                         div()
                             .flex()
                             .justify_end()
-                            .gap(px(8.))
+                            .gap(px(style::SPACE_M))
                             .child(
                                 Button::new("cancel-quit")
                                     .ghost()

@@ -57,6 +57,21 @@ use zevria_presentation::{
     status_icon::StatusIcon,
 };
 
+// One preview across all streams (and all finished jobs in a notice).
+const OUTPUT_PREVIEW_LINES: usize = 16;
+
+fn output_budget(expanded: bool) -> usize {
+    if expanded {
+        usize::MAX
+    } else {
+        OUTPUT_PREVIEW_LINES
+    }
+}
+
+fn output_needs_toggle(lines: usize) -> bool {
+    lines > OUTPUT_PREVIEW_LINES
+}
+
 pub use tools::tool_label;
 
 pub(super) struct DisclosureChanged {
@@ -88,7 +103,11 @@ fn image_preview(image: Arc<Image>, (width, height): (u32, u32), cx: &App) -> Di
     // Reserve the actual displayed size before decoding. Natural image sizing
     // can arrive after the virtual list has measured the row.
     let (width, height) = (width.max(1) as f32, height.max(1) as f32);
-    let scale = (480. / width).min(240. / height).min(1.);
+    const MAX_PREVIEW_WIDTH: f32 = 480.;
+    const MAX_PREVIEW_HEIGHT: f32 = 240.;
+    let scale = (MAX_PREVIEW_WIDTH / width)
+        .min(MAX_PREVIEW_HEIGHT / height)
+        .min(1.);
     div()
         .w(px(width * scale))
         .h(px(height * scale))
@@ -1332,7 +1351,8 @@ impl BlockView {
             .truncate()
             .text_color(t.text.primary)
             .child(label);
-        let label = label.max_w(px(140.));
+        const TOOL_LABEL_MAX_WIDTH: f32 = 140.;
+        let label = label.max_w(px(TOOL_LABEL_MAX_WIDTH));
         let mut header = div()
             .min_w_0()
             .flex_1()
@@ -1469,10 +1489,11 @@ impl BlockView {
                     .map(|detail| zevria_presentation::blocks::web_search_counts(detail))
             });
             if let Some(label) = label.filter(|label| !label.is_empty()) {
+                const WEB_BADGE_MAX_WIDTH: f32 = 240.;
                 badges.push(
                     style::step_badge(label, t.text.muted)
                         .min_w_0()
-                        .max_w(px(240.))
+                        .max_w(px(WEB_BADGE_MAX_WIDTH))
                         .truncate(),
                 );
             }
@@ -1849,7 +1870,7 @@ impl BlockView {
         if let Some(output) = self.data.secondary.as_deref() {
             let output = CommandOutput::parse(output);
             let lines = output.output_line_count().unwrap_or(0);
-            let mut budget = if self.show_all_output { usize::MAX } else { 16 };
+            let mut budget = output_budget(self.show_all_output);
             let mut terminal = |text: &str| {
                 let visible = if budget == usize::MAX {
                     Cow::Borrowed(text)
@@ -1938,7 +1959,7 @@ impl BlockView {
                     detail = detail.child(style::step_badge(id.to_owned(), t.text.muted));
                 }
             }
-            if lines > 16 {
+            if output_needs_toggle(lines) {
                 detail = detail.child(self.output_toggle(lines, cx));
             }
         } else if tool.status == StatusIcon::Running {
@@ -2420,6 +2441,7 @@ pub(super) fn code_block_header(
     _: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
+    const LANGUAGE_MAX_WIDTH: f32 = 180.;
     let lang = code.lang().filter(|lang| !lang.trim().is_empty());
     div()
         .id("code-block-header")
@@ -2433,7 +2455,7 @@ pub(super) fn code_block_header(
                 .id("code-block-lang")
                 .test_support()
                 .font_family(style::UI_FONT)
-                .max_w(px(180.))
+                .max_w(px(LANGUAGE_MAX_WIDTH))
                 .truncate()
                 .text_color(palette(cx).text.muted)
                 .child(style::observed_text(lang.unwrap_or_else(|| "text".into()))),
@@ -2703,4 +2725,13 @@ impl Render for BlockView {
             row.into_any_element()
         }
     }
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn output_preview_toggles_only_beyond_the_last_visible_line() {
+    assert_eq!(output_budget(false), 16);
+    assert_eq!(output_budget(true), usize::MAX);
+    assert!(!output_needs_toggle(16));
+    assert!(output_needs_toggle(17));
 }

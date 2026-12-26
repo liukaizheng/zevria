@@ -1,6 +1,8 @@
 //! Native image ingress shared by the main and Side Chat composers.
-use super::theme::palette;
-use crate::controller::{ImageAttachmentTarget, SessionController};
+use super::{style, theme::palette};
+use crate::controller::{
+    ImageAttachmentTarget, SessionController, check_image_bytes, check_image_count,
+};
 use gpui_kit::{
     assets::IconName as Lucide,
     component::{
@@ -17,7 +19,7 @@ use std::{
 use zevria_content::{
     PromptImage,
     image_preparation::{MAX_IMAGE_SOURCE_BYTES, prepare_file_bytes, prepare_rgba},
-    prompt::{MAX_PROMPT_IMAGE_BYTES, MAX_PROMPT_IMAGES},
+    prompt::{MAX_IMAGE_PIXELS, MAX_PROMPT_IMAGES},
 };
 use zevria_foundation::SideChatId;
 
@@ -38,7 +40,7 @@ pub(super) fn attach_button(id: &'static str, editable: bool, cx: &App) -> Butto
     Button::new(id)
         .ghost()
         .xsmall()
-        .size(px(28.))
+        .size(px(super::composer::ICON_ACTION_SIZE))
         .tooltip("Attach images")
         .accessibility_label("Attach images")
         .disabled(!editable)
@@ -46,7 +48,7 @@ pub(super) fn attach_button(id: &'static str, editable: bool, cx: &App) -> Butto
             svg()
                 .path(resolve_icon_path(Lucide::Paperclip.path(), cx))
                 .text_color(ink)
-                .size(px(14.))
+                .size(px(style::ICON_INLINE))
                 .with_transformation(Transformation::rotate(radians(
                     -std::f32::consts::FRAC_PI_4,
                 ))),
@@ -111,11 +113,11 @@ pub(super) fn paste(
     for entry in clipboard.entries() {
         match entry {
             ClipboardEntry::Image(image) => {
-                if image.bytes.len() > MAX_IMAGE_SOURCE_BYTES {
+                if let Err(error) = check_source_bytes(image.bytes.len()) {
                     controller.update(cx, |c, cx| {
                         c.finish_image_attachment(
                             attachment,
-                            Err("Clipboard image exceeds 32 MiB.".into()),
+                            Err(format!("Clipboard {error}.")),
                             cx,
                         )
                     });
@@ -199,11 +201,7 @@ fn prepare(
 }
 
 fn decode(sources: Vec<Source>) -> Result<Vec<PromptImage>, String> {
-    if sources.len() > MAX_PROMPT_IMAGES {
-        return Err(format!(
-            "Attach at most {MAX_PROMPT_IMAGES} images per message."
-        ));
-    }
+    check_image_count(sources.len())?;
     let mut images = Vec::with_capacity(sources.len());
     let mut total = 0;
     for source in sources {
@@ -231,30 +229,40 @@ fn decode(sources: Vec<Source>) -> Result<Vec<PromptImage>, String> {
         let image =
             decode_image(bytes).map_err(|error| format!("Could not attach {name}: {error}"))?;
         total += image.encoded_len();
-        if total > MAX_PROMPT_IMAGE_BYTES {
-            return Err("Images exceed the 20 MiB per-message limit.".into());
-        }
+        check_image_bytes(total)?;
         images.push(image);
     }
     Ok(images)
 }
 
-fn decode_image(bytes: Vec<u8>) -> anyhow::Result<PromptImage> {
+fn check_source_bytes(len: usize) -> Result<(), String> {
+    if len > MAX_IMAGE_SOURCE_BYTES {
+        return Err(format!(
+            "image exceeds {} MiB",
+            MAX_IMAGE_SOURCE_BYTES / (1024 * 1024)
+        ));
+    }
+    Ok(())
+}
+
+fn check_pixels(width: u32, height: u32) -> anyhow::Result<()> {
     anyhow::ensure!(
-        bytes.len() <= MAX_IMAGE_SOURCE_BYTES,
-        "image exceeds 32 MiB"
+        u64::from(width) * u64::from(height) <= MAX_IMAGE_PIXELS,
+        "image has too many pixels"
     );
+    Ok(())
+}
+
+fn decode_image(bytes: Vec<u8>) -> anyhow::Result<PromptImage> {
+    check_source_bytes(bytes.len()).map_err(anyhow::Error::msg)?;
     match image::guess_format(&bytes) {
         Ok(format @ (image::ImageFormat::Tiff | image::ImageFormat::Bmp)) => {
             let (w, h) =
                 image::ImageReader::with_format(Cursor::new(&bytes), format).into_dimensions()?;
-            anyhow::ensure!(
-                u64::from(w) * u64::from(h) <= 40_000_000,
-                "image has too many pixels"
-            );
+            check_pixels(w, h)?;
             let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
             let mut limits = image::Limits::default();
-            limits.max_alloc = Some(160_000_000);
+            limits.max_alloc = Some(MAX_IMAGE_PIXELS * size_of::<[u8; 4]>() as u64);
             reader.limits(limits);
             let rgba = reader.decode()?.into_rgba8();
             Ok(prepare_rgba(w as usize, h as usize, rgba.as_raw())?.image)
@@ -266,6 +274,30 @@ fn decode_image(bytes: Vec<u8>) -> anyhow::Result<PromptImage> {
 #[cfg(test)]
 mod tests {
     use super::{Cursor, decode_image};
+
+    #[test]
+    fn attachment_limits_are_inclusive_and_keep_their_messages() {
+        assert!(super::check_image_count(8).is_ok());
+        assert_eq!(
+            super::check_image_count(9).unwrap_err(),
+            "Attach at most 8 images per message."
+        );
+        assert!(super::check_image_bytes(20 * 1024 * 1024).is_ok());
+        assert_eq!(
+            super::check_image_bytes(20 * 1024 * 1024 + 1).unwrap_err(),
+            "Images exceed the 20 MiB per-message limit."
+        );
+        assert!(super::check_source_bytes(32 * 1024 * 1024).is_ok());
+        assert_eq!(
+            super::check_source_bytes(32 * 1024 * 1024 + 1).unwrap_err(),
+            "image exceeds 32 MiB"
+        );
+        assert!(super::check_pixels(8000, 5000).is_ok());
+        assert_eq!(
+            super::check_pixels(8000, 5001).unwrap_err().to_string(),
+            "image has too many pixels"
+        );
+    }
 
     #[test]
     fn native_clipboard_rasters_are_prepared_for_prompt_storage() {

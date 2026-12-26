@@ -1,6 +1,6 @@
 use super::{
     git_diff::GitWorkspaceTab,
-    layout::{Layer, Pane, Workspace},
+    layout::{self, Layer, Pane, Workspace},
     selection::{PaneSelection, SelectionPane},
     sidebar::{LeftSidebarTab, SidebarResize},
     style,
@@ -109,9 +109,10 @@ impl DesktopWindow {
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             this.handle_window_activation(window, cx);
         });
+        const DRAFT_MAX_LINES: usize = 10;
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .auto_grow(1, 10)
+                .auto_grow(1, DRAFT_MAX_LINES)
                 .placeholder("Ask Zevria to make a change")
                 .submit_on_enter(true)
         });
@@ -237,7 +238,7 @@ impl DesktopWindow {
             file_explorer,
             sidebar_focus: Vec::new(),
             compact: false,
-            plan_width: 400.,
+            plan_width: layout::INSPECTOR_MIN_WIDTH,
             plan_overlay: false,
             mcp_ui: super::mcp::McpPanelView::new(cx),
             jobs_ui: super::jobs::JobsPanelView::new(cx),
@@ -844,7 +845,8 @@ impl DesktopWindow {
         {
             return visible;
         }
-        self.sidebar_override.unwrap_or(width >= 900.)
+        self.sidebar_override
+            .unwrap_or(width >= layout::SIDEBAR_AUTO_SHOW_WIDTH)
     }
     fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.git_graph_file_diff_active() {
@@ -878,16 +880,27 @@ impl DesktopWindow {
         let path = self.workspace_display(cx).unwrap_or_default();
         // The caption spans the inspector as well as the transcript. Leave
         // room for the breadcrumb and (on Windows) the menu and caption buttons.
-        let leading = if visible { sidebar_width } else { 176. };
-        let show_detail_label = width - leading >= 600.;
-        let wide_diff_title = graph_file_diff && width >= 900.;
+        const COLLAPSED_LEADING_BUDGET: f32 = 176.;
+        const DETAIL_LABEL_MIN_ROOM: f32 = 600.;
+        const DIFF_BRANCH_MIN_WIDTH: f32 = 900.;
+        const DIFF_SUMMARY_MIN_WIDTH: f32 = 1080.;
+        const DIFF_BRANCH_BADGE_MAX: f32 = 168.;
+        const MAC_TRAFFIC_LIGHTS_WIDTH: f32 = 80.;
+        const MAC_LEADING_MIN_WIDTH: f32 = 120.;
+        let leading = if visible {
+            sidebar_width
+        } else {
+            COLLAPSED_LEADING_BUDGET
+        };
+        let show_detail_label = width - leading >= DETAIL_LABEL_MIN_ROOM;
+        let wide_diff_title = graph_file_diff && width >= DIFF_BRANCH_MIN_WIDTH;
         let mut main = div()
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(px(style::SPACE_M))
             .px(px(style::COLUMN_INSET))
             .when(
                 graph_file_diff && self.git_graph.diff_navigation_open(),
@@ -988,11 +1001,13 @@ impl DesktopWindow {
                             .test_support()
                             .flex()
                             .min_w_0()
-                            .when(graph_file_diff, |badge| badge.max_w(px(168.)))
+                            .when(graph_file_diff, |badge| {
+                                badge.max_w(px(DIFF_BRANCH_BADGE_MAX))
+                            })
                             .items_center()
-                            .gap(px(4.))
-                            .px(px(6.))
-                            .py(px(2.))
+                            .gap(px(style::SPACE_XS))
+                            .px(px(style::SPACE_S))
+                            .py(px(style::SPACE_XXS))
                             .rounded(px(style::RADIUS_S))
                             .bg(t.surfaces.canvas)
                             .border_1()
@@ -1011,7 +1026,7 @@ impl DesktopWindow {
                                     .child(style::observed_text(branch)),
                             ),
                     )
-                    .when(!graph_file_diff || width >= 1080., |row| {
+                    .when(!graph_file_diff || width >= DIFF_SUMMARY_MIN_WIDTH, |row| {
                         row.child(
                             style::meta()
                                 .truncate()
@@ -1249,10 +1264,12 @@ impl DesktopWindow {
             .when(cfg!(target_os = "macos"), |d| {
                 // Preserve room for the traffic lights, but let the Branches
                 // label and caret size the rest of the leading group.
-                d.child(div().w(px(80.)).flex_shrink_0())
-                    .when(!visible, |d| d.min_w(px(120.)))
+                d.child(div().w(px(MAC_TRAFFIC_LIGHTS_WIDTH)).flex_shrink_0())
+                    .when(!visible, |d| d.min_w(px(MAC_LEADING_MIN_WIDTH)))
             })
-            .when(cfg!(windows), |d| d.pl(px(8.)).gap(px(4.)))
+            .when(cfg!(windows), |d| {
+                d.pl(px(style::SPACE_M)).gap(px(style::SPACE_XS))
+            })
             .child(
                 div()
                     .relative()
@@ -1385,15 +1402,14 @@ impl Render for DesktopWindow {
         let explorer_active = !self.git_diff_open()
             && self.sidebar_tab == LeftSidebarTab::Files
             && (geometry.sidebar || geometry.sidebar_overlay);
-        let transcript_width = geometry.main;
         self.side_ui.layout = geometry.side;
         self.plan_width = geometry.inspector;
         self.plan_overlay = geometry.overlay;
         if panels.shows(Pane::File) {
-            self.constrain_file_split_width(geometry.file_content(), window, cx);
+            self.constrain_file_split_width(geometry, window, cx);
             self.sync_file_appearance(window, cx);
         }
-        self.compact = transcript_width < 760.;
+        self.compact = geometry.compact_transcript();
         let mut root = div()
             .id("zevria-desktop")
             .test_support()
@@ -1767,7 +1783,7 @@ impl Render for DesktopWindow {
             }
             for pane in [panels.left, panels.right].into_iter().flatten() {
                 let content = match pane {
-                    Pane::Main => Some(self.main_panel(transcript_width, window, cx)),
+                    Pane::Main => Some(self.main_panel(geometry.main, window, cx)),
                     Pane::Side => self.side_chat_panel(window, cx),
                     Pane::File => self.file_panel(window, cx),
                     Pane::Plan => self.plan_panel(cx),

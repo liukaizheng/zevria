@@ -57,13 +57,42 @@ impl ButtonRole {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ButtonSize {
-    /// Compact control (24 px tall) for toolbars and inline action rows.
+    /// Compact control for toolbars and inline action rows.
     Compact,
-    /// Standard action control (30 px tall) for composers and docks.
+    /// Standard action control for composers and docks.
     #[default]
     Action,
-    /// Prominent control (32 px tall) for sheets, dialogs, and full-screen actions.
+    /// Prominent control for sheets, dialogs, and full-screen actions.
     Medium,
+}
+
+struct ButtonSpec {
+    height: Pixels,
+    padding_x: Pixels,
+    text: style::Type,
+    gap: Pixels,
+    icon: KitSize,
+}
+
+impl ButtonSize {
+    fn spec(self) -> ButtonSpec {
+        match self {
+            Self::Compact => ButtonSpec {
+                height: px(24.),
+                padding_x: px(style::SPACE_M),
+                text: style::LABEL,
+                gap: px(style::SPACE_XS),
+                icon: KitSize::XSmall,
+            },
+            Self::Action | Self::Medium => ButtonSpec {
+                height: px(if self == Self::Action { 30. } else { 32. }),
+                padding_x: px(style::SPACE_L),
+                text: style::SECONDARY,
+                gap: px(style::SPACE_S),
+                icon: KitSize::Small,
+            },
+        }
+    }
 }
 
 #[derive(IntoElement)]
@@ -205,11 +234,7 @@ impl RenderOnce for ActionButton {
             && focus_handle.is_focused(window)
             && window.last_input_was_keyboard();
 
-        let (height, pad_x, text_type, gap, icon_size) = match self.size {
-            ButtonSize::Compact => (px(24.), px(8.), style::LABEL, px(4.), KitSize::XSmall),
-            ButtonSize::Action => (px(30.), px(12.), style::SECONDARY, px(6.), KitSize::Small),
-            ButtonSize::Medium => (px(32.), px(12.), style::SECONDARY, px(6.), KitSize::Small),
-        };
+        let spec = self.size.spec();
         let weight = if self.role.is_filled_cta() {
             FontWeight::MEDIUM
         } else {
@@ -217,7 +242,8 @@ impl RenderOnce for ActionButton {
         };
 
         let accessibility_label = self.accessibility_label.or_else(|| self.label.clone());
-        let content = text_type
+        let content = spec
+            .text
             .apply(div())
             .flex()
             .items_center()
@@ -225,10 +251,10 @@ impl RenderOnce for ActionButton {
             .min_w_0()
             .overflow_hidden()
             .whitespace_nowrap()
-            .gap(gap)
+            .gap(spec.gap)
             .font_weight(weight)
             .when_some(self.icon, |row, icon| {
-                row.child(icon.with_size(icon_size).flex_shrink_0())
+                row.child(icon.with_size(spec.icon).flex_shrink_0())
             })
             .when_some(self.label, |row, label| {
                 row.child(
@@ -250,8 +276,8 @@ impl RenderOnce for ActionButton {
             .relative()
             .flex_shrink_0()
             .cursor_default()
-            .h(height)
-            .px(pad_x)
+            .h(spec.height)
+            .px(spec.padding_x)
             .rounded(px(style::RADIUS_M))
             .border_1()
             .bg(colors.bg)
@@ -293,14 +319,11 @@ impl RenderOnce for ActionButton {
             })
             .child(content)
             .when(show_focus_ring, |b| {
-                b.child(
-                    div()
-                        .absolute()
-                        .inset(px(-2.))
-                        .rounded(px(style::RADIUS_M + 2.))
-                        .border_2()
-                        .border_color(tones(cx).focus),
-                )
+                b.child(style::focus_outline(
+                    style::RADIUS_M,
+                    style::CONTROL_FOCUS_OUTSET,
+                    cx,
+                ))
             });
 
         button.style().refine(&self.style);

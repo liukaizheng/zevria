@@ -39,8 +39,8 @@ pub(super) fn preview_extensions() -> MarkdownExtensions {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(6.))
-                    .rounded(px(8.))
+                    .gap(px(style::SPACE_S))
+                    .rounded(px(style::RADIUS_M))
                     .border_l(px(3.))
                     .border_color(color)
                     .bg(p.surfaces.overlay)
@@ -49,7 +49,7 @@ pub(super) fn preview_extensions() -> MarkdownExtensions {
                         style::label()
                             .flex()
                             .items_center()
-                            .gap(px(6.))
+                            .gap(px(style::SPACE_S))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(color)
                             .child(Icon::new(icon).small())
@@ -113,7 +113,8 @@ impl MarkdownPlugin for YamlFrontmatter {
         };
         let source = cx.node_source(node)?.to_owned();
         let rows = metadata(&yaml.value);
-        let summary = summarize(&yaml.value, 512);
+        const SUMMARY_CHARS: usize = 512;
+        let summary = summarize(&yaml.value, SUMMARY_CHARS);
         Some(
             MarkdownNode::new(self.name().to_owned(), (rows, summary))
                 .text(source.clone())
@@ -199,7 +200,13 @@ impl MarkdownPlugin for YamlFrontmatter {
 
 type Metadata = Vec<(String, String)>;
 fn metadata(input: &str) -> Metadata {
-    if input.len() > 16 * 1024 {
+    // Bound parser work separately from what fits in the metadata table.
+    const MAX_YAML_BYTES: usize = 16 * 1024;
+    const MAX_ROWS: usize = 16;
+    const MAX_ARRAY_ITEMS: usize = 8;
+    const KEY_CHARS: usize = 48;
+    const VALUE_CHARS: usize = 160;
+    if input.len() > MAX_YAML_BYTES {
         return Vec::new();
     }
     let mut options = serde_saphyr::Options::default();
@@ -216,7 +223,7 @@ fn metadata(input: &str) -> Metadata {
     };
     fn scalar(value: &Value) -> Option<String> {
         Some(match value {
-            Value::String(text) => summarize(text, 160),
+            Value::String(text) => summarize(text, VALUE_CHARS),
             Value::Null | Value::Bool(_) | Value::Number(_) => value.to_string(),
             _ => return None,
         })
@@ -225,16 +232,16 @@ fn metadata(input: &str) -> Metadata {
         .into_iter()
         .filter_map(|(key, value)| {
             let value = match &value {
-                Value::Array(items) if items.len() <= 8 => items
+                Value::Array(items) if items.len() <= MAX_ARRAY_ITEMS => items
                     .iter()
                     .map(scalar)
                     .collect::<Option<Vec<_>>>()?
                     .join(", "),
                 _ => scalar(&value)?,
             };
-            Some((summarize(&key, 48), value))
+            Some((summarize(&key, KEY_CHARS), value))
         })
-        .take(16)
+        .take(MAX_ROWS)
         .collect()
 }
 

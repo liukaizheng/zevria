@@ -20,12 +20,15 @@ use zevria_presentation::{
 use zevria_session_api::TurnEvent;
 
 pub(super) const HEIGHT: f32 = 28.;
-const INDICATOR_W: f32 = 12.;
+const INDICATOR_W: f32 = style::ICON_SMALL;
 const STATUS_GAP: f32 = 8.;
 const TELEMETRY_GAP: f32 = 6.;
 const NETWORK_MIN_W: f32 = 14.;
 const NETWORK_RESERVE_W: f32 = 120.;
+const NETWORK_MAX_W: f32 = 320.;
 const MIN_CHIP_W: f32 = 36.;
+const CHIP_HEIGHT: f32 = 22.;
+const PANEL_COUNT: usize = 3; // jobs, side chat, subtasks, in fit priority order
 const CHIP_INSET: f32 = 6.;
 const CHIP_CONTENT_GAP: f32 = 4.;
 const CHIP_DOT: f32 = 8.;
@@ -329,6 +332,75 @@ impl StatusMetrics {
     }
 }
 
+// A tier chooses a measured sample, not the current activity text: a change
+// from Ready to Thinking must not move the rest of the bar.
+struct StatusTier {
+    activity_sample: Pixels,
+    activity_slack: f32,
+    min_status_width: f32,
+    model_width: f32,
+    divider_margin: f32,
+    chip_gap: f32,
+}
+
+impl StatusTier {
+    fn select(main_width: f32, metrics: &StatusMetrics) -> Self {
+        // At full density the gaps and sample stay fixed. Wider tiers only
+        // increase the two slot widths and breathing room after the activity.
+        let full = Self {
+            activity_sample: metrics.activity_full_w,
+            activity_slack: 0.,
+            min_status_width: 180.,
+            model_width: 204.,
+            divider_margin: style::SPACE_M,
+            chip_gap: style::SPACE_S,
+        };
+        let compact = Self {
+            activity_sample: metrics.activity_thinking_w,
+            activity_slack: 16.,
+            min_status_width: 124.,
+            model_width: 124.,
+            divider_margin: 5.,
+            chip_gap: style::SPACE_XS,
+        };
+        if main_width >= 1400. {
+            Self {
+                activity_slack: 24.,
+                min_status_width: 220.,
+                model_width: 340.,
+                ..full
+            }
+        } else if main_width >= 1040. {
+            Self {
+                activity_slack: 8.,
+                min_status_width: 196.,
+                model_width: 264.,
+                ..full
+            }
+        } else if main_width >= 760. {
+            full
+        } else if main_width >= 700. {
+            Self {
+                activity_slack: 24.,
+                min_status_width: 132.,
+                model_width: 152.,
+                ..compact
+            }
+        } else if main_width >= 560. {
+            compact
+        } else {
+            Self {
+                activity_sample: metrics.activity_ready_w,
+                activity_slack: 8.,
+                min_status_width: 100.,
+                model_width: 96.,
+                divider_margin: style::SPACE_XS,
+                chip_gap: style::SPACE_XS,
+            }
+        }
+    }
+}
+
 struct StatusBarLayout {
     inner_w: Pixels,
     status_w: Pixels,
@@ -340,55 +412,15 @@ struct StatusBarLayout {
 impl StatusBarLayout {
     fn compute(main_width: f32, metrics: &StatusMetrics) -> Self {
         let prefix = px(INDICATOR_W + 2. * STATUS_GAP) + metrics.mode_w;
-        let (status_w, model_w, divider_margin, chip_gap) = if main_width >= 1400. {
-            (
-                (prefix + metrics.activity_full_w + px(24.)).max(px(220.)),
-                340.,
-                8.,
-                6.,
-            )
-        } else if main_width >= 1040. {
-            (
-                (prefix + metrics.activity_full_w + px(8.)).max(px(196.)),
-                264.,
-                8.,
-                6.,
-            )
-        } else if main_width >= 760. {
-            (
-                (prefix + metrics.activity_full_w).max(px(180.)),
-                204.,
-                8.,
-                6.,
-            )
-        } else if main_width >= 700. {
-            (
-                (prefix + metrics.activity_thinking_w + px(24.)).max(px(132.)),
-                152.,
-                5.,
-                4.,
-            )
-        } else if main_width >= 560. {
-            (
-                (prefix + metrics.activity_thinking_w + px(16.)).max(px(124.)),
-                124.,
-                5.,
-                4.,
-            )
-        } else {
-            (
-                (prefix + metrics.activity_ready_w + px(8.)).max(px(100.)),
-                96.,
-                4.,
-                4.,
-            )
-        };
+        let tier = StatusTier::select(main_width, metrics);
+        let status_w = (prefix + tier.activity_sample + px(tier.activity_slack))
+            .max(px(tier.min_status_width));
         Self {
             inner_w: px(main_width - 2. * style::COLUMN_INSET),
             status_w,
-            model_w: px(model_w),
-            divider_margin: px(divider_margin),
-            chip_gap: px(chip_gap),
+            model_w: px(tier.model_width),
+            divider_margin: px(tier.divider_margin),
+            chip_gap: px(tier.chip_gap),
         }
     }
 
@@ -401,8 +433,10 @@ impl StatusBarLayout {
     }
 
     fn context_display(&self, metrics: &StatusMetrics) -> ContextDisplay {
-        let min_middle = (px(3. * MIN_CHIP_W) + self.chip_gap * 2. + px(NETWORK_MIN_W))
-            .max(metrics.side_chat_chip_w + px(NETWORK_MIN_W));
+        let min_middle = (px(PANEL_COUNT as f32 * MIN_CHIP_W)
+            + self.chip_gap * (PANEL_COUNT - 1) as f32
+            + px(NETWORK_MIN_W))
+        .max(metrics.side_chat_chip_w + px(NETWORK_MIN_W));
         if self.remaining_before_telemetry() - metrics.context_full_w >= min_middle {
             ContextDisplay::Full
         } else {
@@ -423,7 +457,11 @@ impl StatusBarLayout {
         self.remaining_before_telemetry() - self.context_w(metrics)
     }
 
-    fn panel_widths(&self, metrics: &StatusMetrics, present: [bool; 3]) -> ([Pixels; 3], Pixels) {
+    fn panel_widths(
+        &self,
+        metrics: &StatusMetrics,
+        present: [bool; PANEL_COUNT],
+    ) -> ([Pixels; PANEL_COUNT], Pixels) {
         // Preserve whole click targets at narrow widths or with wider system
         // fonts. Only the set of available panels affects this fit, never
         // their labels or whether the running dot is painted.
@@ -688,9 +726,9 @@ pub(super) fn live_activity_row(
             .id((ElementId::from(id), "spinner"))
             .test_support()
             .flex()
-            .child(style::running_spinner(px(12.), active_ink, cx))
+            .child(style::running_spinner(px(INDICATOR_W), active_ink, cx))
     } else {
-        style::active_dot(px(12.), active_ink)
+        style::active_dot(px(INDICATOR_W), active_ink)
             .id((ElementId::from(id), "paused"))
             .test_support()
     };
@@ -701,8 +739,8 @@ pub(super) fn live_activity_row(
         .flex()
         .items_center()
         .min_w_0()
-        .pl(px(4.))
-        .gap(px(8.))
+        .pl(px(style::SPACE_XS))
+        .gap(px(style::SPACE_M))
         .child(div().flex().flex_shrink_0().child(indicator))
         .child(
             style::meta()
@@ -732,7 +770,7 @@ fn panel_chip(
     Button::new(id)
         .ghost()
         .small()
-        .h(px(22.))
+        .h(px(CHIP_HEIGHT))
         .w(width)
         .flex_shrink_0()
         .justify_center()
@@ -855,8 +893,8 @@ impl DesktopWindow {
                 .w_full()
                 .bg(palette(cx).surfaces.canvas)
                 .px(px(style::COLUMN_INSET))
-                .pt(px(6.))
-                .when(!has_bottom_dock, |d| d.pb(px(8.)))
+                .pt(px(style::SPACE_S))
+                .when(!has_bottom_dock, |d| d.pb(px(style::SPACE_M)))
                 .child(style::Measure::column().child(live_activity_row(
                     "turn-live-activity",
                     working_activity(
@@ -936,10 +974,10 @@ impl DesktopWindow {
                 Button::new("status-model")
                     .ghost()
                     .small()
-                    .h(px(22.))
+                    .h(px(CHIP_HEIGHT))
                     .px(px(CHIP_INSET))
                     .w_full()
-                    .min_w(px(36.))
+                    .min_w(px(MIN_CHIP_W))
                     .justify_start()
                     .overflow_hidden()
                     .accessibility_label(format!("Change session model settings: {label}"))
@@ -1080,18 +1118,18 @@ impl DesktopWindow {
                     .aria_label(network.clone())
                     .ml_auto()
                     .min_w(px(NETWORK_MIN_W))
-                    .max_w(px(320.))
+                    .max_w(px(NETWORK_MAX_W))
                     .overflow_hidden()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(style::SPACE_S))
                     .text_color(t.feedback.warning)
                     .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
                     .child(
                         div()
                             .flex()
                             .flex_shrink_0()
-                            .child(Icon::new(IconName::TriangleAlert).size(px(12.))),
+                            .child(Icon::new(IconName::TriangleAlert).size(px(style::ICON_SMALL))),
                     )
                     .child(
                         div()
@@ -1238,6 +1276,37 @@ mod tests {
             context_full_w: px(132.),
             context_compact_w: px(56.),
         };
+        // Check both sides of every transition, including fonts for which
+        // measured activity plus slack, not the slot minimum, controls width.
+        let large = StatusMetrics {
+            activity_ready_w: px(50.),
+            activity_thinking_w: px(90.),
+            activity_full_w: px(210.),
+            ..metrics
+        };
+        for (width, min, measured, model, margin, gap) in [
+            (559., 100., 122., 96., 4., 4.),
+            (560., 124., 170., 124., 5., 4.),
+            (699., 124., 170., 124., 5., 4.),
+            (700., 132., 178., 152., 5., 4.),
+            (759., 132., 178., 152., 5., 4.),
+            (760., 180., 274., 204., 8., 6.),
+            (1039., 180., 274., 204., 8., 6.),
+            (1040., 196., 282., 264., 8., 6.),
+            (1399., 196., 282., 264., 8., 6.),
+            (1400., 220., 298., 340., 8., 6.),
+        ] {
+            let layout = StatusBarLayout::compute(width, &metrics);
+            assert_eq!(layout.status_w, px(min), "{width}");
+            assert_eq!(
+                StatusBarLayout::compute(width, &large).status_w,
+                px(measured),
+                "{width}"
+            );
+            assert_eq!(layout.model_w, px(model));
+            assert_eq!(layout.divider_margin, px(margin));
+            assert_eq!(layout.chip_gap, px(gap));
+        }
         let mut previous = StatusBarLayout::compute(440., &metrics);
         for width in [
             440., 484., 560., 665.6, 700., 710.4, 720., 760., 984., 1040., 1184., 1400., 1664.,

@@ -404,6 +404,7 @@ fn hash(value: impl Hash) -> u64 {
 }
 
 fn headline(text: &str) -> Arc<str> {
+    const HEADLINE_CHARS: usize = 120;
     let line = text
         .lines()
         .map(str::trim)
@@ -417,7 +418,7 @@ fn headline(text: &str) -> Arc<str> {
         .split_once(". ")
         .map_or(line, |(first, _)| &line[..first.len() + 1]);
     let mut chars = headline.chars();
-    let mut text: String = chars.by_ref().take(120).collect();
+    let mut text: String = chars.by_ref().take(HEADLINE_CHARS).collect();
     if chars.next().is_some() {
         text.push('…');
     }

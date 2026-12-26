@@ -24,6 +24,8 @@ use zevria_presentation::models::{ModelPhase, ModelPicker, service_tier_label};
 const EFFORT_LABEL: &str = "Thinking effort";
 const TIER_LABEL: &str = "Service tier";
 const SEARCH_LABEL: &str = "Search configured models";
+const SHEET_WIDTH: f32 = 620.;
+const SETTING_HEIGHT: f32 = 32.;
 const SHEET_INSET: f32 = 20.;
 const ROW_HEIGHT: f32 = 48.;
 const ROW_INSET: f32 = 12.;
@@ -381,7 +383,7 @@ impl DesktopWindow {
         } else {
             format!("Change {role} model")
         };
-        let mut sheet = style::sheet(cx)
+        let mut sheet = style::search_sheet(window, cx)
             .id("model-picker")
             .test_support()
             .role(Role::Dialog)
@@ -393,10 +395,7 @@ impl DesktopWindow {
             .tab_group()
             .font_family(style::UI_FONT)
             .text_color(t.text.primary)
-            .w(px(620.))
-            .max_w(relative(0.92))
-            .max_h((window.viewport_size().height - px(36.)).max(px(0.)))
-            .min_h_0()
+            .w(px(SHEET_WIDTH))
             .relative()
             .p_0()
             .gap_0()
@@ -424,18 +423,18 @@ impl DesktopWindow {
                 div()
                     .flex()
                     .items_start()
-                    .gap(px(12.))
+                    .gap(px(style::SPACE_L))
                     .flex_shrink_0()
                     .px(px(SHEET_INSET))
-                    .pt(px(16.))
-                    .pb(px(12.))
+                    .pt(px(style::SPACE_XL))
+                    .pb(px(style::SPACE_L))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(px(4.))
+                            .gap(px(style::SPACE_XS))
                             .child(
                                 style::HEADINGS[0]
                                     .apply(div())
@@ -470,8 +469,8 @@ impl DesktopWindow {
             .flex()
             .flex_col()
             .px(px(SHEET_INSET))
-            .pb(px(12.))
-            .gap(px(12.));
+            .pb(px(style::SPACE_L))
+            .gap(px(style::SPACE_L));
         if let Some(preview) = preview {
             body = body
                 .child(model_comparison(picker, &preview.source, &preview.target, cx))
@@ -480,7 +479,7 @@ impl DesktopWindow {
                         .flex()
                         .flex_shrink_0()
                         .gap(px(10.))
-                        .p(px(12.))
+                        .p(px(style::SPACE_L))
                         .bg(t.surfaces.panel)
                         .rounded(px(style::RADIUS_M))
                         .border_1()
@@ -498,7 +497,7 @@ impl DesktopWindow {
                                 .flex_col()
                                 .flex_1()
                                 .min_w_0()
-                                .gap(px(4.))
+                                .gap(px(style::SPACE_XS))
                                 .text_color(t.text.secondary)
                                 .child(style::SECONDARY.apply(div())
                                     .font_weight(FontWeight::MEDIUM)
@@ -524,12 +523,12 @@ impl DesktopWindow {
                     .apply(div())
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .p(px(12.))
+                    .gap(px(style::SPACE_M))
+                    .p(px(style::SPACE_L))
                     .rounded(px(style::RADIUS_M))
                     .bg(t.surfaces.panel)
                     .text_color(t.text.secondary)
-                    .child(style::active_dot(px(12.), mode_ink(mode, cx)))
+                    .child(style::active_dot(px(style::ICON_SMALL), mode_ink(mode, cx)))
                     .child(style::observed_text(message)),
             );
         } else {
@@ -566,7 +565,7 @@ impl DesktopWindow {
                     .flex()
                     .flex_col()
                     .flex_shrink_0()
-                    .gap(px(8.))
+                    .gap(px(style::SPACE_M))
                     .track_focus(&view.settings_focus)
                     .child(setting_track("model-efforts", EFFORT_LABEL, efforts, cx));
                 if candidate.supports_service_tier() {
@@ -604,7 +603,7 @@ impl DesktopWindow {
                             .id("model-context-hint")
                             .test_support()
                             .flex()
-                            .gap(px(6.))
+                            .gap(px(style::SPACE_S))
                             .flex_shrink_0()
                             .text_color(t.text.secondary)
                             .child(style::step_icon(IconName::Info, t.text.muted).flex_shrink_0())
@@ -623,8 +622,8 @@ impl DesktopWindow {
                     .test_support()
                     .flex_shrink_0()
                     .mx(px(SHEET_INSET))
-                    .mb(px(12.))
-                    .p(px(8.))
+                    .mb(px(style::SPACE_L))
+                    .p(px(style::SPACE_M))
                     .rounded(px(style::RADIUS_M))
                     .bg(t.surfaces.panel)
                     .max_h(px(64.))
@@ -641,7 +640,7 @@ impl DesktopWindow {
                 .flex_shrink_0()
                 .items_center()
                 .justify_end()
-                .gap(px(8.))
+                .gap(px(style::SPACE_M))
                 .px(px(SHEET_INSET))
                 .py(px(10.))
                 .rounded_bl(px(style::RADIUS_L - 1.))
@@ -656,14 +655,14 @@ impl DesktopWindow {
                             .test_support()
                             .flex()
                             .items_center()
-                            .gap(px(4.))
+                            .gap(px(style::SPACE_XS))
                             .mr_auto()
                             .child(style::keycap("↑", cx))
                             .child(style::keycap("↓", cx))
                             .child(
                                 style::META
                                     .apply(div())
-                                    .ml(px(4.))
+                                    .ml(px(style::SPACE_XS))
                                     .text_color(t.text.secondary)
                                     .child(style::observed_text("Select model")),
                             ),
@@ -784,8 +783,11 @@ impl DesktopWindow {
         let list_height = |rows| px(ROW_HEIGHT * rows + LIST_INSET * 2.);
         // Keep two full rows at the minimum window size and grow the list,
         // not the settings or footer, when there is more vertical room.
-        let height =
-            (window.viewport_size().height - px(420.)).clamp(list_height(2.), list_height(4.));
+        const NON_LIST_HEIGHT: f32 = 420.;
+        const MIN_VISIBLE_ROWS: f32 = 2.;
+        const MAX_VISIBLE_ROWS: f32 = 4.;
+        let height = (window.viewport_size().height - px(NON_LIST_HEIGHT))
+            .clamp(list_height(MIN_VISIBLE_ROWS), list_height(MAX_VISIBLE_ROWS));
         let overflow = list_height(filtered.len() as f32) > height;
         let right_inset = px(LIST_INSET) + if overflow { Scrollbar::width() } else { px(0.) };
         let mut list = div()
@@ -837,7 +839,7 @@ impl DesktopWindow {
                     .id("model-options-empty")
                     .test_support()
                     .px(px(ROW_INSET))
-                    .py(px(12.))
+                    .py(px(style::SPACE_L))
                     .text_color(t.text.secondary)
                     .child(style::observed_text(message)),
             );
@@ -917,9 +919,9 @@ fn model_comparison(
             .flex()
             .items_center()
             .min_w_0()
-            .gap(px(12.))
-            .px(px(12.))
-            .py(px(8.))
+            .gap(px(style::SPACE_L))
+            .px(px(style::SPACE_L))
+            .py(px(style::SPACE_M))
             .text_color(t.text.secondary)
             .child(
                 style::label()
@@ -1053,8 +1055,8 @@ fn model_option(
                     .test_support()
                     .whitespace_nowrap()
                     .flex_shrink_0()
-                    .px(px(6.))
-                    .py(px(2.))
+                    .px(px(style::SPACE_S))
+                    .py(px(style::SPACE_XXS))
                     .rounded(px(style::RADIUS_S))
                     .border_1()
                     .border_color(tones(cx).hairline)
@@ -1117,7 +1119,7 @@ fn setting_track(
         .flex()
         .flex_col()
         .flex_shrink_0()
-        .gap(px(4.))
+        .gap(px(style::SPACE_XS))
         .child(style::label().text_color(t.text.secondary).child(label))
         .child(
             div()
@@ -1126,7 +1128,7 @@ fn setting_track(
                 .role(Role::Group)
                 .aria_label(label)
                 .flex()
-                .h(px(32.))
+                .h(px(SETTING_HEIGHT))
                 .rounded(px(style::RADIUS_M))
                 .bg(t.surfaces.panel)
                 .border_1()
@@ -1196,8 +1198,8 @@ fn model_action(id: &'static str) -> Button {
     Button::new(id)
         .small()
         .rounded(ButtonRounded::Size(px(style::RADIUS_M)))
-        .h(px(32.))
-        .px(px(12.))
+        .h(px(SETTING_HEIGHT))
+        .px(px(style::SPACE_L))
 }
 
 fn model_setting(
@@ -1223,7 +1225,7 @@ fn model_setting(
         .rounded(ButtonRounded::None)
         .h_full()
         // Even the full tier track needs room for a check and a current dot.
-        .px(px(6.))
+        .px(px(style::SPACE_S))
         .accessibility_label(format!("{label}{suffix}"))
         .tooltip(format!("{group}: {label} ({keys})"))
         .toggled(selected)

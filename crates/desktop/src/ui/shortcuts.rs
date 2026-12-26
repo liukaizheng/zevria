@@ -151,10 +151,12 @@ impl DesktopWindow {
         if view.search.focus_handle(cx).contains_focused(window, cx) {
             return;
         }
-        let page = (view.scroll.bounds().size.height - px(40.)).max(px(40.));
+        // Keep one arrow step of overlap across pages.
+        let line_step = px(40.);
+        let page = (view.scroll.bounds().size.height - line_step).max(line_step);
         let delta = match key.key.as_str() {
-            _ if Shortcut::UP.is_pressed(key) => px(40.),
-            _ if Shortcut::DOWN.is_pressed(key) => px(-40.),
+            _ if Shortcut::UP.is_pressed(key) => line_step,
+            _ if Shortcut::DOWN.is_pressed(key) => -line_step,
             // Local scrolling only, not app/window keybindings.
             "pageup" if key.modifiers == Modifiers::none() => page,
             "pagedown" if key.modifiers == Modifiers::none() => -page,
@@ -228,7 +230,7 @@ impl DesktopWindow {
         let header = div()
             .flex()
             .items_start()
-            .gap(px(12.))
+            .gap(px(style::SPACE_L))
             .flex_shrink_0()
             .child(
                 div()
@@ -236,7 +238,7 @@ impl DesktopWindow {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(4.))
+                    .gap(px(style::SPACE_XS))
                     .child(style::HEADINGS[0].apply(div()).child("Keyboard shortcuts"))
                     .child(
                         style::CHROME
@@ -250,13 +252,13 @@ impl DesktopWindow {
                     .flex()
                     .items_center()
                     .flex_shrink_0()
-                    .gap(px(8.))
+                    .gap(px(style::SPACE_M))
                     .child(
                         div()
                             .id("shortcuts-platform")
                             .flex()
                             .items_center()
-                            .gap(px(2.))
+                            .gap(px(style::SPACE_XXS))
                             .p(px(3.))
                             .rounded(px(style::RADIUS_M))
                             .bg(t.surfaces.panel)
@@ -334,13 +336,13 @@ impl DesktopWindow {
             .items_center()
             .justify_between()
             .flex_shrink_0()
-            .gap(px(12.))
+            .gap(px(style::SPACE_L))
             .child(
                 div()
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(px(12.))
+                    .gap(px(style::SPACE_L))
                     .child(
                         style::label()
                             .text_color(t.text.secondary)
@@ -363,7 +365,9 @@ impl DesktopWindow {
                     .track_focus(&view.close_focus)
                     .on_click(cx.listener(|this, _, window, cx| this.close_shortcuts(window, cx))),
             );
-        let sheet = style::sheet(cx)
+        const SHEET_WIDTH: f32 = 680.;
+        const SHEET_HEIGHT: f32 = 696.;
+        let sheet = style::search_sheet(window, cx)
             .id("shortcuts-sheet")
             .test_support()
             .role(Role::Dialog)
@@ -371,11 +375,8 @@ impl DesktopWindow {
             .key_context("ZevriaShortcuts")
             .track_focus(&view.focus)
             .tab_group()
-            .w(px(680.))
-            .max_w(relative(0.92))
-            .h(px(696.))
-            .max_h((window.viewport_size().height - px(36.)).max(px(0.)))
-            .min_h_0()
+            .w(px(SHEET_WIDTH))
+            .h(px(SHEET_HEIGHT))
             .pb(px(20.))
             .relative()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -455,8 +456,8 @@ fn shortcut_group(
         .aria_label(group.title)
         .child(
             style::label()
-                .pt(px(12.))
-                .pb(px(4.))
+                .pt(px(style::SPACE_L))
+                .pb(px(style::SPACE_XS))
                 .text_color(t.text.muted)
                 .child(style::observed_text(group.title)),
         )
@@ -476,7 +477,7 @@ fn shortcut_group(
             div()
                 .flex()
                 .items_center()
-                .gap(px(16.))
+                .gap(px(style::SPACE_XL))
                 .py(px(7.))
                 .border_b_1()
                 .border_color(hairline)
@@ -486,7 +487,7 @@ fn shortcut_group(
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .gap(px(2.))
+                        .gap(px(style::SPACE_XXS))
                         .child(
                             style::CHROME
                                 .apply(div())

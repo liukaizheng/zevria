@@ -10,7 +10,11 @@ use gpui_kit::{
 use mermaid_rs_renderer::{LayoutConfig, Theme, compute_layout, parse_mermaid, render_svg};
 use std::sync::Arc;
 
-const MAX_SOURCE: usize = 32 * 1024;
+const MAX_SOURCE_BYTES: usize = 32 * 1024;
+const MAX_SOURCE_LINES: usize = 512;
+const MAX_NODES: usize = 192;
+const MAX_EDGES: usize = 384;
+const MAX_SUBGRAPHS: usize = 48;
 const UNAVAILABLE: &str = "This diagram could not be rendered. Showing Mermaid source.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -87,13 +91,16 @@ impl Key {
     }
 
     pub(super) fn raster(&self, renderer: SvgRenderer) -> Option<Arc<RenderImage>> {
-        if self.source.len() > MAX_SOURCE || self.source.lines().count() > 512 {
+        if self.source.len() > MAX_SOURCE_BYTES || self.source.lines().count() > MAX_SOURCE_LINES {
             return None;
         }
         let parsed = parse_mermaid(&self.source).ok()?;
         let graph = parsed.graph;
         // Dense graphs can cost much more to lay out than their source size suggests.
-        if graph.nodes.len() > 192 || graph.edges.len() > 384 || graph.subgraphs.len() > 48 {
+        if graph.nodes.len() > MAX_NODES
+            || graph.edges.len() > MAX_EDGES
+            || graph.subgraphs.len() > MAX_SUBGRAPHS
+        {
             return None;
         }
         let theme = self.theme();
@@ -125,7 +132,7 @@ pub(super) fn render(
             let source_shown = *show_source.read(cx);
             let raster = if source_shown {
                 None
-            } else if source.len() > MAX_SOURCE {
+            } else if source.len() > MAX_SOURCE_BYTES {
                 Some(None)
             } else {
                 diagram_rasters::request_mermaid(Key::new(source.clone(), window, cx), cx)

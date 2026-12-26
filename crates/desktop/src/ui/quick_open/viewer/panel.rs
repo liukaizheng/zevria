@@ -1,4 +1,4 @@
-use super::{DesktopWindow, FileViewMode, Loaded, MIN_SPLIT_WIDTH, Viewer};
+use super::{DesktopWindow, FileViewMode, Loaded, Viewer};
 use crate::{
     actions::{self, Shortcut},
     ui::{
@@ -41,14 +41,15 @@ impl DesktopWindow {
     ) -> Option<AnyElement> {
         let v = self.files.viewer.as_ref()?;
         let layout = self.geometry(window, cx);
-        let compact = layout.file < 480.;
+        const FULL_TOOLBAR_WIDTH: f32 = 480.;
+        let compact = layout.file < FULL_TOOLBAR_WIDTH;
         let left = v.owner.side.is_some();
         let t = palette(cx);
         let is_markdown = v.loaded.as_ref().is_some_and(Loaded::is_markdown);
         let is_svg = v.loaded.as_ref().is_some_and(Loaded::is_svg);
         let svg_preview_active = is_svg && v.options.mode == FileViewMode::Preview;
         let svg_failed = v.loaded.as_ref().is_some_and(Loaded::svg_preview_failed);
-        let can_split = layout.file_content() >= MIN_SPLIT_WIDTH;
+        let can_split = layout.allows_file_split();
         let modes = [
             (
                 FileViewMode::Source,
@@ -104,9 +105,9 @@ impl DesktopWindow {
             .flex()
             .items_center()
             .min_w_0()
-            .gap(px(8.))
+            .gap(px(style::SPACE_M))
             .px(px(10.))
-            .pt(px(8.))
+            .pt(px(style::SPACE_M))
             .when(!v.history.is_empty(), |d| {
                 d.child(
                     icon_button("file-back", Lucide::ArrowLeft, "Back to previous file")
@@ -142,8 +143,8 @@ impl DesktopWindow {
                 d.child(
                     div()
                         .flex()
-                        .p(px(2.))
-                        .gap(px(2.))
+                        .p(px(style::SPACE_XXS))
+                        .gap(px(style::SPACE_XXS))
                         .flex_shrink_0()
                         .rounded(px(style::RADIUS_M))
                         .bg(t.surfaces.canvas)
@@ -167,8 +168,8 @@ impl DesktopWindow {
                 d.child(
                     div()
                         .flex()
-                        .p(px(2.))
-                        .gap(px(2.))
+                        .p(px(style::SPACE_XXS))
+                        .gap(px(style::SPACE_XXS))
                         .flex_shrink_0()
                         .rounded(px(style::RADIUS_M))
                         .bg(t.surfaces.canvas)
@@ -196,8 +197,8 @@ impl DesktopWindow {
         let toolbar = div()
             .flex()
             .items_center()
-            .gap(px(4.))
-            .px(px(8.))
+            .gap(px(style::SPACE_XS))
+            .px(px(style::SPACE_M))
             .py(px(5.))
             .when_else(
                 svg_preview_active,
@@ -318,7 +319,11 @@ impl DesktopWindow {
             .flex()
             .flex_col()
             .bg(t.surfaces.panel)
-            .when_else(left, |d| d.border_r_1(), |d| d.border_l_1())
+            .when_else(
+                left,
+                |d| d.border_r(px(crate::ui::layout::FILE_BORDER)),
+                |d| d.border_l(px(crate::ui::layout::FILE_BORDER)),
+            )
             .border_color(t.surfaces.border)
             .on_drag_move(cx.listener(
                 move |this, event: &DragMoveEvent<FileResize>, window, cx| {
@@ -341,22 +346,16 @@ impl DesktopWindow {
             }
             if let Some(find) = &v.find {
                 let count = find.matches.len();
-                let count_label = if count == 0 {
-                    "0 / 0".into()
-                } else if count == 4096 {
-                    format!("{} / {count}+", find.active + 1)
-                } else {
-                    format!("{} / {count}", find.active + 1)
-                };
+                let count_label = find.count_label();
                 pane = pane.child(
                     div()
                         .id("file-find-bar")
                         .key_context("ZevriaFindInFile")
                         .flex()
                         .items_center()
-                        .gap(px(4.))
-                        .px(px(8.))
-                        .py(px(4.))
+                        .gap(px(style::SPACE_XS))
+                        .px(px(style::SPACE_M))
+                        .py(px(style::SPACE_XS))
                         .border_t_1()
                         .border_color(tones(cx).hairline)
                         .bg(t.surfaces.overlay)
@@ -546,7 +545,7 @@ impl DesktopWindow {
                             div()
                                 .size_full()
                                 .px(px(if v.split() { 14. } else { 18. }))
-                                .py(px(12.))
+                                .py(px(style::SPACE_L))
                                 .child(p.document(&l.file.path, cx))
                                 .text_selection_scope(scope),
                         )
@@ -657,7 +656,7 @@ impl DesktopWindow {
                     .border_color(tones(cx).hairline)
                     .px(px(10.))
                     .py(px(5.))
-                    .gap(px(8.))
+                    .gap(px(style::SPACE_M))
                     .child(
                         style::mono()
                             .id("file-footer-meta")
@@ -694,11 +693,7 @@ impl DesktopWindow {
                         MouseButton::Left,
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                             GlobalState::suppress_text_selection(cx);
-                            let sidebar_w = if layout.sidebar {
-                                layout.sidebar_width
-                            } else {
-                                0.
-                            };
+                            let sidebar_w = layout.docked_sidebar_width();
                             let distance = file_distance(left, sidebar_w, event.position.x, window);
                             this.files.drag_offset = px(layout.file) - distance;
                         }),
@@ -720,17 +715,9 @@ impl DesktopWindow {
 
     fn resize_file(&mut self, left: bool, x: Pixels, window: &Window, cx: &mut Context<Self>) {
         let layout = self.geometry(window, cx);
-        let sidebar_w = if layout.sidebar {
-            layout.sidebar_width
-        } else {
-            0.
-        };
+        let sidebar_w = layout.docked_sidebar_width();
         let width = file_distance(left, sidebar_w, x, window) + self.files.drag_offset;
-        self.files.custom_width = Some(
-            f32::from(width)
-                .max(crate::ui::layout::MIN_PANE)
-                .min(layout.file_max),
-        );
+        self.files.custom_width = Some(layout.clamp_file_width(f32::from(width)));
         cx.notify();
     }
 }
@@ -822,6 +809,7 @@ fn file_outline(
     cx: &mut Context<DesktopWindow>,
 ) -> impl IntoElement + use<> {
     let t = palette(cx);
+    const OUTLINE_MAX_HEIGHT: f32 = 168.;
     let headings = l.headings.as_deref().unwrap_or_default();
     let active = v
         .preview()
@@ -832,17 +820,17 @@ fn file_outline(
         .test_support()
         .flex()
         .flex_col()
-        .max_h(px(168.))
+        .max_h(px(OUTLINE_MAX_HEIGHT))
         .overflow_y_scroll()
-        .px(px(8.))
-        .py(px(4.))
+        .px(px(style::SPACE_M))
+        .py(px(style::SPACE_XS))
         .bg(t.surfaces.overlay)
         .border_t_1()
         .border_color(tones(cx).hairline)
         .when(headings.is_empty(), |d| {
             d.child(
                 style::meta()
-                    .p(px(6.))
+                    .p(px(style::SPACE_S))
                     .text_color(t.text.secondary)
                     .child("No headings in this file"),
             )

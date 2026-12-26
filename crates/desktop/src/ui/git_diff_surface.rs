@@ -119,6 +119,9 @@ pub(super) fn line_stats_view(stats: Option<FileLineStats>, cx: &App) -> Div {
     el
 }
 
+pub(super) const COLLAPSED_CONTEXT_LINES: usize = 3;
+// Ignore subpixel pointer jitter on horizontal Git resize handles.
+pub(super) const WIDTH_CHANGE_EPSILON: f32 = 0.25;
 pub(super) const DIFF_SPLIT_DEFAULT_RATIO: f32 = 0.5;
 pub(super) const DIFF_SPLIT_MIN_RATIO: f32 = 0.1;
 pub(super) const DIFF_SPLIT_MAX_RATIO: f32 = 0.9;
@@ -316,7 +319,7 @@ impl DiffSplitState {
         let clamped = desired.clamp(min_w, max_w);
         let next_ratio = (clamped / surface_width).clamp(min_r, max_r);
         let prev_w = surface_width * self.effective_ratio(surface_width);
-        if (prev_w - clamped).abs() > 0.25 {
+        if (prev_w - clamped).abs() > WIDTH_CHANGE_EPSILON {
             self.ratio = Some(next_ratio);
             true
         } else {

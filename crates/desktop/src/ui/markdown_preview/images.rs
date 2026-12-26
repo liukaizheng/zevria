@@ -1,5 +1,5 @@
 //! Resolve every preview image before GPUI's ambient asset/HTTP loader sees it.
-use super::svg;
+use super::{MAX_RASTER_PIXELS, MAX_RASTER_SIDE, svg};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gpui_kit::{App, ImageCacheError, ImageSource, RenderImage, SharedUri, SvgRenderer};
 use image::{DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader, Limits};
@@ -15,7 +15,9 @@ use zevria_presentation::markdown_doc::{
     classify_image_url, extract_image_urls, load_workspace_image,
 };
 
-const MAX_RASTER_BYTES: usize = 32 * 1024 * 1024;
+const MAX_DOCUMENT_RASTER_BYTES: usize = 32 * 1024 * 1024;
+// The decoder may need scratch space in addition to the final frame.
+const MAX_DECODER_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq, Hash)]
 enum Key {
@@ -52,7 +54,7 @@ impl PreviewImageStore {
             if result.contains_key(&key) {
                 continue;
             }
-            let value = if bytes >= MAX_RASTER_BYTES {
+            let value = if bytes >= MAX_DOCUMENT_RASTER_BYTES {
                 Err("Document image limit reached")
             } else {
                 let decoded =
@@ -69,7 +71,7 @@ impl PreviewImageStore {
                 match decoded {
                     Some(image) => {
                         let len = image.as_bytes(0).map_or(0, <[u8]>::len);
-                        if bytes + len <= MAX_RASTER_BYTES {
+                        if bytes + len <= MAX_DOCUMENT_RASTER_BYTES {
                             bytes += len;
                             Ok(image)
                         } else {
@@ -122,7 +124,9 @@ fn failed(message: &'static str) -> ImageSource {
 fn decode_data(uri: &str, renderer: SvgRenderer, scale: f32) -> Option<Arc<RenderImage>> {
     let (_, rest) = uri.split_once(':')?;
     let (header, data) = rest.split_once(',')?;
-    if header.len() > 64 || data.len() > 4 * MAX_PREVIEW_IMAGE_BYTES.div_ceil(3) {
+    const MAX_DATA_HEADER_BYTES: usize = 64;
+    const MAX_BASE64_BYTES: usize = 4 * MAX_PREVIEW_IMAGE_BYTES.div_ceil(3);
+    if header.len() > MAX_DATA_HEADER_BYTES || data.len() > MAX_BASE64_BYTES {
         return None;
     }
     let header = header.to_ascii_lowercase();
@@ -161,13 +165,13 @@ fn decode(
     // compressed bytes to GPUI's animated asset decoder (all frames in memory).
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = Limits::default();
-    limits.max_image_width = Some(4096);
-    limits.max_image_height = Some(4096);
-    limits.max_alloc = Some(32 * 1024 * 1024);
+    limits.max_image_width = Some(MAX_RASTER_SIDE);
+    limits.max_image_height = Some(MAX_RASTER_SIDE);
+    limits.max_alloc = Some(MAX_DECODER_BYTES);
     reader.limits(limits);
     let mut decoder = reader.into_decoder().ok()?;
     let (w, h) = decoder.dimensions();
-    if u64::from(w) * u64::from(h) > 4_000_000 || w == 0 || h == 0 {
+    if u64::from(w) * u64::from(h) > MAX_RASTER_PIXELS || w == 0 || h == 0 {
         return None;
     }
     let orientation = decoder.orientation().ok();

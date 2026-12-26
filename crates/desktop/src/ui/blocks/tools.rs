@@ -414,9 +414,17 @@ fn list_item(row: PresentedListRow, structured: bool) -> ListItem {
 }
 
 pub fn bounded(text: &str) -> String {
-    let mut value = text.chars().take(24_000).collect::<String>();
+    use std::fmt::Write as _;
+    const MAX_VISIBLE_CHARS: usize = 24_000;
+    let mut value = text.chars().take(MAX_VISIBLE_CHARS).collect::<String>();
     if value.len() < text.len() {
-        value.push_str("\nShowing the first 24,000 characters. Copy includes everything.");
+        write!(
+            value,
+            "\nShowing the first {},{:03} characters. Copy includes everything.",
+            MAX_VISIBLE_CHARS / 1_000,
+            MAX_VISIBLE_CHARS % 1_000
+        )
+        .unwrap();
     }
     value
 }
@@ -426,9 +434,10 @@ pub fn plain_diagnostic(text: &str) -> String {
 }
 
 fn one_line(value: &str) -> String {
+    const SUMMARY_CHARS: usize = 240;
     let line = value.lines().next().unwrap_or_default();
     let mut chars = line.chars();
-    let mut text: String = chars.by_ref().take(240).collect();
+    let mut text: String = chars.by_ref().take(SUMMARY_CHARS).collect();
     if chars.next().is_some() {
         text.push('…');
     }
@@ -436,7 +445,11 @@ fn one_line(value: &str) -> String {
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
+const MAX_PATCH_BYTES: usize = 128 * 1024;
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn patch(changes: &[FileChangeOutput]) -> String {
+    const MAX_ADDED_OR_DELETED_LINES: usize = 1000;
     let mut patch = String::new();
     for file in changes {
         let path = file.path.to_string_lossy();
@@ -450,7 +463,10 @@ fn patch(changes: &[FileChangeOutput]) -> String {
             }
             FileChange::Add { content } | FileChange::Delete { content } => {
                 let add = matches!(file.change, FileChange::Add { .. });
-                let lines = content.lines().take(1000).collect::<Vec<_>>();
+                let lines = content
+                    .lines()
+                    .take(MAX_ADDED_OR_DELETED_LINES)
+                    .collect::<Vec<_>>();
                 patch.push_str(&format!(
                     "--- a/{path}\n+++ b/{path}\n@@ -{} +{} @@\n",
                     if add {
@@ -472,7 +488,7 @@ fn patch(changes: &[FileChangeOutput]) -> String {
             }
             FileChange::Omitted { .. } => {}
         }
-        if patch.len() > 131_072 {
+        if patch.len() > MAX_PATCH_BYTES {
             break;
         }
     }
@@ -481,15 +497,38 @@ fn patch(changes: &[FileChangeOutput]) -> String {
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub fn parse(changes: &[FileChangeOutput]) -> Result<Vec<DiffFile>, String> {
     let patch = patch(changes);
-    if patch.len() > 131_072 {
-        return Err(
-            "This diff is larger than 128 KiB, so it isn't shown. Copy the output to see it."
-                .into(),
-        );
+    if patch.len() > MAX_PATCH_BYTES {
+        return Err(format!(
+            "This diff is larger than {} KiB, so it isn't shown. Copy the output to see it.",
+            MAX_PATCH_BYTES / 1024,
+        ));
     }
     DiffFile::parse(&patch).map_err(|e| e.to_string())
 }
+#[cfg(all(test, any(target_os = "macos", target_os = "windows")))]
+#[test]
+fn patch_limit_counts_headers_and_the_last_newline() {
+    let change = |bytes: usize| {
+        let header = "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-old\n+";
+        FileChangeOutput {
+            path: "f".into(),
+            change: FileChange::Update {
+                unified_diff: format!("{header}{}", "x".repeat(bytes - header.len() - 1)),
+                move_path: None,
+            },
+        }
+    };
+    for bytes in [131_071, 131_072] {
+        assert!(parse(&[change(bytes)]).is_ok());
+    }
+    assert_eq!(
+        parse(&[change(131_073)]).err().as_deref(),
+        Some("This diff is larger than 128 KiB, so it isn't shown. Copy the output to see it.")
+    );
+}
+
 pub fn tool_summary(name: &str, arguments: Option<&serde_json::Value>) -> String {
+    const MAX_FALLBACK_ARGUMENT_CHARS: usize = 120;
     let empty = serde_json::Map::new();
     let args = arguments
         .and_then(serde_json::Value::as_object)
@@ -566,7 +605,7 @@ pub fn tool_summary(name: &str, arguments: Option<&serde_json::Value>) -> String
         _ => args
             .values()
             .filter_map(serde_json::Value::as_str)
-            .find(|s| s.chars().count() <= 120)
+            .find(|s| s.chars().count() <= MAX_FALLBACK_ARGUMENT_CHARS)
             .unwrap_or_default()
             .into(),
     };
@@ -597,6 +636,11 @@ pub fn counts(changes: &[FileChangeOutput]) -> (usize, usize) {
 pub fn diff_height(changes: &[FileChangeOutput], file_headers: bool) -> f32 {
     // The patch envelope (--- / +++) isn't a rendered row. A hunk starts
     // with one metadata row. Keep a capped native scroller for long patches.
+    const LINE_HEIGHT: f32 = 22.;
+    const HUNK_HEADER_HEIGHT: f32 = 24.;
+    const FILE_HEADER_HEIGHT: f32 = 28.;
+    const MIN_HEIGHT: f32 = 72.;
+    const MAX_HEIGHT: f32 = 420.;
     let height = changes
         .iter()
         .map(|file| {
@@ -620,10 +664,12 @@ pub fn diff_height(changes: &[FileChangeOutput], file_headers: bool) -> f32 {
                 }
                 FileChange::Omitted { .. } => return 0.,
             };
-            22. * lines as f32 + 24. * hunks as f32 + if file_headers { 28. } else { 0. }
+            LINE_HEIGHT * lines as f32
+                + HUNK_HEADER_HEIGHT * hunks as f32
+                + if file_headers { FILE_HEADER_HEIGHT } else { 0. }
         })
         .sum::<f32>();
-    height.clamp(72., 420.)
+    height.clamp(MIN_HEIGHT, MAX_HEIGHT)
 }
 
 #[cfg(test)]

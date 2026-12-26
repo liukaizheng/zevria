@@ -79,22 +79,22 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
             cx.on_action(move |_: &actions::Quit, cx| {
                 let _ = weak.update(cx, |this, cx| this.request_quit(cx));
             });
+            // GPUI logical pixels; the minimum still fits two narrow panes.
+            let initial_size = size(px(1240.), px(840.));
+            let minimum_size = size(px(720.), px(520.));
+            let traffic_light_position = cfg!(target_os = "macos").then(|| point(px(16.), px(13.)));
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
-                    size(px(1240.), px(840.)),
+                    initial_size,
                     cx,
                 ))),
                 titlebar: Some(TitlebarOptions {
                     title: Some(initial_title.into()),
-                    traffic_light_position: if cfg!(target_os = "macos") {
-                        Some(point(px(16.), px(13.)))
-                    } else {
-                        None
-                    },
+                    traffic_light_position,
                     ..gpui_kit::component::TitleBar::title_bar_options()
                 }),
-                window_min_size: Some(size(px(720.), px(520.))),
+                window_min_size: Some(minimum_size),
                 ..gpui_kit::component::TitleBar::window_options()
             };
             let open = gpui_kit::open_window(options, cx, {

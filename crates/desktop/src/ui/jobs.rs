@@ -140,8 +140,8 @@ impl DesktopWindow {
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .gap(px(2.))
-            .px(px(12.))
+            .gap(px(style::SPACE_XXS))
+            .px(px(style::SPACE_L))
             .pb(px(10.))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 let delta = if Shortcut::UP.is_pressed(&event.keystroke) {
@@ -182,7 +182,7 @@ impl DesktopWindow {
         if jobs.is_empty() {
             list = list.child(
                 style::meta()
-                    .px(px(8.))
+                    .px(px(style::SPACE_M))
                     .py(px(10.))
                     .text_color(t.text.muted)
                     .child(style::observed_text("No background jobs in this session.")),
@@ -219,9 +219,9 @@ impl DesktopWindow {
                 .when(!active, |item| item.hover(|s| s.bg(tone.hover)))
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(px(style::SPACE_S))
                 .pl(px(10.))
-                .pr(px(8.))
+                .pr(px(style::SPACE_M))
                 .on_key_down(move |event, window, cx| {
                     if key_focus.is_focused(window)
                         && (Shortcut::ENTER.is_pressed(&event.keystroke)
@@ -267,7 +267,7 @@ impl DesktopWindow {
                     item.child(style::control_focus_ring(
                         "job-row-focus-ring",
                         style::RADIUS_M,
-                        2.,
+                        style::CONTROL_FOCUS_OUTSET,
                         cx,
                     ))
                 }),
@@ -315,8 +315,8 @@ impl DesktopWindow {
             panel = panel.child(
                 style::meta()
                     .flex_shrink_0()
-                    .px(px(20.))
-                    .py(px(8.))
+                    .px(px(style::INSPECTOR_INSET))
+                    .py(px(style::SPACE_M))
                     .text_color(t.feedback.warning)
                     .child(message.clone()),
             );
@@ -350,13 +350,13 @@ fn job_row(row: &JobRow, ink: Hsla, cx: &App) -> Div {
     div()
         .flex()
         .items_start()
-        .gap(px(8.))
-        .py(px(8.))
+        .gap(px(style::SPACE_M))
+        .py(px(style::SPACE_M))
         .child(
             div()
                 .flex()
                 .flex_shrink_0()
-                .pt(px(2.))
+                .pt(px(style::SPACE_XXS))
                 .child(style::inspector_status(row.icon, ink, cx)),
         )
         .child(
@@ -420,8 +420,8 @@ fn detail(
         .items_center()
         .justify_between()
         .flex_shrink_0()
-        .px(px(20.))
-        .py(px(8.))
+        .px(px(style::INSPECTOR_INSET))
+        .py(px(style::SPACE_M))
         .child(
             style::meta()
                 .font_family(style::MONO_FONT)
@@ -429,7 +429,7 @@ fn detail(
                 .rounded(px(style::RADIUS_S))
                 .bg(tone.list_selected)
                 .px(px(5.))
-                .py(px(2.))
+                .py(px(style::SPACE_XXS))
                 .child(id.to_string()),
         );
     let mut output = div()
@@ -441,9 +441,9 @@ fn detail(
         .overflow_y_scroll()
         .flex()
         .flex_col()
-        .gap(px(12.))
-        .px(px(20.))
-        .pb(px(16.));
+        .gap(px(style::SPACE_L))
+        .px(px(style::INSPECTOR_INSET))
+        .pb(px(style::SPACE_XL));
     let history = matches!(job, Some(CommandJobEntry::History(_)));
     if history {
         output = output.child(
@@ -517,7 +517,7 @@ fn detail(
                     .child(
                         style::mono()
                             .px(px(10.))
-                            .py(px(8.))
+                            .py(px(style::SPACE_M))
                             .text_color(ink)
                             .child(terminal_tail_text(tail).trim_end_matches('\n').to_owned()),
                     ),

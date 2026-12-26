@@ -22,6 +22,11 @@ use zevria_presentation::{
 
 use sync::SplitScrollSync;
 
+// Per raster, in device pixels. Bitmap decoders reject oversized inputs;
+// vector previews can elect to render at a smaller scale instead.
+const MAX_RASTER_SIDE: u32 = 4096;
+const MAX_RASTER_PIXELS: u64 = 4_000_000;
+
 pub(super) struct MarkdownPreviewState {
     pub text_view: Entity<TextViewState>,
     images: Arc<images::PreviewImageStore>,

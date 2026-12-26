@@ -7,8 +7,9 @@ use std::sync::Arc;
 
 pub(in crate::ui) const MAX_SVG_BYTES: usize = 2 * 1024 * 1024;
 const NAMESPACE: &str = "http://www.w3.org/2000/svg";
-const MAX_SIDE: f64 = 4096.;
-const MAX_PIXELS: f64 = 4_000_000.;
+const MAX_LABEL_CHARS: usize = 256;
+const MAX_XML_NODES: u32 = 24_000;
+const MAX_XML_DEPTH: usize = 64;
 
 fn length(value: &str) -> Option<f32> {
     let value = value.trim();
@@ -33,7 +34,7 @@ fn checked_xml(svg: &[u8]) -> Option<roxmltree::Document<'_>> {
     let xml = roxmltree::Document::parse_with_options(
         std::str::from_utf8(svg).ok()?,
         roxmltree::ParsingOptions {
-            nodes_limit: 24_000,
+            nodes_limit: MAX_XML_NODES,
             ..Default::default()
         },
     )
@@ -42,7 +43,7 @@ fn checked_xml(svg: &[u8]) -> Option<roxmltree::Document<'_>> {
     if !root.has_tag_name((NAMESPACE, "svg"))
         || root.descendants().filter(|n| n.is_element()).any(|node| {
             matches!(node.tag_name().name(), "image" | "feImage")
-                || node.ancestors().nth(64).is_some()
+                || node.ancestors().nth(MAX_XML_DEPTH).is_some()
         })
     {
         return None;
@@ -89,7 +90,7 @@ fn extract_label(root: roxmltree::Node<'_, '_>, name: &str) -> Option<SharedStri
         .filter(|child| child.is_text())
         .filter_map(|child| child.text())
         .flat_map(str::chars)
-        .take(256)
+        .take(MAX_LABEL_CHARS)
         .collect();
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     (!text.is_empty()).then(|| text.into())
@@ -160,12 +161,14 @@ fn rasterize(
     if !w.is_finite() || !h.is_finite() || w <= 0. || h <= 0. {
         return None;
     }
-    let fits = |w, h| w <= MAX_SIDE && h <= MAX_SIDE && w * h <= MAX_PIXELS;
+    let max_side = f64::from(super::MAX_RASTER_SIDE);
+    let max_pixels = super::MAX_RASTER_PIXELS as f64;
+    let fits = |w, h| w <= max_side && h <= max_side && w * h <= max_pixels;
     let (mut width, mut height) = (w.round().max(1.), h.round().max(1.));
     if shrink && !fits(width, height) {
-        let ratio = (MAX_SIDE / w)
-            .min(MAX_SIDE / h)
-            .min((MAX_PIXELS / (w * h)).sqrt())
+        let ratio = (max_side / w)
+            .min(max_side / h)
+            .min((max_pixels / (w * h)).sqrt())
             .min(1.);
         // Nearest rounding at this boundary could push the bitmap back over
         // budget (e.g. 2540 × 1575 instead of 2540 × 1574).
@@ -250,7 +253,7 @@ mod tests {
         let size = raster.image.size(0);
         let (width, height) = (i32::from(size.width), i32::from(size.height));
         assert_eq!((width, height), (2540, 1574));
-        assert!(f64::from(width * height) <= MAX_PIXELS);
+        assert!(width * height <= 4_000_000);
     }
 
     #[gpui_kit::test]

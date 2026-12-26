@@ -30,6 +30,10 @@ use zevria_foundation::{
 };
 use zevria_presentation::queue::VISIBLE_ROWS;
 
+const SIDE_DRAFT_MAX_LINES: usize = 6;
+// Only trim the tab and banner; the stored title and quote stay intact.
+const TAB_TITLE_BYTES: usize = 36;
+const QUOTE_PREVIEW_BYTES: usize = 360;
 const SIDE_CHAT_MIN_WIDTH: f32 = 360.;
 const SIDE_CHAT_DEFAULT_RATIO: f32 = 0.40;
 const SIDE_CHAT_DEFAULT_MIN: f32 = 420.;
@@ -244,7 +248,7 @@ impl DesktopWindow {
         self.side_ui.focus.get_or_insert_with(|| cx.focus_handle());
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .auto_grow(1, 6)
+                .auto_grow(1, SIDE_DRAFT_MAX_LINES)
                 .placeholder("Ask a follow-up")
                 .submit_on_enter(true)
         });
@@ -545,7 +549,7 @@ impl DesktopWindow {
                 (
                     pane.descriptor.id,
                     status,
-                    bound_side_chat_text(&pane.descriptor.title, 36).to_owned(),
+                    bound_side_chat_text(&pane.descriptor.title, TAB_TITLE_BYTES).to_owned(),
                     tooltip,
                 )
             })
@@ -584,7 +588,7 @@ impl DesktopWindow {
         let banner = current.map(|pane| (pane.descriptor.title.clone(), pane.banner()));
         let excerpt = current
             .and_then(|pane| pane.quoted_excerpt.as_ref())
-            .map(|text| bound_side_chat_text(text, 360).to_owned());
+            .map(|text| bound_side_chat_text(text, QUOTE_PREVIEW_BYTES).to_owned());
         let error = current.and_then(|pane| pane.error.clone());
         let live_activity = current
             .filter(|pane| pane.model.session.has_turn_work())
@@ -605,7 +609,7 @@ impl DesktopWindow {
             .h(px(46.))
             .flex_shrink_0()
             .px(px(14.))
-            .gap(px(8.))
+            .gap(px(style::SPACE_M))
             .flex()
             .items_center()
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Side Chat"))
@@ -689,12 +693,12 @@ impl DesktopWindow {
         let mut thread_list = div()
             .id("side-chat-threads")
             .flex()
-            .gap(px(4.))
+            .gap(px(style::SPACE_XS))
             .overflow_x_scroll()
             .flex_shrink_0()
-            .px(px(12.))
-            .pt(px(2.))
-            .pb(px(8.));
+            .px(px(style::SIDE_COLUMN_INSET))
+            .pt(px(style::SPACE_XXS))
+            .pb(px(style::SPACE_M));
         for (id, state, short_title, tooltip) in tabs {
             let active = Some(id) == selected;
             let (ink, state_label) = match state {
@@ -703,12 +707,12 @@ impl DesktopWindow {
                 SideChatStatus::Idle => (t.text.muted, "idle"),
             };
             let icon = match state {
-                SideChatStatus::Running => style::active_dot(px(12.), ink)
+                SideChatStatus::Running => style::active_dot(px(style::ICON_SMALL), ink)
                     .id("side-tab-active")
                     .test_support()
                     .into_any_element(),
                 SideChatStatus::Failed => Icon::new(Lucide::CircleX)
-                    .size(px(12.))
+                    .size(px(style::ICON_SMALL))
                     .text_color(ink)
                     .into_any_element(),
                 SideChatStatus::Idle => Icon::new(Lucide::Circle)
@@ -720,7 +724,7 @@ impl DesktopWindow {
                 .ghost()
                 .small()
                 .h(px(26.))
-                .px(px(8.))
+                .px(px(style::SPACE_M))
                 .gap(px(5.))
                 .flex_shrink_0()
                 .accessibility_label(format!(
@@ -751,8 +755,8 @@ impl DesktopWindow {
         if let Some((title, banner)) = banner {
             panel = panel.child(
                 div()
-                    .px(px(16.))
-                    .py(px(8.))
+                    .px(px(style::SPACE_XL))
+                    .py(px(style::SPACE_M))
                     .flex_shrink_0()
                     .bg(t.surfaces.panel)
                     .border_t_1()
@@ -777,8 +781,8 @@ impl DesktopWindow {
             panel = panel.child(
                 style::SECONDARY
                     .apply(div())
-                    .mx(px(16.))
-                    .mt(px(12.))
+                    .mx(px(style::SPACE_XL))
+                    .mt(px(style::SPACE_L))
                     .pl(px(10.))
                     .border_l_1()
                     .border_color(tone.thread)
@@ -805,8 +809,8 @@ impl DesktopWindow {
                     .flex_shrink_0()
                     .w_full()
                     .bg(t.surfaces.canvas)
-                    .px(px(12.))
-                    .pt(px(6.))
+                    .px(px(style::SIDE_COLUMN_INSET))
+                    .pt(px(style::SPACE_S))
                     .pb(px(ACTIVITY_GAP))
                     .child(
                         style::Measure::column().child(super::status::live_activity_row(
@@ -868,7 +872,13 @@ impl DesktopWindow {
                 )
             });
             if let Some(tray) = queue_tray {
-                panel = panel.child(div().mx(px(12.)).mb(px(6.)).flex_shrink_0().child(tray));
+                panel = panel.child(
+                    div()
+                        .mx(px(style::SIDE_COLUMN_INSET))
+                        .mb(px(style::SPACE_S))
+                        .flex_shrink_0()
+                        .child(tray),
+                );
             }
             let send_label = if empty && can_send_queued {
                 "Send queued"
@@ -894,7 +904,7 @@ impl DesktopWindow {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.send_side_draft(id, window, cx);
                 }));
-            let mut trailing = div().flex().items_center().gap(px(6.));
+            let mut trailing = div().flex().items_center().gap(px(style::SPACE_S));
             if recovery {
                 trailing = trailing.child(
                     Button::new("side-recover-draft")
@@ -927,6 +937,12 @@ impl DesktopWindow {
                 && !textarea_is_composing(&input, window, cx);
             let drop_target = self.controller.clone();
             let paste_target = self.controller.clone();
+            // Kit adds its own xsmall editor inset. Align the attachments and
+            // footer with each other rather than with the editor text.
+            const PANEL_INSET: f32 = 9.;
+            const FOOTER_INSET: f32 = 10.;
+            const FOOTER_MARGIN: f32 = FOOTER_INSET - PANEL_INSET;
+            const EDITOR_MIN_HEIGHT: f32 = 29.;
             let recall_input = input.clone();
             panel = panel.child(
                 div()
@@ -937,23 +953,21 @@ impl DesktopWindow {
                             images::drop_paths(&drop_target, Some(id), paths.0.to_vec(), cx)
                         })
                     })
-                    .mx(px(12.))
-                    .mb(px(12.))
-                    // The xsmall editor adds 4 px of horizontal text inset.
-                    // Keep the footer's independent 10 px inset below.
-                    .px(px(9.))
-                    .py(px(8.))
+                    .mx(px(style::SIDE_COLUMN_INSET))
+                    .mb(px(style::SPACE_L))
+                    .px(px(PANEL_INSET))
+                    .py(px(style::SPACE_M))
                     .flex()
                     .flex_col()
                     .flex_shrink_0()
-                    .gap(px(4.))
+                    .gap(px(style::SPACE_XS))
                     .bg(t.surfaces.panel)
                     .rounded(px(style::RADIUS_L))
                     .border_1()
                     .border_color(t.surfaces.border)
                     .children(self.draft_quotes(Some(id), editable, cx))
                     .when(!draft_images.is_empty(), |d| {
-                        d.child(div().mx(px(1.)).child(attachments(
+                        d.child(div().mx(px(FOOTER_MARGIN)).child(attachments(
                             &self.controller,
                             Some(id),
                             &draft_images,
@@ -965,7 +979,7 @@ impl DesktopWindow {
                         div()
                             .id("side-composer-editor")
                             .test_support()
-                            .min_h(px(29.))
+                            .min_h(px(EDITOR_MIN_HEIGHT))
                             .py(px(3.))
                             .when(can_recall_queued, |d| {
                                 d.key_context("ZevriaQueueRecall").on_action(cx.listener(
@@ -990,7 +1004,7 @@ impl DesktopWindow {
                     )
                     .child(
                         div()
-                            .mx(px(1.))
+                            .mx(px(FOOTER_MARGIN))
                             .flex()
                             .justify_between()
                             .items_center()

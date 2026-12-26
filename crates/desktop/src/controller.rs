@@ -16,7 +16,10 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{sync::watch, task::JoinHandle};
-use zevria_content::PromptImage;
+use zevria_content::{
+    PromptImage,
+    prompt::{MAX_PROMPT_IMAGE_BYTES, MAX_PROMPT_IMAGES},
+};
 use zevria_foundation::{CommandJobId, SideChatId, SubtaskId};
 use zevria_host::{
     Config, SessionStart,
@@ -58,6 +61,27 @@ struct PendingSideChatDraft {
 pub(crate) struct ImageAttachmentTarget {
     slot: SlotId,
     side: Option<SideChatId>,
+}
+
+// Check the incoming batch during decoding and the combined draft on delivery:
+// its contents may have changed while the background worker was running.
+pub(crate) fn check_image_count(count: usize) -> Result<(), String> {
+    if count > MAX_PROMPT_IMAGES {
+        return Err(format!(
+            "Attach at most {MAX_PROMPT_IMAGES} images per message."
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_image_bytes(total: usize) -> Result<(), String> {
+    if total > MAX_PROMPT_IMAGE_BYTES {
+        return Err(format!(
+            "Images exceed the {} MiB per-message limit.",
+            MAX_PROMPT_IMAGE_BYTES / (1024 * 1024)
+        ));
+    }
+    Ok(())
 }
 
 /// Bound at the source, not inferred from whichever inspector is visible
@@ -522,7 +546,6 @@ impl SessionController {
     }
 
     fn attach_images(slot: &mut SessionSlot, side: Option<SideChatId>, images: Vec<PromptImage>) {
-        use zevria_content::prompt::{MAX_PROMPT_IMAGE_BYTES, MAX_PROMPT_IMAGES};
         let (target, side_update) = if let Some(id) = side {
             let pane = slot
                 .model
@@ -537,26 +560,17 @@ impl SessionController {
         } else {
             (&mut slot.draft_images, None)
         };
-        if target.len() + images.len() > MAX_PROMPT_IMAGES {
-            Self::image_attachment_error(
-                slot,
-                side,
-                format!("Attach at most {MAX_PROMPT_IMAGES} images per message."),
-            );
+        if let Err(error) = check_image_count(target.len() + images.len()) {
+            Self::image_attachment_error(slot, side, error);
             return;
         }
-        if target
+        let total = target
             .iter()
             .chain(&images)
             .map(PromptImage::encoded_len)
-            .sum::<usize>()
-            > MAX_PROMPT_IMAGE_BYTES
-        {
-            Self::image_attachment_error(
-                slot,
-                side,
-                "Images exceed the 20 MiB per-message limit.".into(),
-            );
+            .sum();
+        if let Err(error) = check_image_bytes(total) {
+            Self::image_attachment_error(slot, side, error);
             return;
         }
         target.extend(images);
@@ -653,11 +667,10 @@ impl SessionController {
         if self.tick.is_some() {
             return;
         }
+        const ACTIVE_SESSION_REFRESH: Duration = Duration::from_millis(250);
         self.tick = Some(cx.spawn(async move |owner, cx| {
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(250))
-                    .await;
+                cx.background_executor().timer(ACTIVE_SESSION_REFRESH).await;
                 let busy = owner.update(cx, |this, cx| {
                     let now = Instant::now();
                     if let Some(slot) = this.active_mut().filter(|slot| slot.clock_required()) {

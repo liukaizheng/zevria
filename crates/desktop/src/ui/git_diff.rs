@@ -4,8 +4,8 @@
 use super::{
     button::{ActionButton, ButtonRole, ButtonSize},
     git_diff_surface::{
-        DiffControlIds, DiffSplitState, DiffSplitTarget, ParsedFileDiff, SvgDiffState,
-        SvgDiffViewMode, centered_state, line_stats_view, parse_loaded_file_diff,
+        COLLAPSED_CONTEXT_LINES, DiffControlIds, DiffSplitState, DiffSplitTarget, ParsedFileDiff,
+        SvgDiffState, SvgDiffViewMode, centered_state, line_stats_view, parse_loaded_file_diff,
         render_diff_controls, render_svg_diff_mode_toggle, render_svg_diff_surface,
         split_display_path, status_color, svg_fallback_banner,
     },
@@ -964,7 +964,7 @@ impl DesktopWindow {
                     let state = cx.new(|cx| {
                         DiffState::new(files, cx)
                             .with_mode(mode)
-                            .with_context_lines(Some(3))
+                            .with_context_lines(Some(COLLAPSED_CONTEXT_LINES))
                     });
                     (state, false)
                 };
@@ -1492,11 +1492,15 @@ impl DesktopWindow {
                                                             )),
                                                     )
                                                     .children(dir.map(|parent| {
+                                                        const PARENT_PATH_CHARS: usize = 26;
                                                         style::meta()
                                                             .w_full()
                                                             .truncate()
                                                             .text_color(t.text.muted)
-                                                            .child(middle_path(parent, 26))
+                                                            .child(middle_path(
+                                                                parent,
+                                                                PARENT_PATH_CHARS,
+                                                            ))
                                                     })),
                                             )
                                             .child(stats_el),
@@ -1516,7 +1520,7 @@ impl DesktopWindow {
                                 row.child(style::control_focus_ring(
                                     "git-diff-file-focus-ring",
                                     style::RADIUS_M,
-                                    2.,
+                                    style::CONTROL_FOCUS_OUTSET,
                                     cx,
                                 ))
                             }),

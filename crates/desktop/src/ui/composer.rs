@@ -23,7 +23,7 @@ const COMPOSER_INSET: f32 = 12.;
 // vertically, even with appearance(false). Give the toolbar its own inset.
 const EDITOR_INSET: f32 = 4.;
 pub(super) const ACTIVITY_GAP: f32 = 8.;
-const ICON_ACTION_SIZE: f32 = 28.;
+pub(super) const ICON_ACTION_SIZE: f32 = 28.;
 
 pub(super) fn action_button(id: &'static str, role: ButtonRole) -> ActionButton {
     ActionButton::new(id, role).size(ButtonSize::Action)
@@ -44,6 +44,14 @@ pub(super) struct QueueTrayIds {
     pub edit: &'static str,
     pub remove: &'static str,
     pub toggle_expand: &'static str,
+}
+
+impl QueueTrayIds {
+    fn preview(self, row: usize) -> (&'static str, usize) {
+        // The text and its parent share a namespace; preserve distinct GPUI keys.
+        const PREVIEW_OFFSET: usize = 1_000;
+        (self.row, row + PREVIEW_OFFSET)
+    }
 }
 
 pub(super) const ROOT_QUEUE_TRAY_IDS: QueueTrayIds = QueueTrayIds {
@@ -90,6 +98,7 @@ pub(super) fn render_queue_tray(
     let t = palette(cx);
     let tone = tones(cx);
     let total = items.len();
+    const QUEUE_ICON: f32 = 13.;
     let hidden = total.saturating_sub(VISIBLE_ROWS);
     let visible = if expanded {
         total
@@ -99,7 +108,7 @@ pub(super) fn render_queue_tray(
     let mut header = div()
         .flex()
         .items_center()
-        .gap(px(6.))
+        .gap(px(style::SPACE_S))
         .px(px(10.))
         .py(px(5.))
         .border_b_1()
@@ -108,7 +117,7 @@ pub(super) fn render_queue_tray(
         header = header
             .child(
                 Icon::new(Lucide::TriangleAlert)
-                    .size(px(13.))
+                    .size(px(QUEUE_ICON))
                     .text_color(t.feedback.warning),
             )
             .child(
@@ -131,7 +140,7 @@ pub(super) fn render_queue_tray(
         header = header
             .child(
                 Icon::new(Lucide::Clock)
-                    .size(px(13.))
+                    .size(px(QUEUE_ICON))
                     .text_color(t.text.muted),
             )
             .child(
@@ -185,7 +194,7 @@ pub(super) fn render_queue_tray(
             .test_support()
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(px(style::SPACE_S))
             .px(px(10.))
             .py(px(3.))
             .when(index > 0, |d| d.border_t_1().border_color(tone.hairline))
@@ -209,7 +218,7 @@ pub(super) fn render_queue_tray(
         row = row.child(
             style::SECONDARY
                 .apply(div())
-                .id((ids.row, index + 1000))
+                .id(ids.preview(index))
                 .flex_1()
                 .min_w_0()
                 .truncate()
@@ -226,7 +235,7 @@ pub(super) fn render_queue_tray(
             row = row.child(
                 style::meta()
                     .flex_shrink_0()
-                    .px(px(4.))
+                    .px(px(style::SPACE_XS))
                     .rounded(px(style::RADIUS_S))
                     .bg(t.surfaces.overlay)
                     .text_color(t.text.muted)
@@ -251,10 +260,11 @@ pub(super) fn render_queue_tray(
         rows = rows.child(row);
     }
 
+    const EXPANDED_QUEUE_MAX_HEIGHT: f32 = 180.;
     let rows_container = if expanded && hidden > 0 {
         div()
             .id((ElementId::from(ids.container), "scroll"))
-            .max_h(px(180.))
+            .max_h(px(EXPANDED_QUEUE_MAX_HEIGHT))
             .overflow_y_scroll()
             .child(rows)
             .into_any_element()
@@ -297,15 +307,15 @@ pub(super) fn render_queue_tray(
             div()
                 .flex()
                 .items_center()
-                .px(px(6.))
-                .py(px(2.))
+                .px(px(style::SPACE_S))
+                .py(px(style::SPACE_XXS))
                 .border_t_1()
                 .border_color(tone.hairline)
                 .child(
                     Button::new(ids.toggle_expand)
                         .ghost()
                         .xsmall()
-                        .icon(Icon::new(icon).size(px(12.)))
+                        .icon(Icon::new(icon).size(px(style::ICON_SMALL)))
                         .label(label)
                         .disabled(disabled)
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -333,23 +343,24 @@ pub(super) fn stop_turn_button(
     } else {
         "Stop turn"
     };
+    const STOP_MIN_WIDTH: f32 = 75.;
     let square = div().size(px(8.)).when_else(
         side_chat,
         |icon| icon.border_1().border_color(t.feedback.error),
         |icon| icon.bg(t.feedback.error),
     );
     action_button(id, ButtonRole::Stop)
-        .min_w(px(75.))
+        .min_w(px(STOP_MIN_WIDTH))
         .accessibility_label(accessible)
         .child(
             style::LABEL
                 .apply(div())
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(px(style::SPACE_S))
                 .child(
                     div()
-                        .size(px(16.))
+                        .size(px(style::ICON_ACTION))
                         .flex_shrink_0()
                         .flex()
                         .items_center()
@@ -489,7 +500,8 @@ impl DesktopWindow {
                 ));
             }
         }
-        entries.truncate(8);
+        const MAX_COMMAND_COMPLETIONS: usize = 8;
+        entries.truncate(MAX_COMMAND_COMPLETIONS);
         entries
     }
     pub(super) fn active_completions(
@@ -549,13 +561,13 @@ impl DesktopWindow {
             .test_support()
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(px(style::SPACE_M))
             .border_b_1()
             .border_color(tones(cx).hairline)
-            .pb(px(6.))
+            .pb(px(style::SPACE_S))
             .child(
                 Icon::new(Lucide::Pencil)
-                    .size(px(14.))
+                    .size(px(style::ICON_INLINE))
                     .text_color(t.roles.you),
             )
             .child(
@@ -699,10 +711,10 @@ impl DesktopWindow {
             .aria_label("Command and skill completions")
             .absolute()
             .bottom(relative(1.))
-            .mb(px(8.))
+            .mb(px(style::SPACE_M))
             .left_0()
             .w_full()
-            .p(px(4.))
+            .p(px(style::SPACE_XS))
             .rounded(px(style::RADIUS_M))
             .bg(t.surfaces.overlay)
             .shadow_lg()
@@ -721,8 +733,8 @@ impl DesktopWindow {
                 .ghost()
                 .w_full()
                 .h_auto()
-                .px(px(8.))
-                .py(px(8.))
+                .px(px(style::SPACE_M))
+                .py(px(style::SPACE_M))
                 .accessibility_label(format!("{name}, {description}"))
                 .child(
                     div()
@@ -730,7 +742,7 @@ impl DesktopWindow {
                         .min_w_0()
                         .flex()
                         .items_center()
-                        .gap(px(12.))
+                        .gap(px(style::SPACE_L))
                         .child(style::mono().child(name.clone()))
                         .child(
                             style::LABEL
@@ -768,7 +780,7 @@ impl DesktopWindow {
                 .id("composer-shortcut-hints")
                 .test_support()
                 .flex()
-                .gap(px(12.))
+                .gap(px(style::SPACE_L))
                 .child(style::key_hint(Shortcut::ENTER, send_label, cx))
                 .child(style::key_hint(Shortcut::SHIFT_ENTER, "New line", cx))
         });
@@ -839,7 +851,7 @@ impl DesktopWindow {
             .flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(8.))
+            .gap(px(style::SPACE_M))
             .child(
                 images::attach_button("attach-image", editable, cx).on_click(cx.listener(
                     |this, _, _, cx| {
@@ -876,10 +888,10 @@ impl DesktopWindow {
                     .apply(Toggle::new(id))
                     .h(px(24.))
                     .w(px(width))
-                    .gap(px(6.))
+                    .gap(px(style::SPACE_S))
                     .rounded(px(style::RADIUS_S))
                     .text_color(ink)
-                    .icon(Icon::new(icon).size(px(14.)).text_color(ink))
+                    .icon(Icon::new(icon).size(px(style::ICON_INLINE)).text_color(ink))
                     .label(label)
                     .checked(selected)
                     .tooltip(format!("Next turn runs in {label} mode"))
@@ -901,7 +913,7 @@ impl DesktopWindow {
                 .border_1()
                 .border_color(t.surfaces.border)
                 .bg(t.surfaces.canvas)
-                .p(px(2.))
+                .p(px(style::SPACE_XXS))
                 .child(
                     group.on_click(cx.listener(move |this, values: &Vec<bool>, _, cx| {
                         let value = if values.first().copied() != Some(mode == SessionMode::Build) {
@@ -920,7 +932,7 @@ impl DesktopWindow {
                     .small()
                     .size(px(ICON_ACTION_SIZE))
                     .text_color(t.text.secondary)
-                    .icon(Icon::new(Lucide::Waypoints).size(px(16.)))
+                    .icon(Icon::new(Lucide::Waypoints).size(px(style::ICON_ACTION)))
                     // Kit also uses an icon-only Toggle's tooltip as its accessible name.
                     .tooltip("Orchestrate subtasks")
                     .checked(orchestrate)
@@ -945,7 +957,7 @@ impl DesktopWindow {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(8.))
+            .gap(px(style::SPACE_M))
             .child(leading)
             .child(div().flex_1().min_w_0());
         let (inline_hints, stacked_hints) = if self.compact {
@@ -1001,13 +1013,17 @@ impl DesktopWindow {
         }
         div()
             .px(px(style::COLUMN_INSET))
-            .pt(px(if compact_top { ACTIVITY_GAP } else { 12. }))
-            .pb(px(16.))
+            .pt(px(if compact_top {
+                ACTIVITY_GAP
+            } else {
+                style::SPACE_L
+            }))
+            .pb(px(style::SPACE_XL))
             .child(
                 style::Measure::column()
                     .id("composer-column")
                     .test_support()
-                    .children(queue_tray.map(|tray| div().mb(px(6.)).child(tray)))
+                    .children(queue_tray.map(|tray| div().mb(px(style::SPACE_S)).child(tray)))
                     .child(field),
             )
             .into_any_element()
@@ -1037,7 +1053,7 @@ pub(super) fn attachments(
         .test_support()
         .flex()
         .flex_wrap()
-        .gap(px(4.));
+        .gap(px(style::SPACE_XS));
     for (index, image) in items.iter().enumerate() {
         let (width, height) = image.dimensions();
         let format = image.mime_type().trim_start_matches("image/");
@@ -1046,8 +1062,8 @@ pub(super) fn attachments(
             div()
                 .flex()
                 .items_center()
-                .gap(px(2.))
-                .pl(px(6.))
+                .gap(px(style::SPACE_XXS))
+                .pl(px(style::SPACE_S))
                 .rounded(px(style::RADIUS_S))
                 .border_1()
                 .border_color(tones(cx).hairline)

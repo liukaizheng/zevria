@@ -27,7 +27,7 @@ use zevria_presentation::{
     },
 };
 
-pub(in crate::ui) const MIN_SPLIT_WIDTH: f32 = 640.;
+const MIN_SPLIT_WIDTH: f32 = 640.;
 const MAX_HISTORY: usize = 32;
 
 /// Only a fresh /open expression may parse a trailing line number. Resolved
@@ -176,6 +176,12 @@ impl SourceMark {
             ],
             cx,
         );
+    }
+}
+
+impl layout::Geometry {
+    pub(in crate::ui) fn allows_file_split(self) -> bool {
+        self.file_content() >= MIN_SPLIT_WIDTH
     }
 }
 
@@ -416,7 +422,7 @@ impl DesktopWindow {
         cx: &mut Context<Self>,
     ) {
         let can_focus = self.panels(cx).active(Pane::File);
-        let split_allowed = self.geometry(window, cx).file_content() >= MIN_SPLIT_WIDTH;
+        let split_allowed = self.geometry(window, cx).allows_file_split();
         let Some(v) = self
             .files
             .viewer
@@ -474,12 +480,14 @@ impl DesktopWindow {
         let initial_jump = file.line_range(resume.unwrap_or(jump_line)).unwrap_or(0..0);
         let scroll_line =
             resume.or_else(|| (explicit_line || matched.is_some()).then_some(jump_line));
+        // Limit syntax work on the UI thread, not the size of a file that can open.
+        const MAX_HIGHLIGHT_BYTES: usize = 256 * 1024;
         let editor = cx.new(|cx| {
             let mut e = EditorState::new(window, cx)
                 .line_number(true)
                 .soft_wrap(false);
             e.set_readonly(true, cx);
-            if file.text().len() <= 256 * 1024
+            if file.text().len() <= MAX_HIGHLIGHT_BYTES
                 && let Some(lang) = highlighter_language_for_path(&file.path)
             {
                 e.set_highlighter(lang, cx);
@@ -847,8 +855,7 @@ impl DesktopWindow {
         }) else {
             return;
         };
-        if mode == FileViewMode::Split && self.geometry(window, cx).file_content() < MIN_SPLIT_WIDTH
-        {
+        if mode == FileViewMode::Split && !self.geometry(window, cx).allows_file_split() {
             return;
         }
         if !mode.shows_preview() {
@@ -886,11 +893,11 @@ impl DesktopWindow {
 
     pub(in crate::ui) fn constrain_file_split_width(
         &mut self,
-        main_width: f32,
+        geometry: layout::Geometry,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if main_width < MIN_SPLIT_WIDTH
+        if !geometry.allows_file_split()
             && let Some(v) = self.files.viewer.as_mut().filter(|v| v.split())
         {
             let source_focused = v
@@ -1138,9 +1145,10 @@ impl DesktopWindow {
                 p.reveal_pending(&l.file, cx);
             }
             if p.anchor_highlight.is_some() {
+                const ANCHOR_HIGHLIGHT: Duration = Duration::from_millis(1150);
                 let generation = p.anchor_generation;
                 let id = p.text_view.entity_id();
-                let delay = cx.background_executor().timer(Duration::from_millis(1150));
+                let delay = cx.background_executor().timer(ANCHOR_HIGHLIGHT);
                 cx.spawn_in(window, async move |this, cx| {
                     delay.await;
                     let _ = this.update(cx, |this, cx| {

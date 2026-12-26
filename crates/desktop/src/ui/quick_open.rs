@@ -131,6 +131,7 @@ pub(super) fn snapshot_body(
     controller: &Entity<SessionController>,
     cx: &App,
 ) -> AnyElement {
+    const SNAPSHOT_MAX_HEIGHT: f32 = 176.;
     let request = target.map(|target| OpenSnapshot {
         target,
         reference: item.clone(),
@@ -146,7 +147,7 @@ pub(super) fn snapshot_body(
         .child(
             style::mono()
                 .id(("quote-code", index))
-                .max_h(px(176.))
+                .max_h(px(SNAPSHOT_MAX_HEIGHT))
                 .overflow_scroll()
                 .child(item.excerpt.clone()),
         )
@@ -154,7 +155,7 @@ pub(super) fn snapshot_body(
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.))
+                .gap(px(style::SPACE_M))
                 .child(
                     style::meta()
                         .text_color(palette(cx).text.muted)
@@ -199,11 +200,12 @@ impl DesktopWindow {
             return None;
         }
         let target = self.controller.read(cx).file_quote_target(side)?;
+        const DRAFT_QUOTES_MAX_HEIGHT: f32 = 154.;
         let mut strip = div()
             .id("draft-quotes")
             .flex()
             .flex_col()
-            .max_h(px(154.))
+            .max_h(px(DRAFT_QUOTES_MAX_HEIGHT))
             .overflow_y_scroll();
         for (index, item) in files.iter().enumerate() {
             let open = self
@@ -584,7 +586,19 @@ impl DesktopWindow {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        const TOP_OFFSET: f32 = 64.;
+        const SIDE_MARGIN: f32 = 32.;
+        const MAX_WIDTH: f32 = 620.;
+        const ROW_HEIGHT: f32 = 32.;
+        // Reserve the search row, note, padding and space around the sheet.
+        const NON_LIST_HEIGHT: f32 = 210.;
+        const MIN_LIST_HEIGHT: f32 = 84.;
+        const MAX_LIST_HEIGHT: f32 = 430.;
         let p = self.files.picker.as_ref()?;
+        let viewport = window.viewport_size();
+        let sheet_width = (f32::from(viewport.width) - 2. * SIDE_MARGIN).min(MAX_WIDTH);
+        let list_height =
+            (f32::from(viewport.height) - NON_LIST_HEIGHT).clamp(MIN_LIST_HEIGHT, MAX_LIST_HEIGHT);
         let t = palette(cx);
         let mut list = div()
             .id("file-results")
@@ -592,9 +606,7 @@ impl DesktopWindow {
             .flex_col()
             .overflow_y_scroll()
             .track_scroll(&p.scroll)
-            .max_h(px(
-                (f32::from(window.viewport_size().height) - 210.).clamp(84., 430.)
-            ));
+            .max_h(px(list_height));
         for (i, path) in p.results.iter().enumerate() {
             let (dir, base) = path.rsplit_once('/').unwrap_or(("", path));
             list = list.child(
@@ -603,7 +615,7 @@ impl DesktopWindow {
                     .flex()
                     .items_center()
                     .flex_shrink_0()
-                    .h(px(32.))
+                    .h(px(ROW_HEIGHT))
                     .px(px(10.))
                     .gap(px(10.))
                     .rounded(px(style::RADIUS_M))
@@ -632,11 +644,11 @@ impl DesktopWindow {
         let sheet = div()
             .id("quick-open")
             .key_context("ZevriaQuickOpen")
-            .w(px((f32::from(window.viewport_size().width) - 64.).min(620.)))
+            .w(px(sheet_width))
             .flex()
             .flex_col()
-            .p(px(12.))
-            .gap(px(8.))
+            .p(px(style::SPACE_L))
+            .gap(px(style::SPACE_M))
             .bg(t.surfaces.overlay)
             .shadow_lg()
             .rounded(px(style::RADIUS_L))
@@ -650,7 +662,7 @@ impl DesktopWindow {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(style::SPACE_M))
                     .child(
                         div()
                             .flex_1()
@@ -678,7 +690,7 @@ impl DesktopWindow {
                 .flex()
                 .justify_center()
                 .items_start()
-                .pt(px(64.))
+                .pt(px(TOP_OFFSET))
                 .child(sheet)
                 .into_any_element(),
         )

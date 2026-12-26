@@ -23,6 +23,63 @@ use gpui_kit::{prelude::*, *};
 use zevria_foundation::{QuestionAnswerValue, QuestionPromptKind, QuestionRequestId, TurnId};
 use zevria_presentation::question::{QuestionPage, allows_other, display_value};
 
+const MAX_ANSWER_LINES: usize = 4;
+
+// Keep the same per-question numbering in the answer and preview namespaces.
+fn option_key(question: usize, option: usize) -> usize {
+    const QUESTION_STRIDE: usize = 1_000;
+    question * QUESTION_STRIDE + option
+}
+
+/// Height governs density independently of the transcript's horizontal mode.
+struct QuestionLayout {
+    compact: bool,
+    max_height: f32,
+    preview_height: f32,
+    spacing: f32,
+    inset_x: f32,
+    inset_y: f32,
+}
+
+impl QuestionLayout {
+    const CHOICES_WIDTH: f32 = 320.;
+
+    fn compute(height: f32, has_details: bool, compact: bool) -> Self {
+        const SHORT_VIEWPORT: f32 = 640.;
+        const NORMAL_RATIO: f32 = 0.60;
+        const ROOMY_RATIO: f32 = 0.70;
+        const SURROUNDING_HEIGHT: f32 = 150.; // leave the session visible
+        const MIN_BUDGET: f32 = 140.;
+        let short = height < SHORT_VIEWPORT;
+        let ratio = if has_details || short {
+            ROOMY_RATIO
+        } else {
+            NORMAL_RATIO
+        };
+        Self {
+            compact,
+            max_height: (height * ratio).min((height - SURROUNDING_HEIGHT).max(MIN_BUDGET)),
+            // A stacked preview must share the vertical budget with the choices.
+            preview_height: if compact { 208. } else { 288. },
+            spacing: if short {
+                style::SPACE_M
+            } else {
+                style::SPACE_XL
+            },
+            inset_x: if compact {
+                style::SPACE_M
+            } else {
+                style::COLUMN_INSET
+            },
+            inset_y: if short {
+                style::SPACE_XS
+            } else {
+                style::SPACE_L
+            },
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct ChoiceNoteTarget {
     slot: SlotId,
@@ -188,7 +245,7 @@ impl DesktopWindow {
         for (index, value) in values.into_iter().enumerate() {
             let request_id = request_id.clone();
             let input = cx.new(|cx| {
-                let mut input = TextareaState::new(window, cx).auto_grow(1, 4);
+                let mut input = TextareaState::new(window, cx).auto_grow(1, MAX_ANSWER_LINES);
                 let end = value.len();
                 input.set_value(value, window, cx);
                 input.set_selected_range(end..end, cx);
@@ -236,7 +293,7 @@ impl DesktopWindow {
         };
         let input = cx.new(|cx| {
             let mut input = TextareaState::new(window, cx)
-                .auto_grow(1, 4)
+                .auto_grow(1, MAX_ANSWER_LINES)
                 .placeholder("Add a note to this choice");
             let end = draft.len();
             input.set_value(draft, window, cx);
@@ -329,6 +386,7 @@ impl DesktopWindow {
 
     fn question_preview(
         &self,
+        layout: &QuestionLayout,
         prompt: usize,
         option: Option<usize>,
         label: Option<&str>,
@@ -341,12 +399,12 @@ impl DesktopWindow {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(style::SPACE_M))
             .border_color(tones(cx).hairline);
-        let pane = if self.compact {
-            pane.w_full().border_t_1().pt(px(12.))
+        let pane = if layout.compact {
+            pane.w_full().border_t_1().pt(px(style::SPACE_L))
         } else {
-            pane.flex_1().border_l_1().pl(px(16.))
+            pane.flex_1().border_l_1().pl(px(style::SPACE_XL))
         };
         let state =
             option.and_then(|option| self.question_ui.details.get(prompt)?.get(option)?.as_ref());
@@ -355,10 +413,10 @@ impl DesktopWindow {
                 "preview-{:?}-{prompt}-{option:?}",
                 self.question_ui.id
             )))
-            .max_h(px(if self.compact { 208. } else { 288. }))
+            .max_h(px(layout.preview_height))
             .min_w_0()
             .overflow_y_scroll();
-        pane.when(self.compact, |pane| {
+        pane.when(layout.compact, |pane| {
             pane.child(
                 Button::new("return-to-choices")
                     .small()
@@ -410,7 +468,7 @@ impl DesktopWindow {
         let reviewing = form.reviewing();
         let page = form.page;
         let height = f32::from(window.viewport_size().height);
-        let short = height < 640.;
+        let layout = QuestionLayout::compute(height, form.request.has_details(), self.compact);
         let scroll = &self.question_ui.fields;
         let mut fields = div()
             .id(SharedString::from(format!(
@@ -424,7 +482,7 @@ impl DesktopWindow {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(8.));
+            .gap(px(style::SPACE_M));
         let jump = |target: usize| {
             let request = form.request.id.clone();
             move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
@@ -444,7 +502,7 @@ impl DesktopWindow {
             .items_center()
             .min_w_0()
             .flex_shrink_0()
-            .gap(px(8.));
+            .gap(px(style::SPACE_M));
         if reviewing {
             navigation = navigation.child(
                 style::HEADINGS[0]
@@ -459,7 +517,7 @@ impl DesktopWindow {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(4.))
+                    .gap(px(style::SPACE_XS))
                     .child(
                         style::CHROME
                             .apply(div())
@@ -490,7 +548,7 @@ impl DesktopWindow {
                         .flex()
                         .flex_shrink_0()
                         .items_start()
-                        .gap(px(8.))
+                        .gap(px(style::SPACE_M))
                         .child(block)
                         .child(
                             Button::new(("revise-question", i))
@@ -520,7 +578,7 @@ impl DesktopWindow {
                     .overflow_x_scroll()
                     .min_w_0()
                     .flex()
-                    .gap(px(4.));
+                    .gap(px(style::SPACE_XS));
                 for i in 0..count {
                     let status = match form.answer_at(i) {
                         Some(a) if a.answer.is_none() => " –",
@@ -549,7 +607,11 @@ impl DesktopWindow {
                 }
                 navigation = navigation.child(numbers);
             }
-            let mut field = div().flex().flex_col().flex_shrink_0().gap(px(8.));
+            let mut field = div()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .gap(px(style::SPACE_M));
             field = field.child(
                 style::HEADINGS[0]
                     .apply(div())
@@ -559,9 +621,11 @@ impl DesktopWindow {
                     .child(question.header.clone()),
             );
             if let Some(source) = &form.request.source_label {
-                let inline = self.compact
-                    || count > 4
-                    || source.chars().count() > 24
+                const MAX_NAV_QUESTIONS: usize = 4;
+                const MAX_NAV_SOURCE_CHARS: usize = 24;
+                let inline = layout.compact
+                    || count > MAX_NAV_QUESTIONS
+                    || source.chars().count() > MAX_NAV_SOURCE_CHARS
                     || source.contains('\n');
                 let source = style::SECONDARY
                     .apply(div())
@@ -591,7 +655,7 @@ impl DesktopWindow {
                 .flex()
                 .flex_col()
                 .flex_shrink_0()
-                .gap(px(8.))
+                .gap(px(style::SPACE_M))
                 .min_w_0();
             for (option_index, option) in question.options.iter().enumerate() {
                 let label = div()
@@ -600,7 +664,7 @@ impl DesktopWindow {
                     .items_start()
                     .min_w_0()
                     .flex_1()
-                    .gap(px(4.))
+                    .gap(px(style::SPACE_XS))
                     .child(
                         style::CHROME
                             .apply(div())
@@ -626,22 +690,23 @@ impl DesktopWindow {
                         }
                     })
                 });
+                let key = option_key(index, option_index);
                 let choice = if multiple {
-                    Checkbox::new(("question-option", index * 1000 + option_index))
+                    Checkbox::new(("question-option", key))
                         .checked(checked)
                         .disabled(pending)
                         .w_full()
-                        .py(px(4.))
+                        .py(px(style::SPACE_XS))
                         .accessibility_label(option.label.clone())
                         .child(label)
                         .on_change(on_change)
                         .into_any_element()
                 } else {
-                    Radio::new(("question-option", index * 1000 + option_index))
+                    Radio::new(("question-option", key))
                         .checked(checked)
                         .disabled(pending)
                         .w_full()
-                        .py(px(4.))
+                        .py(px(style::SPACE_XS))
                         .accessibility_label(option.label.clone())
                         .child(label)
                         .on_change(on_change)
@@ -651,13 +716,13 @@ impl DesktopWindow {
                     let mut row = div()
                         .flex()
                         .items_center()
-                        .gap(px(4.))
+                        .gap(px(style::SPACE_XS))
                         .flex_shrink_0()
                         .child(div().flex_1().min_w_0().child(choice));
                     if option.detail.is_some() {
                         let request_id = form.request.id.clone();
                         row = row.child(
-                            Button::new(("question-preview-option", index * 1000 + option_index))
+                            Button::new(("question-preview-option", key))
                                 .ghost()
                                 .small()
                                 .flex_shrink_0()
@@ -805,9 +870,14 @@ impl DesktopWindow {
             }
             if has_details {
                 let option = preview.and_then(|i| question.options.get(i));
-                let pane =
-                    self.question_preview(index, preview, option.map(|o| o.label.as_str()), cx);
-                fields = if self.compact {
+                let pane = self.question_preview(
+                    &layout,
+                    index,
+                    preview,
+                    option.map(|o| o.label.as_str()),
+                    cx,
+                );
+                fields = if layout.compact {
                     fields.child(choices.w_full()).child(pane)
                 } else {
                     fields.child(
@@ -816,8 +886,8 @@ impl DesktopWindow {
                             .flex()
                             .flex_shrink_0()
                             .items_start()
-                            .gap(px(16.))
-                            .child(choices.w(px(320.)))
+                            .gap(px(style::SPACE_XL))
+                            .child(choices.w(px(QuestionLayout::CHOICES_WIDTH)))
                             .child(pane),
                     )
                 };
@@ -825,19 +895,12 @@ impl DesktopWindow {
                 fields = fields.child(choices);
             }
         }
-        let max_height = (height
-            * if form.request.has_details() || short {
-                0.70
-            } else {
-                0.60
-            })
-        .min((height - 150.).max(140.));
         let mut dialog = style::sheet(cx)
             .w_full()
             .max_w(px(style::COLUMN))
-            .max_h(px(max_height))
-            .p(px(if short { 8. } else { 16. }))
-            .gap(px(if short { 8. } else { 16. }))
+            .max_h(px(layout.max_height))
+            .p(px(layout.spacing))
+            .gap(px(layout.spacing))
             .track_focus(&self.question_focus)
             .child(navigation)
             .child(fields);
@@ -885,7 +948,7 @@ impl DesktopWindow {
             .flex_wrap()
             .items_center()
             .justify_end()
-            .gap(px(8.))
+            .gap(px(style::SPACE_M))
             .child(
                 Button::new("stop-question-turn")
                     .ghost()
@@ -922,7 +985,7 @@ impl DesktopWindow {
                     .on_click(cx.listener(jump(if reviewing { count - 1 } else { index - 1 }))),
             );
         }
-        if !self.compact {
+        if !layout.compact {
             buttons = buttons.child(style::key_hint(Shortcut::CONFIRM, "", cx));
         }
         Some(
@@ -930,14 +993,23 @@ impl DesktopWindow {
                 .id("question-dialog")
                 .test_support()
                 .flex_shrink_0()
-                .px(px(if self.compact {
-                    8.
-                } else {
-                    style::COLUMN_INSET
-                }))
-                .py(px(if short { 4. } else { 12. }))
+                .px(px(layout.inset_x))
+                .py(px(layout.inset_y))
                 .child(style::Measure::column().child(dialog.child(buttons.child(answer_button))))
                 .into_any_element(),
         )
     }
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn question_density_is_independent_of_stacked_details() {
+    let short = QuestionLayout::compute(639., false, false);
+    assert_eq!((short.spacing, short.preview_height), (8., 288.));
+    assert_eq!(short.max_height, 639. * 0.70);
+    let narrow = QuestionLayout::compute(640., false, true);
+    assert_eq!((narrow.spacing, narrow.preview_height), (16., 208.));
+    assert_eq!(narrow.max_height, 384.);
+    assert_eq!(QuestionLayout::compute(640., true, false).max_height, 448.);
+    assert_eq!(QuestionLayout::compute(480., true, true).max_height, 330.);
 }

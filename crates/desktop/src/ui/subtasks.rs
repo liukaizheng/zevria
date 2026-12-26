@@ -78,8 +78,8 @@ impl DesktopWindow {
             .min_h_0()
             .flex()
             .flex_col()
-            .gap(px(2.))
-            .px(px(12.))
+            .gap(px(style::SPACE_XXS))
+            .px(px(style::SPACE_L))
             .pb(px(10.))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let delta = if Shortcut::UP.is_pressed(&event.keystroke) {
@@ -175,7 +175,7 @@ impl DesktopWindow {
                                     .h_auto()
                                     .justify_start()
                                     .pl(px(10.))
-                                    .pr(px(8.))
+                                    .pr(px(style::SPACE_M))
                                     .py(px(7.))
                                     .track_focus(&focus)
                                     .focus_ring(false)
@@ -194,13 +194,19 @@ impl DesktopWindow {
                                 row.child(style::control_focus_ring(
                                     "subtask-focus-ring",
                                     style::RADIUS_M,
-                                    2.,
+                                    style::CONTROL_FOCUS_OUTSET,
                                     cx,
                                 ))
                             }),
                     )
                     .when(conversation, |root| {
-                        root.child(div().mx(px(8.)).my(px(6.)).h(px(1.)).bg(t.surfaces.border))
+                        root.child(
+                            div()
+                                .mx(px(style::SPACE_M))
+                                .my(px(style::SPACE_S))
+                                .h(px(1.))
+                                .bg(t.surfaces.border),
+                        )
                     }),
             );
         }
@@ -254,7 +260,7 @@ fn subtask_row(child: &ChildPane, ink: Hsla, cx: &App) -> Div {
                 .w(px(ICON_WIDTH))
                 .flex()
                 .justify_center()
-                .pt(px(4.))
+                .pt(px(style::SPACE_XS))
                 .flex_shrink_0()
                 .child(style::inspector_status(icon, ink, cx)),
         )
@@ -268,7 +274,7 @@ fn subtask_row(child: &ChildPane, ink: Hsla, cx: &App) -> Div {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(px(style::SPACE_M))
                         .child(
                             style::label()
                                 .flex_shrink_0()

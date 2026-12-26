@@ -19,6 +19,19 @@ pub(super) struct FindState {
     _events: Subscription,
 }
 
+impl FindState {
+    pub(super) fn count_label(&self) -> String {
+        let count = self.matches.len();
+        if count == 0 {
+            "0 / 0".into()
+        } else if count == MATCH_LIMIT {
+            format!("{} / {count}+", self.active + 1)
+        } else {
+            format!("{} / {count}", self.active + 1)
+        }
+    }
+}
+
 impl DesktopWindow {
     pub(in crate::ui) fn find_in_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.file_actions_allowed(cx) {

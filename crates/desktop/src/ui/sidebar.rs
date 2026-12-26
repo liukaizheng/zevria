@@ -29,6 +29,8 @@ pub(super) enum LeftSidebarTab {
     Files,
 }
 
+const WORKSPACE_PATH_CHARS: usize = 34;
+
 pub(super) struct SidebarResize;
 
 impl Render for SidebarResize {
@@ -82,13 +84,9 @@ impl DesktopWindow {
     ) {
         let viewport = f32::from(window.viewport_size().width);
         let pair = self.panels(cx).right.is_some();
-        let max_width = if pair {
-            (viewport - 2. * layout::MIN_PANE).clamp(style::SIDEBAR_MIN, style::SIDEBAR_MAX)
-        } else {
-            (viewport - layout::MIN_PANE).clamp(style::SIDEBAR_MIN, style::SIDEBAR_MAX)
-        };
         let desired = f32::from(pointer_x + self.sidebar_drag_offset);
-        self.sidebar_custom_width = Some(desired.clamp(style::SIDEBAR_MIN, max_width));
+        let (_, width) = layout::clamp_sidebar_width(Some(desired), viewport, pair);
+        self.sidebar_custom_width = Some(width);
         cx.notify();
     }
 
@@ -135,8 +133,8 @@ impl DesktopWindow {
             .test_support()
             .flex()
             .items_center()
-            .gap(px(2.))
-            .p(px(2.))
+            .gap(px(style::SPACE_XXS))
+            .p(px(style::SPACE_XXS))
             .rounded(px(style::RADIUS_M))
             .bg(t.surfaces.canvas)
             .border_1()
@@ -147,7 +145,7 @@ impl DesktopWindow {
                     .xsmall()
                     .flex_1()
                     .min_w_0()
-                    .icon(Icon::new(Lucide::MessageSquare).size(px(12.)))
+                    .icon(Icon::new(Lucide::MessageSquare).size(px(style::ICON_SMALL)))
                     .label("Sessions")
                     .selected(tab == LeftSidebarTab::Sessions)
                     .when(tab == LeftSidebarTab::Sessions, |b| {
@@ -167,7 +165,7 @@ impl DesktopWindow {
                     .xsmall()
                     .flex_1()
                     .min_w_0()
-                    .icon(Icon::new(Lucide::FolderTree).size(px(12.)))
+                    .icon(Icon::new(Lucide::FolderTree).size(px(style::ICON_SMALL)))
                     .label("Files")
                     .selected(tab == LeftSidebarTab::Files)
                     .when(tab == LeftSidebarTab::Files, |b| b.bg(tone.list_selected))
@@ -222,9 +220,9 @@ impl DesktopWindow {
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .px(px(12.))
-            .py(px(12.))
+            .gap(px(style::SPACE_M))
+            .px(px(style::SPACE_L))
+            .py(px(style::SPACE_L))
             .bg(t.surfaces.panel)
             .border_r_1()
             .border_color(t.surfaces.border)
@@ -233,10 +231,10 @@ impl DesktopWindow {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .px(px(8.))
-                    .pt(px(4.))
-                    .pb(px(12.))
+                    .gap(px(style::SPACE_M))
+                    .px(px(style::SPACE_M))
+                    .pt(px(style::SPACE_XS))
+                    .pb(px(style::SPACE_L))
                     .border_b_1()
                     .border_color(tone.hairline)
                     .child(
@@ -260,7 +258,7 @@ impl DesktopWindow {
                                     .tooltip(move |w, cx| {
                                         Tooltip::new(full_path.clone()).build(w, cx)
                                     })
-                                    .child(middle_path(&workspace, 34)),
+                                    .child(middle_path(&workspace, WORKSPACE_PATH_CHARS)),
                             ),
                     )
                     .child(
@@ -298,8 +296,8 @@ impl DesktopWindow {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(2.))
-            .pb(px(4.))
+            .gap(px(style::SPACE_XXS))
+            .pb(px(style::SPACE_XS))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let step = if Shortcut::UP.is_pressed(&event.keystroke) {
                     -1isize
@@ -413,7 +411,7 @@ impl DesktopWindow {
         if controller.show_sessions && controller.sessions.is_empty() {
             listing = listing.child(
                 style::meta()
-                    .px(px(8.))
+                    .px(px(style::SPACE_M))
                     .text_color(t.text.muted)
                     .child("Earlier sessions in this workspace appear here."),
             );
@@ -442,7 +440,7 @@ impl DesktopWindow {
                             .min_w_0()
                             .flex()
                             .items_center()
-                            .gap(px(8.))
+                            .gap(px(style::SPACE_M))
                             .child(
                                 style::CHROME
                                     .apply(div())
@@ -550,7 +548,7 @@ fn background_row(
     div()
         .flex()
         .items_center()
-        .gap(px(2.))
+        .gap(px(style::SPACE_XXS))
         .child(
             Button::new(("active-session", id.0))
                 .ghost()
@@ -639,6 +637,7 @@ pub(super) fn middle_path(path: &str, limit: usize) -> String {
     if chars.len() <= limit {
         return path.into();
     }
+    // Give the filename and nearest parents the last two thirds.
     let start = limit / 3;
     format!(
         "{}…{}",

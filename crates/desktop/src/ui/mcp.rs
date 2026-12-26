@@ -182,12 +182,12 @@ impl DesktopWindow {
             .bg(p.surfaces.panel)
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(style::SPACE_M))
             .text_color(p.text.primary)
             .child(
                 div()
-                    .px(px(12.))
-                    .py(px(8.))
+                    .px(px(style::SPACE_L))
+                    .py(px(style::SPACE_M))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -197,7 +197,7 @@ impl DesktopWindow {
         if let Some(notice) = notice {
             panel = panel.child(
                 div()
-                    .px(px(12.))
+                    .px(px(style::SPACE_L))
                     .text_color(p.feedback.warning)
                     .child(notice),
             );
@@ -205,7 +205,7 @@ impl DesktopWindow {
         if loading {
             panel = panel.child(
                 div()
-                    .px(px(12.))
+                    .px(px(style::SPACE_L))
                     .text_color(p.text.muted)
                     .child("Updating MCP servers…"),
             );
@@ -216,12 +216,13 @@ impl DesktopWindow {
             .overflow_y_scroll()
             .min_h(px(0.))
             .flex_1()
-            .px(px(12.))
-            .pb(px(16.))
+            .px(px(style::SPACE_L))
+            .pb(px(style::SPACE_XL))
             .flex()
             .flex_col()
-            .gap(px(8.));
+            .gap(px(style::SPACE_M));
         if let Some((server, prompt)) = draft {
+            const ARGUMENT_MAX_LINES: usize = 3;
             let key = (server.clone(), prompt.name.clone());
             if self.mcp_ui.draft_key.as_ref() != Some(&key) {
                 self.mcp_ui.draft_key = Some(key);
@@ -234,7 +235,7 @@ impl DesktopWindow {
                             arg.name.clone(),
                             cx.new(|cx| {
                                 TextareaState::new(window, cx)
-                                    .auto_grow(1, 3)
+                                    .auto_grow(1, ARGUMENT_MAX_LINES)
                                     .placeholder(label)
                             }),
                         )
@@ -258,7 +259,7 @@ impl DesktopWindow {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(4.))
+                        .gap(px(style::SPACE_XS))
                         .child(label.clone())
                         .child(Textarea::new(field).small().aria_label(label).w_full()),
                 );
@@ -324,16 +325,17 @@ impl DesktopWindow {
                     );
                 }
                 if let Some(instr) = detail.instructions {
+                    const INSTRUCTION_PREVIEW_CHARS: usize = 420;
                     body = body.child(div().text_color(p.text.muted).child(format!(
                         "Instructions: {}",
-                        instr.chars().take(420).collect::<String>()
+                        instr.chars().take(INSTRUCTION_PREVIEW_CHARS).collect::<String>()
                     )));
                 }
                 let mut tabs = div()
                     .flex()
                     .items_center()
-                    .gap(px(2.))
-                    .p(px(2.))
+                    .gap(px(style::SPACE_XXS))
+                    .p(px(style::SPACE_XXS))
                     .rounded(px(style::RADIUS_M))
                     .border_1()
                     .border_color(p.surfaces.border)
@@ -371,7 +373,7 @@ impl DesktopWindow {
                                 div()
                                     .border_t_1()
                                     .border_color(p.surfaces.border)
-                                    .pt(px(6.))
+                                    .pt(px(style::SPACE_S))
                                     .child(tool.name.clone())
                                     .child(div().text_color(p.text.muted).child(tool_policy(&tool)))
                                     .child(
@@ -466,10 +468,10 @@ impl DesktopWindow {
                     let row = div()
                         .border_b_1()
                         .border_color(p.surfaces.border)
-                        .pb(px(8.))
+                        .pb(px(style::SPACE_M))
                         .flex()
                         .flex_col()
-                        .gap(px(4.))
+                        .gap(px(style::SPACE_XS))
                         .child(
                             div()
                                 .flex()
@@ -505,7 +507,7 @@ impl DesktopWindow {
                         .child(
                             div()
                                 .flex()
-                                .gap(px(6.))
+                                .gap(px(style::SPACE_S))
                                 .child(
                                     Button::new(("mcp-toggle-server", index))
                                         .small()

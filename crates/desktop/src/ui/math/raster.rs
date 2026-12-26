@@ -10,6 +10,9 @@ use ttf_parser::{Face, GlyphId, OutlineBuilder};
 
 pub(super) const MAX_RASTER_SIDE: u32 = 4096;
 pub(super) const MAX_RASTER_PIXELS: u64 = 4_000_000;
+// Device pixels, independent of the logical font size and display scale.
+const PATH_STROKE_PX: f32 = 1.5;
+const EDGE_PADDING_PX: f32 = 1.; // transparent antialiasing guard on each side
 
 static FONT_BYTES: LazyLock<HashMap<FontId, Cow<'static, [u8]>>> = LazyLock::new(|| {
     use FontId::*;
@@ -101,8 +104,10 @@ pub(super) fn effective_color(color: TexColor, inherited: [f32; 4]) -> [f32; 4] 
 /// A cheap, allocation-free lower bound for rejecting impossible device sizes.
 /// Actual ink overhangs are checked again by the rasterizer before allocation.
 pub(super) fn fits_layout(formula: &Formula, em: f32, scale: f32) -> bool {
-    let width = (formula.width * f64::from(em) * f64::from(scale)).ceil() + 2.;
-    let height = ((formula.height + formula.depth) * f64::from(em) * f64::from(scale)).ceil() + 2.;
+    let padding = 2. * f64::from(EDGE_PADDING_PX);
+    let width = (formula.width * f64::from(em) * f64::from(scale)).ceil() + padding;
+    let height =
+        ((formula.height + formula.depth) * f64::from(em) * f64::from(scale)).ceil() + padding;
     width.is_finite()
         && height.is_finite()
         && width > 0.
@@ -259,7 +264,7 @@ pub(super) fn rasterize(
     ];
     for item in &ink {
         let b = item.path.bounds();
-        let margin = if item.stroke { 0.75 } else { 0. };
+        let margin = if item.stroke { PATH_STROKE_PX / 2. } else { 0. };
         bounds[0] = bounds[0].min(b.left() - margin);
         bounds[1] = bounds[1].min(b.top() - margin);
         bounds[2] = bounds[2].max(b.right() + margin);
@@ -268,10 +273,10 @@ pub(super) fn rasterize(
     if !bounds.iter().all(|x| x.is_finite()) {
         return None;
     }
-    let left = bounds[0].floor() - 1.;
-    let top = bounds[1].floor() - 1.;
-    let width = (bounds[2].ceil() + 1. - left) as u32;
-    let height = (bounds[3].ceil() + 1. - top) as u32;
+    let left = bounds[0].floor() - EDGE_PADDING_PX;
+    let top = bounds[1].floor() - EDGE_PADDING_PX;
+    let width = (bounds[2].ceil() + EDGE_PADDING_PX - left) as u32;
+    let height = (bounds[3].ceil() + EDGE_PADDING_PX - top) as u32;
     if width > MAX_RASTER_SIDE
         || height > MAX_RASTER_SIDE
         || u64::from(width) * u64::from(height) > MAX_RASTER_PIXELS
@@ -290,7 +295,7 @@ pub(super) fn rasterize(
                 &item.path,
                 &paint,
                 &Stroke {
-                    width: 1.5,
+                    width: PATH_STROKE_PX,
                     ..Stroke::default()
                 },
                 transform,
@@ -435,6 +440,20 @@ mod tests {
         assert_eq!(u64::from(r.width) * u64::from(r.height), MAX_RASTER_PIXELS);
         assert!(rasterize(&square, 1999., 1., [1.; 4]).is_none());
     }
+    #[test]
+    fn fractional_scales_leave_transparent_device_edges() {
+        let formula = typeset(r"\left(\sqrt{\frac{x}{y}}\right)", true).unwrap();
+        for scale in [1.25, 1.5, 1.75] {
+            let r = rasterize(&formula, 19.4, scale, [1.; 4]).unwrap();
+            for (i, pixel) in r.bgra.as_chunks::<4>().0.iter().enumerate() {
+                let (x, y) = (i as u32 % r.width, i as u32 / r.width);
+                if x == 0 || y == 0 || x + 1 == r.width || y + 1 == r.height {
+                    assert_eq!(pixel[3], 0, "edge ({x}, {y}) at {scale}x");
+                }
+            }
+        }
+    }
+
     #[test]
     fn checked_in_ink_signatures() {
         // Exact-resolution coverage/ink bounds pin baseline positioning, rules,

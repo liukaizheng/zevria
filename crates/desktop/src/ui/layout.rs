@@ -77,29 +77,44 @@ impl Panels {
     }
 }
 
-pub(super) const MIN_PANE: f32 = 360.;
+// Pane widths and viewport breakpoints are in GPUI logical pixels.
+const MIN_PANE: f32 = 360.;
+const DRAWER_REVEAL: f32 = 48.; // leave a strip of the underlying pane visible
+pub(super) const SIDEBAR_AUTO_SHOW_WIDTH: f32 = 900.;
+pub(super) const INSPECTOR_MIN_WIDTH: f32 = 400.;
+pub(super) const FILE_BORDER: f32 = 1.;
 
-/// Resolve whether the left sidebar can dock at `width` and what width it takes.
+/// The default sidebar docks at full width beside a pair. A dragged sidebar
+/// may shrink to its minimum instead, but must still leave both panes usable.
 pub(super) fn clamp_sidebar_width(custom: Option<f32>, width: f32, pair: bool) -> (bool, f32) {
-    match custom {
-        None => {
-            let can_dock = !pair || width >= style::SIDEBAR + 2. * MIN_PANE;
-            let dock_width = style::SIDEBAR.min((width - MIN_PANE).max(style::SIDEBAR_MIN));
-            (can_dock, dock_width)
-        }
-        Some(custom) => {
-            let desired = custom.clamp(style::SIDEBAR_MIN, style::SIDEBAR_MAX);
-            if pair {
-                let max_dock = width - 2. * MIN_PANE;
-                let can_dock = max_dock >= style::SIDEBAR_MIN;
-                let dock_width = desired.min(max_dock.max(style::SIDEBAR_MIN));
-                (can_dock, dock_width)
-            } else {
-                let max_dock = (width - MIN_PANE).max(style::SIDEBAR_MIN);
-                (true, desired.min(max_dock))
-            }
-        }
+    let pair_width = 2. * MIN_PANE;
+    let Some(desired) = custom else {
+        let can_dock = !pair || width >= style::SIDEBAR + pair_width;
+        let dock_width = style::SIDEBAR.min((width - MIN_PANE).max(style::SIDEBAR_MIN));
+        return (can_dock, dock_width);
+    };
+    let available = width - if pair { pair_width } else { MIN_PANE };
+    let max_width = available.clamp(style::SIDEBAR_MIN, style::SIDEBAR_MAX);
+    (
+        !pair || available >= style::SIDEBAR_MIN,
+        desired.clamp(style::SIDEBAR_MIN, max_width),
+    )
+}
+
+fn inspector_layout(pane: Pane, viewport: f32, available: f32) -> (f32, bool) {
+    const MCP_WIDTH: f32 = 375.;
+    const INSPECTOR_RATIO: f32 = 0.36;
+    const INSPECTOR_MAX_WIDTH: f32 = 560.;
+    const MIN_MAIN_DOCKED: f32 = 560.;
+    // MCP always docks. Other inspectors size against the whole window but
+    // must leave enough reading room *after* subtracting a docked sidebar.
+    if pane == Pane::Mcp {
+        return (MCP_WIDTH.min(available), false);
     }
+    let width = (viewport * INSPECTOR_RATIO)
+        .clamp(INSPECTOR_MIN_WIDTH, INSPECTOR_MAX_WIDTH)
+        .min(available);
+    (width, available - width < MIN_MAIN_DOCKED)
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -112,7 +127,8 @@ pub(super) struct Geometry {
     pub inspector: f32,
     pub overlay: bool,
     pub file: f32,
-    pub file_max: f32,
+    file_min: f32,
+    file_max: f32,
 }
 
 #[derive(Default)]
@@ -126,8 +142,21 @@ struct Widths {
 }
 
 impl Geometry {
+    pub fn compact_transcript(self) -> bool {
+        const FULL_TRANSCRIPT_WIDTH: f32 = 760.;
+        self.main < FULL_TRANSCRIPT_WIDTH
+    }
+
+    pub fn docked_sidebar_width(self) -> f32 {
+        if self.sidebar { self.sidebar_width } else { 0. }
+    }
+
+    pub fn clamp_file_width(self, desired: f32) -> f32 {
+        desired.clamp(self.file_min, self.file_max)
+    }
+
     pub fn file_content(self) -> f32 {
-        (self.file - 1.).max(0.)
+        (self.file - FILE_BORDER).max(0.)
     }
 }
 
@@ -144,7 +173,7 @@ impl Panels {
         let sidebar_width = if sidebar {
             dock_width
         } else if sidebar_overlay {
-            desired_overlay.min((width - 48.).max(style::SIDEBAR_MIN))
+            desired_overlay.min((width - DRAWER_REVEAL).max(style::SIDEBAR_MIN))
         } else {
             0.
         };
@@ -168,8 +197,8 @@ impl Panels {
             ..Default::default()
         };
         if self.shows(Pane::File) {
-            let min = MIN_PANE.min(available / 2.);
-            let max = available - min;
+            result.file_min = MIN_PANE.min(available / 2.);
+            result.file_max = available - result.file_min;
             // At 1240 - 256 the two natural reading widths are 564 and 420.
             let file = if pair {
                 let conversation = if self.shows(Pane::Side) {
@@ -177,15 +206,11 @@ impl Panels {
                 } else {
                     compute_side_chat_layout(available, None, None, false).width
                 };
-                widths
-                    .file
-                    .unwrap_or(available - conversation)
-                    .clamp(min, max)
+                result.clamp_file_width(widths.file.unwrap_or(available - conversation))
             } else {
                 available
             };
             result.file = file;
-            result.file_max = max;
             result.main = available - file;
             if self.shows(Pane::Side) {
                 result.side.width = result.main;
@@ -195,14 +220,8 @@ impl Panels {
             if !side.overlay {
                 result.main -= side.width;
             }
-        } else if pair {
-            result.inspector = if self.right == Some(Pane::Mcp) {
-                375.
-            } else {
-                (width * 0.36).clamp(400., 560.)
-            }
-            .min(available);
-            result.overlay = self.right != Some(Pane::Mcp) && available - result.inspector < 560.;
+        } else if let Some(pane) = self.right {
+            (result.inspector, result.overlay) = inspector_layout(pane, width, available);
             if !result.overlay {
                 result.main -= result.inspector;
             }
@@ -434,10 +453,36 @@ mod tests {
                         ..Default::default()
                     },
                 );
-                assert_eq!(g.file_content() >= 640., file == 641.);
+                assert_eq!(g.file_content(), file - 1.);
+                assert_eq!(g.allows_file_split(), file == 641.);
             }
         }
     }
+    #[test]
+    fn inspector_docks_only_with_room_for_the_transcript_except_mcp() {
+        let layout = |pane, width| {
+            Panels::resolve(
+                Workspace::Session,
+                Layer::Body,
+                Some(pane),
+                None,
+                false,
+                false,
+            )
+            .geometry(width, false, Widths::default())
+        };
+        let narrow = layout(Pane::Plan, 959.);
+        assert!(narrow.overlay);
+        assert_eq!((narrow.inspector, narrow.main), (400., 959.));
+        let docked = layout(Pane::Jobs, 960.);
+        assert!(!docked.overlay);
+        assert_eq!((docked.inspector, docked.main), (400., 560.));
+        assert_eq!(layout(Pane::Subtasks, 1920.).inspector, 560.);
+        let mcp = layout(Pane::Mcp, 720.);
+        assert!(!mcp.overlay);
+        assert_eq!((mcp.inspector, mcp.main), (375., 345.));
+    }
+
     #[test]
     fn parked_inspectors_and_modal_layers_never_gain_background_actions() {
         for pane in [Pane::Jobs, Pane::Mcp, Pane::Subtasks, Pane::Side] {
@@ -466,6 +511,9 @@ mod tests {
             false,
             false,
         );
+        assert_eq!(clamp_sidebar_width(Some(340.), 939., true), (false, 220.));
+        assert_eq!(clamp_sidebar_width(Some(340.), 940., true), (true, 220.));
+        assert_eq!(clamp_sidebar_width(None, 940., true), (false, 256.));
         // Custom sidebar width docks cleanly when room permits and clamps on narrower windows.
         let wide = pair_panels.geometry(
             1240.,

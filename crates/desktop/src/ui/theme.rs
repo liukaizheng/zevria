@@ -7,6 +7,9 @@ use gpui_kit::{
 };
 use zevria_theme::{Rgb, ZevriaTheme};
 
+const MIN_TEXT_CONTRAST: f32 = 4.5;
+const MIN_UI_CONTRAST: f32 = 3.;
+
 #[derive(Clone, Copy, Debug)]
 pub struct Interaction {
     pub hover: Hsla,
@@ -39,12 +42,18 @@ impl SyntaxPalette {
         let preproc = vivid_syntax_ink(t.feedback.error, surfaces, dark, -12.0);
         let type_ = vivid_syntax_ink(t.syntax.r#type, surfaces, dark, 8.0);
         let comment = quantize_srgb(seek(t.syntax.comment, t.text.secondary, |ink| {
-            surfaces.iter().all(|bg| contrast(ink, *bg) >= 4.5)
+            surfaces
+                .iter()
+                .all(|bg| contrast(ink, *bg) >= MIN_TEXT_CONTRAST)
         }));
         let punctuation = quantize_srgb(seek(
             t.text.secondary.mix_oklab(t.text.muted, 0.45),
             t.text.secondary,
-            |ink| surfaces.iter().all(|bg| contrast(ink, *bg) >= 4.5),
+            |ink| {
+                surfaces
+                    .iter()
+                    .all(|bg| contrast(ink, *bg) >= MIN_TEXT_CONTRAST)
+            },
         ));
         Self {
             keyword: vivid_syntax_ink(t.syntax.keyword, surfaces, dark, 0.0),
@@ -215,7 +224,7 @@ impl Tones {
                     t.feedback.info,
                 ]
                 .into_iter()
-                .all(|ink| contrast(ink, background) >= 4.5)
+                .all(|ink| contrast(ink, background) >= MIN_TEXT_CONTRAST)
             })
         };
         let (hover_seed, pressed_seed) = if dark {
@@ -244,7 +253,7 @@ impl Tones {
                 |bg| {
                     [ink, t.text.primary, t.text.secondary]
                         .into_iter()
-                        .all(|fg| contrast(fg, bg) >= 4.5)
+                        .all(|fg| contrast(fg, bg) >= MIN_TEXT_CONTRAST)
                 },
             )
         };
@@ -269,19 +278,19 @@ impl Tones {
                     t.feedback.error,
                 ]
                 .into_iter()
-                .all(|ink| contrast(ink, bg) >= 4.5)
+                .all(|ink| contrast(ink, bg) >= MIN_TEXT_CONTRAST)
             },
         );
         let stderr = seek(t.feedback.warning, t.text.primary, |ink| {
             [t.surfaces.canvas, t.surfaces.panel]
                 .into_iter()
-                .all(|bg| contrast(ink, bg) >= 4.5)
+                .all(|bg| contrast(ink, bg) >= MIN_TEXT_CONTRAST)
         });
         let graph_lane = |seed: Hsla| {
             seek(seed, t.text.primary, |ink| {
                 [t.surfaces.canvas, t.surfaces.panel, list_selected]
                     .into_iter()
-                    .all(|bg| contrast(ink, bg) >= 3.)
+                    .all(|bg| contrast(ink, bg) >= MIN_UI_CONTRAST)
             })
         };
         let graph_lanes = [
@@ -297,7 +306,7 @@ impl Tones {
         Self {
             pencil,
             thread: seek(t.surfaces.border, t.surfaces.border_strong, |ink| {
-                contrast(ink, t.surfaces.canvas) >= 3.
+                contrast(ink, t.surfaces.canvas) >= MIN_UI_CONTRAST
             }),
             focus: seek(t.surfaces.selection_background, t.text.primary, |ink| {
                 [
@@ -307,7 +316,7 @@ impl Tones {
                     list_selected,
                 ]
                 .into_iter()
-                .all(|bg| contrast(ink, bg) >= 3.)
+                .all(|bg| contrast(ink, bg) >= MIN_UI_CONTRAST)
             }),
             hairline: t.surfaces.border.mix_oklab(t.surfaces.canvas, 0.55),
             hover: transcript_surface(hover_seed),
@@ -455,7 +464,8 @@ fn gamut_clamp_oklch(lightness: f32, chroma: f32, hue_deg: f32) -> Hsla {
     let mut lin = oklch_to_linear_rgb(lightness, chroma, hue_deg);
     if !in_gamut(lin) {
         let (mut lo, mut hi) = (0.0f32, chroma);
-        for _ in 0..24 {
+        const CHROMA_BISECTIONS: usize = 24;
+        for _ in 0..CHROMA_BISECTIONS {
             let mid = (lo + hi) * 0.5;
             if in_gamut(oklch_to_linear_rgb(lightness, mid, hue_deg)) {
                 lo = mid;
@@ -477,22 +487,27 @@ fn vivid_syntax_ink(seed: Hsla, surfaces: [Hsla; 3], dark: bool, hue_shift_deg: 
     let target_chroma = chroma.max(if dark { 0.155 } else { 0.165 });
     let start_l = if dark { 0.74 } else { 0.49 };
     let step_l = if dark { 0.01 } else { -0.01 };
-    for step in 0..60 {
+    const LIGHTNESS_STEPS: usize = 60;
+    const FADE_STEPS: usize = 100;
+    for step in 0..LIGHTNESS_STEPS {
         let lightness = (start_l + step as f32 * step_l).clamp(0.18, 0.95);
         let candidate = gamut_clamp_oklch(lightness, target_chroma, hue);
         if surfaces.iter().all(|bg| contrast(candidate, *bg) >= 4.55) {
             return candidate;
         }
     }
-    for step in 0..=100 {
-        let frac = step as f32 / 100.0;
+    for step in 0..=FADE_STEPS {
+        let frac = step as f32 / FADE_STEPS as f32;
         let lightness = if dark {
             (0.95 + 0.05 * frac).min(1.0)
         } else {
             (0.18 * (1.0 - frac)).max(0.0)
         };
         let candidate = gamut_clamp_oklch(lightness, target_chroma * (1.0 - frac), hue);
-        if surfaces.iter().all(|bg| contrast(candidate, *bg) >= 4.5) {
+        if surfaces
+            .iter()
+            .all(|bg| contrast(candidate, *bg) >= MIN_TEXT_CONTRAST)
+        {
             return candidate;
         }
     }
@@ -512,7 +527,7 @@ fn derive_disabled_surface(t: ZevriaTheme<Hsla>, dark: bool) -> (Hsla, Hsla, Hsl
     let fg = quantize_srgb(seek(
         t.text.muted.mix_oklab(bg, 0.75),
         t.text.muted,
-        |ink| contrast(ink, bg) >= 3.0,
+        |ink| contrast(ink, bg) >= MIN_UI_CONTRAST,
     ));
     (bg, fg, border)
 }
@@ -523,41 +538,43 @@ fn derive_accent_button(
     canvas: Hsla,
     disabled: (Hsla, Hsla, Hsla),
 ) -> ButtonColors {
+    const DARK_ACCENT_TARGET: f32 = 5.0;
     let (l0, c0, h0) = rgb_to_oklch(seed);
-    let passes =
-        |bg: Hsla, min_ratio: f32| contrast(bg, fg) >= min_ratio && contrast(bg, canvas) >= 4.5;
+    let passes = |bg: Hsla, min_ratio: f32| {
+        contrast(bg, fg) >= min_ratio && contrast(bg, canvas) >= MIN_TEXT_CONTRAST
+    };
     let (bg, bg_hover, bg_active) = if dark {
         let target_c = c0.max(0.125);
-        let mut base = if l0 >= 0.68 && c0 >= 0.12 && passes(seed, 5.0) {
+        let mut base = if l0 >= 0.68 && c0 >= 0.12 && passes(seed, DARK_ACCENT_TARGET) {
             seed
         } else {
             gamut_clamp_oklch(l0.max(0.70), target_c, h0)
         };
         let (mut l, c, h) = rgb_to_oklch(base);
-        while !passes(base, 5.0) && l < 0.94 {
+        while !passes(base, DARK_ACCENT_TARGET) && l < 0.94 {
             l = (l + 0.01).min(0.94);
             base = gamut_clamp_oklch(l, c, h);
         }
-        if !passes(base, 4.5) {
+        if !passes(base, MIN_TEXT_CONTRAST) {
             base = seed;
             l = l0;
         }
         let mut hover_l = (l + 0.045).min(0.95);
         let mut hover = gamut_clamp_oklch(hover_l, c * 0.94, h);
-        while !passes(hover, 4.5) && hover_l < 0.98 {
+        while !passes(hover, MIN_TEXT_CONTRAST) && hover_l < 0.98 {
             hover_l = (hover_l + 0.01).min(0.98);
             hover = gamut_clamp_oklch(hover_l, c * 0.94, h);
         }
-        if !passes(hover, 4.5) {
+        if !passes(hover, MIN_TEXT_CONTRAST) {
             hover = base;
         }
         let mut active_l = (l - 0.065).max(0.56);
         let mut active = gamut_clamp_oklch(active_l, c * 1.04, h);
-        while !passes(active, 4.5) && active_l < l {
+        while !passes(active, MIN_TEXT_CONTRAST) && active_l < l {
             active_l = (active_l + 0.01).min(l);
             active = gamut_clamp_oklch(active_l, c * 1.04, h);
         }
-        if !passes(active, 4.5) {
+        if !passes(active, MIN_TEXT_CONTRAST) {
             active = base;
         }
         (base, hover, active)
@@ -569,7 +586,7 @@ fn derive_accent_button(
             l = (l - 0.01).max(0.20);
             base = gamut_clamp_oklch(l, target_c, h0);
         }
-        if !passes(base, 4.5) {
+        if !passes(base, MIN_TEXT_CONTRAST) {
             base = seed;
             l = l0;
         }
@@ -577,8 +594,16 @@ fn derive_accent_button(
         let hover = gamut_clamp_oklch(hover_l, target_c * 1.04, h0);
         let active_l = (l - 0.095).max(0.12);
         let active = gamut_clamp_oklch(active_l, target_c * 1.08, h0);
-        let hover = if passes(hover, 4.5) { hover } else { base };
-        let active = if passes(active, 4.5) { active } else { hover };
+        let hover = if passes(hover, MIN_TEXT_CONTRAST) {
+            hover
+        } else {
+            base
+        };
+        let active = if passes(active, MIN_TEXT_CONTRAST) {
+            active
+        } else {
+            hover
+        };
         (base, hover, active)
     };
     ButtonColors {
@@ -612,8 +637,10 @@ fn derive_neutral_primary(
             gamut_clamp_oklch((l - 0.05).max(0.12), c, h),
         )
     };
-    let bg_hover = seek(bg_hover, bg, |cand| contrast(cand, fg) >= 4.5);
-    let bg_active = seek(bg_active, bg, |cand| contrast(cand, fg) >= 4.5);
+    let bg_hover = seek(bg_hover, bg, |cand| contrast(cand, fg) >= MIN_TEXT_CONTRAST);
+    let bg_active = seek(bg_active, bg, |cand| {
+        contrast(cand, fg) >= MIN_TEXT_CONTRAST
+    });
     ButtonColors {
         bg,
         bg_hover,
@@ -654,7 +681,7 @@ fn derive_secondary_button(
     };
     let ensure_fg = |cand: Hsla| {
         quantize_srgb(seek(cand, t.surfaces.overlay, |surface| {
-            contrast(t.text.primary, surface) >= 4.5
+            contrast(t.text.primary, surface) >= MIN_TEXT_CONTRAST
         }))
     };
     ButtonColors {
@@ -687,10 +714,10 @@ fn derive_stop_button(
         .bg_active
         .mix_oklab(danger_bg, if dark { 0.80 } else { 0.82 });
     let bg_hover = quantize_srgb(seek(hover_wash, secondary.bg_hover, |bg| {
-        contrast(t.text.primary, bg) >= 4.5
+        contrast(t.text.primary, bg) >= MIN_TEXT_CONTRAST
     }));
     let bg_active = quantize_srgb(seek(active_wash, secondary.bg_active, |bg| {
-        contrast(t.text.primary, bg) >= 4.5
+        contrast(t.text.primary, bg) >= MIN_TEXT_CONTRAST
     }));
     let border_hover =
         quantize_srgb(danger_bg.mix_oklab(secondary.border_hover, if dark { 0.65 } else { 0.55 }));
@@ -722,7 +749,7 @@ fn derive_control_surfaces(t: ZevriaTheme<Hsla>, dark: bool) -> (Hsla, Hsla) {
         quantize_srgb(seek(surface, t.surfaces.panel, |bg| {
             [t.text.primary, t.text.secondary]
                 .into_iter()
-                .all(|ink| contrast(ink, bg) >= 4.5)
+                .all(|ink| contrast(ink, bg) >= MIN_TEXT_CONTRAST)
         }))
     };
     (readable(hover_seed), readable(pressed_seed))

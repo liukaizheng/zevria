@@ -16,6 +16,9 @@ use gpui_kit::component::{
 use gpui_kit::{prelude::*, *};
 use zevria_workflow::PlanDecision;
 
+const PLAN_INSET: f32 = 24.;
+const TITLE_LINES: f32 = 2.;
+
 impl DesktopWindow {
     fn copy_plan(&mut self, cx: &mut Context<Self>) {
         let workflow = &self.controller.read(cx).model().root.workflow;
@@ -79,10 +82,10 @@ impl DesktopWindow {
             )
             .child(
                 div()
-                    .p(px(24.))
+                    .p(px(PLAN_INSET))
                     .flex()
                     .flex_col()
-                    .gap(px(8.))
+                    .gap(px(style::SPACE_M))
                     .child(
                         div()
                             .flex()
@@ -115,7 +118,7 @@ impl DesktopWindow {
                     .child(
                         style::HEADINGS[0]
                             .apply(div())
-                            .max_h(px(48.))
+                            .max_h(px(TITLE_LINES * style::HEADINGS[0].leading))
                             .overflow_hidden()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
@@ -131,8 +134,8 @@ impl DesktopWindow {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .px(px(24.))
-                    .pb(px(24.))
+                    .px(px(PLAN_INSET))
+                    .pb(px(PLAN_INSET))
                     .child(
                         div()
                             .id("plan-review-body")
@@ -186,10 +189,10 @@ impl DesktopWindow {
             )
             .child(
                 div()
-                    .p(px(16.))
+                    .p(px(style::SPACE_XL))
                     .flex()
                     .flex_col()
-                    .gap(px(8.))
+                    .gap(px(style::SPACE_M))
                     .border_t_1()
                     .border_color(tones(cx).hairline)
                     .child(
