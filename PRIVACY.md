@@ -61,9 +61,18 @@ In addition to ordinary model requests, Zevria can make these requests:
   than waiting for the first request. The handshake sends authentication and
   configured routing headers and exposes ordinary connection metadata, but not
   instructions, tools or conversation content. HTTP-only and Anthropic profiles
-  do not prewarm. Default keepalive pings can maintain an already-open WebSocket
-  during user/tool pauses; `network.websocket_keepalive_seconds = 0` disables
-  those pings. Keepalive alone never opens a connection early.
+  do not prewarm.
+
+- **WebSocket keepalive:** on an open socket, Zevria sends an empty Ping after
+  30 seconds without a successful client write by default, even while receiving
+  output or waiting for a tool or user. `network.websocket_keepalive_seconds = 0`
+  disables proactive Pings but not replies to server Pings. Keepalive sends no
+  prompt and never opens or reconnects a socket in the background.
+
+- **Responses recovery:** after a disconnect, including one reported by a relay
+  during streaming, Zevria can resend the full prepared request within its retry
+  budget. This replays the input rather than sending the unfinished answer back
+  for continuation. Generation and provider-hosted operations may be billed again.
 
 - **Anthropic prompt cache keepalive:** disabled by default. Setting
   `prompt_cache_keepalive: true` on an `anthropic.messages` provider allows

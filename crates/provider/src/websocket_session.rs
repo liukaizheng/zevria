@@ -270,13 +270,15 @@ async fn pump_socket(
     events: mpsc::Sender<OpenAiWebSocketInbound>,
     terminal: watch::Sender<Option<OpenAiWebSocketTerminalCategory>>,
 ) {
-    let mut last_frame = tokio::time::Instant::now();
-    let keepalive_sleep = tokio::time::sleep_until(last_frame + keepalive);
+    // A busy response can be entirely one-way. Only successful writes postpone
+    // the next Ping; recheck at wakeup rather than rearming on every write.
+    let mut last_sent = tokio::time::Instant::now();
+    let keepalive_sleep = tokio::time::sleep_until(last_sent + keepalive);
     tokio::pin!(keepalive_sleep);
     let category = loop {
         tokio::select! {
             _ = &mut keepalive_sleep, if !keepalive.is_zero() => {
-                let deadline = last_frame + keepalive;
+                let deadline = last_sent + keepalive;
                 if tokio::time::Instant::now() < deadline {
                     keepalive_sleep.as_mut().reset(deadline);
                     continue;
@@ -286,8 +288,8 @@ async fn pump_socket(
                     let _ = forward_event(&events, OpenAiWebSocketInbound::Error(error));
                     break OpenAiWebSocketTerminalCategory::SendError;
                 }
-                last_frame = tokio::time::Instant::now();
-                keepalive_sleep.as_mut().reset(last_frame + keepalive);
+                last_sent = tokio::time::Instant::now();
+                keepalive_sleep.as_mut().reset(last_sent + keepalive);
             }
             command = commands.recv() => {
                 let Some(command) = command else {
@@ -300,7 +302,7 @@ async fn pump_socket(
                         }
                         match socket.send(message).await {
                             Ok(()) => {
-                                last_frame = tokio::time::Instant::now();
+                                last_sent = tokio::time::Instant::now();
                                 let _ = result.send(Ok(()));
                             }
                             Err(error) => {
@@ -313,9 +315,6 @@ async fn pump_socket(
                 }
             }
             incoming = socket.next() => {
-                if matches!(incoming, Some(Ok(_))) {
-                    last_frame = tokio::time::Instant::now();
-                }
                 match incoming {
                     Some(Ok(WebSocketMessage::Ping(payload))) => {
                         if let Err(error) = socket.send(WebSocketMessage::Pong(payload)).await {
@@ -328,7 +327,7 @@ async fn pump_socket(
                             .unwrap_or(OpenAiWebSocketTerminalCategory::PongError);
                             break category;
                         }
-                        last_frame = tokio::time::Instant::now();
+                        last_sent = tokio::time::Instant::now();
                     }
                     Some(Ok(WebSocketMessage::Pong(_))) => {}
                     Some(Ok(message @ (WebSocketMessage::Text(_)

@@ -3847,11 +3847,22 @@ async fn provider_reconnects_and_replays_prompt_after_idle_drop() {
     server.await.expect("server task should finish");
 }
 
+const STREAM_CLOSED_MESSAGE: &str =
+    "stream error: stream disconnected before completion: stream closed before response.completed";
+
+fn stream_closed_error() -> Value {
+    json!({"type":"error", "error":{
+        "type":"server_error", "code":"request_timeout", "message":STREAM_CLOSED_MESSAGE
+    }})
+}
+
 #[test]
 fn upstream_disconnect_matcher_targets_transport_failures_only() {
     for message in [
         "HTTP 200 websocket: close 1006 (abnormal closure): unexpected EOF",
         "websocket: close 1006 (abnormal closure): unexpected EOF",
+        STREAM_CLOSED_MESSAGE,
+        "Stream closed before response.completed",
         "upstream read failed: unexpected EOF",
         "Connection reset by peer",
         // The exact failures observed in a real relay session.
@@ -3864,7 +3875,7 @@ fn upstream_disconnect_matcher_targets_transport_failures_only() {
         "write: broken pipe",
     ] {
         assert!(
-            message_reports_upstream_disconnect(message),
+            upstream_disconnect_marker(message).is_some(),
             "should classify as a transport failure: {message}"
         );
     }
@@ -3872,9 +3883,13 @@ fn upstream_disconnect_matcher_targets_transport_failures_only() {
         "context_too_large: Your input exceeds the context window of this model.",
         "previous_response_not_found: response is no longer cached",
         "invalid_api_key: Incorrect API key provided",
+        "request_timeout: request timed out",
+        "stream error: incomplete response",
+        "stream disconnected before completion",
+        "stream closed before response.created",
     ] {
         assert!(
-            !message_reports_upstream_disconnect(message),
+            upstream_disconnect_marker(message).is_none(),
             "should classify as a rejection: {message}"
         );
     }

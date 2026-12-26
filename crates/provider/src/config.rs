@@ -336,7 +336,8 @@ pub struct NetworkConfig {
     pub request_start_timeout_seconds: u64,
     pub stall_warning_seconds: u64,
     pub response_idle_timeout_seconds: u64,
-    /// Ping an already-open idle WebSocket; zero disables the timer.
+    /// Ping an open WebSocket after this many seconds without a successful
+    /// client write, even during streaming. Zero disables proactive Pings only.
     pub websocket_keepalive_seconds: u64,
     /// Best-effort idle WebSocket establishment before a model request.
     pub prewarm: bool,

@@ -105,16 +105,18 @@ pub(crate) fn is_websocket_disconnect(error: &anyhow::Error) -> bool {
     error.downcast_ref::<WebSocketDisconnected>().is_some()
 }
 
-/// Whether a server-sent failure message describes a dead transport rather
+/// Return only a fixed diagnostic marker, never relay prefixes or account data.
+/// A server-sent failure message can describe a dead transport rather
 /// than a rejected request. Relays that proxy the Responses API report their
 /// own upstream websocket dying in-band — for example gorilla/websocket's
 /// "websocket: close 1006 (abnormal closure): unexpected EOF" — instead of
 /// dropping our socket. Those turns are as recoverable as a local disconnect,
 /// so they get the same reconnect-and-replay treatment. Anything else (quota,
 /// context size, auth, ...) is a genuine rejection and must fail fast.
-pub(crate) fn message_reports_upstream_disconnect(message: &str) -> bool {
+pub(crate) fn upstream_disconnect_marker(message: &str) -> Option<&'static str> {
     let message = message.to_ascii_lowercase();
-    [
+    let markers = [
+        "stream closed before response.completed",
         "close 1006",
         "abnormal closure",
         "unexpected eof",
@@ -124,13 +126,15 @@ pub(crate) fn message_reports_upstream_disconnect(message: &str) -> bool {
         "closed upstream",
         "requires http replay",
         "broken pipe",
-    ]
-    .iter()
-    .any(|marker| message.contains(marker))
-        || (message.contains("timed out")
-            && ["upstream", "websocket", "connection"]
-                .iter()
-                .any(|marker| message.contains(marker)))
+    ];
+    if let Some(marker) = markers.into_iter().find(|marker| message.contains(marker)) {
+        return Some(marker);
+    }
+    (message.contains("timed out")
+        && ["upstream", "websocket", "connection"]
+            .iter()
+            .any(|marker| message.contains(marker)))
+    .then_some("upstream transport timed out")
 }
 
 /// Whether a server error event says the chained `previous_response_id` no

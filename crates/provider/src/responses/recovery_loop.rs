@@ -239,6 +239,12 @@ impl RecoveryDriver for ResponsesRecovery<'_> {
         result
     }
 
+    fn failure_transport(&self) -> (&'static str, Option<u64>) {
+        let generation = (self.attempt_transport == OpenAiTransport::WebSocket)
+            .then_some(self.openai.responses_transport.ws.socket_generation);
+        (self.attempt_transport.as_str(), generation)
+    }
+
     fn before_retry(&mut self, failure: &AttemptFailure) -> anyhow::Result<()> {
         if self.attempt_transport == OpenAiTransport::WebSocket
             && failure.class != FailureClass::Credential

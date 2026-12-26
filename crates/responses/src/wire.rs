@@ -24,6 +24,8 @@ pub struct ErrorEvent {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ErrorPayload {
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
     pub code: Option<String>,
     pub message: Option<String>,
 }

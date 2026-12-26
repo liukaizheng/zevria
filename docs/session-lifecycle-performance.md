@@ -288,21 +288,21 @@ multi-call baseline and verify cached-input fractions do not fall. If the model
 still never batches, keep the switch and treat new guidance or a model-visible
 batch tool as a separate decision.
 
-### 1.2 — Idle WebSocket keepalive
+### 1.2 — WebSocket keepalive during outbound idle time
 
-The socket pump now sends a Ping after one interval without any frame sent or
-received. `network.websocket_keepalive_seconds` defaults to 30; `0` disables it.
-The value follows the network policy through initial establishment and reconnect.
-Ping-send failure ends the pump; missing pongs alone do not. Pongs stay inside the
-pump and cannot reset response-progress deadlines. No early connection, detached
-reconnect task, instruction or request-body changes are introduced.
+`network.websocket_keepalive_seconds` defaults to 30. The pump measures time
+since startup or the last successful client write (request, Ping or Pong), not
+the last incoming frame. This keeps Pings active during long one-way responses.
+`0` disables proactive Pings only. A failed write ends the pump; missing Pongs
+alone do not. Keepalive never opens a connection or reconnects in the background.
+It changes neither the request body nor the model progress deadline.
 
-Short-interval loopback tests cover parked pings, invisible pongs, missing-pong
-survival, disabled keepalive and response watchdog expiry despite active ping/
-pong traffic. Gateway acceptance remains pending: look for incremental requests
-after more than 300 seconds idle and fewer reconnect invalidations, without a
-cached-input fraction drop. If neither improves, record that the gateway ignores
-control frames rather than adding increasingly aggressive keepalive policy.
+Loopback tests cover streaming and parked connections, including watchdog expiry
+with control traffic alone. A relay reporting `stream closed before response.completed`
+can still cause a bounded full replay, not a continuation of the unfinished text.
+For live evaluation, compare connection generations, time since last progress,
+retry categories and cached-input fractions. Control frames may not affect a
+gateway's limits; client observations alone cannot identify the first hop to close.
 
 ### 1.3 — Opt-in cancellable idle prewarm
 

@@ -38,7 +38,7 @@ use driver::RequestMode;
 #[cfg(test)]
 pub(crate) use errors::is_websocket_disconnect;
 #[cfg(test)]
-pub(crate) use errors::message_reports_upstream_disconnect;
+pub(crate) use errors::upstream_disconnect_marker;
 use maintenance::count_full_input_tokens;
 use maintenance::run_remote_compaction;
 pub(crate) use prepare::PreparedRequest;

@@ -19,6 +19,43 @@ fn size_event_cases() -> Vec<(Value, bool)> {
     ] {
         cases.push((json!({"type":"error", "error":{"code":code, "message":"context too large diagnostic"}}), expected));
     }
+    // Neither structured rejections nor generic timeouts are transport failures.
+    for (error, expected) in [
+        (
+            json!({"code":"context_length_exceeded","message":STREAM_CLOSED_MESSAGE}),
+            true,
+        ),
+        (
+            json!({"code":"invalid_api_key","message":STREAM_CLOSED_MESSAGE}),
+            false,
+        ),
+        (
+            json!({"type":"authentication_error","message":STREAM_CLOSED_MESSAGE}),
+            false,
+        ),
+        (
+            json!({"type":"insufficient_quota","message":STREAM_CLOSED_MESSAGE}),
+            false,
+        ),
+        (
+            json!({"code":"max_output_tokens","message":STREAM_CLOSED_MESSAGE}),
+            false,
+        ),
+        (
+            json!({"code":"request_timeout","message":"request timed out"}),
+            false,
+        ),
+        (
+            json!({"code":"request_timeout","message":"stream error: incomplete"}),
+            false,
+        ),
+        (
+            json!({"code":STREAM_CLOSED_MESSAGE,"message":"invalid code"}),
+            false,
+        ),
+    ] {
+        cases.push((json!({"type":"error", "error": error}), expected));
+    }
     // Typed input size takes priority over the upstream disconnect prose rule.
     cases.push((json!({"type":"error", "error":{"code":"context_too_large", "message":"websocket: close 1006 (abnormal closure): unexpected EOF"}}), true));
     for (event_type, status) in [
@@ -33,7 +70,9 @@ fn size_event_cases() -> Vec<(Value, bool)> {
         event["response"]["status"] = json!(status);
         event["response"]["error"] =
             json!({"code":"context_length_exceeded", "message":"structured terminal detail"});
-        cases.push((event, status != "cancelled"));
+        cases.push((event.clone(), status != "cancelled"));
+        event["response"]["error"] = stream_closed_error()["error"].clone();
+        cases.push((event, false));
     }
     // Only failed responses with transient codes retry, not incomplete or
     // cancelled semantic outcomes that happen to carry the same code.

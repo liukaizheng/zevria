@@ -662,7 +662,7 @@ Zevria does not support alternate vendor socket dialects.
 `providers.<name>.network` is optional; omission (including individual omitted
 fields) enables the defaults shown above. Durations are integer seconds that
 must fit monotonic deadlines. All are positive except
-`websocket_keepalive_seconds`, where zero disables keepalive. The warning must be
+`websocket_keepalive_seconds`, where zero disables proactive Pings. The warning must be
 shorter than the idle limit, and `max_attempts` must be positive. Zero does not
 mean unlimited.
 
@@ -672,16 +672,18 @@ mean unlimited.
 | `request_start_timeout_seconds` | 30 | Initial write/header deadline. |
 | `stall_warning_seconds` | 30 | Warn without meaningful model progress. |
 | `response_idle_timeout_seconds` | 180 | Abandon an unprogressing attempt. |
-| `websocket_keepalive_seconds` | 30 | Ping an already-open socket after no sent/received frame; `0` disables it. |
+| `websocket_keepalive_seconds` | 30 | Ping an open socket after this many seconds without a successful client write; `0` disables proactive Pings. |
 | `prewarm` | false | Opt in to one best-effort idle WebSocket handshake for the selected mode before first use. |
 | `recovery_window_seconds` | 300 | Bound scheduling of recovery, not useful work. |
 | `max_attempts` | 30 | Absolute attempts including handshakes and fallback. |
 
-Keepalive also operates while waiting for local tools or user input. It opens no
-socket early; a failed ping stops the pump so the next request reconnects. Pongs
-stay invisible to model progress, and missing pongs alone are not fatal. HTTP/SSE
-and Anthropic connections are unchanged. Some gateways may not count control
-frames as activity; verify incremental requests after long idle periods in logs.
+The client can send Pings during continuous incoming output as well as while
+waiting for tools or user input. Sending a request, Ping or Pong restarts the
+timer; receiving data or a Pong does not. The client still answers server Pings
+when the timer is disabled. Keepalive never opens or reconnects a socket in the
+background. A failed write stops the pump, but missing Pongs alone are not fatal.
+Control frames do not count as model progress and may not affect gateway limits.
+This setting does not apply to HTTP/SSE or Anthropic connections.
 
 Prewarm is separately opt-in and contacts the provider early, including resolving
 an API-key command at session start. It sends handshake headers only, not prompt
@@ -735,6 +737,18 @@ that input-size rejection and Responses `insufficient_quota` stay terminal.
 | HTTP 408, 429 (except `insufficient_quota`), 5xx | Retry; provider unavailable/rate limited; honor server hints |
 | In-stream `server_error` / `rate_limit_exceeded`, including `response.failed` | Retry on HTTP and WebSocket |
 | Structured input-size rejection, ordinary other 4xx, malformed events, other semantic failures | Terminal; input size remains typed `ModelInputTooLarge` |
+
+On either transport, an `error` event whose `error.message` reports
+`stream closed before response.completed` signals `upstream_disconnect`, even
+with `error.code: request_timeout` or no code. A generic `request_timeout` alone
+is not sufficient. This is neither HTTP 408 nor a local header timeout; it does
+not increase the next header deadline. Text in model output or a semantic
+`response.failed` / `response.incomplete` does not trigger this rule.
+
+Recovery **replays the prepared input**, not the partial answer. Two interrupted
+WebSockets followed by this SSE error can now lead to one more full request if
+budget remains. Generation and provider-hosted operations may incur additional
+cost; completed local tools are not run again.
 
 WebSocket gets two attempts before HTTP fallback (one after a re-probe), not
 counting helper failures. HTTP 426 selects sticky HTTP immediately. Otherwise,

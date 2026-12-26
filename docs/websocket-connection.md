@@ -177,15 +177,16 @@ default, with `supports_websockets = true`, the first completion establishes its
 socket **inside that request's recovery controller**. Failed startup and replacement handshakes consume attempts too. A
 successful socket is parked in a continuously pumped session that handles
 Ping/Pong and terminal frames between model calls. By default the pump sends a
-Ping after **30 seconds without a frame sent or received**, including while
-parked for user input or a long-running tool. Configure
-`providers.<name>.network.websocket_keepalive_seconds`; `0` disables this timer.
-Keepalive never opens a connection before the first request and never reconnects
-in the background. A failed ping send stops the pump, allowing the next request
-to reconnect immediately. Pongs are consumed inside the pump and never advance
-the response watchdog. A missing pong alone does not terminate the socket.
-Gateways may ignore pings as idle activity; continued replay after long pauses
-must be checked in real sessions rather than assumed fixed.
+Ping after **30 seconds without a successful client write**. The clock starts
+when the pump starts. Sending a request, Ping or Pong resets it; receiving text,
+binary data or a Pong does not. Pings can therefore occur during a continuous
+response as well as while waiting for user input or a long-running tool.
+
+Set `providers.<name>.network.websocket_keepalive_seconds` to `0` to disable
+only proactive Pings. The pump still answers server Pings. Keepalive never opens
+or reconnects a socket in the background. A failed Ping send stops the pump;
+a missing Pong alone does not. Neither control frame counts as model progress.
+Gateways can ignore control frames or impose their own request duration limits.
 
 `providers.<name>.network.prewarm = true` optionally establishes the selected
 mode's WebSocket while the engine is idle, before the first request. The default
@@ -220,6 +221,12 @@ re-probe gets only one WebSocket attempt before falling back again. HTTP-only
 configuration never re-probes, and other profile slots remain independent.
 Ordinary authentication/configuration errors, malformed protocol, non-transient
 semantic failures and input-size rejections remain terminal.
+
+An in-stream `error` reporting `stream closed before response.completed` is an
+`upstream_disconnect` on both transports. It does not identify which hop closed
+first. If budget remains, Zevria replays the full prepared input on a fresh
+WebSocket or over HTTP; it does not resume from the partial answer. A relay's
+`request_timeout` code alone is not this signal or a local header timeout.
 
 Connection establishment and request-start work each default to 30-second
 limits. Request start means the WebSocket write acknowledgement or HTTP response
@@ -256,7 +263,10 @@ actionable Display error with attempts, elapsed time, stop reason, last category
 and full source chain, and the appropriate network/provider setting or hint.
 Header timeout advice names `request_start_timeout_seconds`, not the idle timer;
 window exhaustion names `recovery_window_seconds`. Shared per-attempt WARN logs
-retain bounded, URL-redacted cause chains. Recovery never restarts the entire turn.
+include transport, attempt, socket generation (WebSocket), time since the last
+meaningful progress when available, and a bounded, URL-redacted cause. Distinguish
+`upstream_disconnect` from a local `read_error` or `response_idle_timeout` before
+changing timeout settings. Recovery never restarts the entire turn.
 
 ### Retry presentation contract
 

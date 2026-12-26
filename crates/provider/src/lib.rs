@@ -68,8 +68,8 @@ use futures_util::{SinkExt, StreamExt};
 use recovery::RecoveryPolicy;
 #[cfg(test)]
 use responses::{
-    is_websocket_disconnect, message_reports_upstream_disconnect, run_turn, run_turn_request,
-    run_turn_request_with_reconnect, run_turn_request_with_recovery,
+    is_websocket_disconnect, run_turn, run_turn_request, run_turn_request_with_reconnect,
+    run_turn_request_with_recovery, upstream_disconnect_marker,
 };
 #[cfg(test)]
 use rig_core::message::{AssistantContent, Message, Text, ToolFunction};

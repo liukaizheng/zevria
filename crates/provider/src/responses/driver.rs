@@ -118,8 +118,8 @@ use super::{
     errors::{
         StaleResponseId, WebSocketDisconnected, classify_input_size, done_failure_error,
         error_reports_missing_previous_response, error_reports_websocket_connection_limit,
-        input_size_code, message_reports_upstream_disconnect, response_attempt_error,
-        response_failure_error, transient_response_code,
+        input_size_code, response_attempt_error, response_failure_error, transient_response_code,
+        upstream_disconnect_marker,
     },
     prepare::PreparedRequest,
     websocket::abandon_attempt,
@@ -347,16 +347,18 @@ impl<'a> ResponseDriver<'a> {
 
     fn server_error(&self, ctx: &mut DriverContext<'_, '_>, error: ErrorEvent) -> AttemptError {
         let code = error.error.code.as_deref();
-        let detail = diagnostic_detail(&error.to_string());
         // Structured size evidence wins over disconnect prose, connection
         // limits, stale response IDs, and generic transient classification.
         if input_size_code(code) {
             return self.terminal_error(
                 ctx,
-                classify_input_size(true, CompletionError::Provider(detail).into()),
+                classify_input_size(
+                    true,
+                    CompletionError::Provider(diagnostic_detail(&error.to_string())).into(),
+                ),
             );
         }
-        let category = server_error_category(code, &detail);
+        let (category, detail) = classify_server_error(&error);
         if let DriverTransport::Http {
             upstream_request_id,
             ..
@@ -591,16 +593,39 @@ impl<'a> ResponseDriver<'a> {
     }
 }
 
-fn server_error_category(code: Option<&str>, detail: &str) -> Option<RetryCategory> {
-    if message_reports_upstream_disconnect(detail) {
-        Some(RetryCategory::UpstreamDisconnect)
-    } else if code == Some("rate_limit_exceeded") {
+fn classify_server_error(error: &ErrorEvent) -> (Option<RetryCategory>, String) {
+    let code = error.error.code.as_deref();
+    let fields = [code, error.error.kind.as_deref()];
+    // Rejections take precedence even when the diagnostic quotes a disconnect.
+    let category = if fields.into_iter().flatten().any(|field| {
+        matches!(
+            field,
+            "authentication_error"
+                | "invalid_api_key"
+                | "permission_error"
+                | "insufficient_quota"
+                | "max_output_tokens"
+                | "previous_response_not_found"
+                | "websocket_connection_limit_reached"
+        )
+    }) {
+        None
+    } else if fields.contains(&Some("rate_limit_exceeded")) {
         Some(RetryCategory::RateLimitExceeded)
+    } else if let Some(marker) = error
+        .error
+        .message
+        .as_deref()
+        .and_then(upstream_disconnect_marker)
+    {
+        // Match only the original message, not the formatted code or truncated diagnostic.
+        return (Some(RetryCategory::UpstreamDisconnect), marker.to_owned());
     } else if transient_response_code(code) {
         Some(RetryCategory::ServerError)
     } else {
         None
-    }
+    };
+    (category, diagnostic_detail(&error.to_string()))
 }
 
 enum NativeResponseError {

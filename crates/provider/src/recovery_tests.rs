@@ -374,6 +374,7 @@ async fn core_cancellation_interrupts_every_network_wait_and_next_turn_still_wor
         "silent",
         "warning",
         "backoff",
+        "upstream_disconnect",
     ] {
         tokio::time::timeout(Duration::from_secs(5), async {
             let websocket = matches!(phase, "connect" | "ws_send" | "ws_stream");
@@ -398,10 +399,13 @@ async fn core_cancellation_interrupts_every_network_wait_and_next_turn_still_wor
                         let _ = receive_http_json(&mut first).await;
                         if phase == "backoff" {
                             send_http_response(&mut first, "503 Service Unavailable", "application/json", "{}").await;
+                        } else if phase == "upstream_disconnect" {
+                            let body = sse_data(output_text_delta("partial", 1).to_string()) + &sse_data(stream_closed_error().to_string());
+                            send_http_response(&mut first, "200 OK", "text/event-stream", body).await;
                         } else if phase != "request_start" { sse_headers(&mut first).await; }
                     }
                     started.send(()).unwrap();
-                    if phase != "backoff" {
+                    if !matches!(phase, "backoff" | "upstream_disconnect") {
                         let mut byte = [0];
                         assert!(matches!(first.read(&mut byte).await, Ok(0) | Err(_)), "{phase}: old connection must close");
                     }
@@ -412,7 +416,8 @@ async fn core_cancellation_interrupts_every_network_wait_and_next_turn_still_wor
                     let _ = receive_json(&mut next).await;
                     send_json(&mut next, completed_event("next", "next_message", "usable after cancel")).await;
                 } else {
-                    let _ = receive_http_json(&mut next).await;
+                    let request = receive_http_json(&mut next).await;
+                    assert!(request.body.to_string().contains("next turn"));
                     send_http_response(&mut next, "200 OK", "text/event-stream", sse_data(completed_event("next", "next_message", "usable after cancel").to_string())).await;
                 }
             });
@@ -437,11 +442,11 @@ async fn core_cancellation_interrupts_every_network_wait_and_next_turn_still_wor
             let submit = |text: &str| SessionCommand::Turn(TurnCommand::Submit { text: text.into(), mode: SessionMode::Build, behavior: zevria_foundation::RequestBehavior::Standard, references: Vec::new()  });
             commands.send(submit("cancel this request")).unwrap();
             ready.await.unwrap();
-            if matches!(phase, "warning" | "backoff" | "silent" | "ws_stream" | "ws_send") {
+            if matches!(phase, "warning" | "backoff" | "upstream_disconnect" | "silent" | "ws_stream" | "ws_send") {
                 loop {
                     let update = receiver.recv().await.unwrap();
                     if matches!((&update, phase),
-                        (SessionUpdate::Lifecycle(SessionEvent::Turn(TurnEvent::Retrying { .. })), "backoff") |
+                        (SessionUpdate::Lifecycle(SessionEvent::Turn(TurnEvent::Retrying { .. })), "backoff" | "upstream_disconnect") |
                         (SessionUpdate::Lifecycle(SessionEvent::Turn(TurnEvent::NetworkStatus { status: NetworkStatus::Quiet { .. }, .. })), "warning") |
                         (SessionUpdate::Lifecycle(SessionEvent::Turn(TurnEvent::NetworkStatus { status: NetworkStatus::AwaitingResponse, .. })), "silent" | "ws_stream") |
                         (SessionUpdate::Lifecycle(SessionEvent::Turn(TurnEvent::NetworkStatus { status: NetworkStatus::AttemptStarted, .. })), "ws_send")) { break; }

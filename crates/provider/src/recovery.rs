@@ -161,14 +161,15 @@ impl AttemptError {
         error: impl Into<anyhow::Error>,
         upstream_request_id: &Option<String>,
     ) -> Self {
+        // Recovery prints the full cause chain. Include the ID as context
+        // without repeating the underlying error in both layers.
+        let mut error = error.into();
+        if let Some(id) = upstream_request_id {
+            error = error.context(format!("OpenAI HTTP response carried x-request-id {id}"));
+        }
         Self::Retryable {
             category,
-            error: crate::http::with_http_response_request_id(
-                error.into(),
-                upstream_request_id,
-                "OpenAI",
-                "x-request-id",
-            ),
+            error,
             server_delay: None,
             upstream_request_id: upstream_request_id.clone(),
         }
@@ -237,6 +238,11 @@ pub(crate) trait RecoveryDriver: Send {
         recovery: &'a Recovery<'a>,
     ) -> impl Future<Output = Result<Self::Output, AttemptError>> + Send + 'a;
 
+    /// The failed attempt, not the transport selected for the next one.
+    fn failure_transport(&self) -> (&'static str, Option<u64>) {
+        ("http", None)
+    }
+
     fn before_retry(&mut self, failure: &AttemptFailure) -> anyhow::Result<()>;
 }
 
@@ -273,7 +279,7 @@ pub(crate) fn run_recovery_loop<D: RecoveryDriver>(
                 },
             };
             let decision = recovery.decide(&last);
-            recovery.log_failure(&last, decision);
+            recovery.log_failure(&last, decision, driver.failure_transport());
             match decision {
                 Decision::Exhausted(reason) => {
                     return Err(recovery.exhausted_error(reason, last, provider));
@@ -476,7 +482,12 @@ impl<'a> Recovery<'a> {
                 <= self.policy.recovery_window
     }
 
-    pub(crate) fn log_failure(&self, failure: &AttemptFailure, decision: Decision) {
+    fn log_failure(
+        &self,
+        failure: &AttemptFailure,
+        decision: Decision,
+        (transport, socket_generation): (&str, Option<u64>),
+    ) {
         let state = self.state.lock().expect("recovery state");
         let next_delay = match decision {
             Decision::Retry { delay, .. } => Some(ms(delay)),
@@ -484,7 +495,9 @@ impl<'a> Recovery<'a> {
         };
         tracing::warn!(
             timeout_category = failure.category.as_str(), attempt = state.attempts,
+            transport, socket_generation,
             elapsed_ms = ms(state.attempt_started.elapsed()),
+            since_last_progress_ms = state.last_progress.map(|at| ms(at.elapsed())),
             upstream_request_id = ?failure.upstream_request_id.as_deref().map(crate::connection::log_identifier),
             made_progress = state.made_progress, next_delay_ms = ?next_delay,
             request_start_deadline_ms = ms(state.request_start_deadline),
@@ -502,7 +515,7 @@ impl<'a> Recovery<'a> {
             made_progress = state.made_progress, next_delay_ms = ?Option::<u64>::None,
             request_start_deadline_ms = ms(state.request_start_deadline),
             window_remaining_ms = ms(self.policy.recovery_window.saturating_sub(Self::outage_since(&state).elapsed())),
-            error = %diagnostic_detail(&format!("{:#}", last.error)), "completion recovery exhausted");
+            "completion recovery exhausted");
     }
 
     /// Core publishes Display only. Duplicate the complete cause in the outer
