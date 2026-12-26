@@ -2631,10 +2631,21 @@ followed pending completion, and remaining continuation allowance.
 idle continuations but not passive delivery. Any non-continuation turn resets it.
 TUI and desktop wait for EngineIdle quiescence, matching selected mode, no Ready
 Plan/review/edit or pending acceptance, an empty root composer, and (in the TUI)
-an empty follow-up queue. Newer user work wins and receives notices passively.
-ACP ignores offers, so editors never receive unsolicited turns. Acceptance
-revalidates eligibility and durably commits a Continuation notice, its Standard
-request boundary when enabled, and ordinary instruction updates before
+an empty follow-up queue. ACP ignores offers, so editors never receive unsolicited
+turns.
+
+At `ContinueAfterJobs` dispatch, queued turns take precedence. Otherwise the
+engine looks only at commands already buffered, stopping at the first command
+other than a job `Inspect`, a non-mutating skill query, or an MCP query. It
+routes these commands once in FIFO order, not during lookahead. For example,
+`ContinueAfterJobs → Inspect` lets the model process job A's result and still
+allows another offer when job B from the same turn finishes. In contrast,
+`ContinueAfterJobs → Inspect → Submit` yields to the user: both jobs deliver
+status only and keep their output unread. Cancellation, shutdown, and mode or
+model changes also take precedence.
+
+Acceptance revalidates eligibility and durably commits a Continuation notice,
+its Standard request boundary when enabled, and ordinary instruction updates before
 acknowledging output. Continuations use the selected mode's unchanged policy and
 never inherit orchestration authorization or change Plan workflow state.
 

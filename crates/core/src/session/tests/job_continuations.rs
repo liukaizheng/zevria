@@ -2,7 +2,10 @@ use super::*;
 use zevria_foundation::{
     CommandJobMode, CommandJobNoticeKind, CommandJobStatus, TerminationOrigin,
 };
-use zevria_session_api::{CommandJobLimits, CommandJobs, CommandStream, JobHandle};
+use zevria_session_api::{
+    CommandControl, CommandControlAction, CommandControlResult, CommandJobLimits, CommandJobs,
+    CommandStream, JobHandle,
+};
 use zevria_session_api::{JobEvent, TurnEvent};
 
 fn jobs() -> CommandJobs {
@@ -280,6 +283,425 @@ async fn idle_completion_advertises_then_continues_as_a_standard_append_only_req
         items[index + 1],
         TranscriptItem::RequestDirective(_)
     ));
+}
+
+fn inspect_jobs(id: &str) -> SessionCommand {
+    SessionCommand::Control(ControlCommand::Command(CommandControl {
+        request_id: id.into(),
+        action: CommandControlAction::Inspect { id: None },
+    }))
+}
+
+fn list_skills(id: &str) -> SessionCommand {
+    SessionCommand::Manage(ManagementCommand::Skills {
+        request_id: id.into(),
+        request: SkillManagementRequest::List {
+            query: String::new(),
+        },
+    })
+}
+
+fn query_reply(event: &SessionEvent) -> Option<&str> {
+    match event {
+        SessionEvent::Job(JobEvent::ControlResult { request_id, result }) => {
+            assert!(matches!(
+                result.as_ref(),
+                CommandControlResult::Inspected(_)
+            ));
+            Some(request_id)
+        }
+        SessionEvent::Manage(ManagementEvent::SkillsResult { request_id, result }) => {
+            assert!(matches!(
+                result.as_ref(),
+                SkillManagementResult::View { .. }
+            ));
+            Some(request_id)
+        }
+        SessionEvent::Manage(ManagementEvent::McpResult { request_id, result }) => {
+            // This engine has no MCP service; the query still gets its normal reply.
+            assert!(
+                matches!(result.as_ref(), zevria_foundation::McpManagementResult::Error { code, .. } if code == "inactive")
+            );
+            Some(request_id)
+        }
+        _ => None,
+    }
+}
+
+fn build_offer(event: &SessionEvent) -> bool {
+    matches!(
+        event,
+        SessionEvent::Job(JobEvent::ContinuationChanged {
+            mode: Some(SessionMode::Build)
+        })
+    )
+}
+
+fn assert_rejection(events: &[SessionEvent], turn: u64, reason: &str) {
+    let mut rejected = events.iter().filter_map(|event| match event {
+        SessionEvent::Turn(TurnEvent::Rejected { turn_id, error }) => Some((*turn_id, error)),
+        _ => None,
+    });
+    let (id, error) = rejected.next().expect("continuation rejected");
+    assert_eq!(id, TurnId::new(turn));
+    assert!(error.starts_with(reason), "{error}");
+    assert!(rejected.next().is_none());
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, SessionEvent::Job(JobEvent::ContinuationStarted { .. })))
+    );
+}
+
+async fn first_offer(
+    transcript: TranscriptWriter,
+    jobs: &CommandJobs,
+    first_job: &JobHandle,
+) -> (
+    RunningSession,
+    mpsc::UnboundedReceiver<GatedCall>,
+    CapturedRequest,
+) {
+    let (provider, mut calls) = GatedProvider::new();
+    let engine = job_engine(provider, transcript, jobs, 3);
+    let (events, receiver) = session_event_channel(64);
+    let mut run = RunningSession::start(engine, [submit("start")], events, receiver);
+    let first = run.call(&mut calls).await;
+    let previous = first.request.clone();
+    answer(first, "waiting on jobs");
+    run.until(|e| matches!(e, SessionEvent::EngineIdle)).await;
+    finish(first_job).await;
+    run.until(build_offer).await;
+    (run, calls, previous)
+}
+
+#[tokio::test]
+async fn continuation_queries_preserve_both_jobs_and_the_request_prefix() {
+    let resume = || continue_jobs(SessionMode::Build);
+    for (commands, mut replies) in [
+        (vec![resume()], vec![]),
+        (vec![inspect_jobs("before"), resume()], vec!["before"]),
+        (vec![list_skills("before"), resume()], vec!["before"]),
+        (vec![resume(), inspect_jobs("after")], vec!["after"]),
+        (vec![resume(), list_skills("skills")], vec!["skills"]),
+        (
+            vec![
+                resume(),
+                inspect_jobs("jobs"),
+                list_skills("list"),
+                SessionCommand::Manage(ManagementCommand::Mcp {
+                    request_id: "mcp".into(),
+                    request: zevria_foundation::McpManagementRequest::List,
+                }),
+            ],
+            vec!["jobs", "list", "mcp"],
+        ),
+    ] {
+        let (_directory, transcript) = test_transcript();
+        let jobs = jobs();
+        let a = job(&jobs, 1, b"output-A").await;
+        let b = job(&jobs, 1, b"output-B").await;
+        let (mut run, mut calls, previous) = first_offer(transcript, &jobs, &a).await;
+        assert_eq!(
+            jobs.pending_completions()[0].peek_unread().0.head,
+            "output-A"
+        );
+        // On the current-thread runtime this entire batch precedes dispatch.
+        for command in commands {
+            run.send(command);
+        }
+        let admission = run
+            .until(|e| {
+                matches!(
+                    e,
+                    SessionEvent::Job(JobEvent::ContinuationStarted { .. })
+                        | SessionEvent::Turn(TurnEvent::Rejected { .. })
+                )
+            })
+            .await;
+        assert!(
+            matches!(
+                admission,
+                SessionEvent::Job(JobEvent::ContinuationStarted { .. })
+            ),
+            "{replies:?}: {admission:?}"
+        );
+        let resumed = run.call(&mut calls).await;
+        assert_eq!(resumed.turn.id, TurnId::new(2));
+        assert!(resumed.request.input.starts_with(&previous.input));
+        assert_eq!(resumed.request.instructions, previous.instructions);
+        assert_eq!(
+            resumed.request.allowed_tool_names,
+            previous.allowed_tool_names
+        );
+        assert!(notice_in(&resumed.request).contains("output-A"));
+        assert!(jobs.take_unread(&a.snapshot().id).unwrap().0.is_empty());
+        run.send(inspect_jobs("active"));
+        run.until(|e| query_reply(e) == Some("active")).await;
+        replies.push("active");
+        answer(resumed, "handled A");
+        run.until(|e| matches!(e, SessionEvent::EngineIdle)).await;
+
+        finish(&b).await;
+        run.until(build_offer).await;
+        assert!(calls.try_recv().is_err());
+        run.send(submit("check both"));
+        let next = run.call(&mut calls).await;
+        assert_eq!(next.turn.id, TurnId::new(3));
+        let input = notice_in(&next.request);
+        for text in ["check both", "output-A", "output-B"] {
+            assert_eq!(input.matches(text).count(), 1, "{input}");
+        }
+        assert!(jobs.take_unread(&b.snapshot().id).unwrap().0.is_empty());
+        answer(next, "done");
+        run.completed(TurnId::new(3)).await;
+        let events = run.shutdown().await;
+        assert_eq!(
+            events.iter().filter_map(query_reply).collect::<Vec<_>>(),
+            replies
+        );
+        assert_eq!(events.iter().filter(|e| build_offer(e)).count(), 2);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, SessionEvent::Job(JobEvent::ContinuationStarted { .. })))
+                .count(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn continuation_yields_to_user_work_even_behind_queries() {
+    for (commands, replies) in [
+        (vec![submit("interrupt")], vec![]),
+        (
+            vec![inspect_jobs("before"), submit("interrupt")],
+            vec!["before"],
+        ),
+        (
+            vec![
+                inspect_jobs("one"),
+                list_skills("two"),
+                submit("interrupt"),
+                inspect_jobs("three"),
+            ],
+            vec!["one", "two", "three"],
+        ),
+    ] {
+        let (_directory, transcript) = test_transcript();
+        let jobs = jobs();
+        let a = job(&jobs, 1, b"output-A").await;
+        let b = job(&jobs, 1, b"output-B").await;
+        let (mut run, mut calls, _) = first_offer(transcript, &jobs, &a).await;
+        run.send(continue_jobs(SessionMode::Build));
+        for command in commands {
+            run.send(command);
+        }
+        let user = run.call(&mut calls).await;
+        assert_eq!(user.turn.id, TurnId::new(3));
+        assert!(notice_in(&user.request).contains("interrupt"));
+        assert!(!notice_in(&user.request).contains("output-A"));
+        answer(user, "handled user work");
+        run.until(|e| matches!(e, SessionEvent::EngineIdle)).await;
+        finish(&b).await;
+        run.idle_fence("after-b").await;
+        run.send(submit("check both"));
+        let next = run.call(&mut calls).await;
+        assert_eq!(next.turn.id, TurnId::new(4));
+        let input = notice_in(&next.request);
+        assert!(input.contains("Command job update:"));
+        for (job, text) in [(&a, "output-A"), (&b, "output-B")] {
+            assert!(!input.contains(text));
+            assert_eq!(jobs.take_unread(&job.snapshot().id).unwrap().0.head, text);
+        }
+        answer(next, "done");
+        run.completed(TurnId::new(4)).await;
+        let events = run.shutdown().await;
+        assert_eq!(
+            events.iter().filter_map(query_reply).collect::<Vec<_>>(),
+            [replies, vec!["after-b"]].concat()
+        );
+        assert_eq!(events.iter().filter(|e| build_offer(e)).count(), 1);
+        assert_rejection(&events, 2, "newer queued work");
+    }
+}
+
+#[tokio::test]
+async fn already_queued_turn_preempts_continuation_without_an_intermediate_idle() {
+    let (_directory, transcript) = test_transcript();
+    let jobs = jobs();
+    let completed = job(&jobs, 1, b"queued-output").await;
+    let (provider, mut calls) = GatedProvider::new();
+    let engine = job_engine(provider, transcript, &jobs, 3);
+    let (events, receiver) = session_event_channel(64);
+    let mut run = RunningSession::start(engine, [submit("start")], events, receiver);
+    let first = run.call(&mut calls).await;
+    run.send(continue_jobs(SessionMode::Build));
+    run.send(submit("already queued"));
+    run.idle_fence("both-queued").await;
+    finish(&completed).await;
+    answer(first, "done");
+    let user = run.call(&mut calls).await;
+    assert_eq!(user.turn.id, TurnId::new(3));
+    assert!(notice_in(&user.request).contains("already queued"));
+    assert!(!notice_in(&user.request).contains("queued-output"));
+    assert!(!run.lifecycle.contains(&SessionEvent::EngineIdle));
+    answer(user, "done");
+    run.completed(TurnId::new(3)).await;
+    assert_rejection(&run.shutdown().await, 2, "newer queued work");
+}
+
+#[tokio::test]
+async fn queries_do_not_hide_cancellation_or_management_changes() {
+    for command in [
+        SessionCommand::Control(ControlCommand::CancelTurn { turn_id: None }),
+        SessionCommand::Manage(ManagementCommand::SetMode {
+            request_id: "change".into(),
+            mode: SessionMode::Plan,
+        }),
+        SessionCommand::Manage(ManagementCommand::Models {
+            request_id: "change".into(),
+            request: ModelManagementRequest::Select {
+                scope: Scope::SessionOnly,
+                mode: SessionMode::Build,
+                target: zevria_model::models::ModelSelection::new(
+                    test_profile(),
+                    zevria_foundation::ReasoningLevel::Medium,
+                ),
+                revision: "test".into(),
+            },
+        }),
+        SessionCommand::Manage(ManagementCommand::Skills {
+            request_id: "change".into(),
+            request: SkillManagementRequest::Reload {
+                expected_revision: "test".into(),
+            },
+        }),
+        SessionCommand::Manage(ManagementCommand::Mcp {
+            request_id: "change".into(),
+            request: zevria_foundation::McpManagementRequest::Reload,
+        }),
+    ] {
+        let (_directory, transcript) = test_transcript();
+        let jobs = jobs();
+        let a = job(&jobs, 1, b"output-A").await;
+        let b = job(&jobs, 1, b"output-B").await;
+        let (mut run, mut calls, _) = first_offer(transcript, &jobs, &a).await;
+        let management = matches!(command, SessionCommand::Manage(_));
+        run.send(continue_jobs(SessionMode::Build));
+        run.send(inspect_jobs("one"));
+        run.send(list_skills("two"));
+        run.send(command);
+        run.idle_fence("after").await;
+        finish(&b).await;
+        run.idle_fence("after-b").await;
+        let events = run.shutdown().await;
+        assert_rejection(&events, 2, "newer queued work");
+        assert!(calls.try_recv().is_err());
+        assert_eq!(events.iter().filter(|e| build_offer(e)).count(), 1);
+        let replies: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                SessionEvent::Job(JobEvent::ControlResult { request_id, .. })
+                | SessionEvent::Manage(
+                    ManagementEvent::SkillsResult { request_id, .. }
+                    | ManagementEvent::ModeResult { request_id, .. }
+                    | ManagementEvent::ModelsResult { request_id, .. }
+                    | ManagementEvent::McpResult { request_id, .. },
+                ) => Some(request_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        if management {
+            assert_eq!(replies, ["one", "two", "change", "after", "after-b"]);
+        } else {
+            assert_eq!(replies, ["one", "two", "after", "after-b"]);
+        }
+        let pending = jobs.pending_completions();
+        assert_eq!(pending.len(), 2);
+        assert_eq!(pending[0].peek_unread().0.head, "output-A");
+        assert_eq!(pending[1].peek_unread().0.head, "output-B");
+    }
+}
+
+#[tokio::test]
+async fn shutdown_and_disconnect_behind_queries_never_start_a_continuation() {
+    for disconnect in [false, true] {
+        let (_directory, transcript) = test_transcript();
+        let jobs = jobs();
+        let a = job(&jobs, 1, b"unread").await;
+        let (mut run, mut calls, _) = first_offer(transcript, &jobs, &a).await;
+        run.send(continue_jobs(SessionMode::Build));
+        run.send(inspect_jobs("one"));
+        run.send(list_skills("two"));
+        if disconnect {
+            drop(run.commands.take());
+        } else {
+            run.send(SessionCommand::Control(ControlCommand::Shutdown));
+        }
+        let events = run.finish().await;
+        assert_rejection(&events, 2, "newer queued work");
+        assert!(calls.try_recv().is_err());
+        assert_eq!(
+            events.iter().filter_map(query_reply).collect::<Vec<_>>(),
+            ["one", "two"]
+        );
+        assert_eq!(jobs.pending_completions()[0].peek_unread().0.head, "unread");
+    }
+}
+
+#[tokio::test]
+async fn buffered_queries_do_not_bypass_continuation_eligibility_or_commit() {
+    for (limit, mode, block_commit) in [
+        (1, SessionMode::Build, false), // exhausted by the first continuation
+        (2, SessionMode::Plan, false),  // stale mode
+        (2, SessionMode::Build, true),  // eligible, but cannot commit
+    ] {
+        let (_directory, transcript) = test_transcript();
+        let path = transcript.path().to_path_buf();
+        let jobs = jobs();
+        let initial = job(&jobs, 0, b"initial").await;
+        finish(&initial).await;
+        let (provider, mut calls) = GatedProvider::new();
+        let engine = job_engine(provider, transcript, &jobs, limit);
+        let (events, receiver) = session_event_channel(64);
+        let mut run = RunningSession::start(
+            engine,
+            [continue_jobs(SessionMode::Build)],
+            events,
+            receiver,
+        );
+        answer(run.call(&mut calls).await, "first continuation");
+        run.until(|e| matches!(e, SessionEvent::EngineIdle)).await;
+        let boundary = run.lifecycle.len();
+        let original = zevria_transcript::load(&path).unwrap();
+        let completed = job(&jobs, 1, b"uncommitted").await;
+        finish(&completed).await;
+        let blocker = block_commit.then(|| TranscriptRewriteBlocker::new(&path).unwrap());
+        run.send(continue_jobs(mode));
+        run.send(inspect_jobs("check"));
+        run.send(list_skills("list"));
+        run.until(|e| matches!(e, SessionEvent::EngineIdle)).await;
+        let reason = if let Some(mut blocker) = blocker {
+            blocker.restore().unwrap();
+            "failed to persist the background job continuation"
+        } else {
+            "background job continuation is no longer eligible"
+        };
+        let events = run.shutdown().await;
+        assert_rejection(&events[boundary..], 2, reason);
+        assert!(calls.try_recv().is_err());
+        assert_eq!(
+            events.iter().filter_map(query_reply).collect::<Vec<_>>(),
+            ["check", "list"]
+        );
+        assert_eq!(
+            jobs.pending_completions()[0].peek_unread().0.head,
+            "uncommitted"
+        );
+        assert_eq!(zevria_transcript::load(&path).unwrap(), original);
+    }
 }
 
 #[tokio::test]

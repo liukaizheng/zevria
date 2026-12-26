@@ -9,7 +9,9 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use zevria_foundation::policy::TurnId;
 use zevria_model::models::{ModelManagementRequest, ModelManagementResult};
-use zevria_session_api::command::{ControlCommand, ManagementCommand, SessionCommand, TurnCommand};
+use zevria_session_api::command::{
+    CommandControlAction, ControlCommand, ManagementCommand, SessionCommand, TurnCommand,
+};
 use zevria_session_api::event::{ModeSelectionResult, SessionEvent, SessionEventSender};
 use zevria_session_api::provider::ModelProvider;
 use zevria_session_api::question::QuestionResponder;
@@ -39,6 +41,74 @@ enum ActiveWork {
         models: bool,
     },
     PausedModelChange,
+}
+
+/// Only queries that the router can serve without changing session state
+/// may accompany a continuation. Unknown commands keep precedence.
+fn preempts_job_continuation(command: &SessionCommand) -> bool {
+    match command {
+        SessionCommand::Control(ControlCommand::Command(control)) => {
+            !matches!(control.action, CommandControlAction::Inspect { .. })
+        }
+        SessionCommand::Manage(ManagementCommand::Skills { request, .. }) => request.is_mutation(),
+        SessionCommand::Manage(ManagementCommand::Mcp { request, .. }) => !request.is_query(),
+        _ => true,
+    }
+}
+
+/// Lookahead never routes commands. Every consumer reads the same FIFO,
+/// including the supervisor and the model-selection boundary.
+struct CommandInbox {
+    receiver: mpsc::UnboundedReceiver<SessionCommand>,
+    buffered: VecDeque<SessionCommand>,
+}
+
+impl CommandInbox {
+    fn preempts_continuation(&mut self) -> bool {
+        // Snapshot once: a polling frontend must not extend the scan.
+        let available = self.receiver.len();
+        if self.buffered.iter().any(preempts_job_continuation) {
+            return true;
+        }
+        for _ in 0..available {
+            let Ok(command) = self.receiver.try_recv() else {
+                break;
+            };
+            let preempts = preempts_job_continuation(&command);
+            self.buffered.push_back(command);
+            if preempts {
+                return true;
+            }
+        }
+        // A query must not let work start ahead of a known disconnect.
+        // With no commands, supervise's biased receive handles EOF as usual.
+        !self.buffered.is_empty() && self.is_closed()
+    }
+
+    async fn recv(&mut self) -> Option<SessionCommand> {
+        match self.buffered.pop_front() {
+            Some(command) => Some(command),
+            None => self.receiver.recv().await,
+        }
+    }
+
+    fn try_recv(&mut self) -> Option<SessionCommand> {
+        self.buffered
+            .pop_front()
+            .or_else(|| self.receiver.try_recv().ok())
+    }
+
+    fn len(&self) -> usize {
+        self.buffered.len() + self.receiver.len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.buffered.is_empty() && self.receiver.is_empty()
+    }
+
+    fn is_closed(&self) -> bool {
+        self.receiver.is_closed()
+    }
 }
 
 struct RunQueue {
@@ -78,10 +148,14 @@ impl<P: ModelProvider> SessionEngine<P> {
     /// active work, discards the queue, and repairs persistence only on normal exit.
     pub async fn run(
         mut self,
-        mut commands: mpsc::UnboundedReceiver<SessionCommand>,
+        commands: mpsc::UnboundedReceiver<SessionCommand>,
         events: SessionEventSender,
     ) -> Result<(), SessionReplayError> {
         self.ensure_replay_valid()?;
+        let mut commands = CommandInbox {
+            receiver: commands,
+            buffered: VecDeque::new(),
+        };
         let mut queue = RunQueue {
             pending: self.restored_work(),
             models: ModelQueue::default(),
@@ -179,7 +253,7 @@ impl<P: ModelProvider> SessionEngine<P> {
     async fn dispatch_idle(
         &mut self,
         command: SessionCommand,
-        commands: &mut mpsc::UnboundedReceiver<SessionCommand>,
+        commands: &mut CommandInbox,
         queue: &mut RunQueue,
         events: &SessionEventSender,
     ) -> Result<RunControl, SessionReplayError> {
@@ -304,7 +378,7 @@ impl<P: ModelProvider> SessionEngine<P> {
     async fn dispatch_work(
         &mut self,
         work: TurnWork,
-        commands: &mut mpsc::UnboundedReceiver<SessionCommand>,
+        commands: &mut CommandInbox,
         queue: &mut RunQueue,
         events: &SessionEventSender,
     ) -> Result<RunControl, SessionReplayError> {
@@ -313,7 +387,7 @@ impl<P: ModelProvider> SessionEngine<P> {
         if matches!(
             &work,
             TurnWork::Command(TurnCommand::ContinueAfterJobs { .. })
-        ) && (!queue.pending.is_empty() || !commands.is_empty())
+        ) && (!queue.pending.is_empty() || commands.preempts_continuation())
         {
             self.capabilities
                 .job_follow
@@ -351,7 +425,7 @@ impl<P: ModelProvider> SessionEngine<P> {
             // finishing in the same poll as another command must not let the
             // FIFO overtake a selection (or its withdrawal) behind that command.
             for _ in 0..commands.len() {
-                let Ok(command) = commands.try_recv() else {
+                let Some(command) = commands.try_recv() else {
                     break;
                 };
                 let (action, reply) =
@@ -388,7 +462,7 @@ impl<P: ModelProvider> SessionEngine<P> {
     async fn supervise<T>(
         mut active: futures_util::future::BoxFuture<'_, Result<T, SessionReplayError>>,
         control: &ActiveWorkControl,
-        commands: &mut mpsc::UnboundedReceiver<SessionCommand>,
+        commands: &mut CommandInbox,
         pending: &mut VecDeque<TurnWork>,
         events: &SessionEventSender,
     ) -> Result<(RunControl, T), SessionReplayError> {

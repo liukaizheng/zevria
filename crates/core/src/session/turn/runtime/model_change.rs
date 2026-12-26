@@ -1,7 +1,7 @@
 //! Control-only registration during a turn, followed by the normal model
 //! maintenance path at the dispatch boundary.
 
-use super::{ActiveWork, RunControl, RunQueue, models_reply};
+use super::{ActiveWork, CommandInbox, RunControl, RunQueue, models_reply};
 use crate::session::SessionEngine;
 use crate::session::kernel::state::EnginePhase;
 use crate::session::manage::models::ModelCatalogProjection;
@@ -11,7 +11,6 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
-use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use zevria_foundation::{
     RequestBehavior,
@@ -22,7 +21,7 @@ use zevria_model::models::{
 };
 use zevria_session_api::provider::ModelProvider;
 use zevria_session_api::turn::TurnContext;
-use zevria_session_api::{SessionCommand, SessionEventSender, TurnCommand};
+use zevria_session_api::{SessionEventSender, TurnCommand};
 use zevria_transcript::SessionReplayError;
 
 #[derive(Default)]
@@ -214,7 +213,7 @@ impl<P: ModelProvider> SessionEngine<P> {
     pub(super) async fn finish_model_turn(
         &mut self,
         turn: &ActiveModelTurn,
-        commands: &mut mpsc::UnboundedReceiver<SessionCommand>,
+        commands: &mut CommandInbox,
         queue: &mut RunQueue,
         events: &SessionEventSender,
     ) -> Result<RunControl, SessionReplayError> {
@@ -234,7 +233,7 @@ impl<P: ModelProvider> SessionEngine<P> {
         &mut self,
         request_id: String,
         request: Request,
-        commands: &mut mpsc::UnboundedReceiver<SessionCommand>,
+        commands: &mut CommandInbox,
         queue: &mut RunQueue,
         events: &SessionEventSender,
     ) -> Result<RunControl, SessionReplayError> {
@@ -320,7 +319,7 @@ impl<P: ModelProvider> SessionEngine<P> {
     async fn apply_registered(
         &mut self,
         change: DeferredChange,
-        commands: &mut mpsc::UnboundedReceiver<SessionCommand>,
+        commands: &mut CommandInbox,
         queue: &mut RunQueue,
         events: &SessionEventSender,
     ) -> Result<RunControl, SessionReplayError> {
@@ -340,7 +339,7 @@ impl<P: ModelProvider> SessionEngine<P> {
         &mut self,
         request_id: String,
         request: Request,
-        commands: &mut mpsc::UnboundedReceiver<SessionCommand>,
+        commands: &mut CommandInbox,
         queue: &mut RunQueue,
         events: &SessionEventSender,
     ) -> Result<RunControl, SessionReplayError> {
