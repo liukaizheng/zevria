@@ -55,7 +55,7 @@ impl DesktopWindow {
         if !model.subtasks_panel_visible() {
             return None;
         }
-        let summary = summary_title(model.children.iter().map(|child| child.status));
+        let summary = summary_title(model.children.iter().map(|child| child.state.status));
         let summary = summary
             .strip_prefix("Subtasks · ")
             .unwrap_or(&summary)
@@ -65,7 +65,7 @@ impl DesktopWindow {
         let view = &mut self.subtasks_ui;
         view.row_focus.retain(|id, _| {
             id.as_ref()
-                .is_none_or(|id| model.children.iter().any(|child| &child.id == id))
+                .is_none_or(|id| model.children.iter().any(|child| &child.state.id == id))
         });
         let mut list = div()
             .id("subtask-list")
@@ -99,12 +99,19 @@ impl DesktopWindow {
                     .unwrap_or(&model.controls.selected_child);
                 let current = focused
                     .as_ref()
-                    .and_then(|id| model.children.iter().position(|child| &child.id == id))
+                    .and_then(|id| {
+                        model
+                            .children
+                            .iter()
+                            .position(|child| &child.state.id == id)
+                    })
                     .map_or(0, |index| index + 1);
                 let index = current
                     .saturating_add_signed(delta)
                     .min(model.children.len());
-                let id = index.checked_sub(1).map(|i| model.children[i].id.clone());
+                let id = index
+                    .checked_sub(1)
+                    .map(|i| model.children[i].state.id.clone());
                 if let Some(focus) = view.row_focus.get(&id) {
                     window.focus(focus, cx);
                 }
@@ -114,7 +121,7 @@ impl DesktopWindow {
                 cx.stop_propagation();
             }));
         for child in std::iter::once(None).chain(model.children.iter().map(Some)) {
-            let id = child.map(|child| child.id.clone());
+            let id = child.map(|child| child.state.id.clone());
             let focus = view
                 .row_focus
                 .entry(id.clone())
@@ -122,13 +129,13 @@ impl DesktopWindow {
             let active = id == model.controls.selected_child;
             let (element_id, accessible, ink, row) = match child {
                 Some(child) => {
-                    let ink = match child.kind {
+                    let ink = match child.state.kind {
                         SubtaskKind::Explore => t.workflow.explore,
                         SubtaskKind::Build => t.workflow.build,
                     };
                     (
-                        format!("subtask-row-{}", child.id),
-                        format!("Inspect {}: {}", child.kind, child.title),
+                        format!("subtask-row-{}", child.state.id),
+                        format!("Inspect {}: {}", child.state.kind, child.state.title),
                         ink,
                         subtask_row(child, ink, cx),
                     )
@@ -241,6 +248,7 @@ impl DesktopWindow {
 }
 
 fn subtask_row(child: &ChildPane, ink: Hsla, cx: &App) -> Div {
+    let child = &child.state;
     let icon = child.status.map_or(StatusIcon::Pending, subtask_icon);
     let status = child
         .status

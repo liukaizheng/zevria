@@ -2899,12 +2899,23 @@ processes or disobedient commands can violate ownership. Filesystem races and
 unsupported case/filesystem equivalences are not solved. Keep directory identities
 stable; this is not a security sandbox or filesystem transaction.
 
-Restore uses full launch metadata (kind, title, optional workspace) from root tool
-results and is presentation only: no directories are created, no reservations are
-acquired, and historical children never restart. Every accepted child is restored,
-including failures and cancellations, using its own status rather than the aggregate
-tool outcome. The plural sidecar is an intentional breaking change; uncorrelated
-transcripts remain placeholders.
+`zevria-presentation::subtasks` owns the lifecycle shared by the desktop workspace
+and TUI `SessionViews`. Each pane embeds one `SubtaskState`, keyed by `SubtaskId`,
+not title or batch position. Live streams can create an active placeholder before
+launch. Descriptors and result metadata supply the title, role and workspace;
+Starting cannot replace Running, and late progress cannot reopen a terminal child.
+The switcher and status bar count the same pane states. The root uses its existing
+conversation index to update descriptors and selectable rows in place.
+
+Restore merges root launch results in transcript order with the entire batch of
+child histories before settling unfinished children as Cancelled. A file without
+launch metadata remains inspectable and historical, without inventing a root row.
+Each child's own terminal result wins over the aggregate tool outcome. Live routing
+checks `accepted_terminal_turn` before reducing the root and settles children only
+after an accepted terminal event, or on disconnect. This also stops any still-busy
+child projection whose result is already terminal, without changing that result.
+Settlement is local and idempotent: no engine command, transcript write, directory
+creation, reservation or worker restart.
 
 The Ratatui frontend has no batch summary row: an ordered collection of
 separately selectable `◆ <kind> · <title>[ · <workspace>] <icon>` child rows

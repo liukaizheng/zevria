@@ -1268,11 +1268,11 @@ fn subtasks_panel_navigation_inspects_children_without_resetting_disclosure(
             .model
             .children
             .push(crate::session::ChildPane {
-                id: id.clone(),
-                title: "Inspect reader".into(),
-                workspace: None,
-                kind: zevria_foundation::SubtaskKind::Explore,
-                status: Some(zevria_foundation::SubtaskStatus::Completed),
+                state: zevria_presentation::subtasks::SubtaskState {
+                    title: "Inspect reader".into(),
+                    status: Some(zevria_foundation::SubtaskStatus::Completed),
+                    ..zevria_presentation::subtasks::SubtaskState::placeholder(&id)
+                },
                 model: zevria_presentation::SessionModel::default(),
             });
         cx.notify();
@@ -1344,11 +1344,11 @@ fn root_question_dock_keeps_ownership_while_a_child_is_inspected(cx: &mut TestAp
             .model
             .children
             .push(crate::session::ChildPane {
-                id: child_id.clone(),
-                title: "Inspect".into(),
-                workspace: None,
-                kind: zevria_foundation::SubtaskKind::Explore,
-                status: Some(zevria_foundation::SubtaskStatus::Running),
+                state: zevria_presentation::subtasks::SubtaskState {
+                    title: "Inspect".into(),
+                    status: Some(zevria_foundation::SubtaskStatus::Running),
+                    ..zevria_presentation::subtasks::SubtaskState::placeholder(&child_id)
+                },
                 model,
             });
         c.active_mut().unwrap().model.controls.selected_child = Some(child_id.clone());

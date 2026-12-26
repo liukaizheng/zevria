@@ -20,6 +20,7 @@ pub enum SelectionScope {
     Block,
 }
 
+use crate::subtasks::merge_status;
 use rig_core::message::{AssistantContent, Message, ToolCall, ToolResult, UserContent};
 use zevria_foundation::ToolResultMetadata;
 use zevria_foundation::subtask::SubtaskDescriptor;
@@ -1187,6 +1188,8 @@ impl ConversationState {
                 let Some(launch) = &entry.launch else {
                     continue;
                 };
+                let status =
+                    merge_status(self.subtask_statuses.get(&launch.id).copied(), entry.status);
                 let descriptor =
                     state
                         .subtasks
@@ -1197,10 +1200,10 @@ impl ConversationState {
                             title: launch.title.clone(),
                             kind: launch.kind,
                             workspace: launch.workspace.clone(),
-                            status: entry.status,
+                            status,
                         });
-                if !descriptor.status.is_terminal() {
-                    descriptor.status = entry.status;
+                if descriptor.id == launch.id {
+                    descriptor.status = merge_status(Some(descriptor.status), status);
                 }
             }
         }
@@ -1244,6 +1247,11 @@ impl ConversationState {
         };
         let mut headers = Vec::new();
         let mut metadata_by_id: HashMap<&str, Vec<usize>> = HashMap::new();
+        // A result may be the first announcement, or a later snapshot of a
+        // child already indexed under an earlier launch. Keep both in sync.
+        for (launch, status) in crate::subtasks::launches(metadata) {
+            self.update_subtask_status(&launch.id, status);
+        }
         for (index, metadata) in metadata.iter().enumerate() {
             metadata_by_id
                 .entry(metadata.id.as_str())
@@ -1409,9 +1417,10 @@ impl ConversationState {
         entry_index: usize,
         mut descriptor: SubtaskDescriptor,
     ) {
-        if let Some(status) = self.subtask_statuses.get(&descriptor.id) {
-            descriptor.status = *status;
-        }
+        descriptor.status = merge_status(
+            self.subtask_statuses.get(&descriptor.id).copied(),
+            descriptor.status,
+        );
         if let Some(&location) = self.subtask_call_locations.get(call_id)
             && let Some(block_index) = self.block_index(location.history_index, location.block_id)
             && let HistoryEntry::Conversation(entry) = &mut self.history[location.history_index]
@@ -1421,9 +1430,7 @@ impl ConversationState {
                 if existing.id != descriptor.id {
                     return;
                 }
-                if existing.status.is_terminal() || descriptor.status == SubtaskStatus::Starting {
-                    descriptor.status = existing.status;
-                }
+                descriptor.status = merge_status(Some(existing.status), descriptor.status);
                 if existing == &descriptor {
                     return;
                 }
@@ -1472,9 +1479,7 @@ impl ConversationState {
     /// when delayed Starting/Running announcements arrive.
     pub fn update_subtask_status(&mut self, id: &SubtaskId, status: SubtaskStatus) {
         let current = self.subtask_statuses.entry(id.clone()).or_insert(status);
-        if !current.is_terminal() && status != SubtaskStatus::Starting {
-            *current = status;
-        }
+        *current = merge_status(Some(*current), status);
         let status = *current;
         let Some(locations) = self.subtask_locations.get(id).cloned() else {
             return;
@@ -1492,8 +1497,7 @@ impl ConversationState {
                 && let Some((_, state)) = entry.blocks[block_index].native_tool_mut()
                 && let Some(descriptor) = state.subtasks.get_mut(&entry_index)
                 && &descriptor.id == id
-                && !descriptor.status.is_terminal()
-                && descriptor.status != status
+                && descriptor.status != merge_status(Some(descriptor.status), status)
             {
                 descriptor.status = status;
                 entry.blocks[block_index].touch();

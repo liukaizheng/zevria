@@ -1102,7 +1102,11 @@ impl DesktopWindow {
         }
         if subtasks_w > px(0.) {
             let running = subtasks::active_count(
-                controller.model().children.iter().map(|child| child.status),
+                controller
+                    .model()
+                    .children
+                    .iter()
+                    .map(|child| child.state.status),
             );
             let label = subtasks::chip_label(running);
             chips = chips.child(

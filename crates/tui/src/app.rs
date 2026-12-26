@@ -1350,6 +1350,14 @@ impl App {
         self.engine_stopped
     }
 
+    pub(crate) fn interrupt_subtask(&mut self) {
+        if self.model.session.has_turn_work() {
+            self.view.capture_conversation_anchor();
+            self.view.invalidate_rendered_geometry();
+            self.model.interrupt_turn();
+        }
+    }
+
     pub(crate) fn engine_disconnected(&mut self) {
         self.engine_stopped = true;
         // An idle session can still have an open jobs inspector and pending job requests.
@@ -1470,8 +1478,8 @@ impl App {
         }
     }
 
-    /// ACP projection access is scoped to the dedicated reducer. Every
-    /// replacement it performs must be followed by `apply_conversation_change`.
+    /// For workspace projection updates. Structural replacements by the ACP
+    /// reducer must be followed by `apply_conversation_change`.
     pub(crate) fn conversation_projection_mut(&mut self) -> &mut ConversationState {
         self.view.invalidate_rendered_geometry();
         &mut self.model.conversation

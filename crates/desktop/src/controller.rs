@@ -262,7 +262,12 @@ impl SessionController {
 
     pub fn has_pane(&self, slot: SlotId, child: Option<&SubtaskId>) -> bool {
         self.slot(slot).is_some_and(|slot| {
-            child.is_none_or(|id| slot.model.children.iter().any(|child| &child.id == id))
+            child.is_none_or(|id| {
+                slot.model
+                    .children
+                    .iter()
+                    .any(|child| &child.state.id == id)
+            })
         })
     }
 

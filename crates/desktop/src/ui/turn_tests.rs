@@ -856,11 +856,11 @@ fn command_stays_collapsed_at_a_stable_height_and_copies_original_input_and_outp
             .model
             .children
             .push(crate::session::ChildPane {
-                id: child.clone(),
-                title: "Review".into(),
-                workspace: None,
-                kind: zevria_foundation::SubtaskKind::Explore,
-                status: Some(zevria_foundation::SubtaskStatus::Completed),
+                state: zevria_presentation::subtasks::SubtaskState {
+                    title: "Review".into(),
+                    status: Some(zevria_foundation::SubtaskStatus::Completed),
+                    ..zevria_presentation::subtasks::SubtaskState::placeholder(&child)
+                },
                 model: Default::default(),
             });
         c.select_pane(Some(child.clone()), cx);

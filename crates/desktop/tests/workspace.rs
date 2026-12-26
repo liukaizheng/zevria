@@ -607,7 +607,10 @@ fn terminal_subtask_status_does_not_regress_on_late_launch() {
         id,
         status: SubtaskStatus::Starting,
     })));
-    assert_eq!(workspace.children[0].status, Some(SubtaskStatus::Completed));
+    assert_eq!(
+        workspace.children[0].state.status,
+        Some(SubtaskStatus::Completed)
+    );
 }
 
 mod transcript_edits {

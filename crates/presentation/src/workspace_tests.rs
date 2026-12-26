@@ -3,8 +3,8 @@ use crate::blocks::{PresentationBlockKind, PresentedTool};
 use crate::conversation::HistoryEntry;
 use rig_core::message::{AssistantContent, CallId, Message, ToolCall, ToolFunction, ToolName};
 use zevria_foundation::{
-    LAUNCH_SUBTASKS_TOOL_NAME, SubtaskEntryMetadata, ToolCallOutcome, ToolResultDetail,
-    ToolResultMetadata,
+    LAUNCH_SUBTASKS_TOOL_NAME, SubtaskEntryMetadata, SubtaskKind, SubtaskStatus, ToolCallOutcome,
+    ToolResultDetail, ToolResultMetadata,
 };
 use zevria_session_api::TurnCommand;
 use zevria_transcript::TranscriptItem;
@@ -52,7 +52,7 @@ fn assert_children_settled(workspace: &WorkspaceModel) {
     let expected = [Cancelled, Cancelled, Completed];
     assert_eq!(workspace.children.len(), expected.len());
     for (child, expected) in workspace.children.iter().zip(expected) {
-        assert_eq!(child.status, Some(expected));
+        assert_eq!(child.state.status, Some(expected));
         assert!(!child.model.session.has_turn_work());
     }
     let blocks = workspace
@@ -215,9 +215,9 @@ fn restore_cancels_a_child_without_root_tool_results() {
     let [child] = workspace.children.as_slice() else {
         panic!("expected one restored child")
     };
-    assert_eq!(child.title, "Inspect source");
-    assert_eq!(child.status, Some(SubtaskStatus::Cancelled));
-    assert_eq!(crate::subtasks::active_count([child.status]), 0);
+    assert_eq!(child.state.title, "Inspect source");
+    assert_eq!(child.state.status, Some(SubtaskStatus::Cancelled));
+    assert_eq!(crate::subtasks::active_count([child.state.status]), 0);
     assert!(!child.model.conversation.history().is_empty());
 }
 
@@ -277,7 +277,10 @@ fn only_an_accepted_terminal_turn_settles_unfinished_children() {
             turn_id: TurnId::new(2),
         },
     )));
-    assert_eq!(workspace.children[1].status, Some(SubtaskStatus::Running));
+    assert_eq!(
+        workspace.children[1].state.status,
+        Some(SubtaskStatus::Running)
+    );
     workspace.apply(SessionUpdate::Lifecycle(SessionEvent::Turn(
         TurnEvent::Failed {
             turn_id: TURN,
@@ -309,9 +312,9 @@ fn terminal_and_disconnect_settle_out_of_order_child_turns() {
             }
         };
         for id in ["orphan", "done"] {
-            let child = workspace.child(&SubtaskId::new(id));
+            let child = workspace.child_mut(&SubtaskId::new(id));
             assert!(child.model.session.has_turn_work());
-            assert_eq!(child.status, status(id));
+            assert_eq!(child.state.status, status(id));
         }
         if disconnect {
             workspace.disconnected();
@@ -324,12 +327,12 @@ fn terminal_and_disconnect_settle_out_of_order_child_turns() {
             ("orphan", SubtaskStatus::Cancelled),
             ("done", SubtaskStatus::Completed),
         ] {
-            let child = workspace.child(&SubtaskId::new(id));
+            let child = workspace.child_mut(&SubtaskId::new(id));
             assert!(!child.model.session.has_turn_work());
-            assert_eq!(child.status, Some(expected));
+            assert_eq!(child.state.status, Some(expected));
         }
         assert_eq!(
-            crate::subtasks::active_count(workspace.children.iter().map(|c| c.status)),
+            crate::subtasks::active_count(workspace.children.iter().map(|c| c.state.status)),
             0
         );
     }

@@ -1151,7 +1151,9 @@ impl SessionModel {
         }
     }
 
-    pub(crate) fn interrupt_turn(&mut self) {
+    /// End the local turn projection without sending a command or adding a
+    /// synthetic transcript entry when the owning workspace stops the pane.
+    pub fn interrupt_turn(&mut self) {
         if self
             .finish_turn(self.active_turn_id().unwrap_or(TurnId::new(0)))
             .is_some()

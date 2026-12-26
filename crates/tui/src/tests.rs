@@ -309,6 +309,20 @@ fn deterministic_test_workspace() -> PathBuf {
         .join("zevria-tui-test-workspace")
 }
 
+fn restoration(items: Vec<TranscriptItem>) -> RestorationInput {
+    RestorationInput {
+        items,
+        workflow: PlanWorkflowState::Idle,
+        fresh_handoff_pending: false,
+        selected_mode: SessionMode::Build,
+        model_profiles: vec![],
+        contexts: vec![],
+        reasoning: [zevria_foundation::ReasoningLevel::Medium; ModelRole::COUNT],
+        service_tiers: Default::default(),
+        persistence_error: None,
+    }
+}
+
 fn test_session_views(root: App) -> SessionViews {
     test_session_views_in(root, deterministic_test_workspace())
 }

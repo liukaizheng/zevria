@@ -430,7 +430,9 @@ impl DesktopWindow {
                 let index = model
                     .children
                     .iter()
-                    .position(|child| model.controls.selected_child.as_ref() == Some(&child.id))
+                    .position(|child| {
+                        model.controls.selected_child.as_ref() == Some(&child.state.id)
+                    })
                     .map_or(0, |index| index + 1);
                 self.subtasks_ui.list_scroll.scroll_to_item(index);
                 if panels.top == Layer::Body {
@@ -1040,7 +1042,7 @@ impl DesktopWindow {
                 .controls
                 .selected_child
                 .as_ref()
-                .and_then(|id| model.children.iter().find(|c| &c.id == id))
+                .and_then(|id| model.children.iter().find(|c| &c.state.id == id))
         {
             main = main
                 .child(title_bar_button(
@@ -1061,8 +1063,8 @@ impl DesktopWindow {
                         .truncate()
                         .child(format!(
                             "{}: {}",
-                            style::kind_label(child.kind),
-                            child.title
+                            style::kind_label(child.state.kind),
+                            child.state.title
                         )),
                 )
                 .child(style::tag("Read-only", t.text.secondary, cx));

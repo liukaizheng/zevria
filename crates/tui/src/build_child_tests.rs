@@ -148,8 +148,7 @@ fn build_restore_and_all_terminal_outcomes_keep_workspace_correlation() {
                 launch: Some(build_launch()),
             },
         ]));
-        let mut root = App::new();
-        root.restore(vec![
+        let mut input = restoration(vec![
             TranscriptItem::Message(Message::user("launch")),
             TranscriptItem::Message(build_assistant()),
             TranscriptItem::ToolResults {
@@ -163,7 +162,24 @@ fn build_restore_and_all_terminal_outcomes_keep_workspace_correlation() {
                 metadata: vec![metadata],
             },
         ]);
-        let descriptor = root
+        input.model_profiles.push((
+            ModelRole::Builder,
+            ModelProfileRef::new("configured", "builder"),
+        ));
+        let mut views = SessionViews::new_restored(
+            App::new(),
+            deterministic_test_workspace(),
+            input,
+            [RestoredChild {
+                id: SubtaskId::new("build-child"),
+                launch: Some(build_launch()),
+                items: vec![TranscriptItem::Message(Message::assistant(
+                    "historical output",
+                ))],
+            }],
+        );
+        let descriptor = views
+            .root()
             .history()
             .iter()
             .find_map(|entry| {
@@ -179,29 +195,25 @@ fn build_restore_and_all_terminal_outcomes_keep_workspace_correlation() {
             .unwrap();
         assert_eq!(descriptor.workspace.as_deref(), Some("pages/book-1"));
         assert_eq!(descriptor.status, status);
-        let rendered = rendered_text(&mut root, 120, 18);
+        let rendered = rendered_views_text(&mut views, 120, 18);
         assert!(rendered.contains(&format!(
             "◇ build · Create landing page · pages/book-1 {}",
             crate::presentation::subtask_icon(status).glyph(0)
         )));
         assert!(!rendered.contains("PRIVATE"));
-        let mut views = test_session_views(root.with_model_profiles([(
-            ModelRole::Builder,
-            ModelProfileRef::new("configured", "builder"),
-        )]));
-        views.restore_child(
-            SubtaskId::new("build-child"),
-            Some(build_launch()),
-            vec![TranscriptItem::Message(Message::assistant(
-                "historical output",
-            ))],
-        );
         let child = views.child(&SubtaskId::new("build-child")).unwrap();
         assert!(child.inspect_only());
         views.handle_event(ctrl('i'));
         let rows = rendered_views_rows(&mut views, 180, 14);
         assert!(rows[0].contains("◂ Build · Create landing page"));
-        assert!(rows[0].contains("pages/book-1 · historical · inspect"));
+        let icon = crate::presentation::subtask_icon(status).glyph(0);
+        assert!(
+            rows[0].contains(&format!(
+                "pages/book-1 · {icon} {status} · historical · inspect"
+            )),
+            "{}",
+            rows[0]
+        );
         assert!(
             rows[13]
                 .trim_start()

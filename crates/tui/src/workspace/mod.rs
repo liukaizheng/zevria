@@ -13,16 +13,18 @@ use std::{
 use ratatui::crossterm::event::{Event, KeyCode, KeyModifiers};
 use tokio::sync::mpsc::UnboundedSender;
 use zevria_foundation::subtask::SubtaskId;
-use zevria_foundation::subtask::SubtaskKind;
+#[cfg(test)]
 use zevria_foundation::subtask::SubtaskLaunchMetadata;
-use zevria_foundation::subtask::SubtaskStatus;
 use zevria_foundation::{SideChatDescriptor, SideChatId, SideChatStatus};
 use zevria_model::models::ModelSelectionScope;
 use zevria_presentation::side_chats::{
     RestoredSidePane, SideChatPane, extract_side_chat_references_from, format_quote_for_main,
     new_side_chat, side_chat_answers,
 };
-use zevria_presentation::subtasks::active_count;
+use zevria_presentation::subtasks::{
+    SubtaskPane, SubtaskState, SubtaskWorkspace, active_count, restored_launches,
+};
+use zevria_presentation::workspace::RestoredChild;
 use zevria_session_api::SessionEvent;
 use zevria_session_api::SessionStreamBatch;
 use zevria_session_api::{ControlCommand, SessionCommand, SideChatCommand, SideChatEvent};
@@ -65,16 +67,10 @@ mod worker_tests;
 use crate::runtime::drain_update_burst;
 
 /// One child subsession pane.
-pub(crate) struct ChildPane {
-    id: SubtaskId,
+pub struct ChildPane {
+    state: SubtaskState,
     creation_ordinal: u64,
-    kind: SubtaskKind,
-    title: String,
-    workspace: Option<String>,
     app: App,
-    /// Restored from a transcript with no live worker behind it.
-    historical: bool,
-    status: Option<SubtaskStatus>,
 }
 
 /// One live or restored provider-neutral ACP worker pane.
@@ -213,15 +209,27 @@ enum VisiblePane {
     Agent(PaneId),
 }
 
-impl ChildPane {
-    fn refresh_pane_metadata(&mut self) {
+impl SubtaskPane for ChildPane {
+    fn state_mut(&mut self) -> &mut SubtaskState {
+        &mut self.state
+    }
+
+    fn refresh(&mut self) {
         self.app.update_subtask_header(
-            self.kind,
-            self.title.clone(),
-            self.workspace.clone(),
-            self.status,
-            self.historical,
+            self.state.kind,
+            self.state.title.clone(),
+            self.state.workspace.clone(),
+            self.state.status,
+            self.state.historical,
         );
+    }
+
+    fn restore_history(&mut self, items: Vec<TranscriptItem>) {
+        self.app.restore(items);
+    }
+
+    fn interrupt(&mut self) {
+        self.app.interrupt_subtask();
     }
 }
 
@@ -270,6 +278,27 @@ pub struct SessionViews {
     baseline_workers: HashMap<EnsembleRunId, AgentRunId>,
 }
 
+impl SubtaskWorkspace for SessionViews {
+    type Pane = ChildPane;
+
+    fn child_mut(&mut self, id: &SubtaskId) -> &mut ChildPane {
+        let index = self.ensure_child(id);
+        &mut self.workspace.children[index]
+    }
+
+    fn subtask_parts(
+        &mut self,
+    ) -> (
+        &mut zevria_presentation::conversation::ConversationState,
+        &mut [ChildPane],
+    ) {
+        (
+            self.workspace.root.conversation_projection_mut(),
+            &mut self.workspace.children,
+        )
+    }
+}
+
 impl SessionViews {
     fn surface_snapshot(&self, pane: &App) -> SurfaceSnapshot {
         self.workspace.controls.snapshot(
@@ -291,6 +320,8 @@ impl SessionViews {
             self.workspace.controls.set_question(None);
         }
         self.workspace.root.engine_disconnected();
+        self.settle_subtasks();
+        self.refresh_subtasks();
     }
 
     /// Root follow-ups drain from any pane, but not while a modal captures input.
@@ -347,11 +378,15 @@ impl SessionViews {
         root: App,
         startup_workspace: PathBuf,
         input: crate::RestorationInput,
+        children: impl IntoIterator<Item = RestoredChild>,
     ) -> Self {
         let mut views = Self::new(root, startup_workspace);
         views.seed_child_creation_order(&input.items);
+        let launches = restored_launches(&input.items);
         views.workspace.root.restore_session(input);
         views.model_profiles = views.workspace.root.shared_model_profiles();
+        views.restore_subtasks(launches, children);
+        views.refresh_subtasks();
         views
     }
 
@@ -359,7 +394,7 @@ impl SessionViews {
     /// loading any child transcript files. Subtask launch metadata and ACP
     /// ensemble starts are the authoritative cross-source ordering available
     /// during restoration.
-    pub fn seed_child_creation_order(&mut self, items: &[TranscriptItem]) {
+    pub(crate) fn seed_child_creation_order(&mut self, items: &[TranscriptItem]) {
         self.baseline_workers.clear();
         if let Ok(runs) = zevria_transcript::project_worker_reviews(items) {
             for (run_id, states) in runs {
@@ -424,15 +459,10 @@ impl SessionViews {
                 for entry in metadata.iter().flat_map(|metadata| metadata.subtasks()) {
                     if let Some(subtask) = &entry.launch {
                         self.seed_subtask_ordinal(&subtask.id);
-                        self.install_subtask_metadata(subtask, entry.status);
-                        let index = self.ensure_child(&subtask.id);
-                        self.workspace.children[index].historical = true;
-                        self.workspace.children[index].refresh_pane_metadata();
                     }
                 }
             }
         }
-        self.refresh_subtasks();
     }
 
     fn seed_subtask_ordinal(&mut self, id: &SubtaskId) {
@@ -524,41 +554,15 @@ impl SessionViews {
         Ok(())
     }
 
-    /// Rebuild one child pane from its persisted transcript. Historical
-    /// children are inspectable but marked historical and never restarted.
-    pub fn restore_child(
+    #[cfg(test)]
+    pub(crate) fn restore_child(
         &mut self,
         id: SubtaskId,
-        metadata: Option<SubtaskLaunchMetadata>,
+        launch: Option<SubtaskLaunchMetadata>,
         items: Vec<TranscriptItem>,
     ) {
-        let index = self.ensure_child(&id);
-        let pane = &mut self.workspace.children[index];
-        if let Some(metadata) = metadata {
-            pane.kind = metadata.kind;
-            pane.title = metadata.title;
-            pane.workspace = metadata.workspace;
-        }
-        pane.historical = true;
-        pane.refresh_pane_metadata();
-        pane.app.restore(items);
+        self.restore_subtasks(vec![], [RestoredChild { id, launch, items }]);
         self.refresh_subtasks();
-    }
-
-    fn install_subtask_metadata(
-        &mut self,
-        metadata: &SubtaskLaunchMetadata,
-        status: SubtaskStatus,
-    ) {
-        let index = self.ensure_child(&metadata.id);
-        let pane = &mut self.workspace.children[index];
-        pane.title = metadata.title.clone();
-        pane.kind = metadata.kind;
-        pane.workspace = metadata.workspace.clone();
-        if !pane.status.is_some_and(SubtaskStatus::is_terminal) {
-            pane.status = Some(status);
-        }
-        pane.refresh_pane_metadata();
     }
 
     fn ensure_child(&mut self, id: &SubtaskId) -> usize {
@@ -566,7 +570,7 @@ impl SessionViews {
             .workspace
             .children
             .iter()
-            .position(|child| &child.id == id)
+            .position(|child| &child.state.id == id)
         {
             return index;
         }
@@ -579,16 +583,11 @@ impl SessionViews {
             .copied()
             .unwrap_or_else(|| self.take_creation_ordinal());
         let mut pane = ChildPane {
-            id: id.clone(),
+            state: SubtaskState::placeholder(id),
             creation_ordinal,
-            kind: SubtaskKind::Explore,
-            title: id.as_str().chars().take(8).collect(),
-            workspace: None,
             app,
-            historical: false,
-            status: None,
         };
-        pane.refresh_pane_metadata();
+        pane.refresh();
         self.workspace.children.push(pane);
         self.workspace.children.len() - 1
     }
@@ -897,12 +896,12 @@ impl SessionViews {
         children
             .into_iter()
             .map(|pane| SubtaskRow {
-                id: pane.id.clone(),
-                kind: pane.kind,
-                title: pane.title.clone(),
-                workspace: pane.workspace.clone(),
-                status: pane.status,
-                historical: pane.historical,
+                id: pane.state.id.clone(),
+                kind: pane.state.kind,
+                title: pane.state.title.clone(),
+                workspace: pane.state.workspace.clone(),
+                status: pane.state.status,
+                historical: pane.state.historical,
                 visible: self.visible == Some(VisiblePane::Subtask(pane.app.surface().id.pane)),
             })
             .collect()
@@ -939,7 +938,7 @@ impl SessionViews {
 
     fn refresh_subtasks(&mut self) {
         self.workspace.root.set_active_subtasks(active_count(
-            self.workspace.children.iter().map(|pane| pane.status),
+            self.workspace.children.iter().map(|pane| pane.state.status),
         ));
         self.refresh_subtask_rows();
     }
@@ -1069,7 +1068,7 @@ impl SessionViews {
         self.apply_event(event);
     }
 
-    fn apply_event(&mut self, event: SessionEvent) {
+    fn apply_event(&mut self, mut event: SessionEvent) {
         if let SessionEvent::SideChat(event) = event {
             self.apply_side(event);
             return;
@@ -1140,19 +1139,7 @@ impl SessionViews {
             self.workspace.controls.set_question(None);
         }
         let child_count = self.workspace.children.len();
-        let mut refresh_subtasks = matches!(
-            &event,
-            SessionEvent::Subtask(SubtaskEvent::Launched { .. })
-                | SessionEvent::Subtask(SubtaskEvent::Status { .. })
-        );
-        if let SessionEvent::Turn(TurnEvent::ToolResults { metadata, .. }) = &event {
-            for entry in metadata.iter().flat_map(|metadata| metadata.subtasks()) {
-                if let Some(launch) = &entry.launch {
-                    self.install_subtask_metadata(launch, entry.status);
-                    refresh_subtasks = true;
-                }
-            }
-        }
+        let refresh_subtasks = self.project_subtasks(&mut event);
         match event {
             SessionEvent::Question(event) => {
                 use zevria_presentation::workspace::{QuestionRoute, route_question};
@@ -1177,31 +1164,6 @@ impl SessionViews {
                     QuestionRoute::Ignore => {}
                 }
             }
-            SessionEvent::Subtask(SubtaskEvent::Launched {
-                turn_id,
-                call_id,
-                entry_index,
-                mut descriptor,
-            }) => {
-                let index = self.ensure_child(&descriptor.id);
-                let pane = &mut self.workspace.children[index];
-                if pane.status.is_none() {
-                    pane.status = Some(SubtaskStatus::Starting);
-                }
-                descriptor.status = pane
-                    .status
-                    .expect("a launched child pane always has lifecycle status");
-                pane.kind = descriptor.kind;
-                pane.title = descriptor.title.clone();
-                pane.workspace = descriptor.workspace.clone();
-                pane.refresh_pane_metadata();
-                self.apply_root_event(SessionEvent::Subtask(SubtaskEvent::Launched {
-                    turn_id,
-                    call_id,
-                    entry_index,
-                    descriptor,
-                }));
-            }
             SessionEvent::Subtask(SubtaskEvent::Session { id, event }) => {
                 let index = self.ensure_child(&id);
                 let effects = self.workspace.children[index].app.reduce(*event);
@@ -1209,30 +1171,6 @@ impl SessionViews {
                     effects.is_empty(),
                     "inspect panes cannot prune root workers"
                 );
-            }
-            SessionEvent::Subtask(SubtaskEvent::Status {
-                turn_id,
-                id,
-                status,
-            }) => {
-                let index = self.ensure_child(&id);
-                if self.workspace.children[index]
-                    .status
-                    .is_none_or(|previous| {
-                        !previous.is_terminal() && status != SubtaskStatus::Starting
-                    })
-                {
-                    self.workspace.children[index].status = Some(status);
-                }
-                let status = self.workspace.children[index]
-                    .status
-                    .expect("child status installed");
-                self.workspace.children[index].refresh_pane_metadata();
-                self.apply_root_event(SessionEvent::Subtask(SubtaskEvent::Status {
-                    turn_id,
-                    id,
-                    status,
-                }));
             }
             SessionEvent::Ensemble(EnsembleEvent::Started {
                 turn_id,
@@ -1435,7 +1373,13 @@ impl SessionViews {
             }
             event => self.apply_root_event(event),
         }
-        if refresh_subtasks || self.workspace.children.len() != child_count {
+        if terminal_turn.is_some() {
+            self.settle_subtasks();
+        }
+        if terminal_turn.is_some()
+            || refresh_subtasks
+            || self.workspace.children.len() != child_count
+        {
             self.refresh_subtasks();
         }
         if refresh_workspace_header {
@@ -1989,7 +1933,7 @@ impl SessionViews {
             .workspace
             .children
             .iter()
-            .position(|child| &child.id == id)
+            .position(|child| &child.state.id == id)
         {
             self.pending_side_request = None;
             let pane = VisiblePane::Subtask(self.workspace.children[index].app.surface().id.pane);
@@ -2066,7 +2010,7 @@ impl SessionViews {
                 .children
                 .iter()
                 .find(|pane| pane.app.surface().id.pane == id)
-                .map(|pane| &pane.id),
+                .map(|pane| &pane.state.id),
             Some(VisiblePane::Agent(_) | VisiblePane::SideChat(_)) | None => None,
         }
     }
@@ -2076,7 +2020,7 @@ impl SessionViews {
         self.workspace
             .children
             .iter()
-            .find(|child| &child.id == id)
+            .find(|child| &child.state.id == id)
             .map(|child| &child.app)
     }
 

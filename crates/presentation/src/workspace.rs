@@ -2,12 +2,13 @@
 use crate::blocks::PresentationBlockId;
 use crate::command::{ClassifiedInput, CommandRegistry, SlashCommand};
 use crate::question::QuestionForm;
+use crate::subtasks::{SubtaskPane, SubtaskState, SubtaskWorkspace, restored_launches};
 use crate::{PaneScope, Reduction, RestorationInput, SessionModel};
 use std::{collections::VecDeque, path::PathBuf, sync::Arc, time::Instant};
 use zevria_content::UserPrompt;
 use zevria_foundation::{
     ModelRole, QuestionRequest, QuestionRequestId, RequestBehavior, SessionMode, SideChatId,
-    SubtaskId, SubtaskKind, SubtaskLaunchMetadata, SubtaskStatus, TurnId,
+    SubtaskId, SubtaskLaunchMetadata, TurnId,
 };
 use zevria_session_api::{
     JobEvent, ManagementEvent, PlanEvent, QuestionEvent, SubtaskEvent, TurnEvent,
@@ -23,13 +24,30 @@ use zevria_workflow::{PlanHandoff, PlanWorkflowState};
 mod tests;
 
 pub struct ChildPane {
-    pub id: SubtaskId,
-    pub title: String,
-    pub workspace: Option<String>,
-    pub kind: SubtaskKind,
-    pub status: Option<SubtaskStatus>,
+    pub state: SubtaskState,
     pub model: SessionModel,
 }
+
+impl SubtaskPane for ChildPane {
+    fn state_mut(&mut self) -> &mut SubtaskState {
+        &mut self.state
+    }
+
+    fn refresh(&mut self) {
+        self.model.set_scope(PaneScope::Inspect {
+            role: Some(self.state.kind.model_role()),
+        });
+    }
+
+    fn restore_history(&mut self, items: Vec<zevria_transcript::TranscriptItem>) {
+        self.model.conversation.restore(items);
+    }
+
+    fn interrupt(&mut self) {
+        self.model.interrupt_turn();
+    }
+}
+
 /// One root and its inspect panes, with frontend-specific pane and input
 /// adapters. Rendering, focus, and widget state belong to those adapters.
 pub struct WorkspaceModel<R = SessionModel, S = ChildPane, A = (), O = WorkspaceControls> {
@@ -310,28 +328,7 @@ impl WorkspaceModel {
             .controls
             .registry
             .set_mcp_prompts(&workspace.controls.mcp.prompts);
-        let restored_launches = restored
-            .session
-            .items
-            .iter()
-            .filter_map(|item| {
-                if let zevria_transcript::transcript::TranscriptItem::ToolResults {
-                    metadata, ..
-                } = item
-                {
-                    Some(metadata)
-                } else {
-                    None
-                }
-            })
-            .flat_map(|metadata| metadata.iter().flat_map(|entry| entry.subtasks()))
-            .filter_map(|entry| {
-                entry
-                    .launch
-                    .as_ref()
-                    .map(|launch| (launch.clone(), entry.status))
-            })
-            .collect::<Vec<_>>();
+        let launches = restored_launches(&restored.session.items);
         workspace.root.restore(restored.session);
         workspace
             .controls
@@ -340,25 +337,27 @@ impl WorkspaceModel {
         for notice in restored.notices {
             workspace.root.conversation.push_error(notice);
         }
-        for (launch, status) in restored_launches {
-            workspace.install_launch(&launch, Some(status));
-        }
-        for child in restored.subtasks {
-            let pane = workspace.child(&child.id);
-            pane.model.conversation.restore(child.items);
-            if let Some(launch) = child.launch {
-                workspace.install_launch(&launch, None);
-            }
-        }
-        // Normalize after replay so a later terminal result beats an earlier
-        // in-flight launch snapshot for the same child.
-        workspace.cancel_unfinished_children();
+        workspace.restore_subtasks(launches, restored.subtasks);
         // Live ACP worker review/abandonment routing is intentionally not copied
         // from SessionViews. Root ensemble rows remain fully inspectable.
         workspace
     }
-    fn child(&mut self, id: &SubtaskId) -> &mut ChildPane {
-        if let Some(index) = self.children.iter().position(|child| &child.id == id) {
+}
+
+impl SubtaskWorkspace for WorkspaceModel {
+    type Pane = ChildPane;
+
+    fn subtask_parts(
+        &mut self,
+    ) -> (
+        &mut crate::conversation::ConversationState,
+        &mut [ChildPane],
+    ) {
+        (&mut self.root.conversation, &mut self.children)
+    }
+
+    fn child_mut(&mut self, id: &SubtaskId) -> &mut ChildPane {
+        if let Some(index) = self.children.iter().position(|child| &child.state.id == id) {
             return &mut self.children[index];
         }
         let mut model = SessionModel::default();
@@ -375,49 +374,20 @@ impl WorkspaceModel {
             role: Some(ModelRole::Explore),
         });
         self.children.push(ChildPane {
-            id: id.clone(),
-            title: id.to_string(),
-            workspace: None,
-            kind: SubtaskKind::Explore,
-            status: None,
+            state: SubtaskState::placeholder(id),
             model,
         });
         self.children.last_mut().unwrap()
     }
-    fn install_launch(&mut self, launch: &SubtaskLaunchMetadata, status: Option<SubtaskStatus>) {
-        let child = self.child(&launch.id);
-        child.title = launch.title.clone();
-        child.kind = launch.kind;
-        child.workspace = launch.workspace.clone();
-        if !child.status.is_some_and(SubtaskStatus::is_terminal) && status.is_some() {
-            child.status = status;
-        }
-        child.model.set_scope(PaneScope::Inspect {
-            role: Some(launch.kind.model_role()),
-        });
-    }
-    fn cancel_unfinished_children(&mut self) {
-        for child in &mut self.children {
-            if child.model.session.has_turn_work() {
-                child.model.interrupt_turn();
-            }
-            if child.status.is_none_or(|status| !status.is_terminal()) {
-                child.status = Some(SubtaskStatus::Cancelled);
-                // Finished launch calls aren't in the executing-tool index,
-                // but their child descriptors still need to settle with the pane.
-                self.root
-                    .conversation
-                    .update_subtask_status(&child.id, SubtaskStatus::Cancelled);
-            }
-        }
-    }
+}
 
+impl WorkspaceModel {
     pub fn apply(&mut self, update: SessionUpdate) -> WorkspaceReduction {
         match update {
             SessionUpdate::Streams(batch) => {
                 let root = batch.root.map(|stream| self.root.apply_stream(stream));
                 for (id, stream) in batch.subtasks {
-                    self.child(&id).model.apply_stream(stream);
+                    self.child_mut(&id).model.apply_stream(stream);
                 }
                 for (id, stream) in batch.side_chats {
                     if let Some(side) = self
@@ -462,7 +432,7 @@ impl WorkspaceModel {
                 id,
                 event,
             })) => {
-                let model = &mut self.child(&id).model;
+                let model = &mut self.child_mut(&id).model;
                 model.retain_unsaved_partial(&event);
                 model.reduce(*event);
                 WorkspaceReduction::default()
@@ -537,36 +507,8 @@ impl WorkspaceModel {
                     };
                 }
                 let mut reduction = WorkspaceReduction::default();
-                match &mut event {
-                    SessionEvent::Subtask(SubtaskEvent::Launched { descriptor, .. }) => {
-                        let child = self.child(&descriptor.id);
-                        child.title = descriptor.title.clone();
-                        child.kind = descriptor.kind;
-                        child.workspace = descriptor.workspace.clone();
-                        if child.status.is_none() {
-                            child.status = Some(SubtaskStatus::Starting);
-                        }
-                        descriptor.status = child.status.expect("launched child status");
-                        child.model.set_scope(PaneScope::Inspect {
-                            role: Some(descriptor.kind.model_role()),
-                        });
-                    }
-                    SessionEvent::Subtask(SubtaskEvent::Status { id, status, .. }) => {
-                        let child = self.child(id);
-                        if child.status.is_none_or(|previous| {
-                            !previous.is_terminal() && *status != SubtaskStatus::Starting
-                        }) {
-                            child.status = Some(*status);
-                        }
-                        *status = child.status.expect("child status installed");
-                    }
-                    SessionEvent::Turn(TurnEvent::ToolResults { metadata, .. }) => {
-                        for entry in metadata.iter().flat_map(|m| m.subtasks()) {
-                            if let Some(launch) = &entry.launch {
-                                self.install_launch(launch, Some(entry.status));
-                            }
-                        }
-                    }
+                self.project_subtasks(&mut event);
+                match &event {
                     SessionEvent::Plan(PlanEvent::FreshHandoffRequested { handoff }) => {
                         reduction.fresh = Some(handoff.as_ref().clone());
                     }
@@ -593,7 +535,7 @@ impl WorkspaceModel {
                     .registry
                     .set_context(self.root.command_context());
                 if terminal.is_some() {
-                    self.cancel_unfinished_children();
+                    self.settle_subtasks();
                 }
                 if root.plan_ready || self.root.workflow.dialog().is_some() {
                     self.close_side_chat();
@@ -607,7 +549,7 @@ impl WorkspaceModel {
         self.controls
             .selected_child
             .as_ref()
-            .and_then(|id| self.children.iter().find(|c| &c.id == id))
+            .and_then(|id| self.children.iter().find(|c| &c.state.id == id))
             .map_or(&self.root, |c| &c.model)
     }
     pub fn observe_clock(&mut self, now: Instant) {
@@ -694,16 +636,14 @@ impl WorkspaceModel {
                 );
             }
         }
-        for child in &mut self.children {
-            child.model.disconnected();
-        }
-        self.cancel_unfinished_children();
+        let reduction = self.root.disconnected();
+        self.settle_subtasks();
         self.controls.question = None;
         self.controls.models.reset();
         self.controls.mcp = Default::default();
         self.controls.skills = Default::default();
         self.controls.subtasks_open = false;
-        self.root.disconnected()
+        reduction
     }
     pub fn model_selection_available(&self) -> Result<(), &'static str> {
         model_picker_gate(

@@ -40,6 +40,7 @@ use status::format_token_count;
 #[cfg(test)]
 use theme::TUI_DEFAULT;
 pub use workspace::SessionViews;
+pub use zevria_presentation::workspace::RestoredChild;
 #[cfg(test)]
 use zevria_tui_input::SlashCommand;
 use zevria_tui_input::{command, completion, composer, question};

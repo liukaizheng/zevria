@@ -475,14 +475,19 @@ async fn run_session(
             service_tiers: restoration.service_tiers,
             persistence_error: None,
         },
+        restoration
+            .subtasks
+            .into_iter()
+            .map(|child| zevria_tui::RestoredChild {
+                id: child.id,
+                launch: child.launch,
+                items: child.items,
+            }),
     );
     for notice in &restoration.startup_notices {
         views.show_root_error(notice.clone());
     }
 
-    for child in restoration.subtasks {
-        views.restore_child(child.id, child.launch, child.items);
-    }
     for side in restoration.side_chats {
         views.restore_side_chat(side.descriptor, side.origin.quoted_excerpt, side.items);
     }
