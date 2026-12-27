@@ -36,7 +36,7 @@ async fn restoration_rejects_malformed_plan_records_in_tail_or_prefix() {
         let bytes = std::fs::read(&path).unwrap();
         let result = SessionEngine::new(
             provider,
-            ToolServer::new().run(),
+            RegistryBuilder::new().build(),
             test_policies(),
             transcript,
             Arc::new(SkillCatalog::default()),
@@ -109,12 +109,13 @@ async fn plan_recovery_materializes_an_accepted_candidate_after_a_durable_final_
             "reconciliation accepted",
         ),
         TranscriptItem::Message(create_and_submit_plan_call(title, &markdown)),
+        successful_tool_result("create-plan", CREATE_PLAN_TOOL_NAME, "Plan draft saved."),
         TranscriptItem::ToolResults {
             skill_applications: Vec::new(),
             message: Message::User {
                 content: vec![UserContent::tool_result(
-                    rig_core::message::CallId::from_wire("submit-plan"),
-                    rig_core::message::ToolName::new(SUBMIT_PLAN_TOOL_NAME)
+                    zevria_foundation::message::CallId::from_wire("submit-plan"),
+                    zevria_foundation::message::ToolName::new(SUBMIT_PLAN_TOOL_NAME)
                         .expect("nonempty tool name"),
                     vec![ToolResultContent::text("Plan artifact accepted.")],
                 )],
@@ -140,7 +141,7 @@ async fn plan_recovery_materializes_an_accepted_candidate_after_a_durable_final_
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         plan_submission_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -250,12 +251,13 @@ async fn plan_recovery_with_a_published_artifact_only_adds_the_completion_marker
             "reconciliation accepted",
         ),
         TranscriptItem::Message(create_and_submit_plan_call(title, &markdown)),
+        successful_tool_result("create-plan", CREATE_PLAN_TOOL_NAME, "Plan draft saved."),
         TranscriptItem::ToolResults {
             skill_applications: Vec::new(),
             message: Message::User {
                 content: vec![UserContent::tool_result(
-                    rig_core::message::CallId::from_wire("submit-plan"),
-                    rig_core::message::ToolName::new(SUBMIT_PLAN_TOOL_NAME)
+                    zevria_foundation::message::CallId::from_wire("submit-plan"),
+                    zevria_foundation::message::ToolName::new(SUBMIT_PLAN_TOOL_NAME)
                         .expect("nonempty tool name"),
                     vec![ToolResultContent::text("Plan artifact accepted.")],
                 )],
@@ -285,7 +287,7 @@ async fn plan_recovery_with_a_published_artifact_only_adds_the_completion_marker
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         plan_submission_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -341,7 +343,7 @@ async fn successive_plan_and_build_submissions_resolve_fresh_policies() {
         Ok(Message::assistant("implemented")),
     ]);
     let requests = provider.requests.clone();
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
@@ -429,19 +431,19 @@ async fn successive_plan_and_build_submissions_resolve_fresh_policies() {
 #[tokio::test]
 async fn plan_policy_allows_command_and_is_fixed_across_continuations() {
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(CommandTestTool {
             calls: calls.clone(),
         })
-        .run();
+        .build();
     let provider = ScriptedProvider::new([
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![AssistantContent::ToolCall(
+            zevria_foundation::message::AssistantMessage::new(vec![AssistantContent::ToolCall(
                 zevria_content::message::tool_call_from_wire(
                     "command-id",
                     "provider-command-id",
                     ToolFunction::new(
-                        rig_core::message::ToolName::new("command".to_string())
+                        zevria_foundation::message::ToolName::new("command".to_string())
                             .expect("nonempty tool name"),
                         json!({"value": "inspect"}),
                     ),
@@ -501,11 +503,11 @@ async fn plan_policy_allows_command_and_is_fixed_across_continuations() {
 #[tokio::test]
 async fn plan_policy_denies_file_tools_before_dispatch_and_preserves_correlation() {
     let write_calls = Arc::new(Mutex::new(Vec::new()));
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(WriteTestTool {
             calls: write_calls.clone(),
         })
-        .run();
+        .build();
     let denied_calls = [
         ("write-id", "write-call", "write"),
         ("edit-id", "edit-call", "edit"),
@@ -517,7 +519,8 @@ async fn plan_policy_denies_file_tools_before_dispatch_and_preserves_correlation
             id,
             call_id,
             ToolFunction::new(
-                rig_core::message::ToolName::new(name.to_string()).expect("nonempty tool name"),
+                zevria_foundation::message::ToolName::new(name.to_string())
+                    .expect("nonempty tool name"),
                 json!({"value": name}),
             ),
         ))
@@ -525,7 +528,7 @@ async fn plan_policy_denies_file_tools_before_dispatch_and_preserves_correlation
     .collect::<Vec<_>>();
     let provider = ScriptedProvider::new([
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(denied_calls),
+            zevria_foundation::message::AssistantMessage::new(denied_calls),
         )),
         Ok(Message::assistant("recovered with a plan")),
     ]);
@@ -611,7 +614,7 @@ async fn plan_policy_denies_file_tools_before_dispatch_and_preserves_correlation
 #[tokio::test]
 async fn ordinary_plan_final_remains_planning_without_approval() {
     let provider = ScriptedProvider::new([Ok(Message::assistant("I need one more detail."))]);
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
@@ -677,12 +680,12 @@ async fn identical_titles_in_different_sessions_have_distinct_projections() {
         ]);
         let mut engine = SessionEngine::new(
             provider,
-            ToolServer::new()
+            RegistryBuilder::new()
                 .tool(CreatePlanStubTool)
                 .tool(UpdatePlanStubTool)
                 .tool(ReadPlanStubTool)
                 .tool(SubmitPlanStubTool)
-                .run(),
+                .build(),
             plan_submission_policies(),
             transcript,
             Arc::new(SkillCatalog::default()),
@@ -739,7 +742,7 @@ fn plan_projection_slugs_are_bounded_and_deterministic() {
 #[tokio::test]
 async fn build_turns_and_unconfigured_engines_never_write_plans() {
     let provider = ScriptedProvider::new([Ok(Message::assistant("built"))]);
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let (_directory, transcript) = test_transcript();
     let workspace = tempfile::tempdir().expect("workspace");
     let plans_dir = workspace.path().join("plans");
@@ -769,7 +772,7 @@ async fn build_turns_and_unconfigured_engines_never_write_plans() {
     assert!(!plans_dir.exists());
 
     let provider = ScriptedProvider::new([Ok(Message::assistant("an unsaved plan"))]);
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let (_directory, transcript) = test_transcript();
     let mut unconfigured = SessionEngine::new(
         provider,
@@ -816,12 +819,12 @@ async fn plan_projection_failures_preserve_ready_approval() {
         Ok(create_and_submit_plan_call(title, &markdown)),
         Ok(Message::assistant("Ready.")),
     ]);
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(CreatePlanStubTool)
         .tool(UpdatePlanStubTool)
         .tool(ReadPlanStubTool)
         .tool(SubmitPlanStubTool)
-        .run();
+        .build();
     let (_directory, transcript) = test_transcript();
     let workspace = tempfile::tempdir().expect("workspace");
     // A file occupies the plans-directory path, so create_dir_all fails.
@@ -927,12 +930,12 @@ async fn provider_failure_after_submit_plan_leaves_workflow_planning() {
         Ok(create_and_submit_plan_call(title, &markdown)),
         Err(anyhow::anyhow!("provider failed after acceptance")),
     ]);
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(CreatePlanStubTool)
         .tool(UpdatePlanStubTool)
         .tool(ReadPlanStubTool)
         .tool(SubmitPlanStubTool)
-        .run();
+        .build();
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
@@ -984,12 +987,12 @@ async fn cancellation_after_submit_plan_acceptance_never_commits_ready() {
         first: Some(create_and_submit_plan_call(title, &markdown)),
         cancelled: cancelled.clone(),
     };
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(CreatePlanStubTool)
         .tool(UpdatePlanStubTool)
         .tool(ReadPlanStubTool)
         .tool(SubmitPlanStubTool)
-        .run();
+        .build();
     let (_directory, transcript) = test_transcript();
     let transcript_path = transcript.path().to_path_buf();
     let engine = SessionEngine::new(
@@ -1084,7 +1087,7 @@ async fn duplicate_plan_submission_is_denied_after_first_acceptance() {
     let markdown = valid_plan_markdown(title, "Accept once.");
     let provider = ScriptedProvider::new([
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![
+            zevria_foundation::message::AssistantMessage::new(vec![
                 named_tool_call(
                     "create-plan",
                     CREATE_PLAN_TOOL_NAME,
@@ -1096,12 +1099,12 @@ async fn duplicate_plan_submission_is_denied_after_first_acceptance() {
         )),
         Ok(Message::assistant("Ready.")),
     ]);
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(CreatePlanStubTool)
         .tool(UpdatePlanStubTool)
         .tool(ReadPlanStubTool)
         .tool(SubmitPlanStubTool)
-        .run();
+        .build();
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
@@ -1161,7 +1164,7 @@ async fn duplicate_plan_submission_is_denied_after_first_acceptance() {
 async fn stale_resolution_is_rejected_and_fresh_handoff_contains_exact_artifact() {
     let (artifact, items) = ready_plan_fixture();
     let provider = ScriptedProvider::new(Vec::<anyhow::Result<Message>>::new());
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let (_directory, mut transcript) = test_transcript();
     for item in &items {
         transcript.append(item).expect("seed transcript");
@@ -1229,7 +1232,7 @@ async fn stale_resolution_is_rejected_and_fresh_handoff_contains_exact_artifact(
 async fn retained_fresh_resolution_is_versioned_and_revision_cannot_repeat() {
     let (artifact, items) = revising_plan_fixture();
     let provider = ScriptedProvider::new(Vec::<anyhow::Result<Message>>::new());
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let (_directory, mut transcript) = test_transcript();
     for item in &items {
         transcript.append(item).expect("seed transcript");
@@ -1315,7 +1318,7 @@ async fn fresh_session_starts_only_from_a_canonical_typed_handoff() {
     );
     let provider = ScriptedProvider::new([Ok(Message::assistant("Implemented fresh."))]);
     let requests = provider.requests.clone();
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
@@ -1357,7 +1360,7 @@ async fn fresh_session_starts_only_from_a_canonical_typed_handoff() {
     tampered.prompt = Message::user("frontend-authored prompt");
     let provider = ScriptedProvider::new(Vec::<anyhow::Result<Message>>::new());
     let requests = provider.requests.clone();
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let (_directory, transcript) = test_transcript();
     let mut rejected = SessionEngine::new(
         provider,
@@ -1397,7 +1400,7 @@ async fn direct_build_abandons_planning_but_ready_rejects_direct_submission() {
         Ok(Message::assistant("Still planning.")),
         Ok(Message::assistant("Built directly.")),
     ]);
-    let tools = ToolServer::new().tool(CreatePlanStubTool).run();
+    let tools = RegistryBuilder::new().tool(CreatePlanStubTool).build();
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
@@ -1440,7 +1443,7 @@ async fn direct_build_abandons_planning_but_ready_rejects_direct_submission() {
 
     let (artifact, ready_items) = ready_plan_fixture();
     let provider = ScriptedProvider::new(Vec::<anyhow::Result<Message>>::new());
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let (_directory, mut transcript) = test_transcript();
     for item in &ready_items {
         transcript.append(item).expect("seed transcript");
@@ -1485,12 +1488,12 @@ async fn editing_earlier_prompt_truncates_later_plan_records_and_recomputes_stat
         Ok(Message::assistant("Ready.")),
         Ok(Message::assistant("Revised initial answer.")),
     ]);
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(CreatePlanStubTool)
         .tool(UpdatePlanStubTool)
         .tool(ReadPlanStubTool)
         .tool(SubmitPlanStubTool)
-        .run();
+        .build();
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
@@ -1679,12 +1682,12 @@ async fn plan_revision_retains_id_path_and_increments_revision() {
         Ok(create_and_submit_plan_call(first_title, &first)),
         Ok(Message::assistant("Ready one.")),
     ]);
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(CreatePlanStubTool)
         .tool(UpdatePlanStubTool)
         .tool(ReadPlanStubTool)
         .tool(SubmitPlanStubTool)
-        .run();
+        .build();
     let (_directory, transcript) = test_transcript();
     let workspace = tempfile::tempdir().expect("workspace");
     let plans_dir = workspace.path().join("plans");
@@ -1736,12 +1739,12 @@ async fn plan_revision_retains_id_path_and_increments_revision() {
         let projection =
             directory.join(format!("{}-durable-approval-workflow.md", first_version.id));
         std::fs::write(&projection, "manual content is not canonical").unwrap();
-        let tools = ToolServer::new()
+        let tools = RegistryBuilder::new()
             .tool(CreatePlanStubTool)
             .tool(UpdatePlanStubTool)
             .tool(ReadPlanStubTool)
             .tool(SubmitPlanStubTool)
-            .run();
+            .build();
         let mut engine = SessionEngine::new(
             ScriptedProvider::new([
                 Ok(create_and_submit_plan_call(second_title, &second)),

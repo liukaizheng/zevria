@@ -363,8 +363,10 @@ async fn real_parent_recovers_a_ready_native_zevria_child_from_public_transcript
             TranscriptItem::Plan(Box::new(PlanRecord::Started {
                 id: artifact.version.id,
             })),
-            TranscriptItem::Message(rig_core::message::Message::user("independent analysis")),
-            TranscriptItem::Message(rig_core::message::Message::assistant(
+            TranscriptItem::Message(zevria_foundation::message::Message::user(
+                "independent analysis",
+            )),
+            TranscriptItem::Message(zevria_foundation::message::Message::assistant(
                 "worker report complete",
             )),
             TranscriptItem::Plan(Box::new(PlanRecord::Ready {

@@ -25,7 +25,6 @@ zevria-transcript = { workspace = true }
 zevria-instructions = { workspace = true }
 zevria-theme = { workspace = true }
 anyhow = { workspace = true }
-rig-core = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }

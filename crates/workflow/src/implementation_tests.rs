@@ -1,6 +1,6 @@
 use super::*;
 use crate::plan::prompt_message_text;
-use rig_core::message::{Message, UserContent};
+use zevria_foundation::message::{Message, UserContent};
 
 #[test]
 fn prompt_message_text_concatenates_segments_without_new_whitespace() {

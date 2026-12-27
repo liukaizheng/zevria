@@ -56,7 +56,7 @@ fn ledger(name: &str, handle: &str) -> ProviderReplay {
 }
 
 fn tool_result(replay: &ProviderReplay) -> Message {
-    let Message::Assistant(rig_core::message::AssistantMessage { content, .. }) =
+    let Message::Assistant(zevria_foundation::message::AssistantMessage { content, .. }) =
         replay.to_message().unwrap()
     else {
         unreachable!()
@@ -69,12 +69,12 @@ fn tool_result(replay: &ProviderReplay) -> Message {
         })
         .unwrap();
     Message::User {
-        content: vec![rig_core::message::UserContent::ToolResult(
-            rig_core::message::ToolResult {
+        content: vec![zevria_foundation::message::UserContent::ToolResult(
+            zevria_foundation::message::ToolResult {
                 call: call.id,
                 is_error: false,
                 name: call.function.name,
-                content: vec![rig_core::message::ToolResultContent::text(
+                content: vec![zevria_foundation::message::ToolResultContent::text(
                     "completed output",
                 )],
             },
@@ -203,7 +203,7 @@ fn reused_handles_are_occurrence_bound_and_ambiguous_results_fail() {
         ModelRequestItem::message(&ar),
         ModelRequestItem::replay_backed(&bm),
     ];
-    // Rig 0.46 gives a typed result one correlator. Express conflicting
+    // A typed result has one correlator. Express conflicting
     // item/call ownership at the native boundary where both handles exist.
     let ambiguous = ProviderReplay::openai_responses(
         a.source_profile.clone(),
@@ -242,12 +242,15 @@ fn omitted_unsupported_calls_are_not_confused_with_missing_function_results() {
         ],
     );
     let result = Message::User {
-        content: vec![rig_core::message::UserContent::ToolResult(
-            rig_core::message::ToolResult {
-                call: rig_core::message::CallId::from_wire("custom-call"),
+        content: vec![zevria_foundation::message::UserContent::ToolResult(
+            zevria_foundation::message::ToolResult {
+                call: zevria_foundation::message::CallId::from_wire("custom-call"),
                 is_error: false,
-                name: rig_core::message::ToolName::new("unsupported").expect("nonempty tool name"),
-                content: vec![rig_core::message::ToolResultContent::text("omitted output")],
+                name: zevria_foundation::message::ToolName::new("unsupported")
+                    .expect("nonempty tool name"),
+                content: vec![zevria_foundation::message::ToolResultContent::text(
+                    "omitted output",
+                )],
             },
         )],
     };
@@ -399,7 +402,7 @@ fn engine_with_access(
         drop(writer);
         writer = TranscriptWriter::read_only(path).unwrap();
     }
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let router = ProviderRouter::from_routes(
         [
             (

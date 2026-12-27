@@ -1,13 +1,13 @@
 use std::{fs, path::PathBuf};
 
-use rig_agent::tool::{Tool, ToolContext};
-use rig_core::tool::ToolExecutionError;
 use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 use zevria_foundation::FileChange;
 use zevria_foundation::FileChangeOperation;
 use zevria_foundation::FileChangeOutput;
 use zevria_foundation::{FileMutationScope, ToolResultDetail};
+use zevria_tool_runtime::ToolExecutionError;
+use zevria_tool_runtime::{Tool, ToolContext};
 
 use crate::{FileToolError, shared::resolve_path_for_write};
 
@@ -96,13 +96,7 @@ impl Tool for DeleteTool {
         args: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
         let (output, changes) = self.execute(args)?;
-        context
-            .insert_result(ToolResultDetail::FileChanges(changes))
-            .map_err(|error| {
-                FileToolError::io(format!(
-                    "file was deleted but mutation metadata could not be published: {error}"
-                ))
-            })?;
+        context.effects.detail = Some(ToolResultDetail::FileChanges(changes));
         Ok(output)
     }
 }
@@ -136,7 +130,7 @@ mod tests {
         let workspace = TempDir::new().expect("workspace");
         fs::write(workspace.path().join("file.txt"), "hello\nworld\n").expect("file");
         let tool = DeleteTool::new(workspace.path().to_path_buf());
-        let mut context = ToolContext::new();
+        let mut context = ToolContext::default();
 
         let result = tool
             .call(&mut context, args("file.txt"))
@@ -145,8 +139,9 @@ mod tests {
         assert!(!workspace.path().join("file.txt").exists());
         assert!(result.contains("(12 bytes)"));
         let changes = context
-            .result::<ToolResultDetail>()
-            .expect("result metadata decodes")
+            .effects
+            .detail
+            .clone()
             .expect("changes")
             .file_changes()
             .to_vec();
@@ -163,14 +158,15 @@ mod tests {
         let workspace = TempDir::new().expect("workspace");
         fs::write(workspace.path().join("binary.dat"), [0xff, 0xfe]).expect("file");
         let tool = DeleteTool::new(workspace.path().to_path_buf());
-        let mut context = ToolContext::new();
+        let mut context = ToolContext::default();
 
         tool.call(&mut context, args("binary.dat"))
             .await
             .expect("delete");
         let changes = context
-            .result::<ToolResultDetail>()
-            .expect("result metadata decodes")
+            .effects
+            .detail
+            .clone()
             .expect("changes")
             .file_changes()
             .to_vec();
@@ -195,14 +191,15 @@ mod tests {
         assert!(content.len() > 512 * 1024);
         fs::write(workspace.path().join("large.txt"), &content).expect("file");
         let tool = DeleteTool::new(workspace.path().to_path_buf());
-        let mut context = ToolContext::new();
+        let mut context = ToolContext::default();
 
         tool.call(&mut context, args("large.txt"))
             .await
             .expect("delete");
         let changes = context
-            .result::<ToolResultDetail>()
-            .expect("result metadata decodes")
+            .effects
+            .detail
+            .clone()
             .expect("changes")
             .file_changes()
             .to_vec();
@@ -227,14 +224,9 @@ mod tests {
             args("dir"),
             args(outside.path().join("file.txt").to_string_lossy()),
         ] {
-            let mut context = ToolContext::new();
+            let mut context = ToolContext::default();
             assert!(tool.call(&mut context, arguments).await.is_err());
-            assert!(
-                context
-                    .result::<ToolResultDetail>()
-                    .expect("result metadata decodes")
-                    .is_none()
-            );
+            assert!(context.effects.detail.clone().is_none());
         }
         assert!(outside.path().join("file.txt").exists());
     }

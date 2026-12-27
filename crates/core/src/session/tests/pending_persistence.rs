@@ -204,7 +204,7 @@ impl Tool for LaunchCapability {
 #[tokio::test]
 async fn pending_orchestrated_acceptance_is_durable_before_dispatch_and_survives_cancellation() {
     let (_directory, mut engine) = pending_engine();
-    engine.tools = ToolServer::new().tool(LaunchCapability).run();
+    engine.tools = RegistryBuilder::new().tool(LaunchCapability).build();
     engine.policies.policy_mut(SessionMode::Build).orchestration = true;
     engine = engine.with_subtask_concurrency(2);
     let (events, mut receiver) = session_event_channel(64);

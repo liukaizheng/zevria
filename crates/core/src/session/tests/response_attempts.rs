@@ -174,7 +174,7 @@ async fn every_model_exit_flushes_retry_trail_before_terminal_publication() {
         let path = writer.path().to_path_buf();
         let mut engine = SessionEngine::new(
             provider,
-            ToolServer::new().run(),
+            RegistryBuilder::new().build(),
             test_policies(),
             writer,
             Arc::new(SkillCatalog::default()),
@@ -338,13 +338,13 @@ async fn observed_activity_is_on_disk_before_a_local_tool_can_execute() {
     let (_directory, writer) = test_transcript();
     let dropped = Arc::new(AtomicBool::new(false));
     let executed = Arc::new(AtomicBool::new(false));
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(VerifySearchDurable {
             path: writer.path().to_path_buf(),
             dropped: dropped.clone(),
             executed: executed.clone(),
         })
-        .run();
+        .build();
     let provider = SearchBeforeToolProvider {
         called: false,
         dropped,
@@ -434,7 +434,7 @@ async fn cancellation_while_provider_is_blocked_on_delivery_flushes_once() {
     let path = writer.path().to_path_buf();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         writer,
         Arc::new(SkillCatalog::default()),
@@ -625,7 +625,7 @@ mod recovery_lifecycle {
         let (_directory, writer) = test_transcript();
         let mut engine = SessionEngine::new(
             ScriptedProvider::new([]),
-            ToolServer::new().run(),
+            RegistryBuilder::new().build(),
             test_policies(),
             writer,
             Arc::new(SkillCatalog::default()),
@@ -664,7 +664,7 @@ mod recovery_lifecycle {
         let path = writer.path().to_path_buf();
         let mut engine = SessionEngine::new(
             ScriptedProvider::new([]),
-            ToolServer::new().run(),
+            RegistryBuilder::new().build(),
             test_policies(),
             writer,
             Arc::new(SkillCatalog::default()),
@@ -855,7 +855,7 @@ mod recovery_lifecycle {
         };
         let mut engine = SessionEngine::new(
             provider,
-            ToolServer::new().run(),
+            RegistryBuilder::new().build(),
             test_policies(),
             writer,
             Arc::new(SkillCatalog::default()),
@@ -1005,7 +1005,7 @@ mod recovery_lifecycle {
         let (_directory, writer) = test_transcript();
         let mut engine = SessionEngine::new(
             EmptyAttemptProvider,
-            ToolServer::new().run(),
+            RegistryBuilder::new().build(),
             test_policies(),
             writer,
             Arc::new(SkillCatalog::default()),
@@ -1156,7 +1156,7 @@ async fn success_is_finalized_from_the_record_and_live_only_activity_is_not_pers
             block_frontend: false,
             ready: None,
         },
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         writer,
         Arc::new(SkillCatalog::default()),
@@ -1231,7 +1231,7 @@ async fn completed_response_that_loses_the_cancellation_race_is_interrupted_reco
             block_frontend: false,
             ready: None,
         },
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         writer,
         Arc::new(SkillCatalog::default()),
@@ -1297,7 +1297,7 @@ async fn committed_response_with_usage_is_durable_before_a_blocked_frontend_publ
             block_frontend: true,
             ready: Some(ready),
         },
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         writer,
         Arc::new(SkillCatalog::default()),
@@ -1358,7 +1358,7 @@ async fn deferred_ensemble_final_publishes_attempt_before_turn_completed_without
             block_frontend: false,
             ready: None,
         },
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         writer,
         Arc::new(SkillCatalog::default()),

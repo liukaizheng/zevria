@@ -599,17 +599,19 @@ pub fn working_activity(model: &SessionModel, cancelling: bool) -> String {
             );
         }
         ConversationTail::Streaming {
-            message: rig_core::message::Message::Assistant(message),
+            message: zevria_foundation::message::Message::Assistant(message),
             ..
         } => message.content.iter().rev().find_map(|part| match part {
-            rig_core::message::AssistantContent::Reasoning(reasoning)
+            zevria_foundation::message::AssistantContent::Reasoning(reasoning)
                 if zevria_content::reasoning::readable_parts(reasoning)
                     .next()
                     .is_some() =>
             {
                 Some("Thinking")
             }
-            rig_core::message::AssistantContent::Text(text) if !text.text.trim().is_empty() => {
+            zevria_foundation::message::AssistantContent::Text(text)
+                if !text.text.trim().is_empty() =>
+            {
                 Some("Writing")
             }
             _ => None,
@@ -1291,7 +1293,7 @@ impl DesktopWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rig_core::message::Message;
+    use zevria_foundation::message::Message;
     use zevria_foundation::{ModelProfileRef, SessionMode, TurnId};
     use zevria_model::{ContextTokenSnapshot, ContextTokenSource, TokenUsage};
     use zevria_session_api::SessionEvent as E;
@@ -1503,11 +1505,11 @@ Review comments"
 
     #[::core::prelude::v1::test]
     fn working_activity_tracks_search_until_sources_are_summarized() {
-        use rig_core::message::{
-            AssistantContent, AssistantMessage, CallId, ToolCall, ToolFunction, ToolName,
-        };
         use zevria_content::{HostedActivity, HostedActivityKind, HostedActivityStatus};
         use zevria_foundation::WEB_SEARCH_TOOL_NAME;
+        use zevria_foundation::message::{
+            AssistantContent, AssistantMessage, CallId, ToolCall, ToolFunction, ToolName,
+        };
         let mut model = running_model();
         model.reduce(E::Turn(TurnEvent::ModelCallStarted {
             turn_id: TURN,
@@ -1550,7 +1552,9 @@ Review comments"
 
     #[::core::prelude::v1::test]
     fn working_activity_tracks_attached_subtasks_until_they_finish() {
-        use rig_core::message::{AssistantContent, CallId, ToolCall, ToolFunction, ToolName};
+        use zevria_foundation::message::{
+            AssistantContent, CallId, ToolCall, ToolFunction, ToolName,
+        };
         use zevria_foundation::{
             LAUNCH_SUBTASKS_TOOL_NAME, SubtaskDescriptor, SubtaskId, SubtaskKind, SubtaskStatus,
         };

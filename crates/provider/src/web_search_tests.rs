@@ -603,9 +603,9 @@ async fn root_continues_same_socket_after_isolated_search_with_only_local_result
     let (socket, _) = connect_async(&root_url).await.unwrap();
     let mut provider = test_session_with_url(&root_url, socket, None);
     provider.input_token_count_url = None;
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(zevria_tools::WebSearchTool::new(executor))
-        .run();
+        .build();
     let directory = tempfile::tempdir().unwrap();
     let transcript = TranscriptWriter::create(directory.path()).unwrap();
     let path = transcript.path().to_path_buf();

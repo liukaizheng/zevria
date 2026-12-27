@@ -258,10 +258,10 @@ mod tests {
         std::fs::create_dir(&children).unwrap();
         let recoverable = children.join("a.jsonl");
         let mut bytes = serde_json::to_vec(&TranscriptItem::Message(
-            rig_core::message::Message::user("saved"),
+            zevria_foundation::message::Message::user("saved"),
         ))
         .unwrap();
-        bytes.extend_from_slice(b"\n{\"type\":\"message\",\"message\":");
+        bytes.extend_from_slice(b"\n{\"type\":\"message\",\"role\":");
         std::fs::write(&recoverable, &bytes).unwrap();
         assert_eq!(
             transcript::load_report(&recoverable)
@@ -283,9 +283,9 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let mut writer = transcript::TranscriptWriter::create(directory.path()).unwrap();
         writer
-            .append(&TranscriptItem::Message(rig_core::message::Message::user(
-                "root",
-            )))
+            .append(&TranscriptItem::Message(
+                zevria_foundation::message::Message::user("root"),
+            ))
             .unwrap();
         let loaded = transcript::load_report(writer.path()).unwrap();
         let (restored, counts) =
@@ -306,9 +306,9 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let mut writer = transcript::TranscriptWriter::create(directory.path()).unwrap();
         writer
-            .append(&TranscriptItem::Message(rig_core::message::Message::user(
-                "child",
-            )))
+            .append(&TranscriptItem::Message(
+                zevria_foundation::message::Message::user("child"),
+            ))
             .unwrap();
         let (loaded, counts) = zevria_transcript::replay_probe::measure_instruction_replay(|| {
             Load::Child {

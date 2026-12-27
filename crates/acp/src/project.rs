@@ -9,9 +9,6 @@ use agent_client_protocol::v1::schema::{
     ToolCall as AcpToolCall, ToolCallContent, ToolCallLocation, ToolCallStatus, ToolCallUpdate,
     ToolCallUpdateFields, ToolKind, UsageUpdate,
 };
-use rig_core::message::{
-    AssistantContent, Message, ToolCall, ToolResult, ToolResultContent, UserContent,
-};
 use serde_json::{Map, Value, json};
 use zevria_foundation::FileChange;
 use zevria_foundation::FileChangeOperation;
@@ -22,6 +19,9 @@ use zevria_foundation::TaskStatus;
 use zevria_foundation::ToolCallOutcome;
 use zevria_foundation::ToolResultMetadata;
 use zevria_foundation::TurnId;
+use zevria_foundation::message::{
+    AssistantContent, Message, ToolCall, ToolResult, ToolResultContent, UserContent,
+};
 use zevria_model::ContextTokenSnapshot;
 use zevria_model::TokenUsage;
 use zevria_workflow::PlanArtifact;
@@ -1137,13 +1137,13 @@ mod tests {
             "read_image: capture.png"
         );
         let output = tool_output(&ToolResult {
-            call: rig_core::message::CallId::from_wire("image"),
-            name: rig_core::message::ToolName::new("read_image").unwrap(),
+            call: zevria_foundation::message::CallId::from_wire("image"),
+            name: zevria_foundation::message::ToolName::new("read_image").unwrap(),
             content: vec![
                 ToolResultContent::text("image summary"),
                 ToolResultContent::image_base64(
                     "c2Vuc2l0aXZlIGltYWdlIGJ5dGVz",
-                    Some(rig_core::message::ImageMediaType::PNG),
+                    Some(zevria_foundation::message::ImageMediaType::PNG),
                     None,
                 ),
             ],

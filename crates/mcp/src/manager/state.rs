@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
-use rig_core::tool::ManagedToolToken;
 use rmcp::{RoleClient, service::Peer};
 use tokio_util::sync::CancellationToken;
 use zevria_foundation::{
@@ -11,6 +10,7 @@ use zevria_foundation::{
     McpServerOrigin, McpServerStatus, McpServerSummary, McpToolAccess, McpToolInfo, PlanMcpPolicy,
 };
 use zevria_session_api::mcp::McpSyncSummary;
+use zevria_tool_runtime::Ownership;
 
 use super::connection::{Connection, connection_live};
 use crate::{
@@ -23,7 +23,7 @@ use crate::{
 pub(super) struct State {
     pub(super) source: McpConfigSource,
     pub(super) entries: BTreeMap<McpServerName, Entry>,
-    pub(super) managed: HashMap<String, ManagedToolToken>,
+    pub(super) managed: Option<Ownership>,
     pub(super) wire_index: HashMap<String, ToolPolicyFlags>,
     pub(super) resource_access: Vec<ToolPolicyFlags>,
     pub(super) generation: u64,

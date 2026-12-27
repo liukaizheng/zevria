@@ -19,10 +19,6 @@ pub struct PlanDraft {
     pub source_turn_id: TurnId,
 }
 
-impl rig_core::tool::ContextValue for PlanDraft {
-    const KEY: &'static str = "zevria.plan_draft";
-}
-
 #[derive(Debug, Clone, Copy)]
 pub enum PlanWorkingCopy<'a> {
     Draft(&'a PlanDraft),

@@ -2107,7 +2107,7 @@ mod side_chat_tests {
     #[test]
     fn side_chat_keeps_identity_hints_and_forked_state_on_separate_rows() {
         use ratatui::{Terminal, backend::TestBackend};
-        use rig_core::message::Message;
+        use zevria_foundation::message::Message;
         use zevria_session_api::SessionStreamState;
 
         let mut views = SessionViews::new(App::new(), PathBuf::from("."));
@@ -2206,7 +2206,7 @@ mod side_chat_tests {
     #[test]
     fn plan_side_selection_quotes_and_a_long_excerpt_cannot_hide_an_error() {
         use ratatui::{Terminal, backend::TestBackend};
-        use rig_core::message::Message;
+        use zevria_foundation::message::Message;
         let mut views = SessionViews::new(App::new(), PathBuf::from("."));
         let id = SideChatId::random();
         views.restore_side_chat(
@@ -2468,7 +2468,7 @@ mod side_chat_tests {
         views.apply(SessionEvent::Turn(TurnEvent::Started {
             turn_id: zevria_foundation::TurnId::new(8),
             mode: zevria_foundation::SessionMode::Build,
-            message: rig_core::message::Message::user("Main turn stays active"),
+            message: zevria_foundation::message::Message::user("Main turn stays active"),
             file_selections: Default::default(),
             references: Vec::new(),
         }));
@@ -2600,8 +2600,8 @@ mod side_chat_tests {
             existing,
             None,
             vec![
-                TranscriptItem::Message(rig_core::message::Message::user("Q")),
-                TranscriptItem::Message(rig_core::message::Message::assistant("A")),
+                TranscriptItem::Message(zevria_foundation::message::Message::user("Q")),
+                TranscriptItem::Message(zevria_foundation::message::Message::assistant("A")),
             ],
         );
 

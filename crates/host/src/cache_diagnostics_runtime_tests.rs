@@ -106,9 +106,9 @@ builder = {{ provider = "test", model = "test-model", reasoning_level = "medium"
             )))
             .unwrap();
         writer
-            .append(&TranscriptItem::Message(rig_core::message::Message::user(
-                "PRIVATE_SEED",
-            )))
+            .append(&TranscriptItem::Message(
+                zevria_foundation::message::Message::user("PRIVATE_SEED"),
+            ))
             .unwrap();
         let path = writer.path().to_path_buf();
         drop(writer);

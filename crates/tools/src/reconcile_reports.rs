@@ -1,14 +1,12 @@
 //! Typed Ensemble Plan report reconciliation.
 
-use rig_agent::tool::{Tool, ToolContext};
-use rig_core::tool::ToolExecutionError;
 use schemars::schema_for;
 use zevria_foundation::RECONCILE_REPORTS_TOOL_NAME;
-#[cfg(test)]
-use zevria_foundation::ToolContextRuntimeExt;
+use zevria_tool_runtime::ToolExecutionError;
+use zevria_tool_runtime::{Tool, ToolContext};
 use zevria_workflow::ReportReconciliation;
+#[cfg(test)]
 use zevria_workflow::ReportReconciliationCatalog;
-use zevria_workflow::ValidatedReportReconciliation;
 
 const DESCRIPTION: &str = r#"Declare typed resolutions for worker-report disagreements and Zevria-captured decisions.
 
@@ -67,21 +65,17 @@ impl Tool for ReconcileReportsTool {
         context: &mut ToolContext,
         args: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
-        let catalog = context
-            .scope::<ReportReconciliationCatalog>()
-            .ok_or_else(|| {
-                ReconcileReportsError::Unavailable(
-                    "reconcile_reports requires an active Ensemble Plan ReportsReady catalog"
-                        .to_string(),
-                )
-            })?;
+        let catalog = context.reports.as_ref().ok_or_else(|| {
+            ReconcileReportsError::Unavailable(
+                "reconcile_reports requires an active Ensemble Plan ReportsReady catalog"
+                    .to_string(),
+            )
+        })?;
         let accepted = args
             .validate(&catalog)
             .map_err(|error| ReconcileReportsError::InvalidArguments(error.to_string()))?;
         let next_step = accepted.next_step;
-        context
-            .insert_result::<ValidatedReportReconciliation>(accepted)
-            .map_err(|error| ReconcileReportsError::Unavailable(error.to_string()))?;
+        context.effects.reconciliation = Some(accepted);
         Ok(format!(
             "Reconciliation declaration accepted. The next valid step is `{next_step}`."
         ))
@@ -179,18 +173,13 @@ mod tests {
                 "Preserve the baseline's stated preference after applying the captured choice"
                     .into(),
         };
-        let mut context = ToolContext::new();
-        context.insert_scope(catalog.clone());
+        let mut context = ToolContext::default();
+        context.reports = Some(catalog.clone());
         ReconcileReportsTool
             .call(&mut context, args.clone())
             .await
             .unwrap();
-        assert!(
-            context
-                .result::<ValidatedReportReconciliation>()
-                .expect("result metadata decodes")
-                .is_some()
-        );
+        assert!(context.effects.reconciliation.clone().is_some());
         assert!(
             ReconcileReportsTool
                 .parameters()
@@ -229,8 +218,8 @@ mod tests {
                 "no_baseline" => catalog.baseline = None,
                 _ => unreachable!(),
             }
-            let mut context = ToolContext::new();
-            context.insert_scope(catalog);
+            let mut context = ToolContext::default();
+            context.reports = Some(catalog);
             assert!(
                 ReconcileReportsTool
                     .call(&mut context, invalid)
@@ -238,20 +227,15 @@ mod tests {
                     .is_err(),
                 "{invalid_kind}"
             );
-            assert!(
-                context
-                    .result::<ValidatedReportReconciliation>()
-                    .expect("result metadata decodes")
-                    .is_none()
-            );
+            assert!(context.effects.reconciliation.clone().is_none());
         }
     }
 
     #[tokio::test]
     async fn accepted_declaration_returns_typed_next_step() {
         let decision_id = decision_id();
-        let mut context = ToolContext::new();
-        context.insert_scope(ReportReconciliationCatalog {
+        let mut context = ToolContext::default();
+        context.reports = Some(ReportReconciliationCatalog {
             baseline: None,
             decision_ids: vec![decision_id],
             unavailable_decision_ids: Vec::new(),
@@ -264,12 +248,7 @@ mod tests {
             .await
             .expect("valid reconciliation");
         assert!(output.contains("`submit_plan`"));
-        assert!(
-            context
-                .result::<ValidatedReportReconciliation>()
-                .expect("result metadata decodes")
-                .is_some()
-        );
+        assert!(context.effects.reconciliation.clone().is_some());
     }
 
     #[tokio::test]
@@ -283,8 +262,8 @@ mod tests {
 
         let mut duplicate = declaration(ReportDisagreementClassification::PreferenceTradeoff);
         duplicate.decisions.push(duplicate.decisions[0].clone());
-        let mut context = ToolContext::new();
-        context.insert_scope(catalog.clone());
+        let mut context = ToolContext::default();
+        context.reports = Some(catalog.clone());
         assert!(
             ReconcileReportsTool
                 .call(&mut context, duplicate)
@@ -296,8 +275,8 @@ mod tests {
 
         let mut missing = declaration(ReportDisagreementClassification::PreferenceTradeoff);
         missing.decisions.clear();
-        let mut context = ToolContext::new();
-        context.insert_scope(catalog.clone());
+        let mut context = ToolContext::default();
+        context.reports = Some(catalog.clone());
         assert!(
             ReconcileReportsTool
                 .call(&mut context, missing)
@@ -313,8 +292,8 @@ mod tests {
         );
         let mut unknown = declaration(ReportDisagreementClassification::PreferenceTradeoff);
         unknown.decisions[0].decision_id = unknown_id;
-        let mut context = ToolContext::new();
-        context.insert_scope(catalog);
+        let mut context = ToolContext::default();
+        context.reports = Some(catalog);
         assert!(
             ReconcileReportsTool
                 .call(&mut context, unknown)
@@ -333,8 +312,8 @@ mod tests {
             evidence: "The current tests preserve Insert mode.".to_string(),
         };
         let decision_id = decision_id();
-        let mut context = ToolContext::new();
-        context.insert_scope(ReportReconciliationCatalog {
+        let mut context = ToolContext::default();
+        context.reports = Some(ReportReconciliationCatalog {
             baseline: None,
             decision_ids: vec![decision_id],
             unavailable_decision_ids: Vec::new(),
@@ -344,11 +323,6 @@ mod tests {
             .await
             .expect_err("preference cannot use repository evidence");
         assert!(error.to_string().contains("cannot be resolved"));
-        assert!(
-            context
-                .result::<ValidatedReportReconciliation>()
-                .expect("result metadata decodes")
-                .is_none()
-        );
+        assert!(context.effects.reconciliation.clone().is_none());
     }
 }

@@ -192,7 +192,7 @@ impl AttemptError {
 
     pub(crate) fn from_http_status(
         category: Option<RetryCategory>,
-        error: rig_core::error::ProviderError,
+        error: crate::protocol::ProviderError,
         upstream_request_id: Option<String>,
         server_delay: Option<Duration>,
     ) -> Self {
@@ -217,8 +217,8 @@ impl From<anyhow::Error> for AttemptError {
     }
 }
 
-impl From<rig_core::error::ProviderError> for AttemptError {
-    fn from(error: rig_core::error::ProviderError) -> Self {
+impl From<crate::protocol::ProviderError> for AttemptError {
+    fn from(error: crate::protocol::ProviderError) -> Self {
         Self::terminal(error)
     }
 }

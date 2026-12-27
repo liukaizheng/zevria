@@ -1,5 +1,5 @@
 //! Shell command identities, display values, and verbatim completion notices.
-use rig_core::message::Message;
+use crate::message::Message;
 use serde::{Deserialize, Serialize, de::Error as _};
 use std::{
     borrow::Cow,

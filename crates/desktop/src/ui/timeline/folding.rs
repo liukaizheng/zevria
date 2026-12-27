@@ -245,7 +245,7 @@ impl Timeline<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rig_core::message::Message;
+    use zevria_foundation::message::Message;
     use zevria_presentation::fold::{
         TurnFold,
         fixtures::{indexed_response, live_and_restored},

@@ -2,22 +2,51 @@
 //! The original ledger is never mutated. Tool ownership is occurrence-based,
 //! not a cumulative last-writer-wins map of provider handles.
 
-use crate::protocol::message_to_openai_input;
-use rig_core::message::{
-    AssistantContent, CallId, Message, Text, ToolCall, ToolFunction, UserContent,
-};
+use crate::protocol::{function_call_input, message_to_openai_input};
+use serde_json::Value;
 use std::{
     collections::{BTreeSet, HashSet},
     sync::Arc,
 };
 use zevria_foundation::ModelProfileRef;
+use zevria_foundation::message::{AssistantContent, CallId, Message, Text, UserContent};
 use zevria_model::ModelRequestItem;
 use zevria_model::compaction::replay::ToolCorrelations;
 use zevria_model::models::ReplayPreflight;
-use zevria_model::provider_replay::{
-    decode_responses_item, normalize_tool_arguments, responses_tool_handles,
-};
+use zevria_model::provider_replay::{decode_responses_item, responses_tool_handles};
 use zevria_model::{ProviderReplay, ReplayProtocol, openai::Output};
+
+/// Wire-only normalization for Responses calls replayed to another profile.
+/// Complete JSON values are compacted; broken JSON stays verbatim. A JSON
+/// string instead supplies argument text: compact an encoded object, but
+/// preserve other inner text (including whitespace inside an array).
+fn portable_arguments(raw: &str) -> String {
+    fn decode(text: &str) -> Option<Value> {
+        if text.trim().is_empty() {
+            return Some(Value::Object(Default::default()));
+        }
+        match serde_json::from_str(text).ok()? {
+            Value::Null => Some(Value::Object(Default::default())),
+            value => Some(value),
+        }
+    }
+
+    let text = match decode(raw) {
+        Some(Value::String(text)) => text,
+        Some(value) => return value.to_string(),
+        None => return raw.to_owned(),
+    };
+    // At most one additional string layer may wrap an object. Never
+    // reconstruct a partial object or pass this rendering to dispatch.
+    let candidate = match decode(&text) {
+        Some(Value::String(inner)) => serde_json::from_str(&inner).ok(),
+        value => value,
+    };
+    match candidate {
+        Some(object @ Value::Object(_)) => object.to_string(),
+        _ => text,
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub enum ReplaySource {
@@ -157,12 +186,11 @@ impl InputProjection {
                     .call(&handles, native.then(|| id.to_string()), false)?
                     .expect("supported call");
                 if let Some(Output::FunctionCall(function)) = decoded {
-                    let arguments = normalize_tool_arguments(function.arguments.as_str());
-                    let message = Message::from(vec![AssistantContent::ToolCall(ToolCall::new(
-                        CallId::from_wire(output),
-                        ToolFunction::new(function.name, arguments),
-                    ))]);
-                    self.input.extend(message_to_openai_input(message)?);
+                    self.input.push(function_call_input(
+                        &output,
+                        &function.name,
+                        portable_arguments(function.arguments.as_str()),
+                    ));
                 }
             } else if matches!(kind, "function_call_output" | "custom_tool_call_output") {
                 anyhow::ensure!(item.get("output").is_some(), "malformed native tool output");

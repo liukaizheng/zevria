@@ -4,12 +4,12 @@ use std::{
     path::PathBuf,
 };
 
-use rig_agent::tool::{Tool, ToolContext};
-use rig_core::tool::ToolExecutionError;
 use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 use zevria_foundation::ToolResultDetail;
 use zevria_foundation::{FileChangeOutput, FileMutationScope};
+use zevria_tool_runtime::ToolExecutionError;
+use zevria_tool_runtime::{Tool, ToolContext};
 
 use crate::{
     FileToolError,
@@ -114,18 +114,13 @@ impl Tool for EditTool {
             ToolResultDetail::FileChanges(vec![prepared.file_change(self.max_file_change_bytes)]);
         match prepared.apply() {
             Ok(()) => {
-                context.insert_result(changes).map_err(|error| {
-                    FileToolError::io(format!(
-                        "edit was applied but mutation metadata could not be published: {error}"
-                    ))
-                })?;
+                context.effects.detail = Some(changes);
                 Ok("applied edits (1 file changed)".to_string())
             }
             Err(error) => {
                 let surviving = prepared.surviving_changes(self.max_file_change_bytes);
                 if !surviving.is_empty() {
-                    context.insert_result(ToolResultDetail::FileChanges(surviving))
-                        .map_err(|metadata_error| FileToolError::io(format!("{error}; surviving mutation metadata could not be published: {metadata_error}")))?;
+                    context.effects.detail = Some(ToolResultDetail::FileChanges(surviving));
                 }
                 Err(error)
             }
@@ -440,14 +435,14 @@ mod tests {
     }
 
     async fn run(tool: &EditTool, args: EditArgs) -> Result<String, FileToolError> {
-        tool.call(&mut ToolContext::new(), args).await
+        tool.call(&mut ToolContext::default(), args).await
     }
 
     async fn run_with_context(
         tool: &EditTool,
         args: EditArgs,
     ) -> Result<(String, ToolContext), FileToolError> {
-        let mut context = ToolContext::new();
+        let mut context = ToolContext::default();
         let output = tool.call(&mut context, args).await?;
         Ok((output, context))
     }
@@ -613,8 +608,9 @@ mod tests {
         .expect("edit");
         assert_eq!(fs::read_to_string(path).expect("contents"), "after\n");
         let changes = context
-            .result::<ToolResultDetail>()
-            .expect("result metadata decodes")
+            .effects
+            .detail
+            .clone()
             .expect("changes")
             .file_changes()
             .to_vec();
@@ -648,8 +644,9 @@ mod tests {
             "after\n"
         );
         let changes = context
-            .result::<ToolResultDetail>()
-            .expect("result metadata decodes")
+            .effects
+            .detail
+            .clone()
             .expect("changes")
             .file_changes()
             .to_vec();
@@ -673,8 +670,9 @@ mod tests {
                 .await
                 .expect("rename");
         let changes = context
-            .result::<ToolResultDetail>()
-            .expect("result metadata decodes")
+            .effects
+            .detail
+            .clone()
             .expect("changes")
             .file_changes()
             .to_vec();
@@ -782,14 +780,9 @@ mod tests {
             args("binary.dat", vec![replacement("a", "b")], None),
             args("dir", vec![replacement("a", "b")], None),
         ] {
-            let mut context = ToolContext::new();
+            let mut context = ToolContext::default();
             assert!(tool.call(&mut context, arguments).await.is_err());
-            assert!(
-                context
-                    .result::<ToolResultDetail>()
-                    .expect("result metadata decodes")
-                    .is_none()
-            );
+            assert!(context.effects.detail.clone().is_none());
         }
         assert_eq!(
             fs::read_to_string(workspace.path().join("source.txt")).expect("source"),
@@ -810,8 +803,9 @@ mod tests {
         .await
         .expect("edit");
         let changes = context
-            .result::<ToolResultDetail>()
-            .expect("result metadata decodes")
+            .effects
+            .detail
+            .clone()
             .expect("changes")
             .file_changes()
             .to_vec();

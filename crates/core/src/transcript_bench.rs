@@ -3,8 +3,10 @@
 //! This module is available only with `test-support`; its surface deliberately
 //! describes workloads rather than exposing private session admission methods.
 
-use rig_core::message::{AssistantContent, CallId, Message, ToolCall, ToolFunction, UserContent};
 use serde_json::json;
+use zevria_foundation::message::{
+    AssistantContent, CallId, Message, ToolCall, ToolFunction, ToolResultContent,
+};
 
 use zevria_content::PromptBlock;
 use zevria_content::PromptImage;
@@ -87,26 +89,20 @@ fn replay(index: usize, text: &str) -> TranscriptItem {
 fn tool_pair(index: usize, text: &str, success: bool) -> [TranscriptItem; 2] {
     let call = format!("call-{index}");
     let name = SkillName::parse(format!("tool-skill-{index}")).unwrap();
-    let message = Message::Assistant(rig_core::message::AssistantMessage::new(vec![
-        AssistantContent::ToolCall(ToolCall::new(
-            CallId::from_wire(&call),
-            ToolFunction::new(
-                rig_core::message::ToolName::new("skill").expect("nonempty tool name"),
-                json!({"skill":name, "args":"benchmark"}),
-            ),
-        )),
-    ]));
-    let result = Message::User {
-        content: vec![UserContent::tool_result(
-            rig_core::message::CallId::from_wire(&call),
-            rig_core::message::ToolName::new("skill").expect("nonempty tool name"),
-            vec![rig_core::message::ToolResultContent::text(if success {
-                "activated"
-            } else {
-                "rejected"
-            })],
-        )],
-    };
+    let invocation = ToolCall::new(
+        CallId::from_wire(&call),
+        ToolFunction::new(
+            zevria_foundation::message::ToolName::new("skill").unwrap(),
+            json!({"skill":name, "args":"benchmark"}),
+        ),
+    );
+    let mut result = invocation.result(vec![ToolResultContent::text(if success {
+        "activated"
+    } else {
+        "rejected"
+    })]);
+    result.is_error = !success;
+    let message = Message::from(vec![AssistantContent::ToolCall(invocation)]);
     let applications = if success {
         vec![SkillToolApplication {
             call_id: call.clone(),
@@ -120,7 +116,7 @@ fn tool_pair(index: usize, text: &str, success: bool) -> [TranscriptItem; 2] {
     [
         TranscriptItem::Message(message),
         TranscriptItem::ToolResults {
-            message: result,
+            message: Message::from(result),
             metadata: vec![ToolResultMetadata {
                 diagnostic: None,
                 id: call,
@@ -380,8 +376,7 @@ mod tests {
             // Canonicalize object ordering only; pin every value, string, array
             // position, correlation and profile without normalization. These
             // hashes include owned replay/directive envelope versions, not just
-            // provider request bytes. Rig 0.46 changes the canonical assistant
-            // schema and call identities; native replay and instruction bytes
+            // provider request bytes. Native replay and instruction bytes
             // remain independently pinned by the persisted/wire fixtures.
             let mut value = serde_json::to_value(owned_snapshot(&f.items)).unwrap();
             value.sort_all_objects();
@@ -415,9 +410,8 @@ mod tests {
 
     #[test]
     fn persisted_corpora_match_independent_bytes() {
-        // The original independent goldens were wrapped in the v2 format
-        // without re-encoding through TranscriptItem. The projection hashes
-        // above continue to pin the same exact model input.
+        // These files are also consumed by the HTTP wire goldens. Regenerating
+        // storage fixtures never changes expected request bytes.
         let cases: [(Workload, &[u8]); 4] = [
             (
                 Workload::Plain,
@@ -437,11 +431,38 @@ mod tests {
             ),
         ];
         for (workload, expected) in cases {
+            let f = fixture(workload, 10, 128);
+            if std::env::var_os("UPDATE_TRANSCRIPT_FIXTURES").is_some() {
+                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join(format!("tests/fixtures/{}.jsonl", workload.name()));
+                std::fs::write(path, &f.jsonl).unwrap();
+                continue;
+            }
             assert!(
-                fixture(workload, 10, 128).jsonl == expected,
+                f.jsonl == expected,
                 "{} persisted bytes changed",
                 workload.name()
             );
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("fixture.jsonl");
+            std::fs::write(&path, expected).unwrap();
+            assert_eq!(transcript::load(&path).unwrap(), f.items);
+            let sessions = transcript::list_sessions(dir.path()).unwrap();
+            assert_eq!(sessions.len(), 1);
+            assert!(
+                sessions[0]
+                    .preview
+                    .as_deref()
+                    .is_some_and(|s| s.starts_with("xxxx"))
+            );
+            let next = TranscriptItem::Message(Message::user("continue"));
+            transcript::TranscriptWriter::append_to(path.clone())
+                .unwrap()
+                .append(&next)
+                .unwrap();
+            let loaded = transcript::load(&path).unwrap();
+            assert_eq!(loaded.last(), Some(&next));
+            assert_eq!(&loaded[..loaded.len() - 1], f.items);
         }
     }
 

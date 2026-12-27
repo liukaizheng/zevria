@@ -1,7 +1,9 @@
 use super::*;
 use crate::blocks::{PresentationBlockKind, PresentedTool};
 use crate::conversation::HistoryEntry;
-use rig_core::message::{AssistantContent, CallId, Message, ToolCall, ToolFunction, ToolName};
+use zevria_foundation::message::{
+    AssistantContent, CallId, Message, ToolCall, ToolFunction, ToolName,
+};
 use zevria_foundation::{
     LAUNCH_SUBTASKS_TOOL_NAME, SubtaskEntryMetadata, SubtaskKind, SubtaskStatus, ToolCallOutcome,
     ToolResultDetail, ToolResultMetadata,

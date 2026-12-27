@@ -29,7 +29,7 @@ async fn admission_rejections_are_event_only_and_preserve_transcript_bytes() {
         let path = writer.path().to_path_buf();
         let mut engine = SessionEngine::new(
             ScriptedProvider::new([]),
-            ToolServer::new().run(),
+            RegistryBuilder::new().build(),
             test_policies(),
             writer,
             test_skills(),
@@ -208,7 +208,7 @@ async fn direct_control_answers_questions_without_allocating_a_turn() {
     let questions = question_channels(events.clone());
     let mut engine = SessionEngine::new(
         ScriptedProvider::new([]),
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         test_skills(),
@@ -280,7 +280,7 @@ async fn unconvertible_replay_fails_without_committing_the_fallback_message() {
     let transcript_path = transcript.path().to_path_buf();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -359,7 +359,7 @@ async fn captured_insert_decision_resolves_incident_without_duplicate_root_quest
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new()
+        RegistryBuilder::new()
             .tool(CommandTestTool {
                 calls: command_calls.clone(),
             })
@@ -368,7 +368,7 @@ async fn captured_insert_decision_resolves_incident_without_duplicate_root_quest
             .tool(UpdatePlanStubTool)
             .tool(ReadPlanStubTool)
             .tool(SubmitPlanStubTool)
-            .run(),
+            .build(),
         plan_submission_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -511,11 +511,11 @@ async fn durable_root_command_transcript_resumes_without_redispatch() {
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new()
+        RegistryBuilder::new()
             .tool(CommandTestTool {
                 calls: command_calls.clone(),
             })
-            .run(),
+            .build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -604,7 +604,7 @@ async fn review_recovery_finishes_a_durable_final_response_without_another_model
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -692,7 +692,7 @@ async fn channel_closure_drains_both_sources_before_returning_none() {
 async fn question_answer_and_note_resume_the_same_turn_and_persist_as_one_tool_result() {
     let provider = ScriptedProvider::new([
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![named_tool_call(
+            zevria_foundation::message::AssistantMessage::new(vec![named_tool_call(
                 "question-call",
                 QUESTION_TOOL_NAME,
                 json!({}),
@@ -703,11 +703,11 @@ async fn question_answer_and_note_resume_the_same_turn_and_persist_as_one_tool_r
     let requests = provider.requests.clone();
     let (events_tx, mut receiver) = session_event_channel(32);
     let questions = question_channels(events_tx.clone());
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(QuestionStubTool {
             requester: questions.requester,
         })
-        .run();
+        .build();
     let policies = SessionPolicies::new(
         TurnPolicy::new(
             "Build test instructions",
@@ -813,7 +813,7 @@ async fn question_answer_and_note_resume_the_same_turn_and_persist_as_one_tool_r
     };
     assert_eq!(
         result.call,
-        rig_core::message::CallId::from_wire("question-call")
+        zevria_foundation::message::CallId::from_wire("question-call")
     );
     assert_eq!(result.name, QUESTION_TOOL_NAME);
     let [ToolResultContent::Text(text)] = result.content.as_slice() else {
@@ -849,7 +849,7 @@ async fn cancelling_an_active_turn_stops_the_provider_and_keeps_the_engine_respo
     let provider = PendingProvider {
         cancelled: cancelled.clone(),
     };
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let (_directory, transcript) = test_transcript();
     let transcript_path = transcript.path().to_path_buf();
     let engine = SessionEngine::new(
@@ -959,12 +959,12 @@ async fn valid_submission_commits_ready_after_completion_and_projects_markdown()
         Ok(create_and_submit_plan_call(title, &markdown)),
         Ok(Message::assistant("Plan ready for approval.")),
     ]);
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(CreatePlanStubTool)
         .tool(UpdatePlanStubTool)
         .tool(ReadPlanStubTool)
         .tool(SubmitPlanStubTool)
-        .run();
+        .build();
     let (_directory, transcript) = test_transcript();
     let workspace = tempfile::tempdir().expect("workspace");
     let plans_dir = workspace.path().join("plans");
@@ -1104,14 +1104,14 @@ async fn disabled_mode_suppresses_and_enabled_mode_restores_active_overlay() {
 #[tokio::test]
 async fn multiple_tools_execute_sequentially_and_are_correlated() {
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(EchoTool {
             calls: calls.clone(),
         })
-        .run();
+        .build();
     let provider = ScriptedProvider::new([
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![
+            zevria_foundation::message::AssistantMessage::new(vec![
                 tool_call("first", "one"),
                 tool_call("second", "two"),
             ]),
@@ -1152,10 +1152,10 @@ async fn multiple_tools_execute_sequentially_and_are_correlated() {
 
 #[tokio::test]
 async fn structured_file_metadata_is_emitted_but_never_enters_model_messages() {
-    let tools = ToolServer::new().tool(MetadataTool).run();
+    let tools = RegistryBuilder::new().tool(MetadataTool).build();
     let provider = ScriptedProvider::new([
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![named_tool_call(
+            zevria_foundation::message::AssistantMessage::new(vec![named_tool_call(
                 "file-call",
                 "metadata",
                 json!({}),
@@ -1216,7 +1216,7 @@ async fn structured_file_metadata_is_emitted_but_never_enters_model_messages() {
 
 #[tokio::test]
 async fn structured_failures_have_typed_outcomes_without_file_changes() {
-    let tools = ToolServer::new().tool(FailingTool).run();
+    let tools = RegistryBuilder::new().tool(FailingTool).build();
     let calls = vec![
         named_tool_call("failed", "explode", json!({})),
         named_tool_call("missing", "unknown", json!({})),
@@ -1267,13 +1267,13 @@ async fn structured_failures_have_typed_outcomes_without_file_changes() {
 #[tokio::test]
 async fn tool_dispatch_failures_are_model_visible_and_recoverable() {
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(EchoTool { calls })
         .tool(FailingTool)
-        .run();
+        .build();
     let provider = ScriptedProvider::new([
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![
+            zevria_foundation::message::AssistantMessage::new(vec![
                 named_tool_call("bad_args", "echo", json!({})),
                 named_tool_call("unknown", "missing", json!({})),
                 named_tool_call("failed", "explode", json!({})),
@@ -1336,7 +1336,7 @@ async fn transcript_records_authoritative_messages_in_order() {
     let writer = TranscriptWriter::create(directory.path()).expect("transcript writer");
     let path = writer.path().to_path_buf();
     let provider = ScriptedProvider::new([Ok(Message::assistant("recorded answer"))]);
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let mut engine = SessionEngine::new(
         provider,
         tools,
@@ -1381,7 +1381,7 @@ async fn resumed_history_is_owned_and_replayed_by_the_engine() {
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -1429,7 +1429,7 @@ async fn resumed_provider_messages_keep_their_native_replay_records() {
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -1465,15 +1465,15 @@ async fn resumed_provider_messages_keep_their_native_replay_records() {
 async fn denied_launches_never_reach_the_supervisor() {
     let (events, mut receiver) = session_event_channel(1024);
     let mut channels = subtask_channels("root-session", events.clone());
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(LaunchTestTool {
             launcher: channels.launcher.clone(),
             calls: Arc::new(Mutex::new(Vec::new())),
         })
-        .run();
+        .build();
     let provider = ScriptedProvider::new([
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![launch_call(
+            zevria_foundation::message::AssistantMessage::new(vec![launch_call(
                 "call-a",
                 "denied explore task",
             )]),
@@ -1540,15 +1540,15 @@ async fn supervisor_shutdown_mid_call_fails_the_launch_without_wedging() {
         drop(requests_rx);
     });
 
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(LaunchTestTool {
             launcher: channels.launcher.clone(),
             calls: Arc::new(Mutex::new(Vec::new())),
         })
-        .run();
+        .build();
     let provider = ScriptedProvider::new([
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![launch_call(
+            zevria_foundation::message::AssistantMessage::new(vec![launch_call(
                 "call-a",
                 "abandoned explore task",
             )]),
@@ -1601,15 +1601,15 @@ async fn failed_launches_are_model_visible_and_recoverable() {
     let (events, mut receiver) = session_event_channel(1024);
     let mut channels = subtask_channels("root-session", events.clone());
     channels.requests.close();
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(LaunchTestTool {
             launcher: channels.launcher.clone(),
             calls: Arc::new(Mutex::new(Vec::new())),
         })
-        .run();
+        .build();
     let provider = ScriptedProvider::new([
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![launch_call(
+            zevria_foundation::message::AssistantMessage::new(vec![launch_call(
                 "call-a",
                 "doomed explore task",
             )]),
@@ -1671,7 +1671,7 @@ fn provider_usage_baselines_require_the_same_request_shape() {
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -1723,7 +1723,7 @@ async fn exact_below_trigger_overrides_a_high_usage_tracker() {
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -1791,7 +1791,7 @@ async fn exact_above_trigger_overrides_a_low_usage_tracker() {
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -1898,7 +1898,7 @@ async fn opaque_replay_regression_uses_usage_delta_instead_of_legacy_wire_maximu
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -1953,7 +1953,7 @@ fn shared_idle_router_applies_controls_but_returns_work_for_its_scheduler() {
     let (_directory, writer) = test_transcript();
     let engine = SessionEngine::new(
         ScriptedProvider::new([]),
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         writer,
         test_skills(),

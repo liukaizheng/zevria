@@ -14,7 +14,7 @@ fn fixture(
     let (directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         ScriptedProvider::new(std::iter::empty::<anyhow::Result<Message>>()),
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),

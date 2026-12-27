@@ -4,10 +4,10 @@ use crate::{
     timeline::{BlockKind, ThreadNode, TimelineRow},
 };
 use gpui_kit::base::test_support;
-use rig_core::message::{
+use std::time::{Duration, SystemTime};
+use zevria_foundation::message::{
     AssistantContent, AssistantMessage, CallId, ToolCall, ToolFunction, ToolName,
 };
-use std::time::{Duration, SystemTime};
 use zevria_foundation::{
     CommandJobId, CommandJobMode, CommandJobNotice, CommandJobNoticeKind, CommandJobSnapshot,
     CommandJobStatus, CommandJobView, SubtaskDescriptor, SubtaskId, SubtaskKind, SubtaskStatus,

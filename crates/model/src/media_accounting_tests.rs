@@ -163,13 +163,14 @@ fn canonical_and_native_replay_tool_images_use_the_same_media_policy() {
     let call = zevria_content::message::tool_call_from_wire(
         "item",
         "call",
-        rig_core::message::ToolFunction::new(
-            rig_core::message::ToolName::new("screenshot").unwrap(),
+        zevria_foundation::message::ToolFunction::new(
+            zevria_foundation::message::ToolName::new("screenshot").unwrap(),
             json!({}),
         ),
     );
-    let message =
-        rig_core::message::Message::from(call.result(vec![image.to_tool_result_content()]));
+    let message = zevria_foundation::message::Message::from(
+        call.result(vec![image.to_tool_result_content()]),
+    );
     let canonical = crate::compaction::estimate_message_tokens_with_policy(&message, &policy);
     let replay = ProviderReplay::openai_responses(
         ModelProfileRef::new("test", "model"),

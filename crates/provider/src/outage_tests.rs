@@ -636,11 +636,11 @@ async fn websocket_read_errors_and_in_band_disconnect_share_one_interruption_bud
             ..fast_recovery_policy(cap)
         };
         let executions = Arc::new(AtomicUsize::new(0));
-        let tools = ToolServer::new()
+        let tools = RegistryBuilder::new()
             .tool(CountTool {
                 executions: executions.clone(),
             })
-            .run();
+            .build();
         let mut engine = SessionEngine::new(
             provider,
             tools,

@@ -32,10 +32,10 @@ use std::{
     },
 };
 
-use rig_agent::tool::{Tool, ToolContext, ToolExecutionError, server::ToolServer};
-use rig_core::message::{AssistantContent, ToolCall, ToolFunction};
 use serde::Deserialize;
 use serde_json::json;
+use zevria_foundation::message::{AssistantContent, ToolCall, ToolFunction};
+use zevria_tool_runtime::{RegistryBuilder, Tool, ToolContext, ToolExecutionError};
 
 use super::*;
 use zevria_foundation::SubtaskStatus;
@@ -545,13 +545,13 @@ struct FailingTool;
 struct MetadataTool;
 
 /// Explicit rich output exercises core transport independently of file loading.
-struct RichOutputTestTool(rig_core::tool::ToolOutput);
+struct RichOutputTestTool(zevria_tool_runtime::ToolOutput);
 
 impl Tool for RichOutputTestTool {
     const NAME: &'static str = "rich_output";
     type Error = std::convert::Infallible;
     type Args = NoArgs;
-    type Output = rig_core::tool::ToolOutput;
+    type Output = zevria_tool_runtime::ToolOutput;
 
     fn description(&self) -> String {
         "return explicit content blocks".into()
@@ -589,14 +589,12 @@ impl Tool for MetadataTool {
         context: &mut ToolContext,
         _args: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
-        context
-            .insert_result(ToolResultDetail::FileChanges(vec![FileChangeOutput {
-                path: "secret/path.rs".into(),
-                change: FileChange::Add {
-                    content: "metadata-only content".to_string(),
-                },
-            }]))
-            .expect("test metadata serializes");
+        context.effects.detail = Some(ToolResultDetail::FileChanges(vec![FileChangeOutput {
+            path: "secret/path.rs".into(),
+            change: FileChange::Add {
+                content: "metadata-only content".to_string(),
+            },
+        }]));
         Ok("plain model output".to_string())
     }
 }
@@ -804,29 +802,26 @@ impl Tool for SubmitPlanStubTool {
                 .ok_or_else(|| zevria_workflow::PlanValidationError("no working copy".into()))?,
             MAX_PLAN_ARTIFACT_BYTES,
         )?;
-        context
-            .insert_result(candidate)
-            .expect("test metadata serializes");
+        context.effects.candidate = Some(candidate);
         Ok("accepted".to_string())
     }
 }
 
 fn test_plan_scope(
     context: &ToolContext,
-) -> Result<Arc<PlanDraftScope>, zevria_workflow::PlanValidationError> {
+) -> Result<PlanDraftScope, zevria_workflow::PlanValidationError> {
     context
-        .scope::<PlanDraftScope>()
+        .plan
+        .clone()
         .ok_or_else(|| zevria_workflow::PlanValidationError("missing Planning scope".into()))
 }
 fn test_save_draft(context: &mut ToolContext, scope: &PlanDraftScope, markdown: String) {
-    context
-        .insert_result(PlanDraft {
-            target: scope.target,
-            sequence: scope.next_sequence,
-            markdown,
-            source_turn_id: scope.turn_id,
-        })
-        .unwrap();
+    context.effects.draft = Some(PlanDraft {
+        target: scope.target,
+        sequence: scope.next_sequence,
+        markdown,
+        source_turn_id: scope.turn_id,
+    });
 }
 impl Tool for CreatePlanStubTool {
     const NAME: &'static str = CREATE_PLAN_TOOL_NAME;
@@ -921,13 +916,12 @@ impl Tool for ReconcileReportsStubTool {
         args: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
         let catalog = context
-            .scope::<ReportReconciliationCatalog>()
+            .reports
+            .as_ref()
             .expect("engine supplies the ReportsReady decision catalog");
         let accepted = args.validate(&catalog).expect("valid test reconciliation");
         let next_step = accepted.next_step;
-        context
-            .insert_result(accepted)
-            .expect("test metadata serializes");
+        context.effects.reconciliation = Some(accepted);
         Ok(format!("next: {next_step}"))
     }
 }
@@ -955,10 +949,7 @@ impl Tool for QuestionStubTool {
         context: &mut ToolContext,
         _args: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
-        let turn = context
-            .scope::<TurnContext>()
-            .map(|value| value.as_ref().clone())
-            .expect("engine supplies turn context");
+        let turn = context.turn.clone().expect("engine supplies turn context");
         let response = self
             .requester
             .ask(
@@ -988,12 +979,10 @@ impl Tool for QuestionStubTool {
                 turn,
             )
             .await?;
-        context
-            .insert_result(ToolResultDetail::QuestionDisposition(match &response {
-                QuestionResponse::Answered { .. } => QuestionTerminalDisposition::Answered,
-                QuestionResponse::Dismissed => QuestionTerminalDisposition::Dismissed,
-            }))
-            .expect("test metadata serializes");
+        context.effects.detail = Some(ToolResultDetail::QuestionDisposition(match &response {
+            QuestionResponse::Answered { .. } => QuestionTerminalDisposition::Answered,
+            QuestionResponse::Dismissed => QuestionTerminalDisposition::Dismissed,
+        }));
         Ok(serde_json::to_string(&response).expect("serializable response"))
     }
 }
@@ -1004,9 +993,10 @@ fn tool_call(id: &str, value: &str) -> AssistantContent {
 
 fn named_tool_call(id: &str, name: &str, arguments: serde_json::Value) -> AssistantContent {
     AssistantContent::ToolCall(ToolCall::new(
-        rig_core::message::CallId::from_wire(id),
+        zevria_foundation::message::CallId::from_wire(id),
         ToolFunction::new(
-            rig_core::message::ToolName::new(name.to_string()).expect("nonempty tool name"),
+            zevria_foundation::message::ToolName::new(name.to_string())
+                .expect("nonempty tool name"),
             arguments,
         ),
     ))
@@ -1114,13 +1104,13 @@ fn saved_plan_record(id: PlanId, markdown: &str) -> TranscriptItem {
     }))
 }
 
-fn draft_tools() -> ToolServerHandle {
-    ToolServer::new()
+fn draft_tools() -> Registry {
+    RegistryBuilder::new()
         .tool(CreatePlanStubTool)
         .tool(UpdatePlanStubTool)
         .tool(ReadPlanStubTool)
         .tool(SubmitPlanStubTool)
-        .run()
+        .build()
 }
 
 fn valid_plan_markdown(title: &str, goal: &str) -> String {
@@ -1131,12 +1121,12 @@ fn valid_plan_markdown(title: &str, goal: &str) -> String {
 }
 
 fn submit_plan_call() -> Message {
-    Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+    Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
         named_tool_call("submit-plan", SUBMIT_PLAN_TOOL_NAME, json!({})),
     ]))
 }
 fn read_plan_call() -> Message {
-    Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+    Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
         named_tool_call("read-plan", READ_PLAN_TOOL_NAME, json!({})),
     ]))
 }
@@ -1144,7 +1134,7 @@ fn create_plan_call(markdown: &str) -> Message {
     create_plan_call_with_replace(markdown, false)
 }
 fn create_plan_call_with_replace(markdown: &str, replace: bool) -> Message {
-    Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+    Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
         named_tool_call(
             "create-plan",
             CREATE_PLAN_TOOL_NAME,
@@ -1153,7 +1143,7 @@ fn create_plan_call_with_replace(markdown: &str, replace: bool) -> Message {
     ]))
 }
 fn update_plan_call(old: &str, new: &str) -> Message {
-    Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+    Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
         named_tool_call(
             "update-plan",
             UPDATE_PLAN_TOOL_NAME,
@@ -1162,7 +1152,7 @@ fn update_plan_call(old: &str, new: &str) -> Message {
     ]))
 }
 fn create_and_submit_plan_call(_title: &str, markdown: &str) -> Message {
-    Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+    Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
         named_tool_call(
             "create-plan",
             CREATE_PLAN_TOOL_NAME,
@@ -1173,7 +1163,7 @@ fn create_and_submit_plan_call(_title: &str, markdown: &str) -> Message {
 }
 
 fn command_call(id: &str, command: &str) -> Message {
-    Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+    Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
         named_tool_call(id, "command", json!({"value": command})),
     ]))
 }
@@ -1216,8 +1206,8 @@ fn successful_tool_result(id: &str, tool_name: &str, output: &str) -> Transcript
         skill_applications: Vec::new(),
         message: Message::User {
             content: vec![UserContent::tool_result(
-                rig_core::message::CallId::from_wire(id),
-                rig_core::message::ToolName::new(tool_name).expect("nonempty tool name"),
+                zevria_foundation::message::CallId::from_wire(id),
+                zevria_foundation::message::ToolName::new(tool_name).expect("nonempty tool name"),
                 vec![ToolResultContent::text(output)],
             )],
         },
@@ -1233,7 +1223,7 @@ fn successful_tool_result(id: &str, tool_name: &str, output: &str) -> Transcript
 }
 
 fn reconciliation_call(id: &str, declaration: ReportReconciliation) -> Message {
-    Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+    Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
         named_tool_call(
             id,
             RECONCILE_REPORTS_TOOL_NAME,
@@ -1611,15 +1601,8 @@ impl Tool for LaunchTestTool {
         context: &mut ToolContext,
         args: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
-        let call_id = context
-            .get::<ToolCallId>()
-            .expect("call IDs decode")
-            .map(|id| id.0.clone())
-            .unwrap_or_default();
-        let turn = context
-            .scope::<TurnContext>()
-            .map(|value| value.as_ref().clone())
-            .expect("turn context");
+        let call_id = context.call_id.clone().unwrap_or_default();
+        let turn = context.turn.clone().expect("turn context");
         let launches = futures_util::future::join_all(args.tasks.into_iter().enumerate().map(
             |(index, task)| {
                 let call_id = call_id.clone();
@@ -1688,9 +1671,7 @@ impl Tool for LaunchTestTool {
             .iter()
             .any(|(entry, _)| entry.status != SubtaskStatus::Completed);
         let (metadata, output): (Vec<_>, Vec<_>) = outcomes.into_iter().unzip();
-        context
-            .insert_result(ToolResultDetail::Subtasks(metadata))
-            .expect("test metadata serializes");
+        context.effects.detail = Some(ToolResultDetail::Subtasks(metadata));
         if failed {
             Err(LaunchTestFailure(output.join("\n")))
         } else {
@@ -1735,10 +1716,10 @@ fn into_turn(command: SessionCommand) -> TurnCommand {
     command
 }
 
-fn test_skill_tools() -> ToolServerHandle {
-    ToolServer::new()
+fn test_skill_tools() -> Registry {
+    RegistryBuilder::new()
         .tool(SkillStubTool {
             calls: Arc::new(Mutex::new(Vec::new())),
         })
-        .run()
+        .build()
 }

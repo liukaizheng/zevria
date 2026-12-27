@@ -37,7 +37,7 @@ fn job_engine<P: ModelProvider>(
     ]);
     SessionEngine::new(
         provider,
-        ToolServer::new()
+        RegistryBuilder::new()
             .tool(EchoTool {
                 calls: Arc::default(),
             })
@@ -45,7 +45,7 @@ fn job_engine<P: ModelProvider>(
             .tool(UpdatePlanStubTool)
             .tool(ReadPlanStubTool)
             .tool(SubmitPlanStubTool)
-            .run(),
+            .build(),
         policies,
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -185,7 +185,10 @@ async fn dispatch_boundary_delivers_once_after_complete_tool_batch_with_static_p
     first
         .response
         .send(Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![tool_call("echo-1", "tool-batch")]),
+            zevria_foundation::message::AssistantMessage::new(vec![tool_call(
+                "echo-1",
+                "tool-batch",
+            )]),
         )))
         .unwrap();
     let second = run.call(&mut calls).await;
@@ -992,7 +995,7 @@ async fn accepted_submit_plan_never_delivers_completions_before_approval() {
     create
         .response
         .send(Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![named_tool_call(
+            zevria_foundation::message::AssistantMessage::new(vec![named_tool_call(
                 "create",
                 "create_plan",
                 json!({"markdown": valid_plan_markdown("Test completion handoff", "Implement it safely."), "replace": false}),
@@ -1004,7 +1007,7 @@ async fn accepted_submit_plan_never_delivers_completions_before_approval() {
     submit
         .response
         .send(Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![named_tool_call(
+            zevria_foundation::message::AssistantMessage::new(vec![named_tool_call(
                 "submit",
                 "submit_plan",
                 json!({}),

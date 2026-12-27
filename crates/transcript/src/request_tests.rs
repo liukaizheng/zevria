@@ -1,5 +1,5 @@
 use crate::*;
-use rig_core::message::Message;
+use zevria_foundation::message::Message;
 use zevria_foundation::{FileMutationScope, RequestBehavior, RequestMetadata};
 use zevria_instructions::{ImplementationReviewKind, RequestDirective, RequestDirectiveKind};
 

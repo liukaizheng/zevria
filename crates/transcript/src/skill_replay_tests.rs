@@ -5,9 +5,11 @@ use crate::{
     ToolCallOutcome, ToolResultMetadata,
     transcript::{TranscriptItem, model_history},
 };
-use rig_core::message::{AssistantContent, CallId, Message, ToolCall, ToolFunction, UserContent};
 use serde_json::json;
 use zevria_foundation::SKILL_TOOL_NAME;
+use zevria_foundation::message::{
+    AssistantContent, CallId, Message, ToolCall, ToolFunction, UserContent,
+};
 
 fn snapshot(description: &str) -> SkillSnapshot {
     SkillSnapshot::new(
@@ -26,7 +28,8 @@ fn batch(applications: Vec<SkillApplication>) -> Vec<TranscriptItem> {
             AssistantContent::ToolCall(ToolCall::new(
                 CallId::from_wire(format!("call-{index}")),
                 ToolFunction::new(
-                    rig_core::message::ToolName::new(SKILL_TOOL_NAME).expect("nonempty tool name"),
+                    zevria_foundation::message::ToolName::new(SKILL_TOOL_NAME)
+                        .expect("nonempty tool name"),
                     json!({"skill": application.name(), "args": "inspect"}),
                 ),
             ))
@@ -38,9 +41,10 @@ fn batch(applications: Vec<SkillApplication>) -> Vec<TranscriptItem> {
             .enumerate()
             .map(|(index, _)| {
                 UserContent::tool_result(
-                    rig_core::message::CallId::from_wire(format!("call-{index}")),
-                    rig_core::message::ToolName::new(SKILL_TOOL_NAME).expect("nonempty tool name"),
-                    vec![rig_core::message::ToolResultContent::text(
+                    zevria_foundation::message::CallId::from_wire(format!("call-{index}")),
+                    zevria_foundation::message::ToolName::new(SKILL_TOOL_NAME)
+                        .expect("nonempty tool name"),
+                    vec![zevria_foundation::message::ToolResultContent::text(
                         "Arbitrary bodyless acknowledgement.",
                     )],
                 )
@@ -69,7 +73,7 @@ fn batch(applications: Vec<SkillApplication>) -> Vec<TranscriptItem> {
         .collect();
     vec![
         TranscriptItem::Message(Message::Assistant(
-            rig_core::message::AssistantMessage::new(calls),
+            zevria_foundation::message::AssistantMessage::new(calls),
         )),
         TranscriptItem::ToolResults {
             message,
@@ -108,7 +112,7 @@ fn skill_replay_acknowledgement_wording_is_not_lifecycle_evidence() {
         let UserContent::ToolResult(result) = block else {
             panic!()
         };
-        result.content = vec![rig_core::message::ToolResultContent::text(
+        result.content = vec![zevria_foundation::message::ToolResultContent::text(
             "Different prose; no status parser can authorize this.",
         )];
     }
@@ -161,7 +165,7 @@ fn skill_replay_requires_one_to_one_correlated_accepted_applications() {
                 let UserContent::ToolResult(result) = &mut content[0] else {
                     panic!()
                 };
-                result.name = rig_core::message::ToolName::new("other").unwrap();
+                result.name = zevria_foundation::message::ToolName::new("other").unwrap();
             }
             _ => unreachable!(),
         }
@@ -262,7 +266,6 @@ fn skill_owning_records_reject_snapshot_and_invocation_tampering() {
     assert!(serde_json::from_value::<TranscriptItem>(value).is_err());
     let mut value =
         serde_json::to_value(&batch(vec![SkillApplication::Activate(snapshot)])[1]).unwrap();
-    value["skill_applications"][0]["application"]["activate"]["metadata"]["description"] =
-        json!("corrupt metadata");
+    value["results"][0]["skill"]["activate"]["metadata"]["description"] = json!("corrupt metadata");
     assert!(serde_json::from_value::<TranscriptItem>(value).is_err());
 }

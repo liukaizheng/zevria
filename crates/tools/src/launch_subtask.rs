@@ -13,22 +13,20 @@ use std::{
 };
 
 use anyhow::Context as _;
-use rig_agent::tool::{Tool, ToolContext};
-use rig_core::tool::ToolExecutionError;
 use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 use zevria_foundation::SessionMode;
-use zevria_foundation::ToolCancelled;
 use zevria_foundation::ToolResultDetail;
 use zevria_foundation::TurnId;
 use zevria_foundation::subtask::LAUNCH_SUBTASKS_TOOL_NAME;
 use zevria_foundation::subtask::SubtaskKind;
 use zevria_foundation::subtask::SubtaskOutcome;
 use zevria_foundation::subtask::{SubtaskEntryMetadata, SubtaskStatus};
-use zevria_foundation::tool_result::ToolCallId;
 use zevria_session_api::TurnContext;
 use zevria_session_api::subtask::ChildWorkspace;
 use zevria_session_api::subtask::SubtaskLauncher;
+use zevria_tool_runtime::ToolExecutionError;
+use zevria_tool_runtime::{Tool, ToolContext};
 
 const DESCRIPTION: &str = r#"Run a nonempty batch of independent Explore or Build subtasks and return all final outcomes in input order.
 
@@ -274,13 +272,7 @@ impl LaunchSubtasksTool {
         }
         let metadata: Vec<_> = entries.into_iter().map(|(entry, _)| entry).collect();
         if let Some(context) = result_context {
-            context
-                .insert_result(ToolResultDetail::Subtasks(metadata.clone()))
-                .map_err(|error| {
-                    LaunchSubtasksError::Failed(format!(
-                        "{output}\nsubtask metadata could not be published: {error}"
-                    ))
-                })?;
+            context.effects.detail = Some(ToolResultDetail::Subtasks(metadata.clone()));
         }
         // Cancellation is a property of the parent turn, not inferred from a
         // single child's status. Retain all successful reports on either error.
@@ -519,27 +511,17 @@ impl Tool for LaunchSubtasksTool {
         args: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
         // A missing id degrades the frontend correlation, never the call.
-        let call_id = context
-            .get::<ToolCallId>()
-            .ok()
-            .flatten()
-            .map(|id| id.0)
-            .unwrap_or_default();
-        let turn = context
-            .scope::<TurnContext>()
-            .map(|turn| turn.as_ref().clone())
-            .unwrap_or_else(|| {
-                TurnContext::new(
-                    TurnId::new(0),
-                    SessionMode::Build,
-                    tokio_util::sync::CancellationToken::new(),
-                )
-            });
+        let call_id = context.call_id.clone().unwrap_or_default();
+        let turn = context.turn.clone().unwrap_or_else(|| {
+            TurnContext::new(
+                TurnId::new(0),
+                SessionMode::Build,
+                tokio_util::sync::CancellationToken::new(),
+            )
+        });
         let execution = self.execute(args, &call_id, turn, Some(context)).await;
         if matches!(execution, Err(LaunchSubtasksError::Cancelled(_))) {
-            context
-                .insert_result(ToolCancelled)
-                .expect("cancellation markers serialize");
+            context.effects.cancelled = true;
         }
         let (output, _) = execution?;
         Ok(output)
@@ -556,11 +538,11 @@ mod build_tests;
 
 #[cfg(test)]
 mod tests {
-    use rig_agent::tool::server::ToolServer;
-    use rig_core::tool::ToolErrorKind;
     use zevria_session_api::session_event_channel;
     use zevria_session_api::subtask::SubtaskChannels;
     use zevria_session_api::subtask::subtask_channels;
+    use zevria_tool_runtime::RegistryBuilder;
+    use zevria_tool_runtime::ToolErrorKind;
 
     use super::*;
 
@@ -688,10 +670,8 @@ mod tests {
         let tool = LaunchSubtasksTool::new(channels.launcher.clone(), startup.path().to_path_buf());
         autocomplete_requests(channels.requests, "found it in config.rs");
 
-        let mut context = ToolContext::new();
-        context
-            .insert(ToolCallId("call-7".to_string()))
-            .expect("call IDs serialize");
+        let mut context = ToolContext::default();
+        context.call_id = Some("call-7".to_string());
         let returned = tool
             .call(
                 &mut context,
@@ -704,8 +684,9 @@ mod tests {
             .expect("the subtask should complete");
 
         let metadata = context
-            .result::<ToolResultDetail>()
-            .expect("result metadata decodes")
+            .effects
+            .detail
+            .clone()
             .as_ref()
             .and_then(|detail| detail.subtasks().first())
             .and_then(|entry| entry.launch.as_ref())
@@ -733,7 +714,7 @@ mod tests {
         let startup = tempfile::tempdir().expect("startup workspace");
         let tool = LaunchSubtasksTool::new(channels.launcher.clone(), startup.path().to_path_buf());
         let call = tokio::spawn(async move {
-            let mut context = ToolContext::new();
+            let mut context = ToolContext::default();
             let result = tool
                 .call(
                     &mut context,
@@ -759,8 +740,9 @@ mod tests {
         assert!(error.to_string().contains("map config loading"));
         assert_eq!(
             context
-                .result::<ToolResultDetail>()
-                .expect("result metadata decodes")
+                .effects
+                .detail
+                .clone()
                 .as_ref()
                 .and_then(|detail| detail.subtasks().first())
                 .and_then(|entry| entry.launch.as_ref())
@@ -776,7 +758,7 @@ mod tests {
         let tool = LaunchSubtasksTool::new(channels.launcher.clone(), startup.path().to_path_buf());
         let call = tokio::spawn(async move {
             tool.call(
-                &mut ToolContext::new(),
+                &mut ToolContext::default(),
                 args("map config loading", "a broad look at config loading"),
             )
             .await
@@ -823,14 +805,15 @@ mod tests {
             ("\u{2003}  調査概要\n\t", "調査概要"),
             ("  preserve  inner\tspacing \n", "preserve  inner\tspacing"),
         ] {
-            let mut context = ToolContext::new();
+            let mut context = ToolContext::default();
             let report = tool
                 .call(&mut context, args(title, "a scoped check"))
                 .await
                 .expect("any nonblank title should launch");
             let metadata = context
-                .result::<ToolResultDetail>()
-                .expect("result metadata decodes")
+                .effects
+                .detail
+                .clone()
                 .as_ref()
                 .and_then(|detail| detail.subtasks().first())
                 .and_then(|entry| entry.launch.as_ref())
@@ -852,7 +835,7 @@ mod tests {
                 (blank, "a scoped check", "title"),
                 ("a valid title here", blank, "prompt"),
             ] {
-                let mut context = ToolContext::new();
+                let mut context = ToolContext::default();
                 let error = tool
                     .call(&mut context, args(title, prompt))
                     .await
@@ -864,12 +847,7 @@ mod tests {
                         .contains(&format!("{field} must not be empty"))
                 );
                 assert_eq!(tool.map_error(error).kind(), ToolErrorKind::InvalidArgs);
-                assert!(
-                    context
-                        .result::<ToolResultDetail>()
-                        .expect("result metadata decodes")
-                        .is_none()
-                );
+                assert!(context.effects.detail.clone().is_none());
                 assert!(channels.requests.try_recv().is_err(), "nothing was queued");
             }
         }
@@ -879,12 +857,12 @@ mod tests {
     async fn unknown_fields_are_rejected_and_failures_classified() {
         let channels = channels();
         let startup = tempfile::tempdir().expect("startup workspace");
-        let tools = ToolServer::new()
+        let tools = RegistryBuilder::new()
             .tool(LaunchSubtasksTool::new(
                 channels.launcher,
                 startup.path().to_path_buf(),
             ))
-            .run();
+            .build();
 
         let unknown = tools
             .snapshot()
@@ -898,7 +876,7 @@ mod tests {
                     "extra": true
                 }]})
                 .to_string(),
-                &mut ToolContext::new(),
+                ToolContext::default(),
             )
             .await;
         assert!(
@@ -917,7 +895,7 @@ mod tests {
                     "type": "review"
                 }]})
                 .to_string(),
-                &mut ToolContext::new(),
+                ToolContext::default(),
             )
             .await;
         assert!(

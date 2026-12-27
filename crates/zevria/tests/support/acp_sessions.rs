@@ -176,8 +176,10 @@ fn write_saved_session(directory: &Path, id: &str, prompt: &str) -> PathBuf {
             TranscriptItem::SessionModels(Box::new(
                 SessionModels::new(selection.clone(), selection).unwrap(),
             )),
-            TranscriptItem::Message(rig_core::message::Message::user(prompt)),
-            TranscriptItem::Message(rig_core::message::Message::assistant("durable reply")),
+            TranscriptItem::Message(zevria_foundation::message::Message::user(prompt)),
+            TranscriptItem::Message(zevria_foundation::message::Message::assistant(
+                "durable reply",
+            )),
         ])
         .unwrap();
     writer.path().to_path_buf()
@@ -367,8 +369,10 @@ fn real_acp_load_replays_resume_does_not_and_unsupported_roots_fail() {
     writer
         .rewrite(&[
             TranscriptItem::SessionModels(Box::new(selections)),
-            TranscriptItem::Message(rig_core::message::Message::user("durable user")),
-            TranscriptItem::Message(rig_core::message::Message::assistant("durable assistant")),
+            TranscriptItem::Message(zevria_foundation::message::Message::user("durable user")),
+            TranscriptItem::Message(zevria_foundation::message::Message::assistant(
+                "durable assistant",
+            )),
         ])
         .unwrap();
     let path = writer.path().to_path_buf();

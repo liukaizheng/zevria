@@ -20,10 +20,6 @@ mod native {
         AnyWindowHandle, AppContext as _, Bounds, Entity, HeadlessAppContext, WindowBounds,
         WindowOptions, px, size, test::TestWindowExt as _,
     };
-    use rig_core::message::{
-        AssistantContent, AssistantMessage, CallId, Message, ToolCall, ToolFunction, ToolName,
-        ToolResultContent, UserContent,
-    };
     use std::{
         path::{Path, PathBuf},
         sync::Arc,
@@ -34,6 +30,10 @@ mod native {
         actions,
         controller::{Phase, SessionController},
         ui::{assets::AppAssets, theme, window::DesktopWindow},
+    };
+    use zevria_foundation::message::{
+        AssistantContent, AssistantMessage, CallId, Message, ToolCall, ToolFunction, ToolName,
+        ToolResultContent, UserContent,
     };
     use zevria_foundation::{
         CommandJobId, CommandJobMode, CommandJobNotice, CommandJobNoticeKind, CommandJobSnapshot,
@@ -1282,7 +1282,7 @@ references: Vec::new(), }), cx);
         use zevria_transcript::transcript::TranscriptItem as T;
         let thought = |text: &str| {
             T::Message(Message::Assistant(AssistantMessage::new(vec![
-                AssistantContent::Reasoning(rig_core::message::Reasoning::new(text)),
+                AssistantContent::Reasoning(zevria_foundation::message::Reasoning::new(text)),
             ])))
         };
         let tool = |id: &str, name: &str, args| {
@@ -1327,8 +1327,8 @@ references: Vec::new(), }), cx);
             thought("Check the Desktop leaf boundary too."),
             tool("workspace-check", "command", serde_json::json!({"command":"rtk cargo check --release --locked --workspace --all-targets"})),
             T::Message(Message::Assistant(AssistantMessage::new(vec![
-                AssistantContent::Reasoning(rig_core::message::Reasoning::new("Checked the log and cache boundaries.\n\nThe restored cases preserve the full prompt.")),
-                AssistantContent::Reasoning(rig_core::message::Reasoning::new("Confirmed the targeted tests pass.\n\nThe workspace check ran separately.")),
+                AssistantContent::Reasoning(zevria_foundation::message::Reasoning::new("Checked the log and cache boundaries.\n\nThe restored cases preserve the full prompt.")),
+                AssistantContent::Reasoning(zevria_foundation::message::Reasoning::new("Confirmed the targeted tests pass.\n\nThe workspace check ran separately.")),
                 AssistantContent::text("The targeted restore checks passed. The workspace check was stopped before it finished.\n\nThe prompt prefix is unchanged."),
             ]))),
         ]
@@ -1365,7 +1365,7 @@ references: Vec::new(), }), cx);
         };
         let thought = |text| {
             T::Message(Message::Assistant(AssistantMessage::new(vec![
-                AssistantContent::Reasoning(rig_core::message::Reasoning::new(text)),
+                AssistantContent::Reasoning(zevria_foundation::message::Reasoning::new(text)),
             ])))
         };
         let mut items = vec![
@@ -1475,7 +1475,7 @@ references: Vec::new(), }), cx);
     }
     fn thinking_message() -> Message {
         Message::Assistant(AssistantMessage::new(vec![AssistantContent::Reasoning(
-            rig_core::message::Reasoning::new(
+            zevria_foundation::message::Reasoning::new(
                 "**Preparing notes**\n\nThe restored preview only scans sixteen lines, so metadata can hide the first prompt.\n\n### Trace the restore boundary\n\nI'll trace the transcript reader and use the first readable user message as the boundary. The new test should include a long metadata prefix and a Unicode prompt, without changing the persisted transcript.\n\n```rust\nlet preview = items.iter().find_map(readable_prompt);\n```",
             ),
         )]))

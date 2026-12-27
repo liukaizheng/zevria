@@ -1,11 +1,11 @@
 //! Stop one shell process tree, never the agent turn.
 use crate::{command::CommandError, command_status::job_error};
-use rig_agent::tool::{Tool, ToolContext, ToolExecutionError};
 use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
-use zevria_foundation::{CommandJobId, TerminationOrigin, ToolCancelled};
-use zevria_session_api::{CommandJobs, TurnContext, command_render as render};
+use zevria_foundation::{CommandJobId, TerminationOrigin};
+use zevria_session_api::{CommandJobs, command_render as render};
+use zevria_tool_runtime::{Tool, ToolContext, ToolExecutionError};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -46,14 +46,12 @@ impl Tool for CommandTerminateTool {
             let job = self.jobs.job(&id).map_err(job_error)?;
             job.terminate(TerminationOrigin::Model);
             let cancellation = context
-                .scope::<TurnContext>()
+                .turn.as_ref()
                 .map(|t| t.cancellation().clone())
                 .unwrap_or_default();
             let terminal = job.wait_terminal(Duration::from_secs(5), &cancellation).await;
             if cancellation.is_cancelled() {
-                context
-                    .insert_result(ToolCancelled)
-                    .expect("cancellation markers serialize");
+                context.effects.cancelled=true;
                 return Err(CommandError::Cancelled { output: "Termination wait cancelled; the termination request still applies and completes independently.".into() });
             }
             if !terminal {

@@ -51,8 +51,8 @@ use gpui_kit::{
     Window as NativeWindow, WindowBounds, WindowHandle, WindowOptions, base::test_support, px,
     size,
 };
-use rig_core::message::Message;
 use std::{cell::RefCell, rc::Rc};
+use zevria_foundation::message::Message;
 use zevria_foundation::{
     QuestionAnswer, QuestionOption, QuestionPrompt, QuestionPromptKind, QuestionRequest,
     QuestionRequestId, QuestionResponse, SessionMode, TurnId,
@@ -651,10 +651,10 @@ mod status {
 
     #[gpui_kit::test]
     fn status_bar_segments_stay_anchored_across_state_changes(cx: &mut TestAppContext) {
-        use rig_core::message::{
+        use std::collections::HashMap;
+        use zevria_foundation::message::{
             AssistantContent, AssistantMessage, CallId, Reasoning, ToolCall, ToolFunction, ToolName,
         };
-        use std::collections::HashMap;
         use zevria_foundation::{
             COMMAND_TOOL_NAME, CommandJobMode, ReasoningLevel, SideChatDescriptor, SideChatId,
             SideChatStatus, SubtaskDescriptor, SubtaskId, SubtaskKind, SubtaskStatus,
@@ -1523,7 +1523,7 @@ fn restored_math_and_plan_document_and_panel_render_at_both_widths(cx: &mut Test
 #[gpui_kit::test]
 fn question_dialog_pauses_rail_and_clock_until_answer_is_sent(cx: &mut TestAppContext) {
     use crate::timeline::{BlockKind, ThreadNode};
-    use rig_core::message::{AssistantContent, ToolCall, ToolFunction, ToolName};
+    use zevria_foundation::message::{AssistantContent, ToolCall, ToolFunction, ToolName};
     use zevria_presentation::status_icon::StatusIcon;
 
     let (window, view, controller, mut receiver) = setup(cx);
@@ -2055,7 +2055,7 @@ fn enter_on_a_shared_builtin_completion_selects_mode_once(cx: &mut TestAppContex
 
 #[gpui_kit::test]
 fn shared_palette_drives_syntax_and_native_diff_card_expansion(cx: &mut TestAppContext) {
-    use rig_core::message::{
+    use zevria_foundation::message::{
         AssistantContent, AssistantMessage, CallId, ToolCall, ToolFunction, ToolName,
     };
     use zevria_foundation::{
@@ -2197,11 +2197,11 @@ fn shared_palette_drives_syntax_and_native_diff_card_expansion(cx: &mut TestAppC
 
 #[gpui_kit::test]
 fn restored_image_is_decoded_only_on_disclosure_and_stays_inside_its_step(cx: &mut TestAppContext) {
-    use rig_core::message::{
+    use zevria_content::{ImageReadSummary, PromptImage};
+    use zevria_foundation::message::{
         AssistantContent, AssistantMessage, CallId, ToolCall, ToolFunction, ToolName,
         ToolResultContent, UserContent,
     };
-    use zevria_content::{ImageReadSummary, PromptImage};
     use zevria_foundation::{ToolCallOutcome, ToolResultMetadata};
     use zevria_transcript::transcript::TranscriptItem as T;
     let (window, view, controller, _) = setup(cx);
@@ -3719,7 +3719,7 @@ fn ask_multi_select_with_previews(controller: &Entity<SessionController>, cx: &m
 fn thought_question_and_plan_code_blocks_reserve_header_clearance_and_copy(
     cx: &mut TestAppContext,
 ) {
-    use rig_core::message::{AssistantContent, AssistantMessage, Reasoning};
+    use zevria_foundation::message::{AssistantContent, AssistantMessage, Reasoning};
     use zevria_transcript::transcript::TranscriptItem;
 
     let (window, _, controller, _) = setup(cx);

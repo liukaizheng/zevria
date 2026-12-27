@@ -3,7 +3,7 @@ use ratatui::{
     style::Style,
     text::{Line, Span},
 };
-use rig_core::message::ToolCall;
+use zevria_foundation::message::ToolCall;
 
 use crate::app::ToolCallState;
 use crate::presentation::{
@@ -123,8 +123,10 @@ pub(super) fn render_web_search(
 mod web_search_tests {
     use super::*;
     use crate::app::ToolCallStatus;
-    use rig_core::message::{CallId, ToolFunction, ToolName, ToolResult, ToolResultContent};
     use serde_json::json;
+    use zevria_foundation::message::{
+        CallId, ToolFunction, ToolName, ToolResult, ToolResultContent,
+    };
     use zevria_foundation::{
         ToolCallOutcome, ToolResultDetail, ToolResultMetadata, WEB_SEARCH_TOOL_NAME,
         WebSearchDepth, WebSearchResultDetail, WebSearchSourceSummary,

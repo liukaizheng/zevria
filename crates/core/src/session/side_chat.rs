@@ -55,7 +55,7 @@ pub struct SideChatReadOnlyConfig {
     pub mode: SessionMode,
     pub instructions: Arc<str>,
     pub frozen_tools: Arc<ToolDeclarations>,
-    pub mcp_tools: Option<rig_agent::tool::server::ToolServerHandle>,
+    pub mcp_tools: Option<zevria_tool_runtime::Registry>,
     pub mcp: Option<Arc<dyn zevria_session_api::mcp::McpSessionService>>,
 }
 
@@ -75,7 +75,7 @@ impl<P: ModelProvider> SessionEngine<P> {
         handle
     }
 
-    pub fn side_chat_mcp_tools(&self) -> rig_agent::tool::server::ToolServerHandle {
+    pub fn side_chat_mcp_tools(&self) -> zevria_tool_runtime::Registry {
         self.tools.clone()
     }
 

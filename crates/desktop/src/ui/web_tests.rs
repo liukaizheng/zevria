@@ -82,10 +82,11 @@ fn stream(
     cx: &mut TestAppContext,
 ) {
     attempt.touch();
-    let message =
-        rig_core::message::Message::from(vec![rig_core::message::AssistantContent::Reasoning(
-            rig_core::message::Reasoning::new("Check the documentation before answering."),
-        )]);
+    let message = zevria_foundation::message::Message::from(vec![
+        zevria_foundation::message::AssistantContent::Reasoning(
+            zevria_foundation::message::Reasoning::new("Check the documentation before answering."),
+        ),
+    ]);
     event(
         controller,
         SessionStreamState::new(

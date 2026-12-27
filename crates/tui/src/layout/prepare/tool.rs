@@ -3,8 +3,8 @@ use ratatui::{
     style::{Modifier, Style},
     text::{Line, Span},
 };
-use rig_core::message::ToolCall;
 use unicode_segmentation::UnicodeSegmentation as _;
+use zevria_foundation::message::ToolCall;
 use zevria_foundation::{
     COMMAND_TOOL_NAME, CREATE_PLAN_TOOL_NAME, LAUNCH_SUBTASKS_TOOL_NAME, QUESTION_TOOL_NAME,
     READ_IMAGE_TOOL_NAME, READ_PLAN_TOOL_NAME, RECONCILE_REPORTS_TOOL_NAME, SKILL_TOOL_NAME,

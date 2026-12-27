@@ -1403,15 +1403,15 @@ fn thought_row(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rig_core::message::{
-        AssistantContent, AssistantMessage, CallId, Message, Reasoning, ToolCall, ToolFunction,
-        ToolName,
-    };
     use serde_json::json;
     use zevria_content::{
         AssistantPartIdentity, AssistantPresentationContent, AssistantPresentationPart,
         AssistantSourceAddress, HostedActivity, HostedActivityKind, HostedActivityStatus,
         ResponseAttempt, ResponseAttemptOutcome,
+    };
+    use zevria_foundation::message::{
+        AssistantContent, AssistantMessage, CallId, Message, Reasoning, ToolCall, ToolFunction,
+        ToolName,
     };
     use zevria_foundation::{ModelProfileRef, TurnId};
     use zevria_transcript::transcript::TranscriptItem;

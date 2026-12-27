@@ -1,11 +1,11 @@
-//! Readable and opaque reasoning blocks retained in Rig's native item.
+//! Readable and opaque reasoning blocks retained in the reasoning projection.
 //!
-//! Rig's canonical reasoning is a single string; Zevria also needs the native
+//! Canonical reasoning is a single string; Zevria also needs the native
 //! block boundaries for display and opaque-safe context accounting.
 
-use rig_core::message::{AssistantContent, Reasoning};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use zevria_foundation::message::{AssistantContent, Reasoning};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ReasoningContent {

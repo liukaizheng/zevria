@@ -2,11 +2,11 @@
 
 use std::time::{Duration, Instant};
 
-use rig_core::message::Message;
 use zevria_foundation::ModelProfileRef;
 use zevria_foundation::ModelRole;
 use zevria_foundation::SessionMode;
 use zevria_foundation::TurnId;
+use zevria_foundation::message::Message;
 use zevria_model::CompactionTrigger;
 use zevria_model::ContextTokenSnapshot;
 use zevria_model::TokenUsage;

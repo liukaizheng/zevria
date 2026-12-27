@@ -1,6 +1,6 @@
 use crate::*;
-use rig_core::message::Message;
 use serde_json::{Value, json};
+use zevria_foundation::message::Message;
 use zevria_foundation::{ModelProfileRef, ModelRole, ReasoningLevel};
 use zevria_model::{
     ModelRequest, ModelRequestItem, ProviderReplay, ReplayMessage, ToolDeclaration,
@@ -282,7 +282,7 @@ fn summary_extension_keeps_tools_properties_and_historical_thinking_binding() {
         trigger["text"],
         match summary {
             Message::User { content } => match &content[0] {
-                rig_core::message::UserContent::Text(text) => text.text.clone(),
+                zevria_foundation::message::UserContent::Text(text) => text.text.clone(),
                 _ => panic!(),
             },
             _ => panic!(),

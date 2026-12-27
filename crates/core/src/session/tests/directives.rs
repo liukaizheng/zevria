@@ -506,14 +506,14 @@ async fn restoration_retains_ordered_directives_at_their_recorded_positions() {
 #[tokio::test]
 async fn multiple_tool_activations_share_the_complete_durable_batch() {
     let skills = test_skills();
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(SkillStubTool {
             calls: Arc::new(Mutex::new(Vec::new())),
         })
-        .run();
+        .build();
     let provider = ScriptedProvider::new([
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![
+            zevria_foundation::message::AssistantMessage::new(vec![
                 named_tool_call("one", "skill", json!({"skill":"review"})),
                 named_tool_call("two", "skill", json!({"skill":"commit"})),
             ]),
@@ -662,7 +662,7 @@ async fn failed_completed_activation_persistence_keeps_truthful_result_pin_and_b
     .unwrap();
     let policy = engine.policies.policy(SessionMode::Build).clone();
     engine.reconcile_before_dispatch(&policy).unwrap();
-    let assistant = Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+    let assistant = Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
         named_tool_call("activate", "skill", json!({"skill":"review"})),
     ]));
     engine

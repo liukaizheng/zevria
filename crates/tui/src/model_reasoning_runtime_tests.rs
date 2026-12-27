@@ -20,7 +20,7 @@ fn request_settings_update_only_matching_role_without_touching_profiles_history_
             .with_model_profiles(ModelRole::ALL.map(|role| (role, profile.clone())))
             .with_reasoning_levels([Level::Medium; ModelRole::COUNT]);
         root.restore(vec![
-            TranscriptItem::Message(rig_core::message::Message::user("Inspect the saved thinking")),
+            TranscriptItem::Message(zevria_foundation::message::Message::user("Inspect the saved thinking")),
             TranscriptItem::provider_message(zevria_model::ProviderReplay::openai_responses(profile.clone(), vec![
                 serde_json::json!({"type":"reasoning","id":"saved-thinking","summary":[{"type":"summary_text","text":"nonempty visible thinking"}],"encrypted_content":"native-cipher"}),
                 serde_json::json!({"type":"message","role":"assistant","id":"saved-message","status":"completed","content":[{"type":"output_text","text":"saved answer","annotations":[]}]}),

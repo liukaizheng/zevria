@@ -1,12 +1,12 @@
 use super::*;
 use crate::timeline::{BlockKind, Step, TimelineRow, tools::ToolDetail};
 use gpui_kit::{AppContext as _, Focusable as _};
-use rig_core::message::{
-    AssistantContent, AssistantMessage, CallId, Reasoning, ToolCall, ToolFunction, ToolName,
-};
 use serde_json::{Value, json};
 use std::time::{Duration, SystemTime};
 use zevria_content::{HostedActivity, HostedActivityKind, HostedActivityStatus, ResponseAttempt};
+use zevria_foundation::message::{
+    AssistantContent, AssistantMessage, CallId, Reasoning, ToolCall, ToolFunction, ToolName,
+};
 use zevria_foundation::{
     CommandJobId, CommandJobMode, CommandJobSnapshot, CommandJobStatus, ModelProfileRef,
     SubtaskDescriptor, SubtaskId, SubtaskKind, SubtaskStatus,

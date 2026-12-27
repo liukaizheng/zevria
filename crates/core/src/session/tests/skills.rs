@@ -526,7 +526,7 @@ async fn management_completions_obey_selected_mode_and_registered_activation_cap
         let tools = if advertised {
             test_skill_tools()
         } else {
-            ToolServer::new().run()
+            RegistryBuilder::new().build()
         };
         let mut engine = SessionEngine::new(
             ScriptedProvider::new([]),
@@ -940,25 +940,25 @@ async fn direct_skill_invocation_obeys_the_mode_policy() {
 #[tokio::test]
 async fn repeat_skill_applications_use_the_same_path_without_replacing_pins() {
     let dispatched = Arc::new(Mutex::new(Vec::new()));
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(SkillStubTool {
             calls: dispatched.clone(),
         })
-        .run();
+        .build();
     let skill_call =
         |id: &str, name: &str| named_tool_call(id, SKILL_TOOL_NAME, json!({"skill": name}));
     let provider = ScriptedProvider::new([
         // One batch asks for `commit` twice: the first call dispatches,
         // the batch-local guard answers the duplicate.
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![
+            zevria_foundation::message::AssistantMessage::new(vec![
                 skill_call("call-1", "commit"),
                 skill_call("call-2", "commit"),
             ]),
         )),
         // The next batch reapplies `commit`: typed active state answers it.
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![named_tool_call(
+            zevria_foundation::message::AssistantMessage::new(vec![named_tool_call(
                 "call-3",
                 SKILL_TOOL_NAME,
                 json!({"skill": "commit", "args": "later application"}),
@@ -968,7 +968,7 @@ async fn repeat_skill_applications_use_the_same_path_without_replacing_pins() {
         // A direct `$review` invocation already activated the snapshot,
         // so the tool path is guarded symmetrically.
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![skill_call("call-4", "review")]),
+            zevria_foundation::message::AssistantMessage::new(vec![skill_call("call-4", "review")]),
         )),
         Ok(Message::assistant("done again")),
     ]);
@@ -1024,14 +1024,14 @@ async fn repeat_skill_applications_use_the_same_path_without_replacing_pins() {
 async fn tool_and_direct_paths_share_one_activation_per_name() {
     let dispatched = Arc::new(Mutex::new(Vec::new()));
     let skills = test_skills();
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(SkillStubTool {
             calls: dispatched.clone(),
         })
-        .run();
+        .build();
     let provider = ScriptedProvider::new([
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![named_tool_call(
+            zevria_foundation::message::AssistantMessage::new(vec![named_tool_call(
                 "commit-tool",
                 SKILL_TOOL_NAME,
                 json!({"skill": "commit", "args": "first tool application"}),
@@ -1120,10 +1120,10 @@ async fn tool_and_direct_paths_share_one_activation_per_name() {
 #[tokio::test]
 async fn engine_admits_valid_names_without_dispatch_and_rejects_malformed_arguments() {
     let skills = test_skills();
-    let tools = ToolServer::new().tool(MissingRequestSkillTool).run();
+    let tools = RegistryBuilder::new().tool(MissingRequestSkillTool).build();
     let provider = ScriptedProvider::new([
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![
+            zevria_foundation::message::AssistantMessage::new(vec![
                 named_tool_call(
                     "missing-request-call",
                     SKILL_TOOL_NAME,
@@ -1181,14 +1181,14 @@ async fn engine_admits_valid_names_without_dispatch_and_rejects_malformed_argume
 #[tokio::test]
 async fn resumed_skill_pin_is_reapplied_by_stateless_dispatch() {
     let dispatched = Arc::new(Mutex::new(Vec::new()));
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(SkillStubTool {
             calls: dispatched.clone(),
         })
-        .run();
+        .build();
     let provider = ScriptedProvider::new([
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![named_tool_call(
+            zevria_foundation::message::AssistantMessage::new(vec![named_tool_call(
                 "call-1",
                 SKILL_TOOL_NAME,
                 json!({"skill": "commit"}),
@@ -1300,14 +1300,14 @@ async fn oversized_tool_activation_fails_without_mutating_typed_state() {
         .expect("definition")])
         .expect("registry"),
     );
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(SkillStubTool {
             calls: Arc::new(Mutex::new(Vec::new())),
         })
-        .run();
+        .build();
     let provider = ScriptedProvider::new([
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![named_tool_call(
+            zevria_foundation::message::AssistantMessage::new(vec![named_tool_call(
                 "oversized-tool-call",
                 SKILL_TOOL_NAME,
                 json!({"skill": "commit"}),

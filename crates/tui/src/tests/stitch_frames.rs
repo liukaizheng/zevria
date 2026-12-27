@@ -860,7 +860,7 @@ fn inline_search_replaces_stages_and_keeps_hosted_actions_separate() {
 }
 
 fn trace_workspace() -> SessionViews {
-    use rig_core::message::UserContent;
+    use zevria_foundation::message::UserContent;
     use zevria_session_api::SubtaskEvent;
 
     let mut root = configured_app();
@@ -982,7 +982,7 @@ fn trace_workspace() -> SessionViews {
             message: Message::User {
                 content: vec![UserContent::ToolResult(ToolResult {
                     call: CallId::from_wire("read-a"),
-                    name: rig_core::message::ToolName::new("read_image").unwrap(),
+                    name: zevria_foundation::message::ToolName::new("read_image").unwrap(),
                     content: vec![
                         ToolResultContent::text("image: capture.png"),
                         image.to_tool_result_content(),

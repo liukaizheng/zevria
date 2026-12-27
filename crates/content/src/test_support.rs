@@ -4,6 +4,19 @@ use crate::{
     image_preparation::{self, PreparedImage},
 };
 
+thread_local! {
+    static IMAGE_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) fn record_image_decode() {
+    IMAGE_DECODES.set(IMAGE_DECODES.get() + 1);
+}
+
+/// Count base64 decodes on the calling thread, isolated from parallel tests.
+pub fn image_decodes() -> usize {
+    IMAGE_DECODES.get()
+}
+
 pub fn entropy_rgba(width: usize, height: usize) -> Vec<u8> {
     let mut seed = 0x31415926u32;
     (0..width * height * 4)

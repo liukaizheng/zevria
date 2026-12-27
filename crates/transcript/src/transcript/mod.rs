@@ -10,6 +10,7 @@ mod header;
 mod item;
 mod load;
 mod projection;
+mod results;
 mod sessions;
 mod writer;
 pub use conversation::{AttemptCheckpointWriter, Conversation};

@@ -1,6 +1,6 @@
 use super::*;
-use rig_core::message::{CallId, ToolResult, ToolResultContent, UserContent};
 use zevria_foundation::ModelProfileRef;
+use zevria_foundation::message::{CallId, ToolResult, ToolResultContent, UserContent};
 use zevria_model::ModelInputTooLarge;
 use zevria_model::OwnedModelRequestItem;
 use zevria_model::compaction::replay::replay_safe_prefixes;
@@ -253,7 +253,7 @@ async fn structured_http_and_sse_size_errors_preserve_status_details_and_request
             assert!(
                 error
                     .chain()
-                    .any(|cause| cause.is::<rig_core::error::ProviderError>()),
+                    .any(|cause| cause.is::<crate::protocol::ProviderError>()),
                 "original completion error remains in the source chain"
             );
         }
@@ -417,7 +417,7 @@ async fn non_success_terminal_size_body_does_not_start_core_compaction_or_replay
         let provider = connect_http_test_provider(url).await;
         let mut engine = SessionEngine::new(
             provider,
-            ToolServer::new().run(),
+            RegistryBuilder::new().build(),
             test_policies(),
             TranscriptWriter::create(directory.path()).unwrap(),
             Arc::new(SkillCatalog::default()),
@@ -494,7 +494,7 @@ async fn compatibility_compaction_falls_back_with_the_ordinary_wire_prefix_intac
         zevria_foundation::FileMutationScope::ProcessFilesystem;
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         policies,
         TranscriptWriter::create(directory.path()).unwrap(),
         Arc::new(SkillCatalog::default()),
@@ -588,7 +588,8 @@ fn canonical_call(id: &str, provider: &str) -> AssistantContent {
         id.to_string(),
         provider.to_string(),
         ToolFunction::new(
-            rig_core::message::ToolName::new("command".to_string()).expect("nonempty tool name"),
+            zevria_foundation::message::ToolName::new("command".to_string())
+                .expect("nonempty tool name"),
             json!({"command":"rtk pwd"}),
         ),
     ))
@@ -610,7 +611,7 @@ fn native_call(id: &str, handle: &str) -> Value {
 fn mixed_source() -> Vec<OwnedModelRequestItem> {
     vec![
         OwnedModelRequestItem::message(Message::user("oldest indivisible")),
-        OwnedModelRequestItem::message(Message::Assistant(rig_core::message::AssistantMessage::new(vec![canonical_call("a", "shared-a"), canonical_call("b", "shared-b")]))),
+        OwnedModelRequestItem::message(Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![canonical_call("a", "shared-a"), canonical_call("b", "shared-b")]))),
         OwnedModelRequestItem::message(Message::User { content: vec![canonical_result("a", "shared-a"), canonical_result("b", "shared-b")] }),
         OwnedModelRequestItem::replay_backed(ProviderReplay::openai_responses(profile(), vec![native_call("native-c", "c"), native_call("native-d", "d")])).unwrap(),
         OwnedModelRequestItem::replay_only(ProviderReplay::openai_responses(profile(), vec![json!({"type":"function_call_output", "call_id":"c", "output":"unchanged native result", "extra":[1,2,3]}), json!({"type":"function_call_output", "call_id":"d", "output":{"text":"batched result"}})])).unwrap(),
@@ -658,13 +659,17 @@ fn replay_safe_boundaries_have_real_projection_parity_and_verbatim_mixed_tails()
 fn reused_handles_and_malformed_correlations_match_real_projection() {
     let mut source = vec![
         OwnedModelRequestItem::message(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![canonical_call("old", "reused")]),
+            zevria_foundation::message::AssistantMessage::new(vec![canonical_call(
+                "old", "reused",
+            )]),
         )),
         OwnedModelRequestItem::message(Message::User {
             content: vec![canonical_result("old", "reused")],
         }),
         OwnedModelRequestItem::message(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![canonical_call("new", "reused")]),
+            zevria_foundation::message::AssistantMessage::new(vec![canonical_call(
+                "new", "reused",
+            )]),
         )),
         OwnedModelRequestItem::message(Message::User {
             content: vec![canonical_result("new", "reused")],
@@ -703,7 +708,7 @@ fn reused_handles_and_malformed_correlations_match_real_projection() {
         content: vec![UserContent::ToolResult(ToolResult {
             call: CallId::from_wire("missing"),
             is_error: false,
-            name: rig_core::message::ToolName::new("command").expect("nonempty tool name"),
+            name: zevria_foundation::message::ToolName::new("command").expect("nonempty tool name"),
             content: vec![ToolResultContent::text("orphan")],
         })],
     })];

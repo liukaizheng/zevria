@@ -14,7 +14,6 @@ zevria-model = { workspace = true }
 zevria-workflow = { workspace = true }
 zevria-session-api = { workspace = true }
 zevria-transcript = { workspace = true }
-rig-core = { workspace = true }
 serde_json = { workspace = true }
 unicode-segmentation = { workspace = true }
 anyhow = { workspace = true }

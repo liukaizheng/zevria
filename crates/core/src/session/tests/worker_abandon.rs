@@ -9,7 +9,7 @@ async fn ensemble_abandonment_seals_survivors_in_either_control_order() {
         let (_directory, transcript) = test_transcript();
         let mut engine = SessionEngine::new(
             provider,
-            ToolServer::new().run(),
+            RegistryBuilder::new().build(),
             test_policies(),
             transcript,
             Arc::new(SkillCatalog::default()),
@@ -194,7 +194,7 @@ async fn all_abandoned(worker_count: usize) {
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),

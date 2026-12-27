@@ -1,6 +1,7 @@
 use super::*;
-use rig_core::message::ToolResultContent;
+use crate::transcript::test_support::{ToolCall, ToolFunction, mode_item};
 use serde_json::json;
+use zevria_foundation::message::ToolResultContent;
 use zevria_foundation::{
     FileChange, FileChangeOutput, QuestionTerminalDisposition, SubtaskId, SubtaskKind,
     SubtaskLaunchMetadata, ToolCallOutcome, ToolResultDetail,
@@ -50,12 +51,15 @@ fn mixed_results() -> TranscriptItem {
         message: Message::User {
             content: cases
                 .iter()
-                .map(|(id, name, _, _)| {
-                    UserContent::tool_result(
-                        rig_core::message::CallId::from_wire(format!("provider-{id}")),
-                        rig_core::message::ToolName::new(*name).expect("nonempty tool name"),
-                        vec![ToolResultContent::text("plain result")],
-                    )
+                .map(|(id, name, outcome, _)| {
+                    UserContent::ToolResult(zevria_foundation::message::ToolResult {
+                        call: zevria_foundation::message::CallId::from_wire(format!(
+                            "provider-{id}"
+                        )),
+                        name: zevria_foundation::message::ToolName::new(*name).unwrap(),
+                        content: vec![ToolResultContent::text("plain result")],
+                        is_error: !outcome.is_success(),
+                    })
                 })
                 .collect(),
         },
@@ -75,12 +79,12 @@ fn mixed_results() -> TranscriptItem {
 }
 
 #[test]
-fn mixed_details_round_trip_in_the_existing_sidecar_without_entering_model_input() {
+fn mixed_details_round_trip_with_correlated_results_without_entering_model_input() {
     let original = mixed_results();
     let wire = serde_json::to_string(&original).unwrap();
     assert_eq!(wire.lines().count(), 1);
     let json: serde_json::Value = serde_json::from_str(&wire).unwrap();
-    let metadata = json["metadata"].as_array().unwrap();
+    let metadata = json["results"].as_array().unwrap();
     assert_eq!(metadata.len(), 4);
     assert_eq!(metadata[1]["diagnostic"], "PRIVATE_DIAGNOSTIC_files");
     assert!(metadata[0].get("detail").is_none());
@@ -117,10 +121,8 @@ fn mixed_details_round_trip_in_the_existing_sidecar_without_entering_model_input
         restored.model_request_item(),
         Some(ModelRequestItem::message(plain))
     );
-    assert_eq!(
-        serde_json::from_value::<Message>(json["message"].clone()).unwrap(),
-        *plain
-    );
+    assert!(json.get("message").is_none() && json.get("metadata").is_none());
+    assert_eq!(json["results"][0]["content"][0]["text"], "plain result");
     let items = vec![restored];
     assert_eq!(model_history(&items), vec![plain.clone()]);
     assert_eq!(model_input(&items), vec![ModelRequestItem::message(plain)]);
@@ -128,6 +130,79 @@ fn mixed_details_round_trip_in_the_existing_sidecar_without_entering_model_input
     for hidden in ["PRIVATE_", "invalid_frontend_response", "metadata"] {
         assert!(!model_wire.contains(hidden), "leaked {hidden}");
     }
+}
+
+#[test]
+fn outcome_alone_drives_result_status_on_reopen() {
+    for outcome in [
+        ToolCallOutcome::Success,
+        ToolCallOutcome::Skipped,
+        ToolCallOutcome::Denied,
+        ToolCallOutcome::Error,
+        ToolCallOutcome::Partial,
+        ToolCallOutcome::Cancelled,
+    ] {
+        let mut wire = serde_json::to_value(mixed_results()).unwrap();
+        let entry = &mut wire["results"][0];
+        assert!(entry.get("is_error").is_none());
+        entry["outcome"] = json!(outcome);
+        let mut restored: TranscriptItem = serde_json::from_value(wire.clone()).unwrap();
+        let TranscriptItem::ToolResults {
+            message: Message::User { content },
+            metadata,
+            ..
+        } = &mut restored
+        else {
+            unreachable!()
+        };
+        let UserContent::ToolResult(result) = &mut content[0] else {
+            unreachable!()
+        };
+        assert_eq!(metadata[0].outcome, outcome);
+        assert_eq!(result.is_error, !outcome.is_success());
+        result.is_error = !result.is_error;
+        assert!(serde_json::to_vec(&restored).is_err());
+        wire["results"][0]["is_error"] = json!(outcome.is_success());
+        assert!(serde_json::from_value::<TranscriptItem>(wire).is_err());
+    }
+}
+
+#[test]
+fn reject_mismatched_metadata_and_out_of_order_disk_results() {
+    let mut item = mixed_results();
+    let mut wire = serde_json::to_value(&item).unwrap();
+    let TranscriptItem::ToolResults { metadata, .. } = &mut item else {
+        unreachable!()
+    };
+    metadata.swap(0, 1);
+    assert!(serde_json::to_vec(&item).is_err());
+    let calls: Vec<_> = wire["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            let name =
+                zevria_foundation::message::ToolName::new(entry["name"].as_str().unwrap()).unwrap();
+            AssistantContent::ToolCall(ToolCall::from_wire(
+                entry["id"].as_str().unwrap(),
+                ToolFunction::new(name, json!({})),
+            ))
+        })
+        .collect();
+    wire["results"].as_array_mut().unwrap().swap(0, 1);
+    let dir = tempfile::tempdir().unwrap();
+    let mut writer = TranscriptWriter::create(dir.path()).unwrap();
+    writer.append(&mode_item()).unwrap();
+    writer
+        .append(&TranscriptItem::Message(Message::from(calls)))
+        .unwrap();
+    let path = writer.path().to_path_buf();
+    drop(writer);
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes.extend(serde_json::to_vec(&wire).unwrap());
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(TranscriptWriter::append_to(path.clone()).is_err());
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
 }
 
 #[test]
@@ -162,21 +237,21 @@ fn invalid_details_and_retired_fields_reject_the_sidecar_instead_of_falling_back
     let base = serde_json::to_value(mixed_results()).unwrap();
     for (key, value) in [
         ("detail", json!({"type": "future_variant", "data": {}})),
-        ("fileChanges", base["metadata"][1]["detail"]["data"].clone()),
-        ("subtask", base["metadata"][2]["detail"]["data"].clone()),
+        ("fileChanges", base["results"][1]["detail"]["data"].clone()),
+        ("subtask", base["results"][2]["detail"]["data"].clone()),
         ("questionDisposition", json!("dismissed")),
     ] {
         // Cover both obsolete-only records and obsolete fields mixed with a
         // new payload. Neither may silently lose restore metadata.
         for keep_detail in [false, true] {
             let mut wire = base.clone();
-            let entry = wire["metadata"][1].as_object_mut().unwrap();
+            let entry = wire["results"][1].as_object_mut().unwrap();
             if !keep_detail {
                 entry.remove("detail");
             }
             entry.insert(key.into(), value.clone());
             assert!(serde_json::from_value::<TranscriptItem>(wire.clone()).is_err());
-            assert!(serde_json::from_value::<Message>(wire["message"].clone()).is_ok());
+            assert_eq!(wire["results"][1]["content"][0]["text"], "plain result");
         }
     }
 }

@@ -421,7 +421,7 @@ async fn core_cancellation_interrupts_every_network_wait_and_next_turn_still_wor
                     send_http_response(&mut next, "200 OK", "text/event-stream", sse_data(completed_event("next", "next_message", "usable after cancel").to_string())).await;
                 }
             });
-            let tools = ToolServer::new().run();
+            let tools = RegistryBuilder::new().build();
             let mut provider = if phase == "ws_send" {
                 let ws_url = url.replacen("http", "ws", 1);
                 let (socket, _) = connect_async(&ws_url).await.unwrap();

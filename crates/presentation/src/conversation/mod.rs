@@ -21,8 +21,8 @@ pub enum SelectionScope {
 }
 
 use crate::subtasks::merge_status;
-use rig_core::message::{AssistantContent, Message, ToolCall, ToolResult, UserContent};
 use zevria_foundation::ToolResultMetadata;
+use zevria_foundation::message::{AssistantContent, Message, ToolCall, ToolResult, UserContent};
 use zevria_foundation::subtask::SubtaskDescriptor;
 use zevria_foundation::subtask::SubtaskId;
 use zevria_foundation::subtask::SubtaskStatus;
@@ -259,7 +259,6 @@ impl HistoryEntry {
                         AssistantContent::Image(_) => {
                             PresentationBlockKind::Placeholder("[image]".to_string())
                         }
-                        _ => continue,
                     };
                     blocks.push(PresentationBlock {
                         id: PresentationBlockId(index as u64),
@@ -1730,8 +1729,8 @@ mod tests {
 
     #[test]
     fn local_search_activity_only_lives_on_its_executing_call() {
-        use rig_core::message::{CallId, ToolFunction, ToolName};
         use zevria_content::{HostedActivity, HostedActivityKind, HostedActivityStatus};
+        use zevria_foundation::message::{CallId, ToolFunction, ToolName};
         let mut conversation = ConversationState::default();
         let name = ToolName::new(zevria_foundation::WEB_SEARCH_TOOL_NAME).unwrap();
         for id in ["search-one", "search-two"] {
@@ -1780,8 +1779,8 @@ mod tests {
 
     #[test]
     fn interrupted_launch_cancels_active_children_and_keeps_row_ids() {
-        use rig_core::message::{ToolFunction, ToolName};
         use zevria_foundation::SubtaskKind;
+        use zevria_foundation::message::{ToolFunction, ToolName};
 
         let mut conversation = ConversationState::default();
         conversation.push_message(
@@ -1888,7 +1887,7 @@ mod tests {
 
     #[test]
     fn late_command_result_does_not_replace_the_newer_job_location() {
-        use rig_core::message::{CallId, ToolFunction, ToolName};
+        use zevria_foundation::message::{CallId, ToolFunction, ToolName};
         use zevria_foundation::{
             COMMAND_TOOL_NAME, CommandJobDetail, CommandJobDisposition, CommandJobId,
             ToolCallOutcome, ToolResultDetail,
@@ -2003,8 +2002,8 @@ mod tests {
         conversation.push_message(Message::system("system"), ToolCallStatus::Finished);
         conversation.push_message(
             Message::tool_result(
-                rig_core::message::CallId::from_wire("call"),
-                rig_core::message::ToolName::new("command").expect("nonempty tool name"),
+                zevria_foundation::message::CallId::from_wire("call"),
+                zevria_foundation::message::ToolName::new("command").expect("nonempty tool name"),
                 "tool output",
             ),
             ToolCallStatus::Finished,

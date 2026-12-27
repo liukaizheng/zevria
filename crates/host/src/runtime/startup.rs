@@ -19,7 +19,6 @@ use crate::{
     subtasks::{SubtaskSupervisorConfig, run_supervisor},
 };
 use anyhow::Context as _;
-use rig_agent::tool::server::ToolServerHandle;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -37,6 +36,7 @@ use zevria_session_api::{
     SessionEventSender, SubtaskLaunchRequest, SubtaskLauncher, TurnCommand, WebSearchExecutor,
     question_channels, session_event_channel, subtask_channels_with_capacity,
 };
+use zevria_tool_runtime::Registry;
 use zevria_transcript::{
     agent_runs_dir,
     transcript::{self, TranscriptItem, TranscriptLoadOutcome, TranscriptWriter},
@@ -85,7 +85,7 @@ struct RootServices {
 }
 struct SessionServices {
     provider: ProviderRouter,
-    tools: ToolServerHandle,
+    tools: Registry,
     policies: SessionPolicies,
     skill_catalog: Arc<SkillCatalog>,
     event_tx: SessionEventSender,
@@ -101,7 +101,7 @@ struct McpStartup {
     execution: bool,
     source: McpConfigSource,
     delegated: Vec<AcpMcpServerSpec>,
-    tools: ToolServerHandle,
+    tools: Registry,
 }
 struct RootTasks {
     requests: Receiver<SubtaskLaunchRequest>,

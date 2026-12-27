@@ -1,10 +1,10 @@
 //! Historical per-session pins, their single reducer, and owning transcript applications.
 use super::{SkillName, SkillSnapshot};
-use rig_core::message::{Message, UserContent};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::Error as _};
 use std::collections::{BTreeMap, BTreeSet};
 use zevria_foundation::SKILL_TOOL_NAME;
+use zevria_foundation::message::{Message, UserContent};
 
 // The first-use variant deliberately owns the full validated snapshot; reapply
 // carries only a name. Keep this persisted transition shape explicit.

@@ -30,7 +30,7 @@ fn message_and_attempt_reasoning_parity_for_compatible_event_shapes() {
         accumulator::AssistantMessageAccumulator, protocol::parse_server_event,
         wire::ResponsesWebSocketEvent,
     };
-    use rig_core::message::{AssistantContent, Message};
+    use zevria_foundation::message::{AssistantContent, Message};
     for events in [
         vec![
             json!({"type":"response.reasoning_text.delta","output_index":0,"item_id":"r","delta":"Read "}),

@@ -1,13 +1,13 @@
 //! Adapter-owned hosted activity and provisional display text. Runs on the raw
-//! event before Rig's deliberately narrower streaming projection.
+//! event before the narrower streaming projection.
 
-use rig_core::message::Text;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use zevria_content::HostedActivityStatus;
 use zevria_content::ResponseAttempt;
 use zevria_content::citations;
 use zevria_content::{CitedSource, HostedActivity};
+use zevria_foundation::message::Text;
 
 #[cfg(test)]
 #[path = "attempt_tests.rs"]

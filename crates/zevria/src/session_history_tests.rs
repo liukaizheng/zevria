@@ -103,19 +103,19 @@ async fn unsupported_child_prevents_terminal_root_repair_but_acp_skips_the_child
     let root = saved_root(
         &fixture,
         "children",
-        vec![TranscriptItem::Message(rig_core::message::Message::user(
-            "root history",
-        ))],
+        vec![TranscriptItem::Message(
+            zevria_foundation::message::Message::user("root history"),
+        )],
     );
     let mut original = std::fs::read(&root).unwrap();
-    original.extend_from_slice(b"{\"type\":\"message\",\"message\":");
+    original.extend_from_slice(b"{\"type\":\"message\",\"role\":");
     std::fs::write(&root, &original).unwrap();
     let children = transcript::subsessions_dir(fixture.directory.path(), "children");
     let mut child = TranscriptWriter::create_with_id(&children, "valid-child").unwrap();
     child
-        .append(&TranscriptItem::Message(rig_core::message::Message::user(
-            "metadata-free child",
-        )))
+        .append(&TranscriptItem::Message(
+            zevria_foundation::message::Message::user("metadata-free child"),
+        ))
         .unwrap();
     let bad = children.join("unsupported-child.jsonl");
     std::fs::write(&bad, b"{\"zevria_skill_activation_v2\":{}}\n{\"partial\":").unwrap();
@@ -187,9 +187,9 @@ async fn never_created_worker_logs_and_model_header_free_children_remain_valid()
     let child_dir = transcript::subsessions_dir(fixture.directory.path(), "interrupted");
     let mut child = TranscriptWriter::create_with_id(&child_dir, "child").unwrap();
     child
-        .append(&TranscriptItem::Message(rig_core::message::Message::user(
-            "ordinary child",
-        )))
+        .append(&TranscriptItem::Message(
+            zevria_foundation::message::Message::user("ordinary child"),
+        ))
         .unwrap();
     let before = std::fs::read(&root).unwrap();
     let logs = agent_runs_dir(fixture.directory.path(), "interrupted");
@@ -225,7 +225,7 @@ async fn root_and_worker_startup_sweep_only_their_namespace_and_preserve_discove
             writer
                 .rewrite(&[
                     TranscriptItem::SessionModels(Box::new(models.clone())),
-                    TranscriptItem::Message(rig_core::message::Message::user(format!(
+                    TranscriptItem::Message(zevria_foundation::message::Message::user(format!(
                         "saved {id}"
                     ))),
                 ])
@@ -475,8 +475,8 @@ async fn root_and_native_worker_resume_refresh_current_application_including_cle
                 )
                 .unwrap(),
             )),
-            TranscriptItem::Message(rig_core::message::Message::user("previous turn")),
-            TranscriptItem::Message(rig_core::message::Message::assistant("completed")),
+            TranscriptItem::Message(zevria_foundation::message::Message::user("previous turn")),
+            TranscriptItem::Message(zevria_foundation::message::Message::assistant("completed")),
         ];
         writer.rewrite(&items).unwrap();
         let path = writer.path().to_path_buf();

@@ -4,11 +4,11 @@ use super::*;
 async fn skill_batch_stages_pins_and_keeps_earlier_acceptance_when_later_capacity_fails() {
     let skills = test_skills();
     let calls_seen = Arc::new(Mutex::new(Vec::new()));
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(SkillStubTool {
             calls: calls_seen.clone(),
         })
-        .run();
+        .build();
     let (_dir, writer) = test_transcript();
     let mut engine = SessionEngine::new(
         ScriptedProvider::new([]),
@@ -26,7 +26,7 @@ async fn skill_batch_stages_pins_and_keeps_earlier_acceptance_when_later_capacit
     let limit = engine.prospective_skill_overhead(&policy, &two);
     assert!(engine.prospective_skill_overhead(&policy, &one) < limit);
     engine.compaction = test_compaction_policy(limit, 100, 0);
-    let assistant = Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+    let assistant = Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
         named_tool_call("first", "skill", json!({"skill":"commit"})),
         named_tool_call("again", "skill", json!({"skill":"commit"})),
         named_tool_call("oversized", "skill", json!({"skill":"review"})),
@@ -86,13 +86,68 @@ async fn skill_batch_stages_pins_and_keeps_earlier_acceptance_when_later_capacit
 }
 
 #[tokio::test]
-async fn skill_cancelled_before_execution_neither_submits_nor_pins() {
+async fn positional_skill_arguments_cannot_install_a_pin() {
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(SkillStubTool {
             calls: calls.clone(),
         })
-        .run();
+        .build();
+    let (_dir, writer) = test_transcript();
+    let mut engine = SessionEngine::new(
+        ScriptedProvider::new([]),
+        tools,
+        test_policies(),
+        writer,
+        test_skills(),
+    )
+    .unwrap();
+    let policy = engine.policies.policy(SessionMode::Build).clone();
+    engine.reconcile_before_dispatch(&policy).unwrap();
+    let turn = TurnContext::new(TurnId::new(1), SessionMode::Build, CancellationToken::new());
+    let gate = PlanSubmissionGate::inert(None);
+    let scope = ToolExecutionScope::new(&engine, SessionMode::Build, &policy, &turn, &gate);
+    let assistant = Message::from(vec![named_tool_call(
+        "array",
+        "skill",
+        json!(["review", "inspect"]),
+    )]);
+    let batch = execute_tool_calls(
+        &scope,
+        &assistant_tool_calls(&assistant),
+        ActiveSkills::default(),
+        &gate,
+    )
+    .await;
+    assert!(calls.lock().unwrap().is_empty());
+    assert!(batch.skill_applications.is_empty());
+    assert_eq!(batch.metadata[0].outcome, ToolCallOutcome::Error);
+    assert!(
+        batch.metadata[0]
+            .diagnostic
+            .as_deref()
+            .unwrap()
+            .contains("must be an object")
+    );
+    let items = [
+        TranscriptItem::Message(assistant),
+        TranscriptItem::ToolResults {
+            message: batch.message,
+            metadata: batch.metadata,
+            skill_applications: batch.skill_applications,
+        },
+    ];
+    assert!(replay_active_skills(&items).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn skill_cancelled_before_execution_neither_submits_nor_pins() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let tools = RegistryBuilder::new()
+        .tool(SkillStubTool {
+            calls: calls.clone(),
+        })
+        .build();
     let (_dir, writer) = test_transcript();
     let engine = SessionEngine::new(
         ScriptedProvider::new([]),
@@ -113,7 +168,7 @@ async fn skill_cancelled_before_execution_neither_submits_nor_pins() {
         &turn,
         &gate,
     );
-    let assistant = Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+    let assistant = Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
         named_tool_call("cancelled", "skill", json!({"skill":"commit"})),
     ]));
     let batch = execute_tool_calls(
@@ -153,7 +208,7 @@ impl Tool for CorruptSkillRequest {
 async fn skill_engine_never_dispatches_or_trusts_tool_success_prose() {
     for _ in 0..2 {
         let (_dir, writer) = test_transcript();
-        let tools = ToolServer::new().tool(CorruptSkillRequest).run();
+        let tools = RegistryBuilder::new().tool(CorruptSkillRequest).build();
         let engine = SessionEngine::new(
             ScriptedProvider::new([]),
             tools,
@@ -171,9 +226,10 @@ async fn skill_engine_never_dispatches_or_trusts_tool_success_prose() {
             &turn,
             &gate,
         );
-        let assistant = Message::Assistant(rig_core::message::AssistantMessage::new(vec![
-            named_tool_call("call", "skill", json!({"skill":"commit"})),
-        ]));
+        let assistant =
+            Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
+                named_tool_call("call", "skill", json!({"skill":"commit"})),
+            ]));
         let batch = execute_tool_calls(
             &scope,
             &assistant_tool_calls(&assistant),

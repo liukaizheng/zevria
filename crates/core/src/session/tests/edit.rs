@@ -9,7 +9,7 @@ async fn submit_edit_replaces_the_message_and_rewrites_the_transcript() {
         Ok(Message::assistant("revised answer")),
     ]);
     let requests = provider.requests.clone();
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
@@ -104,7 +104,7 @@ async fn edit_references_survive_acceptance_and_replay_and_invalidate_the_old_fo
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -220,7 +220,7 @@ async fn edit_references_survive_acceptance_and_replay_and_invalidate_the_old_fo
 #[tokio::test]
 async fn submit_edit_out_of_range_fails_without_touching_history_or_transcript() {
     let provider = ScriptedProvider::new([Ok(Message::assistant("answer"))]);
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
@@ -279,7 +279,7 @@ async fn submit_edit_out_of_range_fails_without_touching_history_or_transcript()
 async fn submit_edit_on_a_resumed_session_rewrites_the_reopened_transcript() {
     let provider = ScriptedProvider::new([Ok(Message::assistant("new answer"))]);
     let requests = provider.requests.clone();
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let (directory, mut transcript) = test_transcript();
     let prior = vec![
         TranscriptItem::Message(Message::user("old question")),
@@ -353,7 +353,7 @@ async fn submit_edit_addresses_the_numbered_prompt_not_the_last_matching_text() 
         Ok(Message::assistant("last answer")),
         Ok(Message::assistant("revised answer")),
     ]);
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,

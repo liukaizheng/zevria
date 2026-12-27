@@ -1,7 +1,8 @@
 //! Durable fork settings and owned projection of explicit reference attachments.
-use rig_core::message::Message;
 use serde::{Deserialize, Serialize};
-use zevria_content::{PromptBlock, UserPrompt};
+use std::borrow::Cow;
+use zevria_content::UserPrompt;
+use zevria_foundation::message::{Message, UserContent};
 use zevria_foundation::{SideChatOrigin, SideChatReferenceAttachment};
 use zevria_model::ToolDeclarations;
 
@@ -60,12 +61,24 @@ impl ReferencedPrompt {
         quoted_excerpt: Option<String>,
         file_selections: zevria_foundation::FileSelections,
     ) -> anyhow::Result<Option<Box<Self>>> {
+        if !attachments.is_empty() || quoted_excerpt.is_some() || !file_selections.is_empty() {
+            UserPrompt::from_message(message)?;
+        }
+        Self::from_validated(message, attachments, quoted_excerpt, file_selections)
+    }
+
+    /// Used after full prompt validation at the transcript read boundary.
+    pub(crate) fn from_validated(
+        message: &Message,
+        attachments: Vec<SideChatReferenceAttachment>,
+        quoted_excerpt: Option<String>,
+        file_selections: zevria_foundation::FileSelections,
+    ) -> anyhow::Result<Option<Box<Self>>> {
         file_selections.validate()?;
         if attachments.is_empty() && quoted_excerpt.is_none() && file_selections.is_empty() {
             return Ok(None);
         }
         SideChatReferenceAttachment::validate_all(&attachments)?;
-        let mut prompt = UserPrompt::from_message(message)?;
         if let Some(excerpt) = &quoted_excerpt {
             anyhow::ensure!(
                 attachments.is_empty()
@@ -73,14 +86,50 @@ impl ReferencedPrompt {
                     && excerpt.len() <= zevria_foundation::SIDE_CHAT_EXCERPT_BYTES,
                 "invalid Side Chat selection attachment"
             );
-            prompt = prompt.with_prefix(format!(
+        }
+        let blocks = Self::project(
+            message,
+            &attachments,
+            quoted_excerpt.as_deref(),
+            &file_selections,
+        )?;
+        Ok(Some(Box::new(Self {
+            attachments,
+            quoted_excerpt,
+            file_selections,
+            model_message: Message::User {
+                content: blocks.into_iter().map(Cow::into_owned).collect(),
+            },
+        })))
+    }
+
+    /// Borrow the original blocks and materialize only the boundary text that
+    /// changes. In particular, comparing the cached projection during a write
+    /// must not clone, re-encode or decode image payloads.
+    fn project<'a>(
+        message: &'a Message,
+        attachments: &[SideChatReferenceAttachment],
+        quoted_excerpt: Option<&str>,
+        file_selections: &zevria_foundation::FileSelections,
+    ) -> anyhow::Result<Vec<Cow<'a, UserContent>>> {
+        let Message::User { content } = message else {
+            anyhow::bail!("References require a user prompt")
+        };
+        let mut blocks = content.iter().map(Cow::Borrowed).collect::<Vec<_>>();
+        if let Some(excerpt) = quoted_excerpt {
+            let mut prefix = format!(
                 "<side_chat_selection>\n{}\n</side_chat_selection>\n\n",
                 escape_side_chat_text(excerpt)
-            ));
+            );
+            if let Some(UserContent::Text(text)) = content.first() {
+                prefix.push_str(&text.text);
+                blocks[0] = Cow::Owned(UserContent::text(prefix));
+            } else {
+                blocks.insert(0, Cow::Owned(UserContent::text(prefix)));
+            }
         }
-        let mut blocks = prompt.into_blocks();
         let mut suffix = String::new();
-        for item in &attachments {
+        for item in attachments {
             use std::fmt::Write as _;
             write!(suffix, "\n\n<side_chat_reference id=\"{}\"", item.short_id)?;
             if let Some(turn) = item.turn_ordinal {
@@ -113,18 +162,18 @@ impl ReferencedPrompt {
             )?;
         }
         if !suffix.is_empty() {
-            if let Some(PromptBlock::Text(text)) = blocks.last_mut() {
-                text.push_str(&suffix);
+            if let Some(last) = blocks.last_mut()
+                && matches!(last.as_ref(), UserContent::Text(_))
+            {
+                let UserContent::Text(text) = last.to_mut() else {
+                    unreachable!()
+                };
+                text.text.push_str(&suffix);
             } else {
-                blocks.push(PromptBlock::Text(suffix));
+                blocks.push(Cow::Owned(UserContent::text(suffix)));
             }
         }
-        Ok(Some(Box::new(Self {
-            attachments,
-            quoted_excerpt,
-            file_selections,
-            model_message: UserPrompt::new(blocks)?.to_message(),
-        })))
+        Ok(blocks)
     }
 
     pub fn attachments(&self) -> &[SideChatReferenceAttachment] {
@@ -144,15 +193,14 @@ impl ReferencedPrompt {
     }
 
     pub(crate) fn validate_projection(&self, message: &Message) -> anyhow::Result<()> {
+        let projected = Self::project(
+            message,
+            &self.attachments,
+            self.quoted_excerpt.as_deref(),
+            &self.file_selections,
+        )?;
         anyhow::ensure!(
-            Self::with_files(
-                message,
-                self.attachments.clone(),
-                self.quoted_excerpt.clone(),
-                self.file_selections.clone()
-            )?
-            .as_deref()
-                == Some(self),
+            matches!(&self.model_message,Message::User{content} if projected.iter().map(AsRef::as_ref).eq(content)),
             "References do not match their owning user message"
         );
         Ok(())
@@ -254,6 +302,54 @@ mod tests {
     }
 
     #[test]
+    fn writing_prompt_borrows_images_and_loading_validates_each_occurrence_once() {
+        use zevria_content::{PromptImage, test_support::image_decodes};
+        use zevria_foundation::message::DocumentSourceKind;
+        let image = PromptImage::from_rgba(2, 2, &[127; 16]).unwrap();
+        for excerpt in [None, Some("quoted".to_owned())] {
+            let message = Message::User {
+                content: vec![
+                    image.to_user_content(),
+                    UserContent::text("question"),
+                    image.to_user_content(),
+                ],
+            };
+            let mut item = TranscriptItem::RequestPrompt {
+                references: ReferencedPrompt::with_excerpt(&message, vec![], excerpt).unwrap(),
+                message,
+                request: RequestMetadata::new(RequestBehavior::Standard),
+            };
+            let before = image_decodes();
+            let bytes = serde_json::to_vec(&item).unwrap();
+            assert_eq!(image_decodes(), before);
+            let decoded: TranscriptItem = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(decoded, item);
+            assert_eq!(image_decodes(), before + 2);
+            assert_eq!(serde_json::to_vec(&decoded).unwrap(), bytes);
+            assert_eq!(image_decodes(), before + 2);
+
+            let mut invalid: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            invalid["content"][0]["data"]["value"] = "YWJj".into();
+            assert!(
+                serde_json::from_value::<TranscriptItem>(invalid).is_err(),
+                "invalid raster must be rejected on read"
+            );
+            let TranscriptItem::RequestPrompt {
+                message: Message::User { content },
+                ..
+            } = &mut item
+            else {
+                unreachable!()
+            };
+            let UserContent::Image(image) = &mut content[0] else {
+                unreachable!()
+            };
+            image.data = DocumentSourceKind::Url("https://example.test/unsupported".into());
+            assert!(serde_json::to_vec(&item).is_err());
+        }
+    }
+
+    #[test]
     fn side_chat_reference_projection_is_bounded_escaped_and_display_inert() {
         let id = SideChatId::random();
         let attachment = SideChatReferenceAttachment {
@@ -277,6 +373,12 @@ mod tests {
         let text = UserPrompt::from_message(model).unwrap().text_projection();
         assert!(text.contains("&lt;/side_chat_reference&gt; &amp; text"));
         assert!(text.ends_with("</side_chat_reference>"));
+        let mut mismatched = decoded;
+        let TranscriptItem::RequestPrompt { message, .. } = &mut mismatched else {
+            unreachable!()
+        };
+        *message = Message::user("changed body");
+        assert!(serde_json::to_vec(&mismatched).is_err());
         let mut json = serde_json::from_slice::<serde_json::Value>(&bytes).unwrap();
         json["references"][0]["excerpt"] = serde_json::Value::String("x".repeat(17 * 1024));
         assert!(serde_json::from_value::<TranscriptItem>(json).is_err());

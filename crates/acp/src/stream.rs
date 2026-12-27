@@ -1,7 +1,6 @@
 use agent_client_protocol::v1::schema::{
     ContentBlock, ContentChunk, MessageId, SessionUpdate, TextContent,
 };
-use rig_core::message::{AssistantContent, Message};
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
@@ -17,6 +16,7 @@ use zevria_content::{
     AssistantPresentationContent as Content, ResponseAttempt, ResponseAttemptOutcome,
 };
 use zevria_foundation::TurnId;
+use zevria_foundation::message::{AssistantContent, Message};
 
 const LIVE_DISPLAY_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -555,9 +555,9 @@ pub(crate) fn display_message(attempt: &zevria_content::ResponseAttempt) -> Opti
         .presentation
         .iter()
         .filter_map(|part| match &part.content {
-            zevria_content::AssistantPresentationContent::Answer { text, .. } => {
-                Some(AssistantContent::Text(rig_core::message::Text::new(text)))
-            }
+            zevria_content::AssistantPresentationContent::Answer { text, .. } => Some(
+                AssistantContent::Text(zevria_foundation::message::Text::new(text)),
+            ),
             zevria_content::AssistantPresentationContent::Reasoning { text } => {
                 Some(AssistantContent::Reasoning(reasoning::summaries(vec![
                     text.clone(),
@@ -706,7 +706,7 @@ pub(crate) fn display_carrier(
     ))
 }
 
-fn reasoning_fragments(reasoning: &rig_core::message::Reasoning) -> Vec<&str> {
+fn reasoning_fragments(reasoning: &zevria_foundation::message::Reasoning) -> Vec<&str> {
     use serde_json::Value;
     let Some(native) = &reasoning.native else {
         return if reasoning.redacted {
@@ -738,6 +738,6 @@ fn reasoning_fragments(reasoning: &rig_core::message::Reasoning) -> Vec<&str> {
         .collect()
 }
 
-pub(crate) fn reasoning_text(reasoning: &rig_core::message::Reasoning) -> String {
+pub(crate) fn reasoning_text(reasoning: &zevria_foundation::message::Reasoning) -> String {
     reasoning_fragments(reasoning).join("\n")
 }

@@ -72,8 +72,6 @@ use responses::{
     run_turn_request_with_recovery, upstream_disconnect_marker,
 };
 #[cfg(test)]
-use rig_core::message::{AssistantContent, Message, Text, ToolFunction};
-#[cfg(test)]
 use tokio_tungstenite::{
     WebSocketStream, connect_async,
     tungstenite::{Message as WebSocketMessage, http::HeaderMap},
@@ -84,6 +82,8 @@ use websocket_session::{
 };
 #[cfg(test)]
 use zevria_content::reasoning::ReasoningContent;
+#[cfg(test)]
+use zevria_foundation::message::{AssistantContent, Message, Text, ToolFunction};
 #[cfg(test)]
 use zevria_responses::accumulator::*;
 #[cfg(test)]

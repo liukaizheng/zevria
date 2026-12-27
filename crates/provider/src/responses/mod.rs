@@ -2,7 +2,7 @@
 
 use crate::diagnostics::Diagnostics;
 #[cfg(test)]
-use rig_core::message::Message;
+use zevria_foundation::message::Message;
 use zevria_model::ModelRequest;
 use zevria_session_api::CompactFuture;
 use zevria_session_api::InputTokenCountFuture;

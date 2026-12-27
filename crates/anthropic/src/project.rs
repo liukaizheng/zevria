@@ -1,13 +1,13 @@
 //! Ordered, destination-aware Messages projection. Native ledgers are never
 //! mutated. All foreign reasoning is omitted and call IDs are re-correlated.
 use crate::binding::{PrefixBinding, request_binding};
-use rig_core::message::{
-    AssistantContent, DocumentData, DocumentSourceKind, Image, Message, MimeType,
-    ToolResultContent, UserContent,
-};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashSet};
 use zevria_foundation::ModelProfileRef;
+use zevria_foundation::message::{
+    AssistantContent, DocumentData, DocumentSourceKind, Image, Message, MimeType,
+    ToolResultContent, UserContent,
+};
 use zevria_model::{
     ModelRequestItem, ProviderReplay, ReplayProtocol, compaction::replay::ToolCorrelations,
     models::ReplayPreflight,
@@ -281,7 +281,7 @@ impl Projection {
     }
 }
 
-fn tool_use(call: &rig_core::message::ToolCall, id: String) -> Value {
+fn tool_use(call: &zevria_foundation::message::ToolCall, id: String) -> Value {
     let input = call.function.arguments_value();
     json!({"type":"tool_use", "id":id, "name":call.function.name, "input":if call.function.invalid_arguments.is_none() && input.is_object() { input } else { json!({}) }})
 }

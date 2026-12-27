@@ -1,15 +1,13 @@
 //! Shared, deterministic Plan tool results. No projection path enters model text.
 
-use rig_agent::tool::ToolContext;
 use zevria_foundation::{FileChange, PlanDraftDetail, ToolResultDetail};
+use zevria_tool_runtime::ToolContext;
 use zevria_workflow::{
     PlanDraft, PlanDraftScope, PlanValidationError, derived_title, submission_problems,
 };
 
-pub(crate) fn scope(
-    context: &ToolContext,
-) -> Result<std::sync::Arc<PlanDraftScope>, PlanValidationError> {
-    context.scope::<PlanDraftScope>().ok_or_else(|| PlanValidationError(
+pub(crate) fn scope(context: &ToolContext) -> Result<PlanDraftScope, PlanValidationError> {
+    context.plan.clone().ok_or_else(|| PlanValidationError(
         "Plan authoring requires an active Planning scope; these tools are unavailable outside Plan-mode turns".into()
     ))
 }
@@ -48,17 +46,13 @@ pub(crate) fn save(
 ) -> String {
     let problems = submission_problems(&markdown, max);
     let bytes = markdown.len();
-    context
-        .insert_result(detail(&markdown, scope, Some(scope.next_sequence), change))
-        .expect("Plan details serialize");
-    context
-        .insert_result(PlanDraft {
-            target: scope.target,
-            sequence: scope.next_sequence,
-            markdown,
-            source_turn_id: scope.turn_id,
-        })
-        .expect("Plan draft serializes");
+    context.effects.detail = Some(detail(&markdown, scope, Some(scope.next_sequence), change));
+    context.effects.draft = Some(PlanDraft {
+        target: scope.target,
+        sequence: scope.next_sequence,
+        markdown,
+        source_turn_id: scope.turn_id,
+    });
     format!(
         "Plan draft {} for revision {} saved ({bytes} bytes). Submission check: {}.",
         scope.next_sequence,

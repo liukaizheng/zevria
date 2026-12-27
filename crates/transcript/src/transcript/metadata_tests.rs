@@ -3,7 +3,7 @@ use crate::{
     SessionMode,
     models::{ModelSelection, SessionModels},
 };
-use rig_core::message::{
+use zevria_foundation::message::{
     AssistantContent, AssistantMessage, CallId, Message, ToolCall, ToolFunction, ToolName,
 };
 use zevria_foundation::{ModelProfileRef, ReasoningLevel};

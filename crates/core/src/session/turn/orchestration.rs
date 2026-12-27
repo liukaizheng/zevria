@@ -2,7 +2,7 @@
 use crate::session::SessionEngine;
 use crate::session::turn::execution::{AcceptedTurn, Rejection};
 use crate::session::turn::tools::{EngineCall, EngineTool, ToolResultBatch};
-use rig_core::message::{Message, UserContent};
+use zevria_foundation::message::{Message, UserContent};
 use zevria_foundation::policy::{SessionMode, TurnPolicy};
 use zevria_foundation::subtask::LAUNCH_SUBTASKS_TOOL_NAME;
 use zevria_session_api::provider::ModelProvider;

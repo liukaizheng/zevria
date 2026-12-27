@@ -67,9 +67,6 @@ use ratatui::{
     layout::Position,
     style::{Color, Modifier},
 };
-use rig_core::message::{
-    CallId, Document, Text, ToolCall, ToolFunction, ToolResult, ToolResultContent,
-};
 use serde_json::json;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
@@ -95,6 +92,9 @@ use zevria_foundation::ToolCallOutcome;
 use zevria_foundation::ToolResultDetail;
 use zevria_foundation::ToolResultMetadata;
 use zevria_foundation::TurnId;
+use zevria_foundation::message::{
+    CallId, Document, Text, ToolCall, ToolFunction, ToolResult, ToolResultContent,
+};
 use zevria_foundation::subtask::SubtaskDescriptor;
 use zevria_foundation::subtask::SubtaskId;
 use zevria_foundation::subtask::SubtaskKind;
@@ -551,7 +551,7 @@ fn tool_call(
     arguments: serde_json::Value,
 ) -> AssistantContent {
     let function = ToolFunction::new(
-        rig_core::message::ToolName::new(name.to_string()).expect("nonempty tool name"),
+        zevria_foundation::message::ToolName::new(name.to_string()).expect("nonempty tool name"),
         arguments,
     );
     AssistantContent::ToolCall(match call_id {
@@ -561,7 +561,7 @@ fn tool_call(
 }
 
 fn assistant_message(content: Vec<AssistantContent>) -> Message {
-    Message::Assistant(rig_core::message::AssistantMessage::new(content))
+    Message::Assistant(zevria_foundation::message::AssistantMessage::new(content))
 }
 
 fn mixed_reasoning_message() -> Message {
@@ -622,13 +622,13 @@ fn tool_result_message(
     let content = vec![ToolResultContent::text(output)];
     let result = match call_id {
         Some(call_id) => UserContent::tool_result(
-            rig_core::message::CallId::from_wire(call_id),
-            rig_core::message::ToolName::new(name).expect("nonempty tool name"),
+            zevria_foundation::message::CallId::from_wire(call_id),
+            zevria_foundation::message::ToolName::new(name).expect("nonempty tool name"),
             content,
         ),
         None => UserContent::tool_result(
-            rig_core::message::CallId::from_wire(id),
-            rig_core::message::ToolName::new(name).expect("nonempty tool name"),
+            zevria_foundation::message::CallId::from_wire(id),
+            zevria_foundation::message::ToolName::new(name).expect("nonempty tool name"),
             content,
         ),
     };
@@ -1163,7 +1163,7 @@ fn launch_state_with_result(outcome: ToolCallOutcome, output: &str) -> crate::ap
         result: Some(ToolResult {
             call: CallId::from_wire("call-diagnostic"),
             is_error: false,
-            name: rig_core::message::ToolName::new("launch_subtasks".to_string())
+            name: zevria_foundation::message::ToolName::new("launch_subtasks".to_string())
                 .expect("nonempty tool name"),
             content: vec![ToolResultContent::text(output)],
         }),

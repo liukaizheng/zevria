@@ -83,12 +83,13 @@ fn only_announced_children_can_finish_after_the_turn_fence() {
 
 #[test]
 fn duplicate_children_have_distinct_lifecycles_and_parent_finishes_only_at_batch_result() {
-    let call = Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+    let call = Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
         AssistantContent::ToolCall(zevria_content::message::tool_call_from_wire(
             "fc-outer",
             "outer",
-            rig_core::message::ToolFunction::new(
-                rig_core::message::ToolName::new("launch_subtasks").expect("nonempty tool name"),
+            zevria_foundation::message::ToolFunction::new(
+                zevria_foundation::message::ToolName::new("launch_subtasks")
+                    .expect("nonempty tool name"),
                 json!({"tasks":[
                     {"title":"Duplicate title","prompt":"first","type":"explore"},
                     {"title":"Duplicate title","prompt":"second","type":"explore"}
@@ -157,10 +158,11 @@ fn duplicate_children_have_distinct_lifecycles_and_parent_finishes_only_at_batch
                 .collect(),
         )),
     };
-    let result = Message::tool_result(
-        rig_core::message::CallId::from_wire("outer"),
-        rig_core::message::ToolName::new("launch_subtasks").expect("nonempty tool name"),
+    let result = Message::tool_result_with_outcome(
+        zevria_foundation::message::CallId::from_wire("outer"),
+        zevria_foundation::message::ToolName::new("launch_subtasks").expect("nonempty tool name"),
         "one failure and one report",
+        metadata.outcome,
     );
     updates.extend(projection.results(std::slice::from_ref(&metadata)));
     assert_eq!(display(&updates)["outer"].1, ToolCallStatus::InProgress);

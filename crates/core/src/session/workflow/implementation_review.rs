@@ -1,5 +1,5 @@
 //! Review the linked Build in the original Plan conversation without changing its policy.
-use rig_core::message::Message;
+use zevria_foundation::message::Message;
 use zevria_foundation::{RequestBehavior, RequestMetadata, SessionMode};
 use zevria_instructions::{ImplementationReviewKind, RequestDirective};
 use zevria_session_api::{

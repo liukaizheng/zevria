@@ -97,12 +97,12 @@ pub(super) async fn flow() -> Vec<String> {
         requests
     });
     let executions = Arc::new(AtomicUsize::new(0));
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(directive_wire::ApplySkill)
         .tool(CountTool {
             executions: executions.clone(),
         })
-        .run();
+        .build();
     let catalog = Arc::new(
         SkillCatalog::new([SkillDefinition::new(
             "review".parse().unwrap(),
@@ -279,5 +279,5 @@ async fn submit(engine: &mut SessionEngine<ProviderRouter>, text: &str) {
 }
 #[tokio::test]
 async fn skill_tool_native_prefix_survives_jsonl_and_new_router() {
-    flow().await;
+    assert_wire_bytes(flow().await, include_str!("resume.ws.jsonl"));
 }

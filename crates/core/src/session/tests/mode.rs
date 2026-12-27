@@ -29,7 +29,7 @@ fn root(items: Vec<TranscriptItem>) -> (tempfile::TempDir, SessionEngine<Scripte
     writer.rewrite(&history).unwrap();
     let engine = SessionEngine::new(
         ScriptedProvider::new([Ok(Message::assistant("completed"))]),
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         writer,
         test_skills(),
@@ -258,7 +258,7 @@ async fn fallback_and_direct_build_submissions_respect_all_plan_states() {
         writer.rewrite(&history).unwrap();
         let legacy = SessionEngine::new(
             ScriptedProvider::new([]),
-            ToolServer::new().run(),
+            RegistryBuilder::new().build(),
             test_policies(),
             writer,
             test_skills(),

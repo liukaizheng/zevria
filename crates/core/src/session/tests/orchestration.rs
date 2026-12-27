@@ -27,34 +27,32 @@ impl Tool for LaunchFixture {
         ToolExecutionError::other(error.to_string())
     }
     async fn call(&self, context: &mut ToolContext, _: NoArgs) -> Result<String, Self::Error> {
-        let turn = context.scope::<TurnContext>().unwrap();
+        let turn = context.turn.as_ref().unwrap();
         self.authorized.lock().unwrap().push(turn.build_subtasks);
         if self.cancel {
             turn.cancellation().cancel();
         }
         let entries = self.entries.lock().unwrap().pop_front().unwrap_or_default();
-        context
-            .insert_result(ToolResultDetail::Subtasks(
-                entries
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, id)| SubtaskEntryMetadata {
-                        index,
-                        status: if self.fail {
-                            SubtaskStatus::Failed
-                        } else {
-                            SubtaskStatus::Completed
-                        },
-                        launch: Some(SubtaskLaunchMetadata {
-                            id: SubtaskId::new(id),
-                            title: "independent work".into(),
-                            kind: SubtaskKind::Explore,
-                            workspace: None,
-                        }),
-                    })
-                    .collect(),
-            ))
-            .expect("test metadata serializes");
+        context.effects.detail = Some(ToolResultDetail::Subtasks(
+            entries
+                .into_iter()
+                .enumerate()
+                .map(|(index, id)| SubtaskEntryMetadata {
+                    index,
+                    status: if self.fail {
+                        SubtaskStatus::Failed
+                    } else {
+                        SubtaskStatus::Completed
+                    },
+                    launch: Some(SubtaskLaunchMetadata {
+                        id: SubtaskId::new(id),
+                        title: "independent work".into(),
+                        kind: SubtaskKind::Explore,
+                        workspace: None,
+                    }),
+                })
+                .collect(),
+        ));
         if let Some(path) = &self.break_persistence {
             std::fs::rename(path, path.with_extension("backup")).unwrap();
             std::fs::create_dir(path).unwrap();
@@ -67,7 +65,7 @@ impl Tool for LaunchFixture {
     }
 }
 fn calls(ids: &[&str]) -> Message {
-    Message::Assistant(rig_core::message::AssistantMessage::new(
+    Message::Assistant(zevria_foundation::message::AssistantMessage::new(
         ids.iter()
             .map(|id| named_tool_call(id, LAUNCH_SUBTASKS_TOOL_NAME, json!({})))
             .collect(),
@@ -93,7 +91,7 @@ fn fixture(
         cancel,
         break_persistence: broken.then(|| writer.path().to_path_buf()),
     };
-    let tools = ToolServer::new().tool(tool).run();
+    let tools = RegistryBuilder::new().tool(tool).build();
     let mut policies = test_policies();
     policies.policy_mut(SessionMode::Build).orchestration = true;
     let engine = SessionEngine::new(
@@ -517,7 +515,7 @@ async fn admission_rejects_unsupported_profiles_plan_pending_work_and_limit_one_
         match reason {
             "plan" => mode = SessionMode::Plan,
             "worker" => engine.policies.policy_mut(SessionMode::Build).orchestration = false,
-            "missing" => engine.tools = ToolServer::new().run(),
+            "missing" => engine.tools = RegistryBuilder::new().build(),
             "denied" => {
                 engine
                     .policies

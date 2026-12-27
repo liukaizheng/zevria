@@ -58,11 +58,11 @@ fn metadata() -> ToolResultMetadata {
     }
 }
 fn result() -> Message {
-    tool_result_message(
-        "fc-batch",
-        Some("batch"),
-        "launch_subtasks",
+    Message::tool_result_with_outcome(
+        zevria_foundation::message::CallId::from_wire("batch"),
+        zevria_foundation::message::ToolName::new("launch_subtasks").unwrap(),
         "SECRET REPORTS",
+        ToolCallOutcome::Cancelled,
     )
 }
 

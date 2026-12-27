@@ -1,9 +1,9 @@
 use crate::plan_authoring;
-use rig_agent::tool::{Tool, ToolContext};
-use rig_core::tool::ToolExecutionError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use zevria_foundation::READ_PLAN_TOOL_NAME;
+use zevria_tool_runtime::ToolExecutionError;
+use zevria_tool_runtime::{Tool, ToolContext};
 use zevria_workflow::PlanValidationError;
 
 const DESCRIPTION: &str = "Return the exact stored Plan draft (or the submitted plan under revision) with its draft number.";

@@ -3,8 +3,8 @@ use crate::{
     disclosure::Phase,
     timeline::{BlockKind, NoticeLevel, Step, ThreadNode, TimelineRow},
 };
-use rig_core::message::{AssistantContent, AssistantMessage, Reasoning};
 use zevria_content::{AssistantStreamSnapshot, ResponseAttempt, ResponseAttemptOutcome};
+use zevria_foundation::message::{AssistantContent, AssistantMessage, Reasoning};
 use zevria_session_api::SessionStreamState;
 use zevria_session_api::{PlanEvent, QuestionEvent, TurnEvent};
 use zevria_transcript::transcript::TranscriptItem;
@@ -282,7 +282,7 @@ fn streaming_thought_and_answer_keep_the_spinner_outside_the_thread(cx: &mut Tes
 
 #[gpui_kit::test]
 fn settled_tools_return_the_strip_to_waiting_without_a_new_model_call(cx: &mut TestAppContext) {
-    use rig_core::message::{CallId, ToolCall, ToolFunction, ToolName};
+    use zevria_foundation::message::{CallId, ToolCall, ToolFunction, ToolName};
     use zevria_presentation::status_icon::StatusIcon;
 
     let (window, view, controller, _) = setup(cx);
@@ -414,8 +414,8 @@ fn context_boundary_opens_in_place_and_closes_from_the_keyboard(cx: &mut TestApp
 
 #[gpui_kit::test]
 fn live_activity_strip_stays_fixed_across_all_turn_phases(cx: &mut TestAppContext) {
-    use rig_core::message::{CallId, ToolCall, ToolFunction, ToolName};
     use std::time::Duration;
+    use zevria_foundation::message::{CallId, ToolCall, ToolFunction, ToolName};
     use zevria_model::{CompactionBackend, CompactionTrigger};
 
     let (window, view, controller, mut receiver) = setup(cx);
@@ -557,7 +557,7 @@ fn live_activity_strip_stays_fixed_across_all_turn_phases(cx: &mut TestAppContex
 #[gpui_kit::test]
 fn restored_task_list_with_an_in_progress_item_stays_static_when_open(cx: &mut TestAppContext) {
     use crate::timeline::tools::ToolDetail;
-    use rig_core::message::{CallId, ToolCall, ToolFunction, ToolName};
+    use zevria_foundation::message::{CallId, ToolCall, ToolFunction, ToolName};
     use zevria_presentation::status_icon::StatusIcon;
 
     let (window, view, controller, _) = setup(cx);
@@ -706,7 +706,7 @@ fn first_thought_retains_its_renderer_and_auto_collapses_on_prose(cx: &mut TestA
 
 #[gpui_kit::test]
 fn later_call_thought_stays_in_order_and_keeps_pinned_intent(cx: &mut TestAppContext) {
-    use rig_core::message::{CallId, ToolCall, ToolFunction, ToolName};
+    use zevria_foundation::message::{CallId, ToolCall, ToolFunction, ToolName};
     let (window, view, controller, _receiver) = setup(cx);
     let id = TurnId::new(102);
     start(&controller, id, cx);
@@ -1461,7 +1461,7 @@ fn stop_shortcut_works_even_with_a_non_dismissible_question(cx: &mut TestAppCont
 fn appearance_adapter_refreshes_palette_and_highlighter_and_named_themes_stay_pinned(
     cx: &mut TestAppContext,
 ) {
-    use rig_core::message::{AssistantContent, AssistantMessage, Reasoning};
+    use zevria_foundation::message::{AssistantContent, AssistantMessage, Reasoning};
     use zevria_transcript::transcript::TranscriptItem;
     let (window, view, controller, _receiver) = setup(cx);
     controller.update(cx, |c, cx| {

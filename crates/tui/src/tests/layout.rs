@@ -732,7 +732,7 @@ fn selected_content_is_scrolled_into_view_without_repinning_follow() {
         .collect::<Vec<_>>()
         .join("\n");
     app.seed_history_entry(history_message(Message::Assistant(
-        rig_core::message::AssistantMessage::new(vec![
+        zevria_foundation::message::AssistantMessage::new(vec![
             AssistantContent::text(tall_content),
             AssistantContent::text("chosen tail"),
         ]),
@@ -832,7 +832,9 @@ fn user_message_canvas_cover_wrapping_blank_rows_and_attachments() {
                             ),
                             image.to_user_content(),
                             UserContent::Document(Document {
-                                data: rig_core::message::DocumentData::Text("payload".into()),
+                                data: zevria_foundation::message::DocumentData::Text(
+                                    "payload".into(),
+                                ),
                                 media_type: None,
                                 additional_params: None,
                             }),
@@ -986,7 +988,7 @@ fn user_message_canvas_restore_glyphs_and_styles_after_selection() {
         content: vec![
             UserContent::text("user 界 e\u{301} text\n\nsecond line"),
             UserContent::Document(Document {
-                data: rig_core::message::DocumentData::Text("payload".into()),
+                data: zevria_foundation::message::DocumentData::Text("payload".into()),
                 media_type: None,
                 additional_params: None,
             }),
@@ -1684,7 +1686,7 @@ fn internal_role_separator_stays_outside_selection_and_cached_row_ranges() {
 fn renders_assistant_table_as_grid() {
     let mut app = App::new();
     app.seed_history_entry(history_message(Message::Assistant(
-        rig_core::message::AssistantMessage::new(vec![AssistantContent::Text(Text::new(
+        zevria_foundation::message::AssistantMessage::new(vec![AssistantContent::Text(Text::new(
             "| Name | Score |\n|------|-------|\n| alpha | 1 |",
         ))]),
     )));
@@ -1704,7 +1706,7 @@ fn renders_assistant_table_as_grid() {
 fn wrapped_list_items_hang_in_the_rendered_buffer() {
     let mut app = App::new();
     app.seed_history_entry(history_message(Message::Assistant(
-        rig_core::message::AssistantMessage::new(vec![AssistantContent::Text(Text::new(
+        zevria_foundation::message::AssistantMessage::new(vec![AssistantContent::Text(Text::new(
             "- alpha beta gamma delta epsilon zeta eta theta",
         ))]),
     )));
@@ -1733,7 +1735,7 @@ fn wrapped_list_items_hang_in_the_rendered_buffer() {
 fn multiline_list_items_hang_in_the_rendered_buffer() {
     let mut app = App::new();
     app.seed_history_entry(history_message(Message::Assistant(
-        rig_core::message::AssistantMessage::new(vec![AssistantContent::Text(Text::new(
+        zevria_foundation::message::AssistantMessage::new(vec![AssistantContent::Text(Text::new(
             "- first line\n  second line",
         ))]),
     )));
@@ -1762,7 +1764,7 @@ fn multiline_list_items_hang_in_the_rendered_buffer() {
 fn wide_tables_stay_aligned_in_the_rendered_buffer() {
     let mut app = App::new();
     app.seed_history_entry(history_message(Message::Assistant(
-        rig_core::message::AssistantMessage::new(vec![AssistantContent::Text(Text::new(
+        zevria_foundation::message::AssistantMessage::new(vec![AssistantContent::Text(Text::new(
             "| Name | Description |\n|------|-------------|\n| a | one two three four |",
         ))]),
     )));
@@ -1902,7 +1904,7 @@ fn acp_layout_cache_rebuilds_only_the_changed_semantic_block() {
 fn moving_the_selection_repositions_and_clears_the_background_band() {
     let mut app = App::new();
     app.seed_history_entry(history_message(Message::Assistant(
-        rig_core::message::AssistantMessage::new(vec![
+        zevria_foundation::message::AssistantMessage::new(vec![
             AssistantContent::text("first item"),
             AssistantContent::text("second item"),
         ]),

@@ -1,4 +1,4 @@
-use rig_core::message::Message;
+use zevria_foundation::message::Message;
 use zevria_responses::accumulator::{AssistantMessageAccumulator, NativeOutputLedger};
 #[derive(Default)]
 pub(crate) struct AttemptState {

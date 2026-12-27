@@ -7,7 +7,6 @@ use crate::{
     config::{CommandConfig, Config},
     runtime::{build_isolated_build_tools, build_session_policies, build_tools},
 };
-use rig_agent::tool::ToolContext;
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -16,30 +15,21 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 use zevria_foundation::TurnId;
-use zevria_foundation::{FileChange, FileChangeOutput, FileMutationScope, ToolResultDetail};
+use zevria_foundation::{FileChange, FileChangeOutput, FileMutationScope};
 use zevria_provider::ProviderRouter;
 use zevria_session_api::TurnContext;
+use zevria_tool_runtime::ToolContext;
 
-async fn execute(
-    tools: &ToolServerHandle,
-    name: &str,
-    args: Value,
-) -> (rig_core::tool::ToolResult, ToolContext) {
-    let mut context = ToolContext::new();
-    let catalog = tools.snapshot();
-    let result = match catalog.get(name) {
-        Some(tool) => tool.execute(args.to_string(), &mut context).await,
-        None => rig_core::tool::ToolResult::failed(rig_core::tool::ToolExecutionError::not_found(
-            format!("tool `{name}` not found"),
-        )),
-    };
-    (result, context)
+async fn execute(tools: &Registry, name: &str, args: Value) -> zevria_tool_runtime::Execution {
+    tools
+        .execute(name, args.to_string(), ToolContext::default())
+        .await
 }
 
-async fn mutate(tools: &ToolServerHandle, name: &str, args: Value) -> FileChangeOutput {
-    let (result, context) = execute(tools, name, args).await;
+async fn mutate(tools: &Registry, name: &str, args: Value) -> FileChangeOutput {
+    let result = execute(tools, name, args).await;
     assert!(result.is_success(), "{name}: {}", result.output().render());
-    let detail = context.result::<ToolResultDetail>().unwrap().unwrap();
+    let detail = result.effects.detail.clone().unwrap();
     let [change] = detail.file_changes() else {
         panic!("expected one change: {detail:?}")
     };
@@ -47,7 +37,7 @@ async fn mutate(tools: &ToolServerHandle, name: &str, args: Value) -> FileChange
     change.clone()
 }
 
-fn root_tools(workspace: &Path) -> ToolServerHandle {
+fn root_tools(workspace: &Path) -> Registry {
     let (events, _receiver) = session_event_channel(32);
     let subtasks = zevria_session_api::subtask_channels("test-root", events.clone());
     let questions = zevria_session_api::question_channels(events);
@@ -198,13 +188,13 @@ async fn root_registry_rejects_invalid_external_targets_without_changes() {
             ("edit", json!({"file_path":path,"replacements":changes})),
             ("delete", json!({"file_path":path})),
         ] {
-            let (result, context) = execute(&tools, name, args).await;
+            let result = execute(&tools, name, args).await;
             let output = result.output().render();
             assert!(
                 !result.is_success() && output.contains(expected),
                 "{name} {path:?}: {output}"
             );
-            assert!(context.result::<ToolResultDetail>().unwrap().is_none());
+            assert!(result.effects.detail.clone().is_none());
         }
     }
     for (args, expected) in [
@@ -217,9 +207,9 @@ async fn root_registry_rejects_invalid_external_targets_without_changes() {
             "already exists",
         ),
     ] {
-        let (result, context) = execute(&tools, "edit", args).await;
+        let result = execute(&tools, "edit", args).await;
         assert!(!result.is_success() && result.output().render().contains(expected));
-        assert!(context.result::<ToolResultDetail>().unwrap().is_none());
+        assert!(result.effects.detail.clone().is_none());
     }
     assert_eq!(
         std::fs::read_to_string(workspace.join("source.txt")).unwrap(),
@@ -298,13 +288,13 @@ async fn private_registries_have_exact_tools_and_independent_structured_roots() 
         assert_eq!(
             tools
                 .snapshot()
-                .take_definitions()
+                .declarations(|_| true)
                 .iter()
                 .map(|tool| tool.name.as_str())
                 .collect::<Vec<_>>(),
             ["command", "task", "edit", "write", "delete"]
         );
-        let (result, _) = execute(
+        let result = execute(
             &tools,
             "command",
             json!({"command":"pwd && cat .root-marker"}),
@@ -313,7 +303,7 @@ async fn private_registries_have_exact_tools_and_independent_structured_roots() 
         let rendered = result.output().render();
         assert!(result.is_success(), "{rendered}");
         assert!(rendered.contains(&marker), "{rendered}");
-        let (result, context) = execute(
+        let result = execute(
             &tools,
             "write",
             json!({"file_path":"same.txt","content":text}),
@@ -321,15 +311,10 @@ async fn private_registries_have_exact_tools_and_independent_structured_roots() 
         .await;
         assert!(result.is_success());
         assert_eq!(
-            context
-                .result::<ToolResultDetail>()
-                .expect("result metadata decodes")
-                .unwrap()
-                .file_changes()[0]
-                .path,
+            result.effects.detail.clone().unwrap().file_changes()[0].path,
             std::fs::canonicalize(path).unwrap().join("same.txt")
         );
-        let (result, _) = execute(&tools, "edit", json!({"file_path":"same.txt","replacements":[{"old_string":text,"new_string":"edited"}],"move_to":"moved.txt"})).await;
+        let result = execute(&tools, "edit", json!({"file_path":"same.txt","replacements":[{"old_string":text,"new_string":"edited"}],"move_to":"moved.txt"})).await;
         assert!(result.is_success(), "{}", result.output().render());
         assert!(!path.join("same.txt").exists());
         assert_eq!(
@@ -355,13 +340,11 @@ async fn private_registries_have_exact_tools_and_independent_structured_roots() 
                     json!({"file_path":outside,"content":"bad"})
                 )
                 .await
-                .0
                 .is_success()
             );
             assert!(
                 !execute(&tools, "delete", json!({"file_path":outside}))
                     .await
-                    .0
                     .is_success()
             );
             assert!(
@@ -371,7 +354,6 @@ async fn private_registries_have_exact_tools_and_independent_structured_roots() 
                     json!({"file_path":outside,"move_to":"from-outside.txt"})
                 )
                 .await
-                .0
                 .is_success()
             );
             assert!(
@@ -381,7 +363,6 @@ async fn private_registries_have_exact_tools_and_independent_structured_roots() 
                     json!({"file_path":"moved.txt","replacements":[],"move_to":outside})
                 )
                 .await
-                .0
                 .is_success()
             );
         }
@@ -392,13 +373,11 @@ async fn private_registries_have_exact_tools_and_independent_structured_roots() 
                 json!({"file_path":"missing/file","content":"no implicit parents"})
             )
             .await
-            .0
             .is_success()
         );
         assert!(
             execute(&tools, "delete", json!({"file_path":"moved.txt"}))
                 .await
-                .0
                 .is_success()
         );
         for name in [
@@ -412,7 +391,7 @@ async fn private_registries_have_exact_tools_and_independent_structured_roots() 
             "submit_plan",
             "reconcile_reports",
         ] {
-            assert!(!execute(&tools, name, json!({})).await.0.is_success());
+            assert!(!execute(&tools, name, json!({})).await.is_success());
         }
     }
     assert_eq!(
@@ -430,7 +409,6 @@ async fn private_registries_have_exact_tools_and_independent_structured_roots() 
                 json!({"file_path":"escape/denied","content":"bad"})
             )
             .await
-            .0
             .is_success()
         );
         assert!(!b.join("denied").exists());
@@ -451,9 +429,9 @@ async fn private_registries_have_exact_tools_and_independent_structured_roots() 
                 json!({"file_path":".root-marker","move_to":"escape/../escaped"}),
             ),
         ] {
-            let (result, context) = execute(&tools, name, args).await;
+            let result = execute(&tools, name, args).await;
             assert!(result.output().render().contains("escapes the workspace"));
-            assert!(context.result::<ToolResultDetail>().unwrap().is_none());
+            assert!(result.effects.detail.clone().is_none());
         }
         assert!(a.join("final-link").is_symlink());
         assert!(!root.path().join("escaped").exists());

@@ -12,7 +12,7 @@ Core, transcripts, TUI and ACP remain protocol-agnostic. See
 
 ## MCP client boundary
 
-`zevria-mcp` is the root-session MCP adapter (the 23rd workspace crate). It owns the SDK, credentials, transports, and managed Rig handlers. The engine and frontends use transport-neutral MCP types from foundation and the service interface in session-api. Workers and subtasks are composed independently without that service.
+`zevria-mcp` is the root-session MCP adapter. It owns the SDK, credentials, transports, and dynamically registered handlers. The engine and frontends use transport-neutral MCP types from foundation and the service interface in session-api. Workers and subtasks are composed independently without that service.
 
 ```mermaid
 flowchart LR
@@ -193,7 +193,7 @@ desktop       -> host + presentation + theme + session-api + transcript + lower 
   helpers, tool/question/subtask data, prompts/images, citations and display values.
 - **Instructions/model/workflow:** instruction discovery/pins/directives and unchanged
   prompt bytes; validated model/replay/request values, compaction and estimates;
-  pure Plan/ensemble/review state and reducers. Rig messages remain shared model data.
+  pure Plan/ensemble/review state and reducers. Ordered message blocks belong to `zevria_foundation::message`.
 - **Transcript/session API/core:** storage, journals and shared replay validation;
   storage-independent commands/events/provider interfaces and execution channels;
   the private session state machine, admission, capacity and durable workflows.
@@ -366,7 +366,7 @@ not dynamic stable instructions or tool schemas.
 Immutable `PromptImage` values validate encoded bytes, MIME, dimensions and decode
 budgets; Debug is metadata-only. Session commands, skill arguments, worker inputs,
 and ensemble starts retain these values rather than reconstructing transport
-from text projections. Canonical user messages contain embedded Rig image blocks.
+from text projections. Canonical user messages contain embedded image blocks.
 Root and worker record IO is bounded at 64 MiB, including mirrored inputs.
 
 The TUI composer tracks registered token ranges and draft generations. Ctrl-V
@@ -2282,7 +2282,7 @@ full revised launch envelope. External ACP agents retain their own policies and
 sandboxes, so support for these operations is not guaranteed.
 
 The provider filters advertised definitions to the request allow-list. The
-engine independently checks the same snapshot before Rig dispatch; a forbidden
+engine independently checks the same snapshot before execution; a forbidden
 call is not invoked and instead becomes a correlated, model-visible tool result
 with `ToolCallOutcome::Denied` and no file changes. Within one assistant batch,
 every `launch_subtasks` call is started first and awaited concurrently, so
@@ -2653,7 +2653,7 @@ Closing a root terminates its process trees. Neither handles nor pending
 completions, unread cursors, quota usage or continuation offers are restored.
 Switching between still-open desktop sessions is not a shutdown. On reopen,
 `zevria-transcript` projects read-only history from validated original records,
-not the compacted input. Rig call/result pairs with `ToolResultDetail::CommandJob`
+not the compacted input. Correlated call/result pairs with `ToolResultDetail::CommandJob`
 and structured notices identify jobs. The first confirmed terminal observation
 orders a job (otherwise its first observation); snapshots take precedence over
 standard live status reports. Missing final status and missing output are
@@ -3180,7 +3180,7 @@ semantic/crash repair are independent of these persisted-format restrictions.
 
 ## Frontend presentation boundary
 
-The TUI does not render durable Rig messages or ACP journal events directly.
+The TUI does not render durable model messages or ACP journal events directly.
 Both are adapted into pane-local semantic presentation blocks for user and
 assistant text, reasoning, tool calls, checklists, placeholders, errors, and
 diagnostics. This leaves session API contracts and versioned transcripts
@@ -3720,50 +3720,42 @@ not root/child conversation content. Tool-result sidecars remain a 1:1 atomic
 annotation used by task-snapshot replay and subtask correlation, never model
 content. The one-reserved-envelope-per-record convention stays in force.
 
-Tool execution produces two structurally separate outputs:
+### Message and result storage
 
-```text
-model_output: String   -> Rig ToolResult Message -> Conversation -> ModelRequestItem
-FileChanges extension  -> ToolResultMetadata     -> SessionEvent / transcript / TUI
+This is a breaking session payload change. Existing files are not migrated,
+dual-written or guaranteed to open. Batch version 2 describes the atomic commit
+boundary, not compatibility of the nested records. Every record starts with
+`type`. A complete invalid record is an error, not a torn final write.
+
+```jsonl
+{"type":"message","role":"user","content":[{"type":"text","text":"Inspect the folder"}]}
+{"type":"message","role":"assistant","content":[{"type":"tool_call","id":{"provider":"c1"},"function":{"name":"command","arguments":{"command":"ls"}}}]}
+{"type":"tool_results","results":[{"id":"c1","call_id":"c1","name":"command","content":[{"type":"text","text":"README.md"}],"outcome":"success"}]}
 ```
 
-The conversation's single source of truth is `Vec<TranscriptItem>`;
-`SessionEngine::history()` is its plain-message projection. Each
-`ModelRequestItem` carries a Rig message and, for a provider assistant response,
-an optional `ProviderReplay` ledger. That ledger is provider wire state, not
-display metadata. For Responses-protocol output it is also the sole durable source of
-the assistant message: model's validated replay constructor fallibly derives one
-canonical Rig message from the ordered native items. Transcript admission moves
-the validated message and ledger without cloning or re-derivation, caches that
-message inside the `TranscriptItem`, and serves the same borrowed message to the
-engine, tools, history projection, and TUI. Callers cannot construct a provider transcript item from an independent
-message/replay pair.
+`request_prompt` uses user blocks plus separate request metadata, references,
+file selections and quoted excerpt. `compaction` stores ordered message blocks
+and distinguishes a review's `context` from its verbatim `body`. Instructions,
+Plan and Ensemble transitions keep their own typed records. Call handles
+correlate results locally; the optional provider call ID is not the native
+output item ID. Result entries are in call order. Only `outcome` is persisted.
+On replay, every non-success outcome (including denial, cancellation, and
+partial mutation) sets the model's `is_error` flag. Writes reject mismatches. `diagnostic`, `detail` and a hidden `skill` application
+belong to that entry but are not part of model content. Separate directives
+supply model-facing skill text. No tool capability or pending workflow
+candidate is serialized with the result.
 
-`ToolResultMetadata` has no conversion into `Message`, `Text`, or
-`ToolResultContent`. The engine copies only `ToolExecutionResult::model_output`
-into the result message and extracts known Rig result extensions into a
-separate display sidecar.
-
-Completed result batches are persisted atomically as one JSONL object. The
-object retains the normal top-level Rig message fields and adds the reserved
-`zevria_tool_result_metadata` key, including typed subtask outcomes. Skill tool
-results also carry hidden `zevria_skill_applications` entries correlated by local
-call ID. Direct skill applications use a standalone `zevria_skill_invocation`
-envelope with a validated name, ordered text/image arguments, and an application.
-An activation embeds its full snapshot; reapplication identifies the pinned name.
-There are no standalone activation records or invocation version fields. Pins
-remain hidden metadata; only the compact invocation projects as a user message,
-with ordered `zevria_skill_directive` records supplying model-facing bodies.
-Plan workflow records occupy a standalone `zevria_plan` object. `DraftSaved` stores full working snapshots and `Ready` stores the complete artifact, so replay never consults assistant prose or a generated
-Markdown file. `Handoff` and `ImplementationReviewStarted` store typed metadata
-and their engine-generated model-visible prompts. Review completion and fix
-records are model-inert workflow state. Provider assistant messages instead
-persist a versioned native item ledger
-under `zevria_provider_replay` alone (no sidecars or duplicate canonical message fields):
+A completed native response is persisted only once:
 
 ```json
-{"zevria_provider_replay":{"provider":"openai.responses","version":1,"source_profile":{"provider":"openai","model":"gpt-5.6-sol"},"items":[{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Done."}]}]}}
+{"type":"provider_message","replay":{"provider":"openai.responses","version":1,"source_profile":{"provider":"openai","model":"gpt-5.6-sol"},"items":[{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Done."}]}]}}
 ```
+
+Model derives the display and tool-dispatch view from this validated ledger,
+never from a preview. Same-source replay keeps native order and signatures;
+a foreign profile gets the portable projection or an explicit error for
+nonportable history. Providers render their own requests from borrowed model
+items, not from JSONL. Wire fixtures independently pin cacheable prefix bytes.
 
 Only an abandoned response with readable output or hosted activity leaves a
 recovery record. It never accompanies its own successful response and is never
@@ -3886,27 +3878,29 @@ returns `Unsupported` from compaction, selecting core's local-summary path.
 Tests should use a scripted local transport and pin protocol conversion,
 streaming, retry limits, reset behavior, and provider-native continuation.
 
-## Add a Rig tool
+## Add a tool
 
-Implement Rig's existing `Tool` trait in `zevria-tools` (or another compiled
-crate), then register it in app's appropriate root/child/worker registry:
+Implement `zevria_tool_runtime::Tool` in `zevria-tools`. Define `Args`,
+`Output`, `Error`, the description and ordered `schemars` schema. Return the
+model content from `call` and set `context.effects.detail` for display evidence.
+Map model-fixable errors with `map_error`. Register it in the appropriate host
+registry and update the role policy separately:
 
 ```rust,ignore
-let tools = ToolServer::new()
-    .tool(CommandTool::new(workspace.clone()))
+use zevria_tool_runtime::RegistryBuilder;
+let registry = RegistryBuilder::new()
     .tool(TaskTool)
-    .tool(LaunchSubtasksTool::new(launcher, workspace.clone()))
-    .tool(EditTool::new(workspace.clone()))
-    .tool(WriteTool::new(workspace.clone()))
-    .tool(DeleteTool::new(workspace))
-    .tool(SkillTool)
-    .run();
+    .tool(ReadImageTool::new(workspace))
+    .build();
 ```
 
-Pass cloned handles to both provider and engine. This guarantees that the
-advertised definition and executable implementation come from the same
-registry. Tool errors should be descriptive: the engine returns them to the
-model as correlated tool-result text rather than failing the session.
+Only the engine and root MCP manager share this handle. Providers see ordered
+`ToolDeclaration` snapshots, never handlers. Dynamic publications replace a
+whole owned group. The engine checks current authority separately from the
+historical declaration, then acquires a handler without holding a lock across
+execution. Each invocation consumes fresh capabilities and returns typed
+effects. The engine validates workflow candidates before committing records;
+model text is not a source of workflow state.
 
 Test the tool independently, then add an engine test for schema visibility,
 call correlation, ordering, and error output where relevant.

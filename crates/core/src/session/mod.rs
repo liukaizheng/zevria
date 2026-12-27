@@ -2,7 +2,7 @@
 //!
 //! [`SessionEngine`] is the single owner of local conversation state. Model
 //! adapters only complete one model request at a time; tools and frontends are
-//! connected here through Rig's shared tool server and session events.
+//! connected here through the shared tool registry and session events.
 
 mod builder;
 mod side_chat;
@@ -15,12 +15,11 @@ use crate::session::kernel::state::{EnginePhase, GuidanceState, RootCapabilities
 use crate::session::turn::execution::TurnWork;
 use crate::session::turn::runtime::CommandAction;
 use futures_util::FutureExt as _;
-use rig_agent::tool::server::ToolServerHandle;
-use rig_core::message::Message;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
+use zevria_foundation::message::Message;
 use zevria_foundation::policy::{SessionMode, SessionPolicies, TurnId, TurnPolicy};
 use zevria_instructions::skill::{ActiveSkills, SkillCatalog};
 use zevria_model::ToolDeclarations;
@@ -32,6 +31,7 @@ use zevria_session_api::event::SessionEventSender;
 use zevria_session_api::provider::ModelProvider;
 use zevria_session_api::question::QuestionResponder;
 use zevria_session_api::turn::TurnContext;
+use zevria_tool_runtime::Registry;
 use zevria_transcript::transcript::{Conversation, TranscriptItem, TranscriptWriter};
 use zevria_transcript::{SessionReplayError, ToolDeclarationPlacement, ToolDeclarationRecord};
 use zevria_workflow::plan::{PlanId, PlanWorkflowState};
@@ -39,7 +39,7 @@ use zevria_workflow::plan::{PlanId, PlanWorkflowState};
 /// Owns one resumable conversation and drives provider/tool iterations.
 pub struct SessionEngine<P> {
     provider: P,
-    tools: ToolServerHandle,
+    tools: Registry,
     policies: SessionPolicies,
     application_prompt: String,
     guidance: GuidanceState,
@@ -60,7 +60,7 @@ pub struct SessionEngine<P> {
 impl<P: ModelProvider> SessionEngine<P> {
     pub fn new(
         provider: P,
-        tools: ToolServerHandle,
+        tools: Registry,
         policies: SessionPolicies,
         transcript: TranscriptWriter,
         skills: Arc<SkillCatalog>,
@@ -81,7 +81,7 @@ impl<P: ModelProvider> SessionEngine<P> {
     /// Configure an opening engine before its one initial accounting pass.
     pub fn builder(
         provider: P,
-        tools: ToolServerHandle,
+        tools: Registry,
         policies: SessionPolicies,
         transcript: TranscriptWriter,
         skills: Arc<SkillCatalog>,
@@ -100,7 +100,7 @@ impl<P: ModelProvider> SessionEngine<P> {
     /// Configure a resume using startup's authoritative load report.
     pub fn builder_from_loaded(
         provider: P,
-        tools: ToolServerHandle,
+        tools: Registry,
         policies: SessionPolicies,
         transcript: TranscriptWriter,
         skills: Arc<SkillCatalog>,
@@ -120,7 +120,7 @@ impl<P: ModelProvider> SessionEngine<P> {
     /// Resume from startup's one validated load, preserving its exact evidence.
     pub fn from_loaded(
         provider: P,
-        tools: ToolServerHandle,
+        tools: Registry,
         policies: SessionPolicies,
         transcript: TranscriptWriter,
         skills: Arc<SkillCatalog>,
@@ -137,7 +137,7 @@ impl<P: ModelProvider> SessionEngine<P> {
 
     fn from_conversation(
         provider: P,
-        tools: ToolServerHandle,
+        tools: Registry,
         policies: SessionPolicies,
         conversation: Conversation,
         skills: Arc<SkillCatalog>,
@@ -150,7 +150,7 @@ impl<P: ModelProvider> SessionEngine<P> {
 
     fn unaccounted_from_conversation(
         provider: P,
-        tools: ToolServerHandle,
+        tools: Registry,
         policies: SessionPolicies,
         conversation: Conversation,
         skills: Arc<SkillCatalog>,
@@ -315,10 +315,9 @@ impl<P: ModelProvider> SessionEngine<P> {
         if let Some(side) = &self.side_chat {
             return (*side.frozen_tools).clone();
         }
-        ToolDeclarations::from_definitions(self.tools.snapshot().definitions(), |tool| {
-            self.allows_tool(policy, tool.name.as_str())
-        })
-        .expect("registered tools have unique names and object schemas")
+        self.tools
+            .snapshot()
+            .declarations(|tool| self.allows_tool(policy, tool.name.as_str()))
     }
 
     fn tool_declaration_update_from(

@@ -14,7 +14,7 @@ use crate::session::workflow::plan::{
     PlanSubmissionGate, plan_submission_gate_after_reports, workflow_transition_for_mode,
 };
 use crate::session::workflow::worker_review;
-use rig_core::message::Message;
+use zevria_foundation::message::Message;
 use zevria_foundation::policy::{ModelRole, SessionMode, TurnPolicy, WorkspaceContract};
 use zevria_foundation::question::QUESTION_TOOL_NAME;
 use zevria_foundation::{

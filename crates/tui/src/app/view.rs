@@ -440,7 +440,7 @@ impl ViewState {
 mod tests {
     use super::*;
     use crate::app::{FoldKey, FoldState, HistoryEntry, ToolCallStatus};
-    use rig_core::message::Message;
+    use zevria_foundation::message::Message;
 
     fn cached_view() -> (ViewState, Vec<HistoryEntry>) {
         let history = (0..3)

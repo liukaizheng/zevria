@@ -3,13 +3,13 @@
 use std::{hint::black_box, io::Write, time::Duration};
 
 use criterion::{BatchSize, BenchmarkId, Criterion};
-use rig_core::message::Message;
 use zevria_core::benchmark::{AdmissionFixture, EngineRoundFixture};
 use zevria_core::transcript_bench::Workload;
 use zevria_core::transcript_bench::fixture;
 use zevria_core::transcript_bench::layout;
 use zevria_core::transcript_bench::owned_snapshot;
 use zevria_foundation::SessionMode;
+use zevria_foundation::message::Message;
 use zevria_transcript::SessionReplayError;
 use zevria_transcript::transcript;
 use zevria_transcript::transcript::Conversation;
@@ -179,18 +179,17 @@ fn transactions(c: &mut Criterion) {
             let call = zevria_content::message::tool_call_from_wire(
                 "benchmark_round_item",
                 "benchmark_round_call",
-                rig_core::message::ToolFunction::new(
-                    rig_core::message::ToolName::new("command").unwrap(),
+                zevria_foundation::message::ToolFunction::new(
+                    zevria_foundation::message::ToolName::new("command").unwrap(),
                     serde_json::json!({"command":"pwd"}),
                 ),
             );
-            let result =
-                Message::from(call.result(vec![rig_core::message::ToolResultContent::text(
-                    "tool result",
-                )]));
+            let result = Message::from(call.result(vec![
+                zevria_foundation::message::ToolResultContent::text("tool result"),
+            ]));
             let batch = vec![
                 TranscriptItem::Message(Message::from(vec![
-                    rig_core::message::AssistantContent::ToolCall(call),
+                    zevria_foundation::message::AssistantContent::ToolCall(call),
                 ])),
                 TranscriptItem::Message(result),
             ];

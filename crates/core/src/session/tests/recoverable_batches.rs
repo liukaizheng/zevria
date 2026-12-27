@@ -16,7 +16,7 @@ async fn recovery_group_has_one_physical_append_and_one_replay_installation() {
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         ScriptedProvider::new([]),
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -75,7 +75,7 @@ async fn failed_recovery_group_retains_all_completed_work_and_can_repair() {
     let path = writer.path().to_path_buf();
     let mut engine = SessionEngine::new(
         ScriptedProvider::new([]),
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         writer,
         Arc::new(SkillCatalog::default()),

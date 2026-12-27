@@ -1,8 +1,8 @@
 //! Bounded, ordered evidence envelopes for the root synthesizer.
 
 use anyhow::Context as _;
-use rig_core::message::Message;
 use serde::Serialize;
+use zevria_foundation::message::Message;
 
 use super::{
     AgentPlanEntry, AgentRunOutcome, AgentRunStatus, AgentStructuredPlan, AgentUnavailableDecision,

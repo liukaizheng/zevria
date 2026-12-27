@@ -1,9 +1,9 @@
 use crate::plan_authoring;
-use rig_agent::tool::{Tool, ToolContext};
-use rig_core::tool::ToolExecutionError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use zevria_foundation::SUBMIT_PLAN_TOOL_NAME;
+use zevria_tool_runtime::ToolExecutionError;
+use zevria_tool_runtime::{Tool, ToolContext};
 use zevria_workflow::{MAX_PLAN_ARTIFACT_BYTES, PlanCandidate, PlanValidationError};
 
 const DESCRIPTION: &str = r#"Submit the stored Plan draft unchanged; takes no arguments.
@@ -60,17 +60,13 @@ impl Tool for SubmitPlanTool {
         let scope = plan_authoring::scope(context)?;
         let markdown = plan_authoring::working_copy(&scope)?;
         let candidate = PlanCandidate::from_markdown(markdown.to_owned(), self.max_artifact_bytes)?;
-        context
-            .insert_result(plan_authoring::detail(
-                markdown,
-                &scope,
-                scope.sequence,
-                None,
-            ))
-            .expect("Plan details serialize");
-        context
-            .insert_result(candidate)
-            .expect("validated Plan text serializes");
+        context.effects.detail = Some(plan_authoring::detail(
+            markdown,
+            &scope,
+            scope.sequence,
+            None,
+        ));
+        context.effects.candidate = Some(candidate);
         Ok(
             "Plan artifact accepted. Make no more tool calls; provide a short final confirmation."
                 .into(),

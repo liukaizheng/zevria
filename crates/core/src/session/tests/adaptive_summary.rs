@@ -170,7 +170,7 @@ fn engine(provider: PrefixProvider) -> (tempfile::TempDir, SessionEngine<PrefixP
     let (directory, transcript) = test_transcript();
     let engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -473,7 +473,7 @@ async fn unsafe_boundaries_are_skipped_without_counting_or_dispatch_and_malforme
     let mut source = vec![
         OwnedModelRequestItem::message(Message::user("oldest")),
         OwnedModelRequestItem::message(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![
+            zevria_foundation::message::AssistantMessage::new(vec![
                 tool_call("a", "one"),
                 tool_call("b", "two"),
             ]),
@@ -481,13 +481,13 @@ async fn unsafe_boundaries_are_skipped_without_counting_or_dispatch_and_malforme
         OwnedModelRequestItem::message(Message::User {
             content: vec![
                 UserContent::tool_result(
-                    rig_core::message::CallId::from_wire("a"),
-                    rig_core::message::ToolName::new("echo").expect("nonempty tool name"),
+                    zevria_foundation::message::CallId::from_wire("a"),
+                    zevria_foundation::message::ToolName::new("echo").expect("nonempty tool name"),
                     vec![ToolResultContent::text("one")],
                 ),
                 UserContent::tool_result(
-                    rig_core::message::CallId::from_wire("b"),
-                    rig_core::message::ToolName::new("echo").expect("nonempty tool name"),
+                    zevria_foundation::message::CallId::from_wire("b"),
+                    zevria_foundation::message::ToolName::new("echo").expect("nonempty tool name"),
                     vec![ToolResultContent::text("two")],
                 ),
             ],
@@ -615,7 +615,7 @@ async fn mid_turn_partial_checkpoint_preserves_a_complete_batch_even_if_dispatch
         Counting::Exact(3),
         [
             Ok(Message::Assistant(
-                rig_core::message::AssistantMessage::new(vec![
+                zevria_foundation::message::AssistantMessage::new(vec![
                     tool_call("a", "one"),
                     tool_call("b", "two"),
                 ]),
@@ -625,11 +625,11 @@ async fn mid_turn_partial_checkpoint_preserves_a_complete_batch_even_if_dispatch
     );
     provider.normal_counts = [100, 5000, 5000].into();
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(EchoTool {
             calls: calls.clone(),
         })
-        .run();
+        .build();
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,

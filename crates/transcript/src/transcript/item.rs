@@ -8,13 +8,11 @@ use crate::plan::PlanRecord;
 use crate::skill::SkillInvocation;
 use crate::skill::SkillToolApplication;
 use crate::tool_result::ToolResultMetadata;
-use rig_core::message::Message;
 use serde::de::{Error as _, MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::ser::SerializeMap as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use zevria_foundation::{
-    CommandJobNotice, RequestMetadata, tool_result::validate_tool_result_message,
-};
+use zevria_foundation::message::Message;
+use zevria_foundation::{CommandJobNotice, RequestMetadata};
 use zevria_model::MessageRecord;
 
 pub use crate::replay_active_skills;
@@ -287,7 +285,10 @@ impl Serialize for TranscriptItem {
                         "raw system messages must be typed directives",
                     ));
                 }
-                single(serializer, RecordType::Message, "message", message)
+                let mut map = serializer.serialize_map(Some(3))?;
+                map.serialize_entry("type", &RecordType::Message)?;
+                message.write_fields(&mut map)?;
+                map.end()
             }
             Self::RequestPrompt {
                 message,
@@ -300,9 +301,11 @@ impl Serialize for TranscriptItem {
                         + usize::from(r.quoted_excerpt().is_some())
                         + usize::from(!r.file_selections().is_empty())
                 });
-                let mut map = serializer.serialize_map(Some(3 + count))?;
+                let mut map = serializer.serialize_map(Some(4 + count))?;
                 map.serialize_entry("type", &RecordType::RequestPrompt)?;
-                map.serialize_entry("message", message)?;
+                crate::UserPrompt::validate_message_structure(message)
+                    .map_err(serde::ser::Error::custom)?;
+                message.write_fields(&mut map)?;
                 map.serialize_entry("request", request)?;
                 if let Some(references) = references {
                     references
@@ -331,13 +334,9 @@ impl Serialize for TranscriptItem {
                 metadata,
                 skill_applications,
             } => {
-                validate_tool_result_message(message).map_err(serde::ser::Error::custom)?;
-                let mut map = serializer.serialize_map(Some(4))?;
-                map.serialize_entry("type", &RecordType::ToolResults)?;
-                map.serialize_entry("message", message)?;
-                map.serialize_entry("metadata", metadata)?;
-                map.serialize_entry("skill_applications", skill_applications)?;
-                map.end()
+                let results = super::results::encode(message, metadata, skill_applications)
+                    .map_err(serde::ser::Error::custom)?;
+                single(serializer, RecordType::ToolResults, "results", &results)
             }
             Self::SkillInvocation(record) => single(
                 serializer,
@@ -458,13 +457,13 @@ impl TranscriptItem {
                 Boundary::deserialize(fields)?;
                 Self::SideChatForkBoundary
             }
-            RecordType::Message => Self::Message(field!(message: Message, "read_message")),
+            RecordType::Message => Self::Message(read_message(fields)?),
             RecordType::RequestPrompt => {
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
                 struct Fields {
-                    #[serde(deserialize_with = "read_prompt_message")]
-                    message: Message,
+                    role: String,
+                    content: Vec<zevria_foundation::message::UserContent>,
                     request: RequestMetadata,
                     #[serde(default)]
                     references: Vec<zevria_foundation::SideChatReferenceAttachment>,
@@ -474,13 +473,20 @@ impl TranscriptItem {
                     file_selections: zevria_foundation::FileSelections,
                 }
                 let Fields {
-                    message,
+                    role,
+                    content,
                     request,
                     references,
                     quoted_excerpt,
                     file_selections,
                 } = Fields::deserialize(fields)?;
-                let references = crate::ReferencedPrompt::with_files(
+                if role != "user" {
+                    return Err(A::Error::custom("request prompt must be a user message"));
+                }
+                let message = Message::User { content };
+                crate::UserPrompt::from_message(&message).map_err(A::Error::custom)?;
+                request.validate().map_err(A::Error::custom)?;
+                let references = crate::ReferencedPrompt::from_validated(
                     &message,
                     references,
                     quoted_excerpt,
@@ -497,25 +503,8 @@ impl TranscriptItem {
                 Self::ProviderMessage(field!(replay: ReplayBackedMessage, "read_replay"))
             }
             RecordType::ToolResults => {
-                #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct Fields {
-                    #[serde(deserialize_with = "read_tool_result_message")]
-                    message: Message,
-                    metadata: Vec<ToolResultMetadata>,
-                    #[serde(default)]
-                    skill_applications: Vec<SkillToolApplication>,
-                }
-                let Fields {
-                    message,
-                    metadata,
-                    skill_applications,
-                } = Fields::deserialize(fields)?;
-                Self::ToolResults {
-                    message,
-                    metadata,
-                    skill_applications,
-                }
+                super::results::decode(field!(results:Vec<super::results::Entry>))
+                    .map_err(A::Error::custom)?
             }
             RecordType::SkillInvocation => {
                 Self::SkillInvocation(field!(invocation: Box<SkillInvocation>))
@@ -562,20 +551,6 @@ fn read_message<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Message, D
     if crate::prompt::message_has_images(&message) {
         crate::UserPrompt::from_message(&message).map_err(D::Error::custom)?;
     }
-    Ok(message)
-}
-
-fn read_prompt_message<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Message, D::Error> {
-    let message = Message::deserialize(deserializer)?;
-    crate::UserPrompt::from_message(&message).map_err(D::Error::custom)?;
-    Ok(message)
-}
-
-fn read_tool_result_message<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Message, D::Error> {
-    let message = Message::deserialize(deserializer)?;
-    validate_tool_result_message(&message).map_err(D::Error::custom)?;
     Ok(message)
 }
 
@@ -670,7 +645,7 @@ impl TranscriptItem {
         }))
     }
 
-    /// The ordinary Rig message represented by this item, if any.
+    /// The ordinary message represented by this item, if any.
     pub fn message(&self) -> Option<&Message> {
         match self {
             Self::Message(message)

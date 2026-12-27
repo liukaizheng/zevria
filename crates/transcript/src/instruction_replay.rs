@@ -2,8 +2,8 @@ use crate::skill::*;
 use crate::transcript::{SessionMetadataState, TranscriptItem};
 use crate::{DirectivePayload, DirectiveState};
 use anyhow::Context as _;
-use rig_core::message::{AssistantContent, Message, UserContent};
-use std::{collections::BTreeSet, fmt, sync::Arc};
+use std::{collections::VecDeque, fmt, sync::Arc};
+use zevria_foundation::message::{AssistantContent, Message, UserContent};
 
 /// Pin-only validation. Deliberately independent of directive/header validity.
 pub fn replay_active_skills(items: &[TranscriptItem]) -> anyhow::Result<ActiveSkills> {
@@ -64,7 +64,12 @@ pub struct InstructionReplayState {
     skills: Arc<ActiveSkills>,
     directives: Arc<DirectiveState>,
     requests: Arc<crate::request_replay::RequestReplayState>,
-    pending: Arc<BTreeSet<String>>,
+    pending: Arc<
+        VecDeque<(
+            zevria_foundation::message::CallId,
+            zevria_foundation::message::ToolName,
+        )>,
+    >,
     tool_initial: bool,
     metadata: Arc<SessionMetadataState>,
     next_record_index: usize,
@@ -351,17 +356,27 @@ impl InstructionReplayState {
                     for block in &assistant.content {
                         if let AssistantContent::ToolCall(call) = block {
                             anyhow::ensure!(
-                                Arc::make_mut(&mut self.pending).insert(call.id.to_string()),
+                                !self.pending.iter().any(|(id, _)| id == &call.id),
                                 "duplicate unresolved tool call id {}",
                                 call.id
                             );
+                            Arc::make_mut(&mut self.pending)
+                                .push_back((call.id.clone(), call.function.name.clone()));
                         }
                     }
                 }
                 Message::User { content } => {
                     for block in content {
                         if let UserContent::ToolResult(result) = block {
-                            Arc::make_mut(&mut self.pending).remove(result.call.wire().as_ref());
+                            anyhow::ensure!(
+                                self.pending.front().is_some_and(
+                                    |(id, name)| id == &result.call && name == &result.name
+                                ),
+                                "unexpected or out-of-order result for {} ({})",
+                                result.name,
+                                result.call
+                            );
+                            Arc::make_mut(&mut self.pending).pop_front();
                         }
                     }
                 }

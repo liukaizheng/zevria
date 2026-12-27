@@ -8,8 +8,6 @@ use std::{
 };
 
 use futures_util::FutureExt as _;
-use rig_agent::tool::server::ToolServerHandle;
-use rig_core::tool::{DynamicTool, ManagedToolSink};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use zevria_foundation::{
@@ -17,6 +15,8 @@ use zevria_foundation::{
     McpServerStatus, McpToolAccess,
 };
 use zevria_session_api::mcp::{McpEnsureOutcome, McpSessionService, McpSyncSummary};
+use zevria_tool_runtime::Registration;
+use zevria_tool_runtime::Registry;
 
 use crate::{
     catalog::Catalog,
@@ -38,7 +38,7 @@ pub struct McpManager {
     http: tokio::sync::OnceCell<reqwest::Client>,
     mutations: tokio::sync::Mutex<()>,
     changes: watch::Sender<u64>,
-    tools: ToolServerHandle,
+    tools: Registry,
     workspace: PathBuf,
     root: Option<String>,
     execution: bool,
@@ -55,7 +55,7 @@ impl McpManager {
         source: McpConfigSource,
         delegated: Vec<AcpMcpServerSpec>,
         workspace: PathBuf,
-        tools: ToolServerHandle,
+        tools: Registry,
         store: Option<Arc<dyn McpConfigPersister>>,
     ) -> anyhow::Result<Arc<Self>> {
         let mut specs = BTreeMap::new();
@@ -78,7 +78,7 @@ impl McpManager {
             state: RwLock::new(State {
                 source: source.clone(),
                 entries: BTreeMap::new(),
-                managed: HashMap::new(),
+                managed: None,
                 wire_index: HashMap::new(),
                 resource_access: Vec::new(),
                 generation: 0,
@@ -117,7 +117,7 @@ impl McpManager {
         source: McpConfigSource,
         delegated: Vec<AcpMcpServerSpec>,
         workspace: PathBuf,
-        tools: ToolServerHandle,
+        tools: Registry,
         store: Option<Arc<dyn McpConfigPersister>>,
     ) -> anyhow::Result<Arc<Self>> {
         let manager = Self::new(source, delegated, workspace, tools, store)?;
@@ -329,7 +329,7 @@ impl McpManager {
     fn publish_registry(&self) {
         let mut tools = {
             let state = self.state.read().unwrap();
-            let mut tools = Vec::<DynamicTool>::new();
+            let mut tools = Vec::<Registration>::new();
             if !self.stop.is_cancelled() && state.source.config.enabled {
                 if state
                     .resource_access
@@ -358,9 +358,10 @@ impl McpManager {
         if self.stop.is_cancelled() {
             tools.clear();
         }
-        state.managed = self
-            .tools
-            .reconcile_managed_tools(std::mem::take(&mut state.managed), tools);
+        match self.tools.publish(state.managed.as_ref(), tools) {
+            Ok(token) => state.managed = token,
+            Err(error) => tracing::warn!(%error,"rejected MCP tool registration"),
+        }
     }
 
     fn sync(&self) -> Option<McpSyncSummary> {

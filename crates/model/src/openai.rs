@@ -1,13 +1,13 @@
 //! Strict, application-owned Responses output DTOs for native replay.
 //!
-//! Rig 0.46 decodes Responses as JSON. Keep validation of known wire shapes
+//! Responses arrive as JSON. Keep validation of known wire shapes
 //! here so malformed native items cannot enter the persisted replay ledger.
 //! Output projections are decode-only; the original JSON remains authoritative
 //! for persistence and native provider replay.
 
-use rig_core::message::{AssistantContent as CanonicalContent, Text, ToolName};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
+use zevria_foundation::message::{AssistantContent as CanonicalContent, Text, ToolName};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Output {
@@ -63,7 +63,7 @@ pub enum ResponseStatus {
     Other(String),
 }
 
-/// Persisted provider setting; Rig's request-only option is serialize-only.
+/// Persisted provider setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReasoningSummaryLevel {

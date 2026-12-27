@@ -3,9 +3,9 @@ use super::*;
 #[test]
 fn local_display_diagnostics_leave_model_result_bytes_unchanged() {
     let call = ToolCall::new(
-        rig_core::message::CallId::from_wire("correlated"),
-        rig_core::message::ToolFunction::new(
-            rig_core::message::ToolName::new("command").expect("nonempty tool name"),
+        zevria_foundation::message::CallId::from_wire("correlated"),
+        zevria_foundation::message::ToolFunction::new(
+            zevria_foundation::message::ToolName::new("command").expect("nonempty tool name"),
             serde_json::json!({"command":"echo"}),
         ),
     );
@@ -67,9 +67,9 @@ fn batch_plan_retains_call_order_and_resolves_policy_once() {
             .enumerate()
             .map(|(index, name)| {
                 ToolCall::new(
-                    rig_core::message::CallId::from_wire(index.to_string()),
-                    rig_core::message::ToolFunction::new(
-                        rig_core::message::ToolName::new(*name).unwrap(),
+                    zevria_foundation::message::CallId::from_wire(index.to_string()),
+                    zevria_foundation::message::ToolFunction::new(
+                        zevria_foundation::message::ToolName::new(*name).unwrap(),
                         serde_json::json!({}),
                     ),
                 )

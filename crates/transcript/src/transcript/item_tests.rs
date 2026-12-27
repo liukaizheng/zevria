@@ -5,7 +5,7 @@ use super::*;
 fn messages_serialize_bare_and_errors_as_error_objects() {
     let message = serde_json::to_value(TranscriptItem::Message(Message::user("hi")))
         .expect("message should serialize");
-    assert_eq!(message["message"]["role"], "user");
+    assert_eq!(message["role"], "user");
 
     let error = serde_json::to_value(TranscriptItem::Error {
         error: "boom".to_string(),
@@ -128,9 +128,10 @@ fn mixed_malformed_unsupported_and_contentless_provider_records_are_rejected() {
         );
     }
 
-    let ordinary: TranscriptItem =
-        serde_json::from_value(json!({"type":"message", "message":&message}))
-            .expect("an ordinary assistant line should still load");
+    let ordinary: TranscriptItem = serde_json::from_value(
+        json!({"type":"message", "role":"assistant", "content":json!(&message)["content"]}),
+    )
+    .expect("an ordinary assistant line should still load");
     assert_eq!(ordinary, TranscriptItem::Message(message));
 }
 
@@ -139,7 +140,7 @@ fn compound_tool_results_are_atomic_and_keep_metadata_out_of_model_messages() {
     let item = compound_tool_results();
     let line = serde_json::to_string(&item).expect("compound item should serialize");
     assert_eq!(line.lines().count(), 1);
-    assert!(line.contains("metadata"));
+    assert!(line.contains("results"));
     assert!(
         !line.contains("zevria_subtask_results"),
         "an empty completion list must not add the reserved key"
@@ -150,11 +151,11 @@ fn compound_tool_results_are_atomic_and_keep_metadata_out_of_model_messages() {
     assert_eq!(restored, item);
 
     let wire: serde_json::Value = serde_json::from_str(&line).unwrap();
-    let old_reader_message: Message = serde_json::from_value(wire["message"].clone()).unwrap();
-    let old_reader_json = serde_json::to_string(&old_reader_message).expect("message");
-    assert!(old_reader_json.contains("wrote 13 bytes"));
-    assert!(!old_reader_json.contains("metadata"));
-    assert!(!old_reader_json.contains("metadata-only content"));
+    assert!(wire.get("message").is_none());
+    let projected = serde_json::to_string(restored.message().unwrap()).expect("message");
+    assert!(projected.contains("wrote 13 bytes"));
+    assert!(!projected.contains("metadata"));
+    assert!(!projected.contains("metadata-only content"));
 }
 
 #[test]
@@ -175,8 +176,8 @@ fn large_file_change_metadata_round_trips_exactly_in_one_record() {
         skill_applications: Vec::new(),
         message: Message::User {
             content: vec![UserContent::tool_result(
-                rig_core::message::CallId::from_wire("large-files"),
-                rig_core::message::ToolName::new("write").expect("nonempty tool name"),
+                zevria_foundation::message::CallId::from_wire("large-files"),
+                zevria_foundation::message::ToolName::new("write").expect("nonempty tool name"),
                 vec![ToolResultContent::text("plain result remains available")],
             )],
         },
@@ -236,7 +237,11 @@ fn both_historical_subtask_sidecars_are_rejected_before_message_fallback() {
         let mut value = serde_json::to_value(item).unwrap();
         value["zevria_subtask_results"] = json!([]);
         assert!(serde_json::from_value::<TranscriptItem>(value.clone()).is_err());
-        assert!(serde_json::from_value::<Message>(value["message"].clone()).is_ok());
+        value
+            .as_object_mut()
+            .unwrap()
+            .shift_remove("zevria_subtask_results");
+        assert!(serde_json::from_value::<TranscriptItem>(value).is_ok());
     }
 }
 
@@ -292,8 +297,8 @@ fn marker_like_text_never_creates_lifecycle_state() {
             skill_applications: Vec::new(),
             message: Message::User {
                 content: vec![UserContent::tool_result(
-                    rig_core::message::CallId::from_wire("call-noise"),
-                    rig_core::message::ToolName::new("echo").expect("nonempty tool name"),
+                    zevria_foundation::message::CallId::from_wire("call-noise"),
+                    zevria_foundation::message::ToolName::new("echo").expect("nonempty tool name"),
                     vec![ToolResultContent::text(
                         "<skill name=\"review\"> tool noise",
                     )],
@@ -341,21 +346,24 @@ fn unversioned_invocations_are_rejected_without_reading_their_bodies() {
 #[test]
 fn successful_skill_result_without_typed_application_is_rejected() {
     let call = TranscriptItem::Message(Message::Assistant(
-        rig_core::message::AssistantMessage::new(vec![AssistantContent::ToolCall(ToolCall::new(
-            CallId::from_wire("skill-call"),
-            ToolFunction::new(
-                rig_core::message::ToolName::new(SKILL_TOOL_NAME.to_string())
-                    .expect("nonempty tool name"),
-                json!({"skill": "review", "args": "inspect"}),
+        zevria_foundation::message::AssistantMessage::new(vec![AssistantContent::ToolCall(
+            ToolCall::new(
+                CallId::from_wire("skill-call"),
+                ToolFunction::new(
+                    zevria_foundation::message::ToolName::new(SKILL_TOOL_NAME.to_string())
+                        .expect("nonempty tool name"),
+                    json!({"skill": "review", "args": "inspect"}),
+                ),
             ),
-        ))]),
+        )]),
     ));
     let result = TranscriptItem::ToolResults {
         skill_applications: Vec::new(),
         message: Message::User {
             content: vec![UserContent::tool_result(
-                rig_core::message::CallId::from_wire("skill-call"),
-                rig_core::message::ToolName::new(SKILL_TOOL_NAME).expect("nonempty tool name"),
+                zevria_foundation::message::CallId::from_wire("skill-call"),
+                zevria_foundation::message::ToolName::new(SKILL_TOOL_NAME)
+                    .expect("nonempty tool name"),
                 vec![ToolResultContent::text(
                     "<skill name=\"review\">\nReview instructions\n</skill>\n\ninspect",
                 )],

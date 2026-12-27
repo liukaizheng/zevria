@@ -92,7 +92,8 @@ impl<const INDEX: usize> Tool for InspectionTool<INDEX> {
     async fn call(&self, context: &mut ToolContext, _: Self::Args) -> Result<String, Self::Error> {
         if zevria_foundation::is_mcp_tool_name(Self::NAME) {
             let access = context
-                .scope::<McpToolAccess>()
+                .access
+                .as_ref()
                 .expect("MCP tool received its runtime scope");
             Ok(format!("fixture MCP dispatch under {access:?}"))
         } else {
@@ -101,8 +102,8 @@ impl<const INDEX: usize> Tool for InspectionTool<INDEX> {
     }
 }
 
-fn fixture_tools() -> ToolServerHandle {
-    ToolServer::new()
+fn fixture_tools() -> Registry {
+    RegistryBuilder::new()
         .tool(InspectionTool::<0>)
         .tool(InspectionTool::<1>)
         .tool(InspectionTool::<2>)
@@ -123,7 +124,7 @@ fn fixture_tools() -> ToolServerHandle {
         .tool(SkillStubTool {
             calls: Arc::default(),
         })
-        .run()
+        .build()
 }
 
 type McpFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -305,10 +306,10 @@ async fn review_of_failed_build_routes_exact_prompt_and_repeatable_verbatim_fix(
     ]);
     let provider = ScriptedProvider::new([
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(calls),
+            zevria_foundation::message::AssistantMessage::new(calls),
         )),
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![
+            zevria_foundation::message::AssistantMessage::new(vec![
                 AssistantContent::text(REPLY_HEAD),
                 AssistantContent::text(REPLY_TAIL),
             ]),
@@ -374,14 +375,14 @@ async fn review_of_failed_build_routes_exact_prompt_and_repeatable_verbatim_fix(
         Err(anyhow::anyhow!("initial Build failed")),
         Err(anyhow::anyhow!("first fix failed")),
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![named_tool_call(
+            zevria_foundation::message::AssistantMessage::new(vec![named_tool_call(
                 "activate",
                 "skill",
                 json!({"skill":"review"}),
             )]),
         )),
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![
+            zevria_foundation::message::AssistantMessage::new(vec![
                 named_tool_call("background", "command", json!({"background":true})),
                 named_tool_call("edit", "edit", json!({})),
                 named_tool_call("write", "write", json!({})),
@@ -842,7 +843,7 @@ async fn implementation_rereview_routes_verbatim_fix_replies_without_changing_th
     let build = ScriptedProvider::new([
         Ok(Message::assistant("Implemented")),
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![
+            zevria_foundation::message::AssistantMessage::new(vec![
                 AssistantContent::text(FIX_REPLY_HEAD),
                 AssistantContent::text(FIX_REPLY_TAIL),
             ]),
@@ -1131,7 +1132,7 @@ async fn implementation_rereview_uses_only_a_settled_build_reply_since_the_lates
             BlankFix => vec![],
             InterruptedFix => vec![
                 Ok(Message::Assistant(
-                    rig_core::message::AssistantMessage::new(vec![
+                    zevria_foundation::message::AssistantMessage::new(vec![
                         AssistantContent::text(PARTIAL),
                         named_tool_call("partial", "command", json!({})),
                     ]),
@@ -1582,7 +1583,7 @@ async fn implementation_post_fix_attribution_survives_compaction_after_inspectio
     let plan = ScriptedProvider::new([
         Ok(Message::assistant("Check the fixture")),
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![named_tool_call(
+            zevria_foundation::message::AssistantMessage::new(vec![named_tool_call(
                 "inspect",
                 "command",
                 json!({"command":"rtk read fixture.txt"}),
@@ -1714,10 +1715,7 @@ async fn resumed_fix_keeps_historical_prefix_and_delivers_job_notices_after_its_
             args: Self::Args,
         ) -> Result<String, Self::Error> {
             assert_eq!(args["background"], true);
-            let turn = context
-                .scope::<TurnContext>()
-                .expect("typed turn context")
-                .id;
+            let turn = context.turn.as_ref().expect("typed turn context").id;
             finish_job(&self.0, "Fix test job", turn, b"fix test result marker").await;
             Ok("started background test".into())
         }
@@ -1746,7 +1744,7 @@ async fn resumed_fix_keeps_historical_prefix_and_delivers_job_notices_after_its_
     let retired = "submit_fix_result";
     let provider = ScriptedProvider::new([
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![
+            zevria_foundation::message::AssistantMessage::new(vec![
                 named_tool_call("test", "command", json!({"background": true})),
                 named_tool_call("retired", retired, json!({})),
             ]),
@@ -1759,9 +1757,9 @@ async fn resumed_fix_keeps_historical_prefix_and_delivers_job_notices_after_its_
         Some(vec!["command".into(), "command_status".into()]);
     let mut build = SessionEngine::new(
         provider,
-        ToolServer::new()
+        RegistryBuilder::new()
             .tool(CompletingCommand(jobs.clone()))
-            .run(),
+            .build(),
         policies,
         writer,
         test_skills(),
@@ -1889,7 +1887,7 @@ async fn implementation_checkpoint_keeps_the_exact_pending_task_and_legacy_polic
             FileMutationScope::ProcessFilesystem;
         let mut engine = SessionEngine::new(
             provider,
-            ToolServer::new().tool(InspectionTool::<0>).run(),
+            RegistryBuilder::new().tool(InspectionTool::<0>).build(),
             policies,
             writer,
             test_skills(),

@@ -3,7 +3,9 @@
 use std::fmt;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use rig_core::message::{DocumentSourceKind, ImageMediaType, ToolResult, ToolResultContent};
+use zevria_foundation::message::{
+    DocumentSourceKind, ImageMediaType, ToolResult, ToolResultContent,
+};
 
 use crate::prompt::Raster;
 
@@ -117,7 +119,7 @@ pub fn decode_image_base64(data: &str) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use rig_core::message::{CallId, ToolName};
+    use zevria_foundation::message::{CallId, ToolName};
 
     use super::*;
     use crate::PromptImage;

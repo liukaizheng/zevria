@@ -322,8 +322,8 @@ async fn remote_compaction_keeps_normal_prefix_and_filters_only_engine_owned_out
     ))
     .unwrap();
     let result = Message::tool_result(
-        rig_core::message::CallId::from_wire("call"),
-        rig_core::message::ToolName::new("command").unwrap(),
+        zevria_foundation::message::CallId::from_wire("call"),
+        zevria_foundation::message::ToolName::new("command").unwrap(),
         "x".repeat(1_100_000),
     );
     let request = ModelRequest {

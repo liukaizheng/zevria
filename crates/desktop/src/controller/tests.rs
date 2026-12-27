@@ -42,12 +42,12 @@ pub(crate) fn until(cx: &mut TestAppContext, mut ready: impl FnMut(&mut TestAppC
     }
 }
 
-use rig_core::message::Message;
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncWriteExt as _},
     sync::oneshot,
 };
 use zevria_foundation::SessionMode;
+use zevria_foundation::message::Message;
 use zevria_model::models::SessionModels;
 use zevria_transcript::transcript::{TranscriptItem, TranscriptWriter, sessions_dir};
 

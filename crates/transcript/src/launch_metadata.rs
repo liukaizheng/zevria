@@ -29,12 +29,12 @@ mod tests {
     use zevria_foundation::SubtaskId;
     #[test]
     fn full_subtask_launch_metadata_from_the_root_transcript() {
-        use rig_core::message::Message;
         use zevria_foundation::SubtaskKind;
         use zevria_foundation::SubtaskLaunchMetadata;
         use zevria_foundation::ToolCallOutcome;
         use zevria_foundation::ToolResultDetail;
         use zevria_foundation::ToolResultMetadata;
+        use zevria_foundation::message::Message;
 
         for outcome in [
             ToolCallOutcome::Success,
@@ -45,11 +45,12 @@ mod tests {
                 TranscriptItem::Message(Message::user("kick off")),
                 TranscriptItem::ToolResults {
                     skill_applications: Vec::new(),
-                    message: Message::tool_result(
-                        rig_core::message::CallId::from_wire("call-1"),
-                        rig_core::message::ToolName::new("launch_subtasks")
+                    message: Message::tool_result_with_outcome(
+                        zevria_foundation::message::CallId::from_wire("call-1"),
+                        zevria_foundation::message::ToolName::new("launch_subtasks")
                             .expect("nonempty tool name"),
                         "status: launched",
+                        outcome,
                     ),
                     metadata: vec![ToolResultMetadata {
                         diagnostic: None,
@@ -121,10 +122,12 @@ fn plural_mixed_terminal_metadata_restores_every_accepted_identity_in_input_orde
     })
     .collect();
     let item = TranscriptItem::ToolResults {
-        message: rig_core::message::Message::tool_result(
-            rig_core::message::CallId::from_wire("outer"),
-            rig_core::message::ToolName::new("launch_subtasks").expect("nonempty tool name"),
+        message: zevria_foundation::message::Message::tool_result_with_outcome(
+            zevria_foundation::message::CallId::from_wire("outer"),
+            zevria_foundation::message::ToolName::new("launch_subtasks")
+                .expect("nonempty tool name"),
             "entry 0: completed report; entry 1: failed; entry 2/3: cancelled",
+            ToolCallOutcome::Cancelled,
         ),
         metadata: vec![ToolResultMetadata {
             diagnostic: None,
@@ -151,7 +154,7 @@ fn plural_mixed_terminal_metadata_restores_every_accepted_identity_in_input_orde
     };
     assert_eq!(metadata.len(), 1);
     assert_eq!(metadata[0].subtasks(), entries);
-    let rig_core::message::Message::User { content } = message else {
+    let zevria_foundation::message::Message::User { content } = message else {
         unreachable!()
     };
     assert_eq!(

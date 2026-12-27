@@ -2,9 +2,9 @@
 
 pub mod replay;
 
-use rig_core::message::{AssistantContent, Message, ToolResultContent, UserContent};
 use serde::{Deserialize, Serialize};
 use zevria_content::reasoning::{self, ReasoningContent};
+use zevria_foundation::message::{AssistantContent, Message, ToolResultContent, UserContent};
 
 use crate::OwnedModelRequestItem;
 
@@ -264,18 +264,12 @@ fn semantic_object_bytes(values: &serde_json::Map<String, serde_json::Value>) ->
     })
 }
 
-fn serialized_semantic_bytes<T: Serialize>(value: &T) -> usize {
-    serde_json::to_value(value)
-        .as_ref()
-        .map_or(0, semantic_json_bytes)
-}
-
 fn message_payload_bytes(
     message: &Message,
     policy: &zevria_foundation::image_accounting::ImageAccountingPolicy,
     media: &mut ContextTokenEstimate,
 ) -> usize {
-    let image = |media: &mut ContextTokenEstimate, image: &rig_core::message::Image| {
+    let image = |media: &mut ContextTokenEstimate, image: &zevria_foundation::message::Image| {
         *media = media.saturating_add(crate::media_accounting::canonical_image(image, policy));
         0
     };
@@ -299,8 +293,8 @@ fn message_payload_bytes(
                     0
                 }
                 UserContent::Document(document) => match &document.data {
-                    rig_core::message::DocumentData::Text(text) => text.len(),
-                    rig_core::message::DocumentData::File(_) => {
+                    zevria_foundation::message::DocumentData::Text(text) => text.len(),
+                    zevria_foundation::message::DocumentData::File(_) => {
                         media.add_file();
                         0
                     }
@@ -335,7 +329,6 @@ fn message_payload_bytes(
                             })
                         }),
                     AssistantContent::Image(value) => image(media, value),
-                    other => serialized_semantic_bytes(other),
                 };
             total.saturating_add(bytes)
         }),
@@ -506,8 +499,9 @@ mod tests {
         if let OwnedModelRequestItem::Message(Message::User { content }) = &mut tail[1]
             && let UserContent::Image(image) = &mut content[1]
         {
-            image.data =
-                rig_core::message::DocumentSourceKind::Base64("invalid-image-payload".into());
+            image.data = zevria_foundation::message::DocumentSourceKind::Base64(
+                "invalid-image-payload".into(),
+            );
         }
         let error = serde_json::from_slice::<Vec<OwnedModelRequestItem>>(
             &serde_json::to_vec(&tail).unwrap(),
@@ -537,7 +531,7 @@ mod tests {
     #[test]
     fn opaque_reasoning_size_never_changes_message_estimates() {
         let message = |encrypted: String, redacted: String| {
-            Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+            Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
                 AssistantContent::Reasoning(zevria_content::reasoning::from_blocks(
                     Some("reasoning-id".to_string()),
                     vec![
@@ -560,11 +554,11 @@ mod tests {
         assert_eq!(text_estimate.payload_tokens, approximate_tokens(text));
 
         let call = |arguments| {
-            Message::Assistant(rig_core::message::AssistantMessage::new(vec![
-                AssistantContent::ToolCall(rig_core::message::ToolCall::new(
-                    rig_core::message::CallId::from_wire("call"),
-                    rig_core::message::ToolFunction::new(
-                        rig_core::message::ToolName::new("tool".to_string())
+            Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
+                AssistantContent::ToolCall(zevria_foundation::message::ToolCall::new(
+                    zevria_foundation::message::CallId::from_wire("call"),
+                    zevria_foundation::message::ToolFunction::new(
+                        zevria_foundation::message::ToolName::new("tool".to_string())
                             .expect("nonempty tool name"),
                         arguments,
                     ),

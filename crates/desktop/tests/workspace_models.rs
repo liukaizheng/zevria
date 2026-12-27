@@ -1,5 +1,5 @@
-use rig_core::message::Message;
 use zevria_desktop::session::{InputRoute, WorkspaceModel};
+use zevria_foundation::message::Message;
 use zevria_foundation::{
     ModelContextPolicy, ModelProfileRef, ModelRole, ReasoningLevel as Level, ServiceTier,
     SessionMode, SubtaskId, TurnId,

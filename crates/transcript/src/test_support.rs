@@ -152,7 +152,7 @@ impl Drop for TranscriptRewriteBlocker {
 mod tests {
     use std::collections::BTreeSet;
 
-    use rig_core::message::Message;
+    use zevria_foundation::message::Message;
 
     use super::*;
     use crate::{TranscriptItem, TranscriptWriter, transcript::load};

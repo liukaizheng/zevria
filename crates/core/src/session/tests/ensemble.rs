@@ -10,7 +10,7 @@ async fn production_synthesis_overlays_include_shared_inspection_once_without_ex
     let (_directory, transcript) = test_transcript();
     let engine = SessionEngine::new(
         ScriptedProvider::new(std::iter::empty::<anyhow::Result<Message>>()),
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         SessionPolicies::new(
             TurnPolicy::new(BUILD_MODE_INSTRUCTIONS, None, ModelRole::Build, true),
             TurnPolicy::new(PLAN_MODE_INSTRUCTIONS, None, ModelRole::Plan, true),
@@ -93,7 +93,7 @@ async fn new_ensemble_images_are_prepared_before_start_and_forwarded_unchanged()
                 .unwrap();
         let mut engine = SessionEngine::new(
             ScriptedProvider::new([Ok(Message::assistant("synthesis"))]),
-            ToolServer::new().run(),
+            RegistryBuilder::new().build(),
             test_policies(),
             transcript,
             Arc::new(SkillCatalog::default()),
@@ -144,7 +144,7 @@ async fn whitespace_only_ensemble_prompt_fails_before_calling_the_launcher() {
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -207,7 +207,7 @@ async fn ensemble_to_ensemble_edit_atomically_replaces_the_tail_with_a_fresh_run
     let transcript_path = transcript.path().to_path_buf();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -312,7 +312,7 @@ async fn prompt_edits_can_become_fresh_plan_or_review_ensembles() {
         let requests = provider.requests.clone();
         let command_calls = Arc::new(Mutex::new(Vec::new()));
         let tools = match workflow {
-            EnsembleWorkflow::Plan => ToolServer::new()
+            EnsembleWorkflow::Plan => RegistryBuilder::new()
                 .tool(CommandTestTool {
                     calls: command_calls.clone(),
                 })
@@ -321,8 +321,8 @@ async fn prompt_edits_can_become_fresh_plan_or_review_ensembles() {
                 .tool(UpdatePlanStubTool)
                 .tool(ReadPlanStubTool)
                 .tool(SubmitPlanStubTool)
-                .run(),
-            EnsembleWorkflow::Review => ToolServer::new().run(),
+                .build(),
+            EnsembleWorkflow::Review => RegistryBuilder::new().build(),
         };
         let launcher = Arc::new(StubEnsembleLauncher::successful(
             if workflow == EnsembleWorkflow::Plan {
@@ -476,7 +476,7 @@ async fn ensemble_to_message_edit_runs_build_or_plan_from_the_retained_prefix() 
         let transcript_path = transcript.path().to_path_buf();
         let mut engine = SessionEngine::new(
             provider,
-            ToolServer::new().run(),
+            RegistryBuilder::new().build(),
             test_policies(),
             transcript,
             Arc::new(SkillCatalog::default()),
@@ -687,7 +687,7 @@ async fn ensemble_edit_workflow_gating_replays_only_the_retained_plan_prefix() {
     persist_fixture(&mut transcript, &original);
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -767,7 +767,7 @@ async fn ensemble_edit_validation_failures_preserve_the_original_tail() {
         persist_fixture(&mut transcript, &original);
         let mut engine = SessionEngine::new(
             provider,
-            ToolServer::new().run(),
+            RegistryBuilder::new().build(),
             test_policies(),
             transcript,
             Arc::new(SkillCatalog::default()),
@@ -801,7 +801,7 @@ async fn ensemble_edit_validation_failures_preserve_the_original_tail() {
     persist_fixture(&mut transcript, &original);
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -835,7 +835,7 @@ async fn ensemble_edit_validation_failures_preserve_the_original_tail() {
     persist_fixture(&mut transcript, &original);
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -874,7 +874,7 @@ async fn ensemble_edit_validation_failures_preserve_the_original_tail() {
         persist_fixture(&mut transcript, &original);
         let mut engine = SessionEngine::new(
             provider,
-            ToolServer::new().run(),
+            RegistryBuilder::new().build(),
             test_policies(),
             transcript,
             Arc::new(SkillCatalog::default()),
@@ -926,7 +926,7 @@ async fn cancelled_or_failed_ensemble_edit_commit_does_not_truncate_or_launch() 
     persist_fixture(&mut transcript, &original);
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -971,7 +971,7 @@ async fn cancelled_or_failed_ensemble_edit_commit_does_not_truncate_or_launch() 
     let launches = launcher.launches.clone();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -1038,11 +1038,11 @@ async fn ensemble_review_inspects_after_reports_ready_and_persists_boundaries() 
     let transcript_path = transcript.path().to_path_buf();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new()
+        RegistryBuilder::new()
             .tool(CommandTestTool {
                 calls: command_calls.clone(),
             })
-            .run(),
+            .build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -1193,7 +1193,7 @@ async fn one_proofless_plan_worker_blocks_reports_ready_and_every_root_model_cal
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -1278,7 +1278,7 @@ async fn ensemble_plan_inspects_after_confirmation_and_publishes_without_approva
         let transcript_path = transcript.path().to_path_buf();
         let mut engine = SessionEngine::new(
             provider,
-            ToolServer::new()
+            RegistryBuilder::new()
                 .tool(CommandTestTool {
                     calls: command_calls.clone(),
                 })
@@ -1287,7 +1287,7 @@ async fn ensemble_plan_inspects_after_confirmation_and_publishes_without_approva
                 .tool(UpdatePlanStubTool)
                 .tool(ReadPlanStubTool)
                 .tool(SubmitPlanStubTool)
-                .run(),
+                .build(),
             plan_submission_policies(),
             transcript,
             Arc::new(SkillCatalog::default()),
@@ -1506,7 +1506,7 @@ async fn assert_ensemble_plan_question_round_trip(start_delay: std::time::Durati
             root_question_reconciliation(),
         )),
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![named_tool_call(
+            zevria_foundation::message::AssistantMessage::new(vec![named_tool_call(
                 "ensemble-question",
                 QUESTION_TOOL_NAME,
                 json!({}),
@@ -1526,7 +1526,7 @@ async fn assert_ensemble_plan_question_round_trip(start_delay: std::time::Durati
     let transcript_path = transcript.path().to_path_buf();
     let (events_tx, mut receiver) = session_event_channel(128);
     let questions = question_channels(events_tx.clone());
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(CommandTestTool {
             calls: command_calls.clone(),
         })
@@ -1538,7 +1538,7 @@ async fn assert_ensemble_plan_question_round_trip(start_delay: std::time::Durati
         .tool(UpdatePlanStubTool)
         .tool(ReadPlanStubTool)
         .tool(SubmitPlanStubTool)
-        .run();
+        .build();
     let engine = SessionEngine::new(
         provider,
         tools,
@@ -1894,11 +1894,11 @@ async fn all_failed_ensemble_skips_the_root_model_call() {
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new()
+        RegistryBuilder::new()
             .tool(CommandTestTool {
                 calls: command_calls.clone(),
             })
-            .run(),
+            .build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -1992,7 +1992,7 @@ async fn legacy_plan_reports_ready_without_proof_metadata_fails_without_relaunch
     let (_directory, transcript) = test_transcript();
     let error = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -2060,11 +2060,11 @@ async fn durable_reports_recovery_reruns_only_root_synthesis() {
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new()
+        RegistryBuilder::new()
             .tool(CommandTestTool {
                 calls: command_calls.clone(),
             })
-            .run(),
+            .build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -2198,8 +2198,8 @@ async fn ensemble_plan_recovery_restores_an_accepted_submit_plan_candidate() {
             skill_applications: Vec::new(),
             message: Message::User {
                 content: vec![UserContent::tool_result(
-                    rig_core::message::CallId::from_wire("submit-plan"),
-                    rig_core::message::ToolName::new(SUBMIT_PLAN_TOOL_NAME)
+                    zevria_foundation::message::CallId::from_wire("submit-plan"),
+                    zevria_foundation::message::ToolName::new(SUBMIT_PLAN_TOOL_NAME)
                         .expect("nonempty tool name"),
                     vec![ToolResultContent::text("Plan artifact accepted.")],
                 )],
@@ -2228,7 +2228,7 @@ async fn ensemble_plan_recovery_restores_an_accepted_submit_plan_candidate() {
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         plan_submission_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),

@@ -156,8 +156,8 @@ impl SessionRuntimeFactory for WorkerFactory {
                                 tx.send(SessionEvent::Turn(TurnEvent::ToolResults {
                                     turn_id,
                                     message: Message::tool_result(
-                                        rig_core::message::CallId::from_wire("submit"),
-                                        rig_core::message::ToolName::new("submit_plan")
+                                        zevria_foundation::message::CallId::from_wire("submit"),
+                                        zevria_foundation::message::ToolName::new("submit_plan")
                                             .expect("nonempty tool name"),
                                         "accepted candidate",
                                     ),

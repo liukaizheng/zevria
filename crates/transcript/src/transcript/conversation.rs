@@ -15,8 +15,8 @@ use crate::ensemble::EnsembleRecord;
 use crate::ensemble::EnsembleRunId;
 use crate::models::SessionModels;
 use anyhow::Context as _;
-use rig_core::message::Message;
 use std::path::Path;
+use zevria_foundation::message::Message;
 
 #[cfg(test)]
 #[allow(unused_imports)]

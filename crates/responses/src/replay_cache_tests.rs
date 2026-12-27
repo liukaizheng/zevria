@@ -2,9 +2,11 @@ use crate::replay::{
     InputProjection, PreflightCache, PreflightOptions, ProjectionOptions, preflight, project,
 };
 use crate::tools::ToolRendererOptions;
-use rig_core::message::{AssistantContent, Message, ToolFunction, ToolName, ToolResultContent};
 use serde_json::json;
 use zevria_foundation::ModelProfileRef;
+use zevria_foundation::message::{
+    AssistantContent, Message, ToolFunction, ToolName, ToolResultContent,
+};
 use zevria_model::{
     ModelInputIdentity, OwnedModelRequestItem, ProviderReplay, ToolDeclaration, ToolDeclarations,
 };

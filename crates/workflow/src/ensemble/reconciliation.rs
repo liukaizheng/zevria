@@ -205,10 +205,6 @@ pub struct ValidatedReportReconciliation {
     pub next_step: ReconciliationNextStep,
 }
 
-impl rig_core::tool::ContextValue for ValidatedReportReconciliation {
-    const KEY: &'static str = "zevria.report_reconciliation";
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReportReconciliationError(String);
 

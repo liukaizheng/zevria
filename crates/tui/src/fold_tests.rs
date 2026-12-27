@@ -2971,13 +2971,13 @@ fn opening_turn_fold_summary_preserves_default_collapsed_and_user_expanded_file_
         message: Message::User {
             content: vec![
                 UserContent::tool_result(
-                    rig_core::message::CallId::from_wire("edit-1"),
-                    rig_core::message::ToolName::new("edit").unwrap(),
+                    zevria_foundation::message::CallId::from_wire("edit-1"),
+                    zevria_foundation::message::ToolName::new("edit").unwrap(),
                     vec![ToolResultContent::text("ok")],
                 ),
                 UserContent::tool_result(
-                    rig_core::message::CallId::from_wire("write-2"),
-                    rig_core::message::ToolName::new("write").unwrap(),
+                    zevria_foundation::message::CallId::from_wire("write-2"),
+                    zevria_foundation::message::ToolName::new("write").unwrap(),
                     vec![ToolResultContent::text("ok")],
                 ),
             ],

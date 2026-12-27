@@ -7,8 +7,6 @@ use std::{
 };
 use zevria_session_api::{SubtaskEvent, TurnEvent};
 
-use rig_agent::tool::server::ToolServer;
-use rig_core::message::{AssistantContent, Message, ToolFunction, ToolResultContent, UserContent};
 use serde_json::json;
 use zevria_core::SessionEngine;
 use zevria_foundation::LAUNCH_SUBTASKS_TOOL_NAME;
@@ -19,6 +17,9 @@ use zevria_foundation::SubtaskKind;
 use zevria_foundation::SubtaskOutcome;
 use zevria_foundation::ToolCallOutcome;
 use zevria_foundation::TurnPolicy;
+use zevria_foundation::message::{
+    AssistantContent, Message, ToolFunction, ToolResultContent, UserContent,
+};
 use zevria_instructions::SkillCatalog;
 use zevria_model::ModelRequest;
 use zevria_session_api::ModelProvider;
@@ -29,6 +30,7 @@ use zevria_session_api::SessionEvent;
 use zevria_session_api::SessionUpdate;
 use zevria_session_api::session_event_channel;
 use zevria_session_api::subtask_channels;
+use zevria_tool_runtime::RegistryBuilder;
 use zevria_tools::LaunchSubtasksTool;
 use zevria_transcript::transcript;
 use zevria_transcript::transcript::TranscriptItem;
@@ -110,8 +112,10 @@ fn assistant_batch(second_title: &str, separate_calls: bool, serialized: bool) -
                 format!("fc-{}", CALL_IDS[index]),
                 CALL_IDS[index],
                 ToolFunction::new(
-                    rig_core::message::ToolName::new(LAUNCH_SUBTASKS_TOOL_NAME.to_string())
-                        .expect("nonempty tool name"),
+                    zevria_foundation::message::ToolName::new(
+                        LAUNCH_SUBTASKS_TOOL_NAME.to_string(),
+                    )
+                    .expect("nonempty tool name"),
                     json!({"tasks": tasks}),
                 ),
             ))
@@ -125,13 +129,14 @@ fn assistant_batch(second_title: &str, separate_calls: bool, serialized: bool) -
                 "fc-submit",
                 "submit",
                 ToolFunction::new(
-                    rig_core::message::ToolName::new("submit_plan").expect("nonempty tool name"),
+                    zevria_foundation::message::ToolName::new("submit_plan")
+                        .expect("nonempty tool name"),
                     json!({}),
                 ),
             ),
         ));
     }
-    Message::Assistant(rig_core::message::AssistantMessage::new(content))
+    Message::Assistant(zevria_foundation::message::AssistantMessage::new(content))
 }
 
 async fn exercise_batch(
@@ -151,12 +156,12 @@ async fn exercise_batch(
     let (events_tx, mut events_rx) = session_event_channel(128);
     let mut channels = subtask_channels("synthetic-root", events_tx.clone());
     let startup = tempfile::tempdir().unwrap();
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(LaunchSubtasksTool::new(
             channels.launcher,
             startup.path().to_path_buf(),
         ))
-        .run();
+        .build();
     let assistant = assistant_batch(second_title, separate_calls, serialized);
     let requests = Arc::new(Mutex::new(Vec::new()));
     let provider = ScriptedProvider {

@@ -1,4 +1,20 @@
-use rig_core::error::ProviderError as CompletionError;
+use ProviderError as CompletionError;
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ProviderError {
+    #[error("ProviderError: {0}")]
+    Provider(String),
+    #[error("ResponseError: {0}")]
+    Response(String),
+    #[error("JsonError: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("ProviderResponseError: status {status}: {detail}{}", request_id.as_ref().map(|id|format!(" (request id: {id})")).unwrap_or_default())]
+    Http {
+        status: reqwest::StatusCode,
+        detail: String,
+        request_id: Option<String>,
+    },
+}
 use tokio_tungstenite::tungstenite::Message as WebSocketMessage;
 
 pub(crate) fn websocket_message_to_text(

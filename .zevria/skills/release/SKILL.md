@@ -325,6 +325,33 @@ it. Preserve the source marker and maintainer edits so draft retries remain
 valid. Stop on published, unmarked, or conflicting releases rather than claiming
 or overwriting them.
 
+#### Hosted macOS runner capacity retries
+
+- Repeat automatically only with explicit authorization for capacity-only
+  retries at the current stage. Require the original run's latest attempt to be
+  `completed/failure`, with no retry active. A canceled macOS job qualifies only
+  if no runner was assigned, no steps ran, and GitHub's check-run annotations
+  confirm a hosted runner-acquisition failure. A cancellation or capacity notice
+  alone is not enough. Every other job must have passed or been skipped as
+  expected, including downstream jobs blocked by the cancellation.
+- Before every retry, recheck the original run ID, latest attempt, trigger/ref,
+  immutable source SHA, and retained artifacts needed for a failed-jobs rerun.
+  For a tag run, recheck the remote tag object and peeled SHA and confirm by
+  authenticated release lookup that no draft or release exists. An existing
+  draft or expired prerequisites require separate recovery under
+  `docs/releases.md`, not another capacity-only retry.
+- Use **Re-run failed jobs** on that run. Allow one retry controller per run and
+  one request per failed attempt. Wait 60 seconds before the first retry, then
+  double the delay for consecutive capacity failures, up to five minutes. For
+  each wait, tell the maintainer which attempt failed, why, and the next planned
+  retry time with timezone; include the latest attempt link. After a request,
+  verify and record the new attempt and link. If the response is ambiguous,
+  re-read GitHub state rather than sending the request again.
+- Stop when the run succeeds, the authorization ends, state cannot be verified,
+  or GitHub rejects the retry. Also stop for build, test, upload, or other failures
+  outside the authorized scope. Do not redispatch, change the source or tag, or
+  skip a required gate to recover from runner capacity.
+
 ### 构建失败且从未发布的标签：唯一例外
 
 已打标签后如需修改源码或工作流，默认递增版本。只有维护者针对本次替换单独明确授权，
@@ -347,12 +374,22 @@ or overwriting them.
 
 ### Checkpoint and resume without duplicating actions
 
-- Keep concise receipts in an ignored per-release directory, such as
-  `target/release-prep/v<VERSION>/`. Record the version/tag, baseline and full
-  source SHA, confirmed remote, notes path, workflow run IDs/attempts and exact
-  toolchains, numeric release ID, verified asset inventory/hashes, completed
-  stages, and next action. Do not store credentials or copy release-specific
-  values and incident logs into this permanent skill.
+- Store release notes, checkpoints, and logs in a durable untracked per-release
+  directory outside `target/` and other disposable build output. Use
+  `<git-common-dir>/zevria-release-prep/v<VERSION>/` by default, resolving
+  `<git-common-dir>` with `rtk proxy git rev-parse --path-format=absolute --git-common-dir`
+  so the same checkout and its linked worktrees use the same receipts.
+- Record the version/tag, baseline and full source SHA, confirmed remote,
+  maintainer-authorized stages and retry scope, notes path, workflow run
+  IDs/attempts and exact toolchains, retry receipts and next retry time if any,
+  numeric release ID, draft snapshots before and after edits, verified asset
+  inventory/hashes, completed stages, and next action. Do not store credentials
+  or copy release-specific values and incident logs into this permanent skill.
+- Keep progress and errors visible in the session output even if writing a local
+  log fails. A stopped monitor or missing local receipt does not establish a
+  GitHub failure. If either occurs, first recover current state and required
+  evidence from GitHub; do not replay a write merely because the local receipt
+  is missing.
 - On continuation, inspect the current worktree, remote refs, release identity
   and body, latest run attempts, and artifacts against those receipts. Reuse
   completed-stage evidence only while its relevant source and verification

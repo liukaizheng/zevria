@@ -1,8 +1,7 @@
-//! Structured tool-result metadata kept outside Rig model messages.
+//! Structured tool-result metadata kept outside model messages.
 
 use std::path::PathBuf;
 
-use rig_core::tool::ToolResult;
 use serde::{Deserialize, Serialize};
 
 use crate::{question::QuestionTerminalDisposition, subtask::SubtaskEntryMetadata};
@@ -129,37 +128,6 @@ pub struct WebSearchResultDetail {
     pub total_tokens: Option<u64>,
 }
 
-/// Cloneable Rig *call* extension carrying the assistant tool-call id into a
-/// dispatched tool. Tools that announce work to the frontend (the subtask
-/// tool) read it to correlate their events with the pending call row.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ToolCallId(pub String);
-
-impl rig_core::tool::ContextValue for ToolCallId {
-    const KEY: &'static str = "zevria.tool_call_id";
-}
-
-/// Live per-dispatch capabilities must never be serialized as Rig context data.
-/// Scopes keep cancellation, catalogs, and event channels local to the process.
-pub trait ToolContextRuntimeExt {
-    fn insert_scope<T: std::any::Any + Send + Sync>(&mut self, value: T);
-}
-
-impl ToolContextRuntimeExt for rig_core::tool::ToolContext {
-    fn insert_scope<T: std::any::Any + Send + Sync>(&mut self, value: T) {
-        *self = std::mem::take(self).with_scope(std::sync::Arc::new(value));
-    }
-}
-
-/// Rig result extension set by a running tool that observed turn
-/// cancellation and stopped before producing its ordinary result.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ToolCancelled;
-
-impl rig_core::tool::ContextValue for ToolCancelled {
-    const KEY: &'static str = "zevria.tool_cancelled";
-}
-
 /// Model-independent lifecycle outcome for one correlated tool result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -174,28 +142,14 @@ pub enum ToolCallOutcome {
     Partial,
 }
 
-impl From<&ToolResult> for ToolCallOutcome {
-    fn from(result: &ToolResult) -> Self {
-        if result.is_success() {
-            Self::Success
-        } else if result.is_skipped() {
-            Self::Skipped
-        } else if result.is_refused() {
-            Self::Denied
-        } else {
-            Self::Error
-        }
-    }
-}
-
 impl ToolCallOutcome {
     pub const fn is_success(self) -> bool {
         matches!(self, Self::Success)
     }
 }
 
-/// Exclusive tool-specific payload, also used as the cloneable Rig result
-/// extension. Its presence is independent of the call's lifecycle outcome.
+/// Exclusive tool-specific payload, also used as an in-process execution
+/// effect. Its presence is independent of the call's lifecycle outcome.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum ToolResultDetail {
@@ -210,10 +164,6 @@ pub enum ToolResultDetail {
     /// Terminal root-question semantics, including frontend errors. Malformed
     /// model calls and cancellation do not produce a question disposition.
     QuestionDisposition(QuestionTerminalDisposition),
-}
-
-impl rig_core::tool::ContextValue for ToolResultDetail {
-    const KEY: &'static str = "zevria.tool_result_detail";
 }
 
 impl ToolResultDetail {
@@ -260,7 +210,7 @@ impl ToolResultDetail {
     }
 }
 
-/// Display/persistence metadata correlated with one ordinary Rig tool result.
+/// Display/persistence metadata correlated with one ordinary tool result.
 ///
 /// This type deliberately has no conversion into `Message`, `Text`, or
 /// `ToolResultContent`; model history stores only the separate plain result
@@ -268,7 +218,7 @@ impl ToolResultDetail {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ToolResultMetadata {
-    /// Rig correlation handle, matching `ToolCall::id` and `ToolResult::call`.
+    /// Local correlation handle, matching `ToolCall::id` and `ToolResult::call`.
     pub id: String,
     /// Provider-issued call identifier, when the provider supplied one.
     pub call_id: Option<String>,
@@ -325,9 +275,9 @@ impl ToolResultMetadata {
 #[path = "tool_result_tests.rs"]
 mod tests;
 
-pub fn validate_tool_result_message(message: &rig_core::message::Message) -> anyhow::Result<()> {
+pub fn validate_tool_result_message(message: &crate::message::Message) -> anyhow::Result<()> {
     anyhow::ensure!(
-        matches!(message, rig_core::message::Message::User { content } if content.iter().any(|block| matches!(block, rig_core::message::UserContent::ToolResult(_)))),
+        matches!(message, crate::message::Message::User { content } if content.iter().any(|block| matches!(block, crate::message::UserContent::ToolResult(_)))),
         "tool-result sidecars require a user message containing tool results"
     );
     Ok(())

@@ -10,6 +10,7 @@ pub mod image_accounting;
 mod lock_file;
 pub mod logging;
 pub mod mcp;
+pub mod message;
 pub mod policy;
 pub mod process;
 pub mod question;

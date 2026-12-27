@@ -169,7 +169,7 @@ fn provisional_answers_emit_suffixes_then_authoritative_citation_segments() {
         "ordinary completion adds no display metadata"
     );
     let canonical =
-        rig_core::message::Message::assistant(format!("\u{1b}[31m{corrected}\u{1b}[0m"));
+        zevria_foundation::message::Message::assistant(format!("\u{1b}[31m{corrected}\u{1b}[0m"));
     let bound = streams.terminal_bound(turn, &canonical, Some(&attempt.id));
     assert!(
         bound.is_empty(),
@@ -246,7 +246,7 @@ fn repeated_attempt_revision_can_finish_an_ordinary_projection_and_its_binding()
     let incomplete = streams.display_snapshot(
         turn,
         AssistantStreamSnapshot {
-            message: Some(rig_core::message::Message::assistant("complete")),
+            message: Some(zevria_foundation::message::Message::assistant("complete")),
             attempt: Some(attempt.clone()),
         },
     );
@@ -259,7 +259,9 @@ fn repeated_attempt_revision_can_finish_an_ordinary_projection_and_its_binding()
     let complete = streams.display_snapshot(
         turn,
         AssistantStreamSnapshot {
-            message: Some(rig_core::message::Message::assistant("complete text")),
+            message: Some(zevria_foundation::message::Message::assistant(
+                "complete text",
+            )),
             attempt: Some(attempt.clone()),
         },
     );
@@ -270,7 +272,9 @@ fn repeated_attempt_revision_can_finish_an_ordinary_projection_and_its_binding()
             .display_snapshot(
                 turn,
                 AssistantStreamSnapshot {
-                    message: Some(rig_core::message::Message::assistant("complete text")),
+                    message: Some(zevria_foundation::message::Message::assistant(
+                        "complete text"
+                    )),
                     attempt: Some(attempt)
                 }
             )
@@ -280,7 +284,7 @@ fn repeated_attempt_revision_can_finish_an_ordinary_projection_and_its_binding()
 
 #[test]
 fn higher_revision_binds_a_caught_up_channel_and_reset_flushes_pending_coverage() {
-    use rig_core::message::Message;
+    use zevria_foundation::message::Message;
     let turn = TurnId::new(1);
     let mut attempt = attempt();
     attempt
@@ -327,7 +331,7 @@ fn higher_revision_binds_a_caught_up_channel_and_reset_flushes_pending_coverage(
 
 #[test]
 fn terminal_uses_the_completed_attempt_after_a_reset_and_a_late_failure() {
-    use rig_core::message::Message;
+    use zevria_foundation::message::Message;
     let turn = TurnId::new(1);
     let mut winning = attempt();
     winning.close(Outcome::Completed);

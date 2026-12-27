@@ -435,8 +435,11 @@ async fn search_http_error(
     )
     .await
     .unwrap_or_else(|_| "<error body read timed out>".into());
-    let error = rig_core::error::ProviderError::from_http_response(status, detail.clone())
-        .with_provider_request_id(request_id.clone());
+    let error = crate::protocol::ProviderError::Http {
+        status,
+        detail: detail.clone(),
+        request_id: request_id.clone(),
+    };
     if status == reqwest::StatusCode::UNAUTHORIZED && executor.api_key.is_refreshable() {
         return AttemptError::Terminal {
             error: anyhow::Error::from(error).context(rejected_after_refresh(

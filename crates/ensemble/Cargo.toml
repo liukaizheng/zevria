@@ -23,7 +23,6 @@ which = { workspace = true }
 [dev-dependencies]
 tempfile = { workspace = true }
 toml = { workspace = true }
-rig-core = { workspace = true }
 zevria-model = { workspace = true }
 
 [target.'cfg(windows)'.dev-dependencies]

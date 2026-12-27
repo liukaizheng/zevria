@@ -9,9 +9,9 @@ use crate::session::turn::tools::{
     BatchPlan, ToolExecutionScope, assistant_tool_calls, execute_planned_tool_calls,
 };
 use crate::session::workflow::plan::{PlanSubmissionGate, ensemble_plan_terminal_error};
-use rig_core::message::{Message, ToolCall};
 use std::collections::HashSet;
 use tokio::sync::mpsc;
+use zevria_foundation::message::{Message, ToolCall};
 use zevria_foundation::policy::{SessionMode, TurnPolicy};
 use zevria_foundation::tool_result::ToolResultDetail;
 use zevria_model::compaction::CompactionTrigger;

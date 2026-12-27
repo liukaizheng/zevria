@@ -1,7 +1,5 @@
 use super::*;
-use rig_agent::tool::Tool;
-#[cfg(test)]
-use zevria_foundation::ToolContextRuntimeExt;
+use zevria_tool_runtime::Tool;
 use zevria_tools::{LaunchSubtaskSpec, LaunchSubtaskType, LaunchSubtasksArgs, LaunchSubtasksTool};
 
 #[cfg(unix)]
@@ -22,8 +20,8 @@ async fn cancellation_and_supervisor_abort_quiesce_commands_before_workspace_reu
         let cancellation = CancellationToken::new();
         let token = cancellation.clone();
         let call = tokio::spawn(async move {
-            let mut context = ToolContext::new();
-            context.insert_scope(
+            let mut context = ToolContext::default();
+            context.turn = Some(
                 TurnContext::new(TurnId::new(1), SessionMode::Build, token)
                     .with_build_subtasks(true),
             );
@@ -66,8 +64,9 @@ async fn cancellation_and_supervisor_abort_quiesce_commands_before_workspace_reu
         assert!(result.is_err());
         assert_eq!(
             context
-                .result::<ToolResultDetail>()
-                .expect("result metadata decodes")
+                .effects
+                .detail
+                .clone()
                 .as_ref()
                 .and_then(|detail| detail.subtasks().first())
                 .and_then(|entry| entry.launch.as_ref())
@@ -78,12 +77,7 @@ async fn cancellation_and_supervisor_abort_quiesce_commands_before_workspace_reu
             Some("page")
         );
         if !abort {
-            assert!(
-                context
-                    .result::<zevria_foundation::ToolCancelled>()
-                    .expect("result metadata decodes")
-                    .is_some()
-            );
+            assert!(context.effects.cancelled);
         }
         // Aborting the JoinSet drops its unresolved oneshot immediately, but
         // the separately owned execution keeps the reservation until cleanup.
@@ -114,7 +108,6 @@ async fn cancellation_and_supervisor_abort_quiesce_commands_before_workspace_reu
                 json!({"file_path":"result","content":"new owner"})
             )
             .await
-            .0
             .is_success()
         );
         assert!(
@@ -124,7 +117,6 @@ async fn cancellation_and_supervisor_abort_quiesce_commands_before_workspace_reu
                 json!({"command":"touch release; sleep 0.15; cat result"})
             )
             .await
-            .0
             .output()
             .render()
             .contains("new owner")
@@ -305,8 +297,8 @@ async fn build_tools_execute_with_inherited_guidance_and_persist_artifacts_and_b
     std::fs::write(root.path().join("AGENTS.md"), "LATE_GUIDANCE_MUST_NOT_LOAD").unwrap();
     let tool = LaunchSubtasksTool::new(channels.launcher.clone(), root.path().to_path_buf());
     let call = tokio::spawn(async move {
-        let mut context = ToolContext::new();
-        context.insert_scope(
+        let mut context = ToolContext::default();
+        context.turn = Some(
             TurnContext::new(TurnId::new(1), SessionMode::Build, CancellationToken::new())
                 .with_build_subtasks(true),
         );
@@ -368,8 +360,9 @@ async fn build_tools_execute_with_inherited_guidance_and_persist_artifacts_and_b
     let (result, context) = call.await.unwrap();
     assert!(result.unwrap().contains("workspace: page"));
     let metadata = context
-        .result::<ToolResultDetail>()
-        .expect("result metadata decodes")
+        .effects
+        .detail
+        .clone()
         .as_ref()
         .and_then(|detail| detail.subtasks().first())
         .and_then(|entry| entry.launch.as_ref())

@@ -11,7 +11,7 @@ fn long_history_frame_cost() {
         app.seed_history_entry(history_message(if i % 2 == 0 {
             Message::user(format!("Inspect fixture {i}: 中文 e\u{301} 🧪"))
         } else {
-            Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+            Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
                 AssistantContent::text(format!(
                     "**Fixture {i}** has a wrapped explanation with `trim()` and a path.\n\n```rust\nfn inspect(s: &str) -> bool {{ s.trim().is_empty() }}\n```"
                 )),

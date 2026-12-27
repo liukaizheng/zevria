@@ -1,5 +1,5 @@
 use super::*;
-use rig_core::message::{AssistantContent, ToolFunction, ToolName, ToolResultContent};
+use zevria_foundation::message::{AssistantContent, ToolFunction, ToolName, ToolResultContent};
 use zevria_model::ModelInputIdentity;
 
 #[tokio::test]

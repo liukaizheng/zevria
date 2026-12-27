@@ -1,8 +1,8 @@
-use rig_agent::tool::{Tool, ToolContext};
-use rig_core::tool::ToolExecutionError;
 use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 use zevria_foundation::CREATE_PLAN_TOOL_NAME;
+use zevria_tool_runtime::ToolExecutionError;
+use zevria_tool_runtime::{Tool, ToolContext};
 use zevria_workflow::{MAX_PLAN_ARTIFACT_BYTES, PlanValidationError, validate_draft_markdown};
 
 use crate::plan_authoring;

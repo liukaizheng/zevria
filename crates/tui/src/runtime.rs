@@ -591,7 +591,7 @@ mod shortcuts_tests {
                 views.apply(SessionEvent::Turn(TurnEvent::Started {
                     turn_id: TurnId::new(1),
                     mode: SessionMode::Build,
-                    message: rig_core::message::Message::user("Run checks"),
+                    message: zevria_foundation::message::Message::user("Run checks"),
                     file_selections: Default::default(),
                     references: Vec::new(),
                 }));

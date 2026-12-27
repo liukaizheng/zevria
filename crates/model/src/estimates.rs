@@ -1,6 +1,6 @@
 use crate::{ContextTokenEstimate, ModelProfileRef, ModelRequestItem, estimate_message_tokens};
-use rig_core::message::{AssistantContent, Message};
 use zevria_foundation::image_accounting::ImageAccountingPolicy;
+use zevria_foundation::message::{AssistantContent, Message};
 pub fn estimate_model_request_item(item: ModelRequestItem<'_>) -> ContextTokenEstimate {
     match item {
         ModelRequestItem::AdditionalTools(tools) => {

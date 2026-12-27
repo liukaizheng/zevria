@@ -1,8 +1,8 @@
 #[cfg(test)]
 mod tests {
     use crate::{ModelProfileRef, ModelResponse, ProviderReplay, transcript::TranscriptItem};
-    use rig_core::message::{AssistantContent, Message};
     use serde_json::json;
+    use zevria_foundation::message::{AssistantContent, Message};
     use zevria_model::MessageRecord;
     use zevria_model::provider_replay::count_canonical_derivations;
 
@@ -60,7 +60,8 @@ mod tests {
     }
 
     fn text_ptr(message: &Message) -> *const u8 {
-        let Message::Assistant(rig_core::message::AssistantMessage { content, .. }) = message
+        let Message::Assistant(zevria_foundation::message::AssistantMessage { content, .. }) =
+            message
         else {
             panic!("assistant")
         };

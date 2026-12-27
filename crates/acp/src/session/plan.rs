@@ -353,9 +353,9 @@ impl LiveSession {
                             }));
                         }
                         SessionEvent::Turn(TurnEvent::Completed { message, .. }) => {
-                            if let rig_core::message::Message::Assistant(assistant) = message {
+                            if let zevria_foundation::message::Message::Assistant(assistant) = message {
                                 let text = assistant.content.iter().filter_map(|part| match part {
-                                    rig_core::message::AssistantContent::Text(text) => Some(text.text.as_str()),
+                                    zevria_foundation::message::AssistantContent::Text(text) => Some(text.text.as_str()),
                                     _ => None,
                                 }).collect::<Vec<_>>().join("\n");
                                 let _ = self.send_update(agent_client_protocol::v1::schema::SessionUpdate::AgentMessageChunk(crate::project::content_chunk(text, format!("implementation-{session_id}"))));

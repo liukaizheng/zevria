@@ -1,0 +1,19 @@
+[package]
+name = "zevria-tool-runtime"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+zevria-foundation = { workspace = true }
+zevria-model = { workspace = true }
+zevria-workflow = { workspace = true }
+zevria-session-api = { workspace = true }
+zevria-instructions = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }

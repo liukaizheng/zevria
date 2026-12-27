@@ -4,11 +4,11 @@ use crate::{
     error::{ApiError, ErrorKind},
     usage::Usage,
 };
-use rig_core::message::Message;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use zevria_foundation::ModelProfileRef;
+use zevria_foundation::message::Message;
 use zevria_model::RetryCategory;
 use zevria_model::{ProviderReplay, ReplayMessage, anthropic::ContentBlock};
 

@@ -98,10 +98,6 @@ use std::{
     },
 };
 
-use rig_agent::tool::{
-    Tool, ToolContext,
-    server::{ToolServer, ToolServerHandle},
-};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -140,6 +136,7 @@ use zevria_session_api::SessionEvent;
 use zevria_session_api::SessionEventReceiver;
 use zevria_session_api::SessionUpdate;
 use zevria_session_api::session_event_channel;
+use zevria_tool_runtime::{Registry, RegistryBuilder, Tool, ToolContext};
 use zevria_transcript::transcript;
 use zevria_transcript::transcript::TranscriptItem;
 use zevria_transcript::transcript::TranscriptWriter;
@@ -603,7 +600,7 @@ async fn connect_http_test_provider_with_options(
 async fn capture_http_request_with_options(
     compatibility: ResponsesCompatibilityConfig,
     additional_params: BTreeMap<String, Value>,
-    tools: ToolServerHandle,
+    tools: Registry,
 ) -> CapturedHttpRequest {
     let declared = declarations(&tools, None);
     let listener = TcpListener::bind("127.0.0.1:0")
@@ -787,8 +784,35 @@ async fn send_json(socket: &mut WebSocketStream<TcpStream>, value: Value) {
 }
 
 struct CapturedHttpRequest {
+    raw: String,
     headers: String,
     body: Value,
+}
+
+/// One fixture line per actual transport payload. Newlines separating
+/// fixture records are not transmitted. Never reserialize the received JSON.
+fn assert_wire_bytes(requests: impl IntoIterator<Item = impl AsRef<str>>, fixture: &str) {
+    let mut expected = fixture.lines();
+    for (index, request) in requests.into_iter().enumerate() {
+        let actual = request.as_ref().as_bytes();
+        let reference = expected
+            .next()
+            .expect("unexpected extra request")
+            .as_bytes();
+        if actual != reference {
+            let offset = actual
+                .iter()
+                .zip(reference)
+                .position(|(a, b)| a != b)
+                .unwrap_or(actual.len().min(reference.len()));
+            panic!(
+                "request {index} diverges at byte {offset}: expected {:?}, got {:?}",
+                reference.get(offset),
+                actual.get(offset)
+            );
+        }
+    }
+    assert!(expected.next().is_none(), "missing request");
 }
 
 async fn receive_http_headers(stream: &mut TcpStream) -> String {
@@ -832,7 +856,11 @@ async fn receive_http_json(stream: &mut TcpStream) -> CapturedHttpRequest {
     }
     let body = serde_json::from_slice(&bytes[header_end..header_end + content_length])
         .expect("JSON HTTP body");
-    CapturedHttpRequest { headers, body }
+    CapturedHttpRequest {
+        headers,
+        body,
+        raw: String::from_utf8(bytes[header_end..header_end + content_length].to_vec()).unwrap(),
+    }
 }
 
 fn sse_data(data: impl AsRef<str>) -> String {
@@ -1957,21 +1985,17 @@ impl Tool for PolicyWriteTool {
     }
 }
 
-fn declarations(
-    tools: &ToolServerHandle,
-    allowed: Option<&[String]>,
-) -> zevria_model::ToolDeclarations {
-    zevria_model::ToolDeclarations::from_definitions(tools.snapshot().definitions(), |tool| {
+fn declarations(tools: &Registry, allowed: Option<&[String]>) -> zevria_model::ToolDeclarations {
+    tools.snapshot().declarations(|tool| {
         allowed.is_none_or(|names| names.iter().any(|name| name == tool.name.as_str()))
     })
-    .unwrap()
 }
 
-fn policy_tools() -> ToolServerHandle {
-    ToolServer::new()
+fn policy_tools() -> Registry {
+    RegistryBuilder::new()
         .tool(PolicyCommandTool)
         .tool(PolicyWriteTool)
-        .run()
+        .build()
 }
 
 #[tokio::test]
@@ -2160,7 +2184,7 @@ async fn gateway_specific_responses_parameters_merge_into_the_prepared_snapshot(
     let request = capture_http_request_with_options(
         ResponsesCompatibilityConfig::default(),
         additional_params,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
     )
     .await
     .body;
@@ -2423,14 +2447,14 @@ fn terminal_replay_is_authoritative_over_the_streaming_preview() {
             "annotations": [{"type": "citation", "source": "terminal"}]
         }),
     );
-    let expected = Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+    let expected = Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
         AssistantContent::Text(text),
     ]));
 
     assert_eq!(actual, expected);
     assert_eq!(
         attempt_message(&state),
-        Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+        Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
             AssistantContent::text("draft")
         ])),
         "the accumulator remains only an in-flight preview"
@@ -2530,7 +2554,9 @@ async fn foreign_replay_uses_portable_text_and_correlated_tool_projection() {
         ],
     );
     let canonical = replay.to_message().expect("canonical foreign message");
-    let Message::Assistant(rig_core::message::AssistantMessage { content, .. }) = &canonical else {
+    let Message::Assistant(zevria_foundation::message::AssistantMessage { content, .. }) =
+        &canonical
+    else {
         panic!("canonical replay must be assistant history");
     };
     let call = content
@@ -2541,12 +2567,14 @@ async fn foreign_replay_uses_portable_text_and_correlated_tool_projection() {
         })
         .expect("canonical tool call");
     let result = Message::User {
-        content: vec![rig_core::message::UserContent::ToolResult(
-            rig_core::message::ToolResult {
+        content: vec![zevria_foundation::message::UserContent::ToolResult(
+            zevria_foundation::message::ToolResult {
                 call: call.id,
                 is_error: false,
                 name: call.function.name,
-                content: vec![rig_core::message::ToolResultContent::text("tool output")],
+                content: vec![zevria_foundation::message::ToolResultContent::text(
+                    "tool output",
+                )],
             },
         )],
     };
@@ -2715,7 +2743,7 @@ fn reasoning_preview_matches_canonical_replay_order() {
 
     assert_eq!(
         attempt_message(&state),
-        Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+        Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
             AssistantContent::Reasoning(message_reasoning(
                 Some("rs_enc".to_string()),
                 vec![ReasoningContent::Encrypted("cipher draft".to_string())],
@@ -2737,7 +2765,7 @@ fn reasoning_preview_matches_canonical_replay_order() {
 
     assert_eq!(
         attempt_message(&state),
-        Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+        Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
             AssistantContent::Reasoning(message_reasoning(
                 Some("rs_enc".to_string()),
                 vec![
@@ -2765,7 +2793,7 @@ fn reasoning_preview_matches_canonical_replay_order() {
 
     assert_eq!(
         attempt_message(&state),
-        Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+        Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
             AssistantContent::Reasoning(message_reasoning(
                 Some("rs_enc".to_string()),
                 vec![
@@ -2802,7 +2830,7 @@ fn reasoning_preview_matches_canonical_replay_order() {
         output_text_delta_at("answer", 5, 1, "msg_enc"),
     );
 
-    let expected = Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+    let expected = Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
         AssistantContent::Reasoning(message_reasoning(
             Some("rs_enc".to_string()),
             vec![
@@ -2879,7 +2907,8 @@ fn malformed_streamed_tool_arguments_are_preserved_for_a_tool_failure() {
     let message = accumulator
         .assistant_message()
         .expect("malformed arguments should remain a tool call");
-    let Message::Assistant(rig_core::message::AssistantMessage { content, .. }) = message else {
+    let Message::Assistant(zevria_foundation::message::AssistantMessage { content, .. }) = message
+    else {
         panic!("expected assistant message");
     };
     let Some(AssistantContent::ToolCall(call)) = content.first() else {
@@ -3384,7 +3413,7 @@ async fn run_turn_chains_incrementally_and_ignores_late_done() {
     .expect("first turn should complete");
     assert_eq!(
         attempt_message(&state),
-        Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+        Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
             AssistantContent::text("first answer")
         ]))
     );
@@ -3402,7 +3431,7 @@ async fn run_turn_chains_incrementally_and_ignores_late_done() {
     .expect("second turn should complete");
     assert_eq!(
         attempt_message(&state),
-        Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+        Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
             AssistantContent::text("second answer")
         ]))
     );
@@ -3727,7 +3756,7 @@ async fn a_done_completion_leaves_completed_usage_publication_to_core() {
     );
     assert_eq!(
         attempt_message(&state),
-        Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+        Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
             AssistantContent::text("answer")
         ]))
     );
@@ -3827,7 +3856,7 @@ async fn provider_reconnects_and_replays_prompt_after_idle_drop() {
 
     assert_eq!(
         attempt_message(&state),
-        Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+        Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
             AssistantContent::text("recovered answer")
         ]))
     );
@@ -3948,7 +3977,7 @@ async fn relayed_upstream_disconnect_reconnects_and_replays_prompt() {
 
     assert_eq!(
         attempt_message(&state),
-        Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+        Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
             AssistantContent::text("recovered answer")
         ]))
     );
@@ -4081,7 +4110,7 @@ async fn reconnect_replays_full_history_without_a_stale_id_round_trip() {
 
     assert_eq!(
         attempt_message(&state),
-        Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+        Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
             AssistantContent::text("recovered answer")
         ]))
     );
@@ -4227,7 +4256,7 @@ async fn run_turn_retries_missing_response_id_with_full_history_once() {
 
     assert_eq!(
         attempt_message(&state),
-        Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+        Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
             AssistantContent::text("recovered answer")
         ]))
     );
@@ -4742,11 +4771,11 @@ async fn stalled_continuation_does_not_repeat_completed_tools_or_execute_partial
     });
 
     let executions = Arc::new(AtomicUsize::new(0));
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(CountTool {
             executions: executions.clone(),
         })
-        .run();
+        .build();
     let (socket, _) = connect_async(&url).await.expect("client should connect");
     let responses_url = OpenAiResponseEndpoints::parse(&url)
         .expect("test endpoint")
@@ -4845,7 +4874,9 @@ async fn stalled_continuation_does_not_repeat_completed_tools_or_execute_partial
     assert_eq!(
         engine.history().last(),
         Some(&Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![AssistantContent::text("finished once")])
+            zevria_foundation::message::AssistantMessage::new(vec![AssistantContent::text(
+                "finished once"
+            )])
         ))
     );
     server.await.expect("server task should finish");
@@ -5853,7 +5884,7 @@ async fn turn_survives_repeated_drops_within_the_recovery_budget() {
 
     assert_eq!(
         attempt_message(&state),
-        Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+        Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
             AssistantContent::text("made it through")
         ]))
     );
@@ -6053,7 +6084,7 @@ async fn a_healthy_socket_remains_incremental_after_more_than_sixty_seconds_idle
     );
     assert_eq!(
         attempt_message(&state),
-        Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+        Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
             AssistantContent::text("fresh socket answer")
         ]))
     );
@@ -6232,7 +6263,7 @@ async fn http_response_done_completes_with_native_output_and_usage() {
     );
     assert_eq!(
         attempt_message(&state),
-        Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+        Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
             AssistantContent::text("done answer")
         ]))
     );
@@ -6513,7 +6544,7 @@ async fn http_retries_server_errors_and_partial_stream_loss_with_identical_reque
 
     assert_eq!(
         attempt_message(&state),
-        Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+        Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
             AssistantContent::text("clean answer")
         ]))
     );
@@ -6680,7 +6711,7 @@ async fn http_idle_timeout_retries_even_after_unknown_event() {
 
     assert_eq!(
         attempt_message(&state),
-        Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+        Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
             AssistantContent::text("finished")
         ]))
     );
@@ -6937,7 +6968,7 @@ async fn startup_websocket_426_immediately_selects_sticky_http() {
     assert_eq!(continuation_response_id(&openai), None);
     assert_eq!(
         attempt_message(&state),
-        Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+        Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
             AssistantContent::text("HTTP selected")
         ]))
     );
@@ -7039,7 +7070,7 @@ async fn exhausted_websocket_retries_fall_back_with_full_input_and_remain_http()
     assert_eq!(openai.transport(), OpenAiTransport::Http);
     assert_eq!(
         attempt_message(&state),
-        Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+        Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
             AssistantContent::text("sticky answer")
         ]))
     );
@@ -7183,8 +7214,8 @@ async fn http_tool_followup_replays_complete_native_history_without_continuation
         vec![native_call]
     );
     state.history.push(Message::tool_result(
-        rig_core::message::CallId::from_wire("call_http_tool"),
-        rig_core::message::ToolName::new("count_once").expect("nonempty tool name"),
+        zevria_foundation::message::CallId::from_wire("call_http_tool"),
+        zevria_foundation::message::ToolName::new("count_once").expect("nonempty tool name"),
         "counted",
     ));
     state.history_replays.push(None);
@@ -7212,7 +7243,7 @@ async fn http_tool_followup_replays_complete_native_history_without_continuation
     }
     assert_eq!(
         attempt_message(&state),
-        Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+        Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
             AssistantContent::text("tool finished")
         ]))
     );
@@ -7330,11 +7361,11 @@ async fn http_only_responses_gateway_supports_arbitrary_models_tools_and_replay(
     });
 
     let executions = Arc::new(AtomicUsize::new(0));
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(CountTool {
             executions: executions.clone(),
         })
-        .run();
+        .build();
     let config = TestProviderConfig {
         base_url: format!("http://{address}/gateway/v1/responses?deployment=compat"),
         api_key: "gateway-secret".to_string(),
@@ -7445,7 +7476,7 @@ async fn http_only_responses_gateway_supports_arbitrary_models_tools_and_replay(
     assert_eq!(
         engine.history().last(),
         Some(&Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![AssistantContent::text(
+            zevria_foundation::message::AssistantMessage::new(vec![AssistantContent::text(
                 "Gateway complete"
             )])
         ))
@@ -7465,7 +7496,7 @@ async fn http_only_responses_gateway_supports_arbitrary_models_tools_and_replay(
     assert_eq!(replays[0].items, vec![reasoning, call]);
     assert_eq!(
         replays[1].to_message().expect("final replay projection"),
-        Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+        Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
             AssistantContent::text("Gateway complete")
         ]))
     );
@@ -8214,7 +8245,7 @@ async fn failed_profile_does_not_poison_another_router_slot() {
         .expect("Build profile remains healthy");
     assert_eq!(
         response.message(),
-        &Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+        &Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
             AssistantContent::text("healthy")
         ]))
     );
@@ -8552,11 +8583,11 @@ async fn incident_prefix_flow(developer_messages: bool, cached_tokens: [u64; 4])
         requests
     });
     let executions = Arc::new(AtomicUsize::new(0));
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(CountTool {
             executions: executions.clone(),
         })
-        .run();
+        .build();
     let (socket, _) = connect_async(&url).await.unwrap();
     let mut provider = test_session_with_url(&url, socket, None);
     provider.compatibility.developer_messages = developer_messages;

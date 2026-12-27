@@ -15,8 +15,8 @@ fn jobs() -> CommandJobs {
     )
 }
 async fn start(tool: &CommandTool, command: &str) -> CommandJobId {
-    let mut context = ToolContext::new();
-    context.insert_scope(TurnContext::new(
+    let mut context = ToolContext::default();
+    context.turn = Some(TurnContext::new(
         TurnId::new(7),
         SessionMode::Build,
         Default::default(),
@@ -34,7 +34,7 @@ async fn start(tool: &CommandTool, command: &str) -> CommandJobId {
     .await
     .unwrap()
     .unwrap();
-    let detail = context.result::<ToolResultDetail>().unwrap().unwrap();
+    let detail = context.effects.detail.clone().unwrap();
     let id = detail.command_job().unwrap().id.clone();
     assert_eq!(
         result,
@@ -47,7 +47,7 @@ async fn start(tool: &CommandTool, command: &str) -> CommandJobId {
 async fn status(jobs: &CommandJobs, id: &CommandJobId, wait: Option<u64>) -> String {
     CommandStatusTool::new(jobs.clone())
         .call(
-            &mut ToolContext::new(),
+            &mut ToolContext::default(),
             CommandStatusArgs {
                 id: Some(id.to_string()),
                 wait_seconds: wait,
@@ -68,7 +68,7 @@ async fn background_returns_promptly_incremental_output_cap_and_no_footers() {
     .await;
     assert!(
         tool.call(
-            &mut ToolContext::new(),
+            &mut ToolContext::default(),
             CommandArgs {
                 command: "sleep 10".into(),
                 background: Some(true)
@@ -96,7 +96,7 @@ async fn background_returns_promptly_incremental_output_cap_and_no_footers() {
         .unwrap();
     let result = tool
         .call(
-            &mut ToolContext::new(),
+            &mut ToolContext::default(),
             CommandArgs {
                 command: "printf other".into(),
                 background: None,
@@ -111,7 +111,7 @@ async fn background_returns_promptly_incremental_output_cap_and_no_footers() {
     assert_eq!(pending[0].origin, Some(TurnId::new(7)));
     let result = tool
         .call(
-            &mut ToolContext::new(),
+            &mut ToolContext::default(),
             CommandArgs {
                 command: "printf other".into(),
                 background: None,
@@ -133,7 +133,7 @@ async fn terminate_and_shutdown_kill_descendants() {
     let id = start(&tool, "(sleep 0.5; printf leak > leak) & sleep 10").await;
     let result = CommandTerminateTool::new(jobs.clone())
         .call(
-            &mut ToolContext::new(),
+            &mut ToolContext::default(),
             CommandTerminateArgs { id: id.to_string() },
         )
         .await
@@ -143,7 +143,7 @@ async fn terminate_and_shutdown_kill_descendants() {
     )));
     let already_finished = CommandTerminateTool::new(jobs.clone())
         .call(
-            &mut ToolContext::new(),
+            &mut ToolContext::default(),
             CommandTerminateArgs { id: id.to_string() },
         )
         .await
@@ -164,8 +164,8 @@ async fn user_terminate_and_move_do_not_cancel_turn() {
         let token = tokio_util::sync::CancellationToken::new();
         let turn = TurnContext::new(TurnId::new(1), SessionMode::Build, token.clone());
         let worker = tokio::spawn(async move {
-            let mut context = ToolContext::new();
-            context.insert_scope(turn);
+            let mut context = ToolContext::default();
+            context.turn = Some(turn);
             let result = tool
                 .call(
                     &mut context,
@@ -210,7 +210,7 @@ async fn user_terminate_and_move_do_not_cancel_turn() {
             let result = result.unwrap();
             assert!(result.starts_with(&format!("id: {id}\nstatus: running\nduration: ")));
             assert!(result.contains("\nnote: the user moved this command to the background;"));
-            assert!(context.result::<ToolResultDetail>().unwrap().is_some());
+            assert!(context.effects.detail.clone().is_some());
             assert!(status(&jobs, &id, Some(5)).await.contains("done"));
         } else {
             let error = result.unwrap_err();
@@ -239,7 +239,7 @@ async fn lists_share_job_lines_and_do_not_consume_unread_streams() {
     .await;
     let list = CommandStatusTool::new(jobs.clone())
         .call(
-            &mut ToolContext::new(),
+            &mut ToolContext::default(),
             CommandStatusArgs {
                 id: None,
                 wait_seconds: None,
@@ -276,7 +276,7 @@ async fn lists_share_job_lines_and_do_not_consume_unread_streams() {
     assert_eq!(jobs.pending_completions().len(), 1);
     CommandStatusTool::new(jobs.clone())
         .call(
-            &mut ToolContext::new(),
+            &mut ToolContext::default(),
             CommandStatusArgs {
                 id: None,
                 wait_seconds: None,
@@ -315,7 +315,7 @@ async fn interrupted_error_keeps_its_variant_and_does_not_consume_completions() 
     let tool = CommandTool::with_jobs(PathBuf::from("."), jobs.clone());
     let error = tool
         .call(
-            &mut ToolContext::new(),
+            &mut ToolContext::default(),
             CommandArgs {
                 command: "sleep 10".into(),
                 background: None,
@@ -333,7 +333,7 @@ async fn interrupted_error_keeps_its_variant_and_does_not_consume_completions() 
     );
     let next = CommandStatusTool::new(jobs)
         .call(
-            &mut ToolContext::new(),
+            &mut ToolContext::default(),
             CommandStatusArgs {
                 id: None,
                 wait_seconds: None,
@@ -376,7 +376,7 @@ async fn command_status_wait_is_capped_without_stopping_the_job() {
         let report = tokio::time::timeout(
             Duration::from_secs(expected_seconds + 1),
             tool.call(
-                &mut ToolContext::new(),
+                &mut ToolContext::default(),
                 CommandStatusArgs {
                     id: Some(id.to_string()),
                     wait_seconds,
@@ -422,8 +422,8 @@ async fn cancelling_status_wait_leaves_job_running_and_background_survives_turn(
     let tool = CommandTool::with_jobs(PathBuf::from("."), jobs.clone());
     let id = start(&tool, "sleep 10").await;
     let token = tokio_util::sync::CancellationToken::new();
-    let mut context = ToolContext::new();
-    context.insert_scope(TurnContext::new(
+    let mut context = ToolContext::default();
+    context.turn = Some(TurnContext::new(
         TurnId::new(1),
         SessionMode::Plan,
         token.clone(),
@@ -440,7 +440,7 @@ async fn cancelling_status_wait_leaves_job_running_and_background_survives_turn(
         .await
         .unwrap_err();
     assert!(matches!(error, CommandError::Cancelled { .. }));
-    assert!(context.result::<ToolCancelled>().unwrap().is_some());
+    assert!(context.effects.cancelled);
     assert_eq!(
         jobs.snapshot(&id).unwrap().status,
         CommandJobStatus::Running

@@ -7,8 +7,8 @@ use crate::session::turn::execution::{
     AcceptedKind, AcceptedTurn, Failure, Rejection, TurnCompletion,
 };
 use futures_util::FutureExt as _;
-use rig_core::message::Message;
 use std::{collections::HashSet, sync::Arc};
+use zevria_foundation::message::Message;
 use zevria_foundation::policy::{SessionMode, TurnPolicy};
 use zevria_foundation::task::TaskList;
 use zevria_instructions::ImplementationReviewKind;

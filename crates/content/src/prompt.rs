@@ -14,11 +14,11 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use image::{
     AnimationDecoder as _, ImageDecoder as _, ImageEncoder as _, ImageFormat, ImageReader, Limits,
 };
-use rig_core::message::{
-    DocumentSourceKind, ImageMediaType, Message, ToolResultContent, UserContent,
-};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 use sha2::{Digest as _, Sha256};
+use zevria_foundation::message::{
+    DocumentSourceKind, ImageMediaType, Message, ToolResultContent, UserContent,
+};
 
 pub const MAX_PROMPT_IMAGES: usize = 8;
 pub const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
@@ -131,6 +131,8 @@ impl PromptImage {
         if data.len() > MAX_BASE64_BYTES {
             return Err(PromptError("image exceeds the 5 MiB encoded-byte limit"));
         }
+        #[cfg(feature = "test-support")]
+        crate::test_support::record_image_decode();
         let bytes = STANDARD
             .decode(data)
             .map_err(|_| PromptError("invalid image base64"))?;
@@ -235,6 +237,11 @@ impl PromptImage {
         ToolResultContent::image_base64(data, Some(self.0.raster.media_type()), None)
     }
     pub fn from_user_content(content: &UserContent) -> Result<Self, PromptError> {
+        let (mime, data) = Self::embedded_parts(content)?;
+        Self::from_base64(mime, data)
+    }
+
+    fn embedded_parts(content: &UserContent) -> Result<(&'static str, &str), PromptError> {
         let UserContent::Image(image) = content else {
             return Err(PromptError("expected an image content block"));
         };
@@ -251,7 +258,7 @@ impl PromptImage {
             _ => return Err(PromptError("unsupported or missing image MIME type")),
         };
         match &image.data {
-            DocumentSourceKind::Base64(data) => Self::from_base64(mime, data),
+            DocumentSourceKind::Base64(data) => Ok((mime, data)),
             _ => Err(PromptError(
                 "only embedded base64 images can be edited; image URLs and paths are never loaded",
             )),
@@ -685,13 +692,18 @@ impl UserPrompt {
     pub fn validate_images<'a>(
         images: impl IntoIterator<Item = &'a PromptImage>,
     ) -> Result<(), PromptError> {
+        Self::validate_image_sizes(images.into_iter().map(|image| Ok(image.encoded_len())))
+    }
+    fn validate_image_sizes(
+        sizes: impl Iterator<Item = Result<usize, PromptError>>,
+    ) -> Result<(), PromptError> {
         let mut bytes = 0usize;
-        for (index, image) in images.into_iter().enumerate() {
+        for (index, size) in sizes.enumerate() {
             if index >= MAX_PROMPT_IMAGES {
                 return Err(PromptError("a prompt may contain at most eight images"));
             }
             bytes = bytes
-                .checked_add(image.encoded_len())
+                .checked_add(size?)
                 .ok_or(PromptError("image byte count overflow"))?;
             if bytes > MAX_PROMPT_IMAGE_BYTES {
                 return Err(PromptError(
@@ -712,6 +724,36 @@ impl UserPrompt {
             .collect::<Vec<_>>();
         Message::User { content }
     }
+    /// For re-encoding a validated prompt only. Check role, block kinds, MIME,
+    /// and byte limits without allocating, hashing or decoding the raster.
+    /// Untrusted input (including transcript reads) must use `from_message`.
+    pub fn validate_message_structure(message: &Message) -> Result<(), PromptError> {
+        let Message::User { content } = message else {
+            return Err(PromptError("only user messages can be recalled as prompts"));
+        };
+        Self::validate_image_sizes(content.iter().filter_map(|block| match block {
+            UserContent::Text(text) if text.native.is_none() => None,
+            UserContent::Image(_) => {
+                Some(PromptImage::embedded_parts(block).and_then(|(_, data)| {
+                    // PromptImage emits canonical, padded base64.
+                    if data.is_empty() || !data.len().is_multiple_of(4) {
+                        return Err(PromptError("invalid image base64 length"));
+                    }
+                    let padding =
+                        usize::from(data.ends_with('=')) + usize::from(data.ends_with("=="));
+                    let bytes = data.len() / 4 * 3 - padding;
+                    if bytes > MAX_IMAGE_BYTES {
+                        return Err(PromptError("image exceeds the 5 MiB encoded-byte limit"));
+                    }
+                    Ok(bytes)
+                }))
+            }
+            _ => Some(Err(PromptError(
+                "user message contains unsupported content; cannot recall losslessly",
+            ))),
+        }))
+    }
+
     pub fn from_message(message: &Message) -> Result<Self, PromptError> {
         let Message::User { content } = message else {
             return Err(PromptError("only user messages can be recalled as prompts"));
@@ -719,7 +761,7 @@ impl UserPrompt {
         let blocks = content
             .iter()
             .map(|block| match block {
-                UserContent::Text(text) if text.native.is_none() && text.citations().is_empty() => {
+                UserContent::Text(text) if text.native.is_none() => {
                     Ok(PromptBlock::Text(text.text.clone()))
                 }
                 UserContent::Image(_) => {
@@ -841,9 +883,9 @@ mod tests {
         assert_eq!(content.data, DocumentSourceKind::Base64(image.base64()));
         assert!(content.detail.is_none());
         assert!(content.native.is_none());
-        let message = Message::tool_results(vec![rig_core::message::ToolResult {
-            call: rig_core::message::CallId::from_wire("image"),
-            name: rig_core::message::ToolName::new("read_image").unwrap(),
+        let message = Message::tool_results(vec![zevria_foundation::message::ToolResult {
+            call: zevria_foundation::message::CallId::from_wire("image"),
+            name: zevria_foundation::message::ToolName::new("read_image").unwrap(),
             content: vec![ToolResultContent::text("summary"), block],
             is_error: false,
         }]);
@@ -857,9 +899,9 @@ mod tests {
         ));
         assert!(!message_contains_images(&Message::user("text only")));
         assert!(!message_contains_images(&Message::tool_results(vec![
-            rig_core::message::ToolResult {
-                call: rig_core::message::CallId::from_wire("text"),
-                name: rig_core::message::ToolName::new("echo").unwrap(),
+            zevria_foundation::message::ToolResult {
+                call: zevria_foundation::message::CallId::from_wire("text"),
+                name: zevria_foundation::message::ToolName::new("echo").unwrap(),
                 content: vec![ToolResultContent::text("text only")],
                 is_error: false,
             }

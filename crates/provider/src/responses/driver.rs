@@ -8,11 +8,11 @@ use crate::{
 
 use crate::accumulator::AttemptState;
 use crate::http::diagnostic_detail;
+use crate::protocol::ProviderError as CompletionError;
 use crate::recovery::AttemptError;
 use crate::recovery::ProgressClock;
 use crate::telemetry::RequestTelemetry;
 use crate::websocket_session::OpenAiWebSocketTerminalCategory;
-use rig_core::error::ProviderError as CompletionError;
 use zevria_model::RetryCategory;
 use zevria_model::{ModelResponse, TokenUsage, openai::ResponseStatus};
 use zevria_responses::{

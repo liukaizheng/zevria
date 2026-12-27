@@ -1,9 +1,9 @@
 //! Provider-neutral ensemble workflow contracts and durable ACP worker logs.
 
-use rig_core::message::Message;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fmt};
 use uuid::Uuid;
+use zevria_foundation::message::Message;
 
 use crate::{WorkerControlResult, WorkerReviewEvent};
 

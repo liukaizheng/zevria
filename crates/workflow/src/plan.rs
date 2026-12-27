@@ -6,9 +6,9 @@
 
 use std::fmt;
 
-use rig_core::message::{Message, UserContent};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+use zevria_foundation::message::{Message, UserContent};
 
 use crate::{
     AgentRunId, EnsembleRunId, ImplementationReviewRecord, PlanFixId, PlanImplementationId,
@@ -200,10 +200,6 @@ impl<'de> Deserialize<'de> for PlanCandidate {
         Self::validate(fields.title, fields.markdown, MAX_PLAN_ARTIFACT_BYTES)
             .map_err(serde::de::Error::custom)
     }
-}
-
-impl rig_core::tool::ContextValue for PlanCandidate {
-    const KEY: &'static str = "zevria.plan_candidate";
 }
 
 impl PlanCandidate {
@@ -666,20 +662,16 @@ mod tests {
     }
 
     #[test]
-    fn rig_context_deserialization_revalidates_plan_candidates() {
+    fn deserialization_revalidates_plan_candidates() {
         let title = "Validated context candidate";
         let candidate =
             PlanCandidate::validate(title.into(), valid_markdown(title), MAX_PLAN_ARTIFACT_BYTES)
                 .unwrap();
-        let mut context = rig_core::tool::ToolContext::new();
-        context.insert_result(candidate.clone()).unwrap();
-        let restored: rig_core::tool::ToolContext =
-            serde_json::from_value(serde_json::to_value(context).unwrap()).unwrap();
         assert_eq!(
-            restored.result::<PlanCandidate>().unwrap(),
-            Some(candidate.clone())
+            serde_json::from_value::<PlanCandidate>(serde_json::to_value(&candidate).unwrap())
+                .unwrap(),
+            candidate
         );
-
         let mut invalid = serde_json::to_value(candidate).unwrap();
         invalid["markdown"] = "# Unvalidated content".into();
         assert!(serde_json::from_value::<PlanCandidate>(invalid.clone()).is_err());

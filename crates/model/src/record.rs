@@ -1,6 +1,6 @@
 //! Validated ordinary message ownership, independent of the root storage codec.
 
-use rig_core::message::Message;
+use zevria_foundation::message::Message;
 
 use crate::{ModelRequestItem, ProviderReplay, ReplayMessage};
 

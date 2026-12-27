@@ -1,9 +1,9 @@
 #![allow(unused_imports)]
 pub(super) use super::test_prelude::*;
-pub(super) use rig_core::message::{
+pub(super) use serde_json::json;
+pub(super) use zevria_foundation::message::{
     AssistantContent, CallId, ToolCall, ToolFunction, ToolResultContent,
 };
-pub(super) use serde_json::json;
 
 pub(super) use crate::skill::{SkillApplication, SkillName, SkillSnapshot};
 pub(super) use crate::test_support::TranscriptRewriteBlocker;
@@ -53,8 +53,8 @@ pub(super) fn compound_tool_results() -> TranscriptItem {
         skill_applications: Vec::new(),
         message: Message::User {
             content: vec![UserContent::tool_result(
-                rig_core::message::CallId::from_wire("provider_call_1"),
-                rig_core::message::ToolName::new("write").expect("nonempty tool name"),
+                zevria_foundation::message::CallId::from_wire("provider_call_1"),
+                zevria_foundation::message::ToolName::new("write").expect("nonempty tool name"),
                 vec![ToolResultContent::text("wrote 13 bytes to src/new.rs")],
             )],
         },
@@ -64,33 +64,34 @@ pub(super) fn compound_tool_results() -> TranscriptItem {
 
 pub(super) fn task_call(id: &str, step: &str) -> TranscriptItem {
     TranscriptItem::Message(Message::Assistant(
-        rig_core::message::AssistantMessage::new(vec![AssistantContent::ToolCall(ToolCall::new(
-            CallId::from_wire(id),
-            ToolFunction::new(
-                rig_core::message::ToolName::new(TASK_TOOL_NAME.to_string())
-                    .expect("nonempty tool name"),
-                json!({
-                    "tasks": [{"step": step, "status": "in_progress"}]
-                }),
+        zevria_foundation::message::AssistantMessage::new(vec![AssistantContent::ToolCall(
+            ToolCall::new(
+                CallId::from_wire(id),
+                ToolFunction::new(
+                    zevria_foundation::message::ToolName::new(TASK_TOOL_NAME.to_string())
+                        .expect("nonempty tool name"),
+                    json!({
+                        "tasks": [{"step": step, "status": "in_progress"}]
+                    }),
+                ),
             ),
-        ))]),
+        )]),
     ))
 }
 
 pub(super) fn task_result(id: &str, outcome: ToolCallOutcome) -> TranscriptItem {
     TranscriptItem::ToolResults {
         skill_applications: Vec::new(),
-        message: Message::User {
-            content: vec![UserContent::tool_result(
-                rig_core::message::CallId::from_wire(id),
-                rig_core::message::ToolName::new(TASK_TOOL_NAME).expect("nonempty tool name"),
-                vec![ToolResultContent::text(if outcome.is_success() {
-                    "Task list updated: 0/1 completed, 1 in progress, 0 pending."
-                } else {
-                    "status: error\nerror: rejected"
-                })],
-            )],
-        },
+        message: Message::tool_result_with_outcome(
+            CallId::from_wire(id),
+            zevria_foundation::message::ToolName::new(TASK_TOOL_NAME).unwrap(),
+            if outcome.is_success() {
+                "Task list updated: 0/1 completed, 1 in progress, 0 pending."
+            } else {
+                "status: error\nerror: rejected"
+            },
+            outcome,
+        ),
         metadata: vec![ToolResultMetadata {
             diagnostic: None,
             id: id.to_string(),
@@ -115,16 +116,23 @@ pub(super) fn sample_items() -> Vec<TranscriptItem> {
         mode_item(),
         TranscriptItem::Message(Message::user("hello")),
         TranscriptItem::Message(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![
+            zevria_foundation::message::AssistantMessage::new(vec![
                 AssistantContent::Reasoning(zevria_content::reasoning::summaries(vec![
                     "pondering".to_string(),
                 ])),
                 AssistantContent::ToolCall(ToolCall::new(
-                    CallId::from_wire("call_1"),
+                    CallId::from_wire("provider_call_1"),
                     ToolFunction::new(
-                        rig_core::message::ToolName::new("lookup".to_string())
+                        zevria_foundation::message::ToolName::new("write".to_string())
                             .expect("nonempty tool name"),
                         json!({"query": "rust"}),
+                    ),
+                )),
+                AssistantContent::ToolCall(ToolCall::new(
+                    CallId::from_wire("legacy_call"),
+                    ToolFunction::new(
+                        zevria_foundation::message::ToolName::new("legacy_tool").unwrap(),
+                        json!({}),
                     ),
                 )),
                 AssistantContent::text("answer"),
@@ -132,8 +140,8 @@ pub(super) fn sample_items() -> Vec<TranscriptItem> {
         )),
         compound_tool_results(),
         TranscriptItem::Message(Message::tool_result(
-            rig_core::message::CallId::from_wire("legacy_call"),
-            rig_core::message::ToolName::new("legacy_tool").expect("nonempty tool name"),
+            zevria_foundation::message::CallId::from_wire("legacy_call"),
+            zevria_foundation::message::ToolName::new("legacy_tool").expect("nonempty tool name"),
             "legacy result",
         )),
         TranscriptItem::Error {

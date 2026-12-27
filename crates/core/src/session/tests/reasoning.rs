@@ -277,12 +277,12 @@ async fn nonempty_over_limit_settings_updates_preserve_native_history_and_identi
                 .unwrap();
             engine
                 .commit(TranscriptItem::Message(Message::User {
-                    content: vec![rig_core::message::UserContent::ToolResult(
-                        rig_core::message::ToolResult {
+                    content: vec![zevria_foundation::message::UserContent::ToolResult(
+                        zevria_foundation::message::ToolResult {
                             call: call.id,
                             name: call.function.name,
                             is_error: false,
-                            content: vec![rig_core::message::ToolResultContent::text(
+                            content: vec![zevria_foundation::message::ToolResultContent::text(
                                 "saved tool output",
                             )],
                         },

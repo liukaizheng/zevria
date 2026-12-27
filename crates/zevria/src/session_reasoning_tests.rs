@@ -85,7 +85,9 @@ async fn native_worker_resume_rejects_removed_reasoning_without_mutation_or_prov
     writer
         .rewrite(&[
             TranscriptItem::SessionModels(Box::new(selections)),
-            TranscriptItem::Message(rig_core::message::Message::user("saved worker prompt")),
+            TranscriptItem::Message(zevria_foundation::message::Message::user(
+                "saved worker prompt",
+            )),
         ])
         .unwrap();
     let path = writer.path().to_path_buf();

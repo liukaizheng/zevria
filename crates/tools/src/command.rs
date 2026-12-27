@@ -1,20 +1,20 @@
 //! The unrestricted shell command tool.
-use rig_agent::tool::{Tool, ToolContext, ToolExecutionError};
 use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, time::Duration};
 use zevria_foundation::{
     CommandJobDetail, CommandJobDisposition, CommandJobMode, CommandJobStatus, TerminationOrigin,
-    ToolCallId, ToolCancelled, ToolResultDetail,
+    ToolResultDetail,
 };
+#[cfg(test)]
+use zevria_session_api::TurnContext;
 pub(crate) use zevria_session_api::command_render as render;
-use zevria_session_api::{CommandJobLimits, CommandJobs, JobHandle, TurnContext};
+use zevria_session_api::{CommandJobLimits, CommandJobs, JobHandle};
+use zevria_tool_runtime::{Tool, ToolContext, ToolExecutionError};
 mod supervise;
 use render::MAX_OUTPUT_STREAM_BYTES;
 #[cfg(test)]
 use supervise::capture_stream;
-#[cfg(test)]
-use zevria_foundation::ToolContextRuntimeExt;
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const DEFAULT_CAPTURE_BYTES: usize = 1024 * 1024;
@@ -110,14 +110,14 @@ impl CommandTool {
         } else {
             CommandJobMode::Foreground
         };
-        let call_id = context.get::<ToolCallId>().ok().flatten().map(|id| id.0);
+        let call_id = context.call_id.clone();
         let job = self
             .jobs
             .register(
                 args.command.clone(),
                 call_id,
                 mode,
-                context.scope::<TurnContext>().map(|t| t.id),
+                context.turn.as_ref().map(|t| t.id),
             )
             .await
             .map_err(|e| CommandError::Job(e.to_string()))?;
@@ -138,7 +138,8 @@ impl CommandTool {
         }
         let mut changed = job.changes();
         let cancellation = context
-            .scope::<TurnContext>()
+            .turn
+            .as_ref()
             .map(|t| t.cancellation().clone())
             .unwrap_or_default();
         loop {
@@ -164,9 +165,7 @@ impl CommandTool {
                     CommandJobStatus::Terminated {
                         origin: TerminationOrigin::TurnCancelled,
                     } => {
-                        context
-                            .insert_result(ToolCancelled)
-                            .expect("cancellation markers serialize");
+                        context.effects.cancelled = true;
                         Err(CommandError::Cancelled { output })
                     }
                     CommandJobStatus::Terminated { .. } => Err(CommandError::Cancelled { output }),
@@ -209,12 +208,10 @@ impl Drop for ForegroundGuard {
     }
 }
 fn attach_job(context: &mut ToolContext, job: &JobHandle, disposition: CommandJobDisposition) {
-    context
-        .insert_result(ToolResultDetail::CommandJob(CommandJobDetail {
-            id: job.snapshot().id,
-            disposition,
-        }))
-        .expect("job detail serializes");
+    context.effects.detail = Some(ToolResultDetail::CommandJob(CommandJobDetail {
+        id: job.snapshot().id,
+        disposition,
+    }));
 }
 
 #[derive(Debug)]

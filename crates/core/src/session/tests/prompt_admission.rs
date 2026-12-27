@@ -352,7 +352,7 @@ async fn admission_keeps_pending_tool_context_and_does_not_leak_rejected_pins() 
     engine.reconcile_before_dispatch(&policy).unwrap();
     engine
         .commit(TranscriptItem::Message(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![named_tool_call(
+            zevria_foundation::message::AssistantMessage::new(vec![named_tool_call(
                 "pending",
                 "command",
                 json!({}),
@@ -371,15 +371,7 @@ async fn admission_keeps_pending_tool_context_and_does_not_leak_rejected_pins() 
     assert_eq!(engine.conversation.items(), before);
     assert_eq!(std::fs::read(engine.conversation.path()).unwrap(), bytes);
     engine
-        .commit(TranscriptItem::ToolResults {
-            message: Message::tool_result(
-                rig_core::message::CallId::from_wire("pending"),
-                rig_core::message::ToolName::new("command").expect("nonempty tool name"),
-                "done",
-            ),
-            metadata: vec![],
-            skill_applications: vec![],
-        })
+        .commit(successful_tool_result("pending", "command", "done"))
         .unwrap();
     engine
         .prepare_test_prompt(TurnAnchor::Append, skill("commit"), SessionMode::Build)
@@ -406,17 +398,18 @@ async fn second_prompt_after_metadata_bearing_results_keeps_the_committed_prefix
             )
             .unwrap();
         engine.commit(first.records).unwrap();
-        let assistant = Message::Assistant(rig_core::message::AssistantMessage::new(vec![
-            named_tool_call(
-                "correlated",
-                if activates_skill { "skill" } else { "command" },
-                if activates_skill {
-                    json!({"skill":"commit"})
-                } else {
-                    json!({})
-                },
-            ),
-        ]));
+        let assistant =
+            Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
+                named_tool_call(
+                    "correlated",
+                    if activates_skill { "skill" } else { "command" },
+                    if activates_skill {
+                        json!({"skill":"commit"})
+                    } else {
+                        json!({})
+                    },
+                ),
+            ]));
         let result = if activates_skill {
             let policy = engine.policies.policy(SessionMode::Build).clone();
             let turn =
@@ -444,8 +437,9 @@ async fn second_prompt_after_metadata_bearing_results_keeps_the_committed_prefix
         } else {
             TranscriptItem::ToolResults {
                 message: Message::tool_result(
-                    rig_core::message::CallId::from_wire("correlated"),
-                    rig_core::message::ToolName::new("command").expect("nonempty tool name"),
+                    zevria_foundation::message::CallId::from_wire("correlated"),
+                    zevria_foundation::message::ToolName::new("command")
+                        .expect("nonempty tool name"),
                     "stable model result",
                 ),
                 metadata: vec![ToolResultMetadata {

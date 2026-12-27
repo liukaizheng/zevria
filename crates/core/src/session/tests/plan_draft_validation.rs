@@ -18,15 +18,13 @@ impl Tool for InvalidDraftTool {
         context: &mut ToolContext,
         args: Self::Args,
     ) -> Result<String, Self::Error> {
-        let scope = context.scope::<PlanDraftScope>().unwrap();
-        context
-            .insert_result(PlanDraft {
-                target: scope.target,
-                sequence: scope.next_sequence + 1,
-                markdown: args.markdown,
-                source_turn_id: scope.turn_id,
-            })
-            .unwrap();
+        let scope = context.plan.as_ref().unwrap();
+        context.effects.draft = Some(PlanDraft {
+            target: scope.target,
+            sequence: scope.next_sequence + 1,
+            markdown: args.markdown,
+            source_turn_id: scope.turn_id,
+        });
         Ok("SHOULD_NOT_BE_ACKNOWLEDGED".into())
     }
 }
@@ -43,7 +41,7 @@ impl Tool for ForgedSubmitTool {
         json!({"type":"object"})
     }
     async fn call(&self, context: &mut ToolContext, _: Self::Args) -> Result<String, Self::Error> {
-        let scope = context.scope::<PlanDraftScope>().unwrap();
+        let scope = context.plan.as_ref().unwrap();
         let candidate = PlanCandidate::from_markdown(
             scope
                 .markdown
@@ -53,7 +51,7 @@ impl Tool for ForgedSubmitTool {
             MAX_PLAN_ARTIFACT_BYTES,
         )
         .unwrap();
-        context.insert_result(candidate).unwrap();
+        context.effects.candidate = Some(candidate);
         Ok("candidate accepted".into())
     }
 }
@@ -66,10 +64,10 @@ async fn reducer_rejection_replaces_the_false_save_acknowledgement_and_denies_su
     ]);
     let requests = provider.requests.clone();
     let (_directory, writer) = test_transcript();
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(InvalidDraftTool)
         .tool(SubmitPlanStubTool)
-        .run();
+        .build();
     let mut engine = SessionEngine::new(
         provider,
         tools,
@@ -114,10 +112,10 @@ async fn submission_must_equal_the_prospective_working_copy_byte_for_byte() {
         Ok(Message::assistant("Candidate rejected.")),
     ]);
     let (_directory, writer) = test_transcript();
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(CreatePlanStubTool)
         .tool(ForgedSubmitTool)
-        .run();
+        .build();
     let mut engine = SessionEngine::new(
         provider,
         tools,
@@ -225,7 +223,7 @@ fn recovery_distinguishes_unchanged_resubmission_from_legacy_one_shot_arguments(
     for legacy in [false, true] {
         let mut items = prefix.clone();
         items.push(TranscriptItem::Message(if legacy {
-            Message::Assistant(rig_core::message::AssistantMessage::new(vec![named_tool_call("submit-plan", SUBMIT_PLAN_TOOL_NAME,
+            Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![named_tool_call("submit-plan", SUBMIT_PLAN_TOOL_NAME,
                 json!({"title":"Changed legacy plan revision", "markdown": valid_plan_markdown("Changed legacy plan revision", "New one-shot goal.")}))]))
         } else { submit_plan_call() }));
         items.push(successful_tool_result(

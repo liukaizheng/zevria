@@ -3,7 +3,7 @@ use zevria_session_api::{PlanEvent, TurnEvent};
 
 fn synthesized_plan(
     provider: ScriptedProvider,
-    tools: ToolServerHandle,
+    tools: Registry,
 ) -> (
     tempfile::TempDir,
     SessionEngine<ScriptedProvider>,
@@ -470,16 +470,12 @@ impl Tool for BadOpeningEffect {
         match self {
             Self::Missing => {}
             Self::WrongTarget => {
-                let mut scope = (*scope).clone();
+                let mut scope = scope;
                 scope.target.id = PlanId::new();
                 test_save_draft(context, &scope, args.markdown);
             }
             Self::Cancelled => {
-                context
-                    .scope::<TurnContext>()
-                    .unwrap()
-                    .cancellation()
-                    .cancel();
+                context.turn.as_ref().unwrap().cancellation().cancel();
                 test_save_draft(context, &scope, args.markdown);
             }
         }
@@ -501,7 +497,7 @@ async fn speculative_create_requires_a_valid_uncancelled_effect() {
             ))),
             Ok(Message::assistant("No changes saved.")),
         ]);
-        let tools = ToolServer::new().tool(effect).run();
+        let tools = RegistryBuilder::new().tool(effect).build();
         let (_directory, mut engine, artifact, mirror) = synthesized_plan(provider, tools);
         let before = engine.conversation.items().len();
         let original = std::fs::read(&mirror).unwrap();
@@ -692,7 +688,7 @@ async fn another_synthesis_gets_a_fresh_working_copy_before_or_after_review() {
             Ok(batch(vec![create_plan_call(&new), submit_plan_call()])),
             Ok(Message::assistant("Published a different plan.")),
         ]);
-        let tools = ToolServer::new()
+        let tools = RegistryBuilder::new()
             .tool(CommandTestTool {
                 calls: Default::default(),
             })
@@ -700,7 +696,7 @@ async fn another_synthesis_gets_a_fresh_working_copy_before_or_after_review() {
             .tool(CreatePlanStubTool)
             .tool(ReadPlanStubTool)
             .tool(SubmitPlanStubTool)
-            .run();
+            .build();
         let (_directory, mut engine, original, mirror) =
             synthesized_plan(ScriptedProvider::new(responses), tools);
         engine = engine.with_ensemble_launcher(Arc::new(StubEnsembleLauncher::successful([
@@ -1000,7 +996,7 @@ async fn registered_plan_tools_fail_cleanly_in_build_even_under_an_unrestricted_
         Ok(batch(vec![
             create_plan_call(&text),
             update_plan_call("No Build drafts.", "No."),
-            Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+            Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
                 named_tool_call("read", READ_PLAN_TOOL_NAME, json!({})),
             ])),
             submit_plan_call(),
@@ -1347,12 +1343,12 @@ mod failed_persistence {
         let workspace = tempfile::tempdir().unwrap();
         let plans = workspace.path().join("plans");
         let blocker = Arc::new(Mutex::new(None));
-        let tools = ToolServer::new()
+        let tools = RegistryBuilder::new()
             .tool(BlockedCreate {
                 path: writer.path().to_owned(),
                 blocker: blocker.clone(),
             })
-            .run();
+            .build();
         let mut engine = SessionEngine::new(
             provider,
             tools,

@@ -190,7 +190,9 @@ fn late_outcomes_and_reports_cannot_revive_a_revoked_review_or_freeze_a_new_roun
     items.push(TranscriptItem::Ensemble(Box::new(
         EnsembleRecord::ReportsReady {
             run_id: start.run_id.clone(),
-            synthesis_input: rig_core::message::Message::user("stale lower-authority summary"),
+            synthesis_input: zevria_foundation::message::Message::user(
+                "stale lower-authority summary",
+            ),
             agents: vec![stale.summary()],
         },
     )));
@@ -214,7 +216,7 @@ fn reports_only_baseline_evidence_has_the_same_live_and_restored_fallback() {
         })),
         TranscriptItem::Ensemble(Box::new(EnsembleRecord::ReportsReady {
             run_id: start.run_id.clone(),
-            synthesis_input: rig_core::message::Message::user("reports"),
+            synthesis_input: zevria_foundation::message::Message::user("reports"),
             agents: vec![summary.clone()],
         })),
     ];

@@ -56,11 +56,6 @@ pub(super) use crate::session::workflow::prompt::{
 };
 pub(super) use crate::session::workflow::worker_review::validate_frozen_workers;
 pub(super) use futures_util::FutureExt;
-pub(super) use rig_agent::tool::ToolContext;
-pub(super) use rig_agent::tool::server::ToolServerHandle;
-pub(super) use rig_core::message::{
-    AssistantContent, Message, ToolCall, ToolResult, ToolResultContent, UserContent,
-};
 pub(super) use sha2::{Digest as _, Sha256};
 pub(super) use std::collections::{HashMap, HashSet, VecDeque};
 pub(super) use std::fmt;
@@ -71,6 +66,9 @@ pub(super) use tokio::sync::mpsc;
 pub(super) use tokio_util::sync::CancellationToken;
 pub(super) use zevria_content::assistant_plain_text;
 pub(super) use zevria_foundation::config::{ModelContextPolicy, ModelProfileRef};
+pub(super) use zevria_foundation::message::{
+    AssistantContent, Message, ToolCall, ToolResult, ToolResultContent, UserContent,
+};
 pub(super) use zevria_foundation::policy::*;
 pub(super) use zevria_foundation::question::{
     QUESTION_TOOL_NAME, QuestionRequest, QuestionRequestId, QuestionTerminalDisposition,
@@ -78,7 +76,7 @@ pub(super) use zevria_foundation::question::{
 pub(super) use zevria_foundation::subtask::{LAUNCH_SUBTASKS_TOOL_NAME, SubtaskId};
 pub(super) use zevria_foundation::task::TaskList;
 pub(super) use zevria_foundation::tool_result::{
-    ToolCallId, ToolCallOutcome, ToolCancelled, ToolResultDetail, ToolResultMetadata,
+    ToolCallOutcome, ToolResultDetail, ToolResultMetadata,
 };
 pub(super) use zevria_foundation::{
     CREATE_PLAN_TOOL_NAME, PLAN_AUTHORING_TOOL_NAMES, READ_PLAN_TOOL_NAME,
@@ -106,6 +104,8 @@ pub(super) use zevria_session_api::question::QuestionResponder;
 pub(super) use zevria_session_api::turn::*;
 pub(super) use zevria_session_api::worker::*;
 pub(super) use zevria_session_api::{EnsembleLaunchRequest, EnsembleLauncher};
+pub(super) use zevria_tool_runtime::Registry;
+pub(super) use zevria_tool_runtime::ToolContext;
 pub(super) use zevria_transcript::transcript::{
     Conversation, TranscriptItem, TranscriptWriter, latest_successful_task_snapshot,
     replay_active_skills,

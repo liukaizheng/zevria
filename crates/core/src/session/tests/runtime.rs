@@ -106,7 +106,7 @@ impl ModelProvider for GatedProvider {
 fn engine<P: ModelProvider>(provider: P, transcript: TranscriptWriter) -> SessionEngine<P> {
     SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -1259,7 +1259,7 @@ async fn fatal_active_replay_bypasses_control_backpressure_and_discards_queued_w
         events,
         receiver,
     );
-    let repeated = Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+    let repeated = Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
         named_tool_call("repeated", SKILL_TOOL_NAME, json!({"skill":"commit"})),
     ]));
     let first = run.call(&mut calls).await;
@@ -1284,7 +1284,8 @@ async fn fatal_active_replay_bypasses_control_backpressure_and_discards_queued_w
     // Even a control reply already blocked in send cannot prevent polling the
     // active future and observing its typed fatal result.
     tokio::task::yield_now().await;
-    let Message::Assistant(rig_core::message::AssistantMessage { mut content, .. }) = repeated
+    let Message::Assistant(zevria_foundation::message::AssistantMessage { mut content, .. }) =
+        repeated
     else {
         unreachable!()
     };
@@ -1292,7 +1293,7 @@ async fn fatal_active_replay_bypasses_control_backpressure_and_discards_queued_w
     second
         .response
         .send(Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(content),
+            zevria_foundation::message::AssistantMessage::new(content),
         )))
         .unwrap();
     let error = tokio::time::timeout(TIMEOUT, &mut run.task)

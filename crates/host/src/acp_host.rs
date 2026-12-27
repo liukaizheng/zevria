@@ -175,8 +175,8 @@ impl SessionRuntimeLifecycle for AcpRuntimeLifecycle {
 
 #[cfg(test)]
 mod tests {
-    use rig_core::message::Message;
     use zevria_acp::{SessionStart, StartSessionRequest};
+    use zevria_foundation::message::Message;
     use zevria_transcript::transcript::TranscriptItem;
     use zevria_transcript::transcript::TranscriptWriter;
     use zevria_transcript::transcript::sessions_dir;

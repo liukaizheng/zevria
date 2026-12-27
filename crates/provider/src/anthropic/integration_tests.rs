@@ -145,11 +145,11 @@ async fn mixed_router_switches_both_ways_and_correlates_foreign_tool_calls() {
         }
         requests
     });
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(CountTool {
             executions: Arc::new(AtomicUsize::new(0)),
         })
-        .run();
+        .build();
     let declared = declarations(&tools, None);
     let mut router = ProviderRouter::from_routes(
         [
@@ -190,7 +190,11 @@ async fn mixed_router_switches_both_ways_and_correlates_foreign_tool_calls() {
         panic!()
     };
     let result1 =
-        Message::from(call.result(vec![rig_core::message::ToolResultContent::text("one")]));
+        Message::from(
+            call.result(vec![zevria_foundation::message::ToolResultContent::text(
+                "one",
+            )]),
+        );
     let b_selection =
         ModelSelection::new(b.profile.clone(), zevria_foundation::ReasoningLevel::High);
     router
@@ -225,7 +229,11 @@ async fn mixed_router_switches_both_ways_and_correlates_foreign_tool_calls() {
         panic!()
     };
     let result2 =
-        Message::from(call.result(vec![rig_core::message::ToolResultContent::text("two")]));
+        Message::from(
+            call.result(vec![zevria_foundation::message::ToolResultContent::text(
+                "two",
+            )]),
+        );
     let a_selection =
         ModelSelection::new(a.profile.clone(), zevria_foundation::ReasoningLevel::High);
     router
@@ -311,9 +319,9 @@ async fn anthropic_root_dispatches_the_same_local_search_to_responses_sse() {
         assert!(!result.to_string().contains("6200"));
         send_http_response(&mut socket, "200 OK", "text/event-stream", answer()).await;
     });
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(zevria_tools::WebSearchTool::new(executor))
-        .run();
+        .build();
     let directory = tempfile::tempdir().unwrap();
     let writer = TranscriptWriter::create(directory.path()).unwrap();
     let mut engine = SessionEngine::new(
@@ -404,11 +412,11 @@ async fn engine_tool_loop_effort_selection_preserves_signed_thinking_and_reopene
         (listener, captured)
     });
     let executions = Arc::new(AtomicUsize::new(0));
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(CountTool {
             executions: executions.clone(),
         })
-        .run();
+        .build();
     let router = ProviderRouter::from_routes(
         [(
             ModelRole::Build,
@@ -547,10 +555,13 @@ async fn engine_tool_loop_effort_selection_preserves_signed_thinking_and_reopene
     let mut expected = captured[1].body.clone();
     expected["output_config"]["effort"] = json!("medium");
     let resume_server = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.unwrap();
-        let request = receive_http_json(&mut stream).await;
-        send_http_response(&mut stream, "200 OK", "text/event-stream", answer()).await;
-        request
+        let mut requests = Vec::new();
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            requests.push(receive_http_json(&mut stream).await);
+            send_http_response(&mut stream, "200 OK", "text/event-stream", answer()).await;
+        }
+        requests
     });
     let mut resumed = ProviderRouter::from_routes(
         [(
@@ -563,25 +574,32 @@ async fn engine_tool_loop_effort_selection_preserves_signed_thinking_and_reopene
         "root",
     )
     .unwrap();
-    resumed
-        .complete(
-            ModelRequest {
-                input_identity: None,
-                tools: zevria_transcript::tool_window(&loaded[..final_index])
-                    .initial
-                    .unwrap(),
-                forbid_tool_calls: false,
-                instructions: &instructions,
-                input,
-                model_role: ModelRole::Build,
-                allowed_tool_names: None,
-            },
-            discard_updates(),
-        )
-        .await
-        .unwrap();
-    captured.push(resume_server.await.unwrap());
+    for instructions in [&*instructions, "changed prefix"] {
+        resumed
+            .complete(
+                ModelRequest {
+                    input_identity: None,
+                    tools: zevria_transcript::tool_window(&loaded[..final_index])
+                        .initial
+                        .unwrap(),
+                    forbid_tool_calls: false,
+                    instructions,
+                    input: input.clone(),
+                    model_role: ModelRole::Build,
+                    allowed_tool_names: None,
+                },
+                discard_updates(),
+            )
+            .await
+            .unwrap();
+    }
+    captured.extend(resume_server.await.unwrap());
+    assert!(!captured[3].raw.contains("exact signature"));
     assert_eq!(captured[2].body, expected);
+    crate::tests::assert_wire_bytes(
+        captured.iter().map(|r| &r.raw),
+        include_str!("resume.http.jsonl"),
+    );
 }
 
 #[tokio::test]
@@ -696,11 +714,11 @@ async fn side_chat_wire_preserves_signed_anthropic_prefix() {
         .unwrap()
     };
     let skills = Arc::new(SkillCatalog::default());
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(CountTool {
             executions: Arc::new(AtomicUsize::new(0)),
         })
-        .run();
+        .build();
     let policy = zevria_model::CompactionPolicy::new(
         Default::default(),
         std::array::from_fn(|_| profile.context_policy()),
@@ -795,7 +813,7 @@ async fn side_chat_wire_preserves_signed_anthropic_prefix() {
     for files in [Default::default(), crate::tests::wire_file_quote()] {
         let mut side = SessionEngine::builder(
             router(&id.to_string()).with_prompt_cache_session_id(&root_id),
-            ToolServer::new().run(),
+            RegistryBuilder::new().build(),
             test_policies(),
             TranscriptWriter::allocate(root_dir.path()).unwrap(),
             skills.clone(),
@@ -844,4 +862,112 @@ async fn side_chat_wire_preserves_signed_anthropic_prefix() {
             .to_string()
             .contains("Side Chat request forked")
     );
+}
+
+// Replay the independent disk corpora up to each portable checkpoint. The
+// expected bytes are captured from HTTP, not by reserializing a JSON value.
+#[tokio::test]
+async fn persisted_prompt_bytes() {
+    use zevria_model::{ToolDeclaration, ToolDeclarations};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let a = profile(format!("http://{address}/v1/messages"));
+    let b = resolved_profile(
+        "responses",
+        "gpt-test",
+        format!("http://{address}/v1/responses"),
+        "test-key",
+        false,
+        ReasoningSummaryLevel::Detailed,
+        ResponsesCompatibilityConfig::default(),
+        BTreeMap::new(),
+        RemoteCompactionConfig::default(),
+        100000,
+    );
+    let mut router = ProviderRouter::from_routes(
+        [
+            (
+                ModelRole::Build,
+                a,
+                zevria_foundation::ReasoningLevel::High,
+                None,
+            ),
+            (
+                ModelRole::Plan,
+                b,
+                zevria_foundation::ReasoningLevel::High,
+                None,
+            ),
+        ],
+        "stable",
+        "root",
+    )
+    .unwrap();
+    let server = tokio::spawn(async move {
+        let mut captured = Vec::new();
+        for i in 0..10 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            captured.push(receive_http_json(&mut stream).await.raw);
+            let body = if i % 2 == 0 {
+                answer()
+            } else {
+                sse_data(completed_event("resp_test", "msg_test", "ok").to_string())
+            };
+            send_http_response(&mut stream, "200 OK", "text/event-stream", body).await;
+        }
+        captured
+    });
+    let tools=ToolDeclarations::new(vec![
+        ToolDeclaration {
+            name:"skill".into(),
+            description:"skill fixture".into(),
+            parameters:json!({"type":"object","properties":{"skill":{"type":"string"}}}),
+            strict:None,
+        },
+        ToolDeclaration {
+            name:"mcp__test__list".into(),
+            description:"external".into(),
+            parameters:json!({"type":"object","properties":{"map":{"type":"object","additionalProperties":true}}}),
+            strict:Some(false),
+        },
+    ]).unwrap();
+    for workload in ["plain", "replay", "images", "mixed"] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../core/tests/fixtures/{workload}.jsonl"));
+        let records = transcript::load(&path).unwrap();
+        let cut = records
+            .iter()
+            .position(|r| matches!(r, TranscriptItem::Compaction(_)));
+        let end = cut.unwrap_or(records.len());
+        for n in std::iter::once(end).chain(cut.map(|i| i + 1)) {
+            let mut items = records[..n].to_vec();
+            items.push(TranscriptItem::Message(Message::user("continue")));
+            for model_role in [ModelRole::Build, ModelRole::Plan] {
+                router
+                    .complete(
+                        ModelRequest {
+                            input_identity: None,
+                            tools: &tools,
+                            forbid_tool_calls: false,
+                            instructions: "stable",
+                            input: transcript::model_input(&items),
+                            model_role,
+                            allowed_tool_names: None,
+                        },
+                        discard_updates(),
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+    }
+    // The original synthetic mixed history paired outcome=error with a
+    // successful model block. Keep that capture intact and require exactly
+    // the single corrected boolean; compare all other bytes verbatim.
+    let original = include_str!("histories.http.jsonl");
+    let rejected = r#""tool_use_id":"zevria_call_000001","content":[{"type":"text","text":"rejected"}],"is_error":"#;
+    let (before, after) = original.split_once(rejected).unwrap();
+    let after = after.strip_prefix("false}").unwrap();
+    let expected = format!("{before}{rejected}true}}{after}");
+    crate::tests::assert_wire_bytes(server.await.unwrap(), &expected);
 }

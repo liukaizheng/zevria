@@ -142,7 +142,7 @@ fn start(mode: SessionMode, target_limit: u64, plan_tools: bool) -> TestRun {
     };
     let (tools, policies) = if plan_tools {
         (
-            ToolServer::new()
+            RegistryBuilder::new()
                 .tool(CreatePlanStubTool)
                 .tool(UpdatePlanStubTool)
                 .tool(ReadPlanStubTool)
@@ -150,18 +150,18 @@ fn start(mode: SessionMode, target_limit: u64, plan_tools: bool) -> TestRun {
                 .tool(SkillStubTool {
                     calls: Arc::default(),
                 })
-                .run(),
+                .build(),
             plan_submission_policies(),
         )
     } else {
         let mut policies = test_policies_for_tools(&["echo"]);
         policies.policy_mut(SessionMode::Plan).allowed_tool_names = Some(vec!["echo".into()]);
         (
-            ToolServer::new()
+            RegistryBuilder::new()
                 .tool(EchoTool {
                     calls: Arc::default(),
                 })
-                .run(),
+                .build(),
             policies,
         )
     };
@@ -279,7 +279,7 @@ impl TestRun {
 fn echo(call: GatedCall, value: &str) {
     call.response
         .send(Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![named_tool_call(
+            zevria_foundation::message::AssistantMessage::new(vec![named_tool_call(
                 "echo-id",
                 "echo",
                 json!({"value": value}),

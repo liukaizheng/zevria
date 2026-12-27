@@ -157,12 +157,12 @@ async fn direct_plan_review_reads_the_published_bytes_then_restart_and_revise() 
         .as_mut()
         .unwrap()
         .push(SKILL_TOOL_NAME.into());
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(ReadPlanStubTool)
         .tool(SkillStubTool {
             calls: Default::default(),
         })
-        .run();
+        .build();
     let mut engine = SessionEngine::new(provider, tools, policies, transcript, test_skills())
         .unwrap()
         .with_ensemble_launcher(Arc::new(DirectLauncher::new(markdown)))
@@ -452,7 +452,7 @@ async fn direct_plan_preserves_loose_markdown_projection_and_explicit_handoffs_w
                 let launcher = Arc::new(DirectLauncher::new(markdown));
                 let mut engine = SessionEngine::new(
                     provider,
-                    ToolServer::new().run(),
+                    RegistryBuilder::new().build(),
                     test_policies(),
                     transcript,
                     Arc::new(SkillCatalog::default()),
@@ -580,7 +580,7 @@ async fn direct_plan_preserves_loose_markdown_projection_and_explicit_handoffs_w
                     let (_fresh_directory, transcript) = test_transcript();
                     let mut fresh = SessionEngine::new(
                         provider,
-                        ToolServer::new().run(),
+                        RegistryBuilder::new().build(),
                         test_policies(),
                         transcript,
                         Arc::new(SkillCatalog::default()),
@@ -610,7 +610,7 @@ async fn direct_plan_recovery_at_every_durable_boundary_uses_saved_selection_and
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         ScriptedProvider::new([]),
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -650,7 +650,7 @@ async fn direct_plan_recovery_at_every_durable_boundary_uses_saved_selection_and
         let path = transcript.path().to_path_buf();
         let mut restored = SessionEngine::new(
             provider,
-            ToolServer::new().run(),
+            RegistryBuilder::new().build(),
             test_policies(),
             transcript,
             Arc::new(SkillCatalog::default()),
@@ -707,7 +707,7 @@ async fn direct_plan_oversize_is_review_error_before_sealing_and_feedback_stays_
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -806,7 +806,7 @@ async fn two_selected_workers_with_one_abandoned_still_use_all_root_synthesis_ga
     });
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new()
+        RegistryBuilder::new()
             .tool(CommandTestTool {
                 calls: calls.clone(),
             })
@@ -815,7 +815,7 @@ async fn two_selected_workers_with_one_abandoned_still_use_all_root_synthesis_ga
             .tool(UpdatePlanStubTool)
             .tool(ReadPlanStubTool)
             .tool(SubmitPlanStubTool)
-            .run(),
+            .build(),
         plan_submission_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -857,7 +857,7 @@ async fn direct_publication_projection_warning_and_retained_persistence_keep_the
     let (_directory, transcript) = test_transcript();
     let mut original = SessionEngine::new(
         ScriptedProvider::new([]),
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -889,7 +889,7 @@ async fn direct_publication_projection_warning_and_retained_persistence_keep_the
         let requests = provider.requests.clone();
         let mut engine = SessionEngine::new(
             provider,
-            ToolServer::new().run(),
+            RegistryBuilder::new().build(),
             test_policies(),
             transcript,
             Arc::new(SkillCatalog::default()),
@@ -1000,7 +1000,7 @@ async fn direct_plan_requires_current_explicit_confirmation_not_publication_or_p
         let (_directory, transcript) = test_transcript();
         let mut engine = SessionEngine::new(
             provider,
-            ToolServer::new().run(),
+            RegistryBuilder::new().build(),
             test_policies(),
             transcript,
             Arc::new(SkillCatalog::default()),

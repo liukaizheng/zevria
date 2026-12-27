@@ -196,7 +196,7 @@ async fn image_synthesis_capacity_rejects_confirmation_before_a_durable_seal() {
     let path = transcript.path().to_path_buf();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -284,7 +284,7 @@ async fn ensemble_interactive_barrier_requires_every_exact_explicit_receipt() {
     let path = transcript.path().to_path_buf();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -431,7 +431,7 @@ async fn ensemble_seal_drains_bounded_worker_updates_before_terminal_acknowledge
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -496,7 +496,7 @@ async fn ensemble_payload_ineligibility_is_durable_before_confirmation() {
     let path = transcript.path().to_path_buf();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -564,7 +564,7 @@ async fn ensemble_root_cancellation_returns_results_for_every_routed_control() {
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),

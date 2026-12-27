@@ -1,6 +1,6 @@
 //! Route the latest completed review reply into an ordinary linked Build turn.
-use rig_core::message::Message;
 use zevria_foundation::SessionMode;
+use zevria_foundation::message::Message;
 use zevria_session_api::{
     ImplementationFixRequest, ModelProvider, PlanEvent, ProgressReporter, SessionEvent,
     SessionEventSender, TurnContext, TurnEvent,

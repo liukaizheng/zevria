@@ -2,11 +2,10 @@
 use crate::session::SessionEngine;
 #[cfg(test)]
 use crate::session::workflow::compaction::snapshot_model_input;
-use rig_agent::tool::ToolContext;
-use rig_core::message::{AssistantContent, Message, ToolCall};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use zevria_foundation::config::ModelContextPolicy;
+use zevria_foundation::message::{AssistantContent, Message, ToolCall};
 use zevria_foundation::policy::{ModelRole, SessionMode, SessionPolicies, TurnPolicy};
 use zevria_foundation::tool_result::ToolCallOutcome;
 use zevria_instructions::skill::SkillCatalog;
@@ -18,10 +17,11 @@ use zevria_session_api::TurnEvent;
 use zevria_session_api::command::{SessionCommand, TurnCommand};
 use zevria_session_api::event::{ProgressReporter, SessionEvent, SessionUpdate};
 use zevria_session_api::provider::{ModelProvider, ProviderFuture};
+use zevria_tool_runtime::ToolContext;
 use zevria_transcript::transcript::TranscriptWriter;
 
-use rig_agent::tool::Tool;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use zevria_tool_runtime::Tool;
 
 #[cfg(test)]
 struct CapturedRoundRequest {
@@ -112,16 +112,16 @@ impl EngineRoundFixture {
         let mut writer = TranscriptWriter::create_with_id(directory.path(), "benchmark").unwrap();
         writer.rewrite(&history).unwrap();
         let call = AssistantContent::ToolCall(ToolCall::new(
-            rig_core::message::CallId::from_wire("call-benchmark"),
-            rig_core::message::ToolFunction::new(
-                rig_core::message::ToolName::new(EchoTool::NAME).unwrap(),
+            zevria_foundation::message::CallId::from_wire("call-benchmark"),
+            zevria_foundation::message::ToolFunction::new(
+                zevria_foundation::message::ToolName::new(EchoTool::NAME).unwrap(),
                 serde_json::json!({"value":"benchmark"}),
             ),
         ));
         let provider = RoundProvider {
             responses: [
                 ModelResponse::plain(Message::Assistant(
-                    rig_core::message::AssistantMessage::new(vec![call]),
+                    zevria_foundation::message::AssistantMessage::new(vec![call]),
                 ))
                 .unwrap(),
                 ModelResponse::plain(Message::assistant("done")).unwrap(),
@@ -132,9 +132,9 @@ impl EngineRoundFixture {
             requests: Vec::new(),
         };
         let tool_calls = Arc::new(AtomicUsize::new(0));
-        let tools = rig_agent::tool::server::ToolServer::new()
+        let tools = zevria_tool_runtime::RegistryBuilder::new()
             .tool(EchoTool(tool_calls.clone()))
-            .run();
+            .build();
         let policy = TurnPolicy::new("Synthetic engine round", None, ModelRole::Build, true);
         let context = ModelContextPolicy {
             image_accounting: Default::default(),

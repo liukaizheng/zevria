@@ -24,8 +24,10 @@ fn alt_m_opens_session_only_from_noncapturing_surfaces_without_consuming_drafts(
     ] {
         let mut root = App::new();
         root.restore(vec![
-            TranscriptItem::Message(rig_core::message::Message::user("saved prompt")),
-            TranscriptItem::Message(rig_core::message::Message::assistant("saved answer")),
+            TranscriptItem::Message(zevria_foundation::message::Message::user("saved prompt")),
+            TranscriptItem::Message(zevria_foundation::message::Message::assistant(
+                "saved answer",
+            )),
         ]);
         root.set_focus_for_test(if insert {
             FocusState::Insert
@@ -312,8 +314,8 @@ fn inspect_panes_cannot_open_either_scope_and_cancel_preserves_profiles() {
 fn streaming_model_picker_keeps_turn_and_draft_and_gates_both_queue_paths() {
     use crate::app::FocusState;
     use ratatui::crossterm::event::KeyEvent;
-    use rig_core::message::Message;
     use zevria_foundation::TurnId;
+    use zevria_foundation::message::Message;
     use zevria_session_api::{
         ManagementCommand, SessionStreamBatch, SessionStreamState, TurnCommand, TurnEvent,
     };
@@ -443,8 +445,8 @@ fn streaming_model_picker_keeps_turn_and_draft_and_gates_both_queue_paths() {
 
 #[test]
 fn tui_disconnect_retires_hidden_deferred_selection() {
-    use rig_core::message::Message;
     use zevria_foundation::TurnId;
+    use zevria_foundation::message::Message;
     use zevria_session_api::{ManagementCommand, TurnEvent, session_event_channel};
 
     let mut root = App::new();

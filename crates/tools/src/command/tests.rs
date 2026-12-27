@@ -9,7 +9,7 @@ use zevria_foundation::TurnId;
 
 async fn run(tool: &CommandTool, command: impl Into<String>) -> Result<String, CommandError> {
     tool.call(
-        &mut ToolContext::new(),
+        &mut ToolContext::default(),
         CommandArgs {
             command: command.into(),
             background: None,
@@ -53,7 +53,7 @@ async fn limited_command_runs_shell_in_foreground_but_rejects_background() {
 
     let error = tool
         .call(
-            &mut ToolContext::new(),
+            &mut ToolContext::default(),
             CommandArgs {
                 command: "printf '%s' not-started".into(),
                 background: Some(true),
@@ -426,8 +426,8 @@ async fn turn_cancellation_terminates_the_process_group_and_marks_the_tool() {
     let cancellation = tokio_util::sync::CancellationToken::new();
     let turn = TurnContext::new(TurnId::new(4), SessionMode::Build, cancellation.clone());
     let worker = tokio::spawn(async move {
-        let mut context = ToolContext::new();
-        context.insert_scope(turn);
+        let mut context = ToolContext::default();
+        context.turn = Some(turn);
         let result = tool
             .call(
                 &mut context,
@@ -452,12 +452,7 @@ async fn turn_cancellation_terminates_the_process_group_and_marks_the_tool() {
     assert!(rendered.starts_with("command cancelled with the turn\nduration: "));
     assert!(!rendered.contains("status:"));
     assert!(!rendered.contains("exit_code:"));
-    assert!(
-        context
-            .result::<ToolCancelled>()
-            .expect("result metadata decodes")
-            .is_some()
-    );
+    assert!(context.effects.cancelled);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!marker.exists(), "a cancelled descendant must not survive");
 }

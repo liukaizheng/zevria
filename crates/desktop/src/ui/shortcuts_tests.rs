@@ -1,7 +1,7 @@
 use super::*;
 use crate::{actions::ShortcutPlatform, controller::Phase, ui::shortcuts::filter_shortcut_groups};
 use gpui_kit::{FocusHandle, Focusable as _, point};
-use rig_core::message::{AssistantContent, AssistantMessage, Reasoning};
+use zevria_foundation::message::{AssistantContent, AssistantMessage, Reasoning};
 use zevria_transcript::transcript::TranscriptItem;
 
 fn focused(window: Window, cx: &mut TestAppContext) -> FocusHandle {

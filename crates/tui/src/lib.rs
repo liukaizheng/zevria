@@ -32,14 +32,14 @@ pub use app::{App, RestorationInput, UiAction};
 use app::{AppEffect, HistoryEntry, OperationKind, PlanChoice, Selection, ToolCallStatus};
 #[cfg(test)]
 use ratatui::crossterm::event::{Event, KeyCode};
-#[cfg(test)]
-use rig_core::message::{AssistantContent, Message, UserContent};
 pub use runtime::{TerminalEvents, UiContext, UiOutcome, run_ui};
 #[cfg(test)]
 use status::format_token_count;
 #[cfg(test)]
 use theme::TUI_DEFAULT;
 pub use workspace::SessionViews;
+#[cfg(test)]
+use zevria_foundation::message::{AssistantContent, Message, UserContent};
 pub use zevria_presentation::workspace::RestoredChild;
 #[cfg(test)]
 use zevria_tui_input::SlashCommand;

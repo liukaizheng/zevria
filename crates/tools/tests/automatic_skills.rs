@@ -1,7 +1,5 @@
 //! Ordinary text through the real package validator, engine, and SkillTool.
 //! Scripted selection proves visibility/ordering, not semantic model compliance.
-use rig_agent::tool::{Tool, ToolContext, server::ToolServer};
-use rig_core::message::{AssistantContent, Message, ToolFunction};
 use serde_json::json;
 use std::{
     collections::VecDeque,
@@ -15,6 +13,7 @@ use zevria_foundation::ModelRole;
 use zevria_foundation::SessionMode;
 use zevria_foundation::SessionPolicies;
 use zevria_foundation::TurnPolicy;
+use zevria_foundation::message::{AssistantContent, Message, ToolFunction};
 use zevria_instructions::DirectivePayload;
 use zevria_instructions::skill::FixedSkillRoots;
 use zevria_instructions::skill::SkillCatalog;
@@ -27,6 +26,7 @@ use zevria_session_api::ProviderFuture;
 use zevria_session_api::SessionCommand;
 use zevria_session_api::TurnCommand;
 use zevria_session_api::session_event_channel;
+use zevria_tool_runtime::{RegistryBuilder, Tool, ToolContext};
 use zevria_tools::SkillTool;
 use zevria_transcript::transcript;
 use zevria_transcript::transcript::TranscriptItem;
@@ -89,12 +89,13 @@ impl Tool for TaskAction {
     }
 }
 fn call(id: &str, name: &str, args: serde_json::Value) -> Message {
-    Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+    Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
         AssistantContent::ToolCall(zevria_content::message::tool_call_from_wire(
             format!("fc-{id}"),
             id,
             ToolFunction::new(
-                rig_core::message::ToolName::new(name.to_string()).expect("nonempty tool name"),
+                zevria_foundation::message::ToolName::new(name.to_string())
+                    .expect("nonempty tool name"),
                 args,
             ),
         )),
@@ -120,10 +121,10 @@ async fn ordinary_commit_discloses_metadata_then_pins_before_action_and_reapplie
     let registry = Arc::new(SkillCatalog::new([definition]).unwrap());
     let catalog = registry.clone();
     let actions = Arc::new(AtomicUsize::new(0));
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(SkillTool)
         .tool(TaskAction(actions.clone()))
-        .run();
+        .build();
     let requests = Arc::new(Mutex::new(Vec::new()));
     let provider = ScriptedProvider {
         responses: [

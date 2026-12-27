@@ -1,9 +1,9 @@
 use crate::{TranscriptItem, command_history::*};
-use rig_core::message::{
-    AssistantContent, AssistantMessage, CallId, Message, ToolCall, ToolFunction, ToolName,
-};
 use serde_json::{Value, json};
 use std::time::{Duration, SystemTime};
+use zevria_foundation::message::{
+    AssistantContent, AssistantMessage, CallId, Message, ToolCall, ToolFunction, ToolName,
+};
 use zevria_foundation::*;
 
 fn pair(

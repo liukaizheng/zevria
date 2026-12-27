@@ -1,13 +1,13 @@
 //! Event-only inputs for the native desktop handoff comparison. Nothing here runs a tool.
 use gpui_kit::{App, Context, Entity};
-use rig_core::message::{
-    AssistantContent, AssistantMessage, CallId, Message, Reasoning, ToolCall, ToolFunction,
-    ToolName,
-};
 use serde_json::json;
 use std::time::{Duration, SystemTime};
 use zevria_content::AssistantStreamSnapshot;
 use zevria_desktop::controller::SessionController;
+use zevria_foundation::message::{
+    AssistantContent, AssistantMessage, CallId, Message, Reasoning, ToolCall, ToolFunction,
+    ToolName,
+};
 use zevria_foundation::{
     CommandJobId, CommandJobMode, CommandJobSnapshot, CommandJobStatus, CommandJobView, FileChange,
     FileChangeOutput, ModelProfileRef, ModelRole, ReasoningLevel, SessionMode, SideChatDescriptor,

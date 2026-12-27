@@ -572,7 +572,7 @@ impl Tool for LaunchCapability {
 #[tokio::test]
 async fn orchestration_is_checked_once_before_any_persistence_repair() {
     let (_dir, mut engine) = fixture();
-    engine.tools = ToolServer::new().tool(LaunchCapability).run();
+    engine.tools = RegistryBuilder::new().tool(LaunchCapability).build();
     engine.policies.policy_mut(SessionMode::Build).orchestration = true;
     let path = engine.conversation.path().to_path_buf();
     let backup = path.with_extension("backup");

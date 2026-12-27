@@ -1,9 +1,9 @@
 //! Single owner of usage baselines, count state, capacity assessment and arming.
 use crate::session::kernel::state::RequestShapeFingerprint;
-use rig_core::message::{Message, UserContent};
 use std::collections::HashMap;
 use zevria_foundation::CommandJobNoticeKind;
 use zevria_foundation::config::ModelProfileRef;
+use zevria_foundation::message::{Message, UserContent};
 use zevria_foundation::policy::{ModelRole, TurnId};
 use zevria_model::compaction::ContextTokenEstimate;
 use zevria_model::request::{InputTokenCount, ModelRequest, ModelRequestItem};

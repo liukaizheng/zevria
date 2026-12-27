@@ -1,13 +1,24 @@
 //! OpenAI request and server-event protocol conversion.
 
 use crate::wire::{ItemChunk, ResponseChunk, ResponsesWebSocketEvent};
-use rig_core::message::{
-    AssistantContent, DocumentData, DocumentSourceKind, Image, Message, MimeType,
+use serde_json::{Value, json};
+use zevria_foundation::message::{
+    AssistantContent, DocumentData, DocumentSourceKind, Image, Message, MimeType, ToolName,
     ToolResultContent, UserContent,
 };
-use serde_json::{Value, json};
 
-/// Convert one legacy/provider-neutral message with Rig's normal Responses
+/// Shared field order for rendered calls. Native ledger items bypass this.
+pub(crate) fn function_call_input(call_id: &str, name: &ToolName, arguments: String) -> Value {
+    json!({
+        "type": "function_call",
+        "call_id": call_id,
+        "name": name,
+        "arguments": arguments,
+        "status": "completed",
+    })
+}
+
+/// Convert one provider-neutral message with the Responses
 /// conversion. Native assistant replay bypasses this helper entirely.
 pub fn message_to_openai_input(message: Message) -> anyhow::Result<Vec<serde_json::Value>> {
     anyhow::ensure!(
@@ -53,7 +64,11 @@ pub fn message_to_openai_input(message: Message) -> anyhow::Result<Vec<serde_jso
                         .push(json!({"type":"message", "role":"assistant", "content":text.text})),
                     AssistantContent::Text(_) => {}
                     AssistantContent::ToolCall(call) => {
-                        let mut item = json!({"type":"function_call", "call_id":call.id.to_string(), "name":call.function.name, "arguments":call.function.raw_arguments(), "status":"completed"});
+                        let mut item = function_call_input(
+                            &call.id.wire(),
+                            &call.function.name,
+                            call.function.raw_arguments(),
+                        );
                         if let Some(id) = call
                             .native
                             .as_ref()
@@ -414,7 +429,7 @@ pub fn parse_server_event_value(
     match kind {
         "error" => serde_json::from_value(payload).map(|e| Some(ResponsesWebSocketEvent::Error(e))),
         // AttemptReducer owns these events and has already observed their raw
-        // payloads. They must not enter Rig's function-tool stream conversion.
+        // payloads. They must not enter the function-tool stream conversion.
         kind if is_hosted_progress_event(kind) => Ok(None),
         "response.done" => {
             serde_json::from_value(payload).map(|d| Some(ResponsesWebSocketEvent::Done(d)))

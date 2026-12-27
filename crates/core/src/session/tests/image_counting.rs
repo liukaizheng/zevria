@@ -34,7 +34,7 @@ async fn side_chat_never_summarizes_a_frozen_prefix() {
         };
         let mut engine = SessionEngine::builder(
             ScriptedProvider::with_model_responses(vec![response]),
-            ToolServer::new().run(),
+            RegistryBuilder::new().build(),
             test_policies(),
             transcript,
             Arc::new(SkillCatalog::default()),
@@ -130,7 +130,7 @@ async fn side_chat_rejects_non_side_commands_and_reports_disabled_compaction_ove
     };
     let mut engine = SessionEngine::builder(
         ScriptedProvider::with_model_responses(Vec::new()),
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -234,7 +234,7 @@ fn persisted_same_mode_append_preserves_measured_image_baseline() {
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         ScriptedProvider::new([]),
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -300,10 +300,9 @@ async fn three_image_tool_rounds_count_once_when_usage_covers_images_and_recount
         let responses = (0..3)
             .map(|index| {
                 response(
-                    Message::Assistant(rig_core::message::AssistantMessage::new(vec![tool_call(
-                        &format!("image-call-{index}"),
-                        "echo",
-                    )])),
+                    Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
+                        tool_call(&format!("image-call-{index}"), "echo"),
+                    ])),
                     usage,
                 )
             })
@@ -312,11 +311,11 @@ async fn three_image_tool_rounds_count_once_when_usage_covers_images_and_recount
             .with_input_counts((0..8).map(|_| Ok(InputTokenCount::Exact(15_000))));
         let counts = provider.input_count_calls.clone();
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let tools = ToolServer::new()
+        let tools = RegistryBuilder::new()
             .tool(EchoTool {
                 calls: calls.clone(),
             })
-            .run();
+            .build();
         let mut engine = SessionEngine::new(
             provider,
             tools,
@@ -398,7 +397,7 @@ async fn tool_result_images_trigger_exact_counts_and_usage_covers_only_existing_
         let responses = (0..3)
             .map(|index| {
                 response(
-                    Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+                    Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
                         named_tool_call(&format!("tool-image-{index}"), "rich_output", json!({})),
                     ])),
                     usage,
@@ -408,9 +407,9 @@ async fn tool_result_images_trigger_exact_counts_and_usage_covers_only_existing_
         let provider = ScriptedProvider::with_model_responses(responses)
             .with_input_counts((0..8).map(|_| Ok(InputTokenCount::Exact(15_000))));
         let counts = provider.input_count_calls.clone();
-        let tools = ToolServer::new()
+        let tools = RegistryBuilder::new()
             .tool(RichOutputTestTool(
-                rig_core::tool::ToolOutput::content(vec![
+                zevria_tool_runtime::ToolOutput::content(vec![
                     ToolResultContent::text("image summary"),
                     zevria_content::PromptImage::from_rgba(1, 1, &[1, 2, 3, 255])
                         .unwrap()
@@ -418,7 +417,7 @@ async fn tool_result_images_trigger_exact_counts_and_usage_covers_only_existing_
                 ])
                 .unwrap(),
             ))
-            .run();
+            .build();
         let mut engine = SessionEngine::new(
             provider,
             tools,
@@ -478,7 +477,7 @@ async fn measured_images_still_count_near_the_trigger() {
     let counts = provider.input_count_calls.clone();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -514,7 +513,7 @@ async fn image_flags_are_profile_local_and_reestimation_discards_measurement() {
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         ScriptedProvider::new([]),
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -581,7 +580,7 @@ async fn quoted_user_turn_survives_first_dispatch_window_rejection() {
     ]);
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -647,9 +646,9 @@ fn mid_turn_recovery_provider(reject_again: bool) -> ScriptedProvider {
     };
     ScriptedProvider::with_model_responses([
         response(
-            Message::Assistant(rig_core::message::AssistantMessage::new(vec![tool_call(
-                "once", "echo",
-            )])),
+            Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
+                tool_call("once", "echo"),
+            ])),
             true,
         ),
         rejection(),
@@ -669,11 +668,11 @@ fn recovery_engine(
 ) -> SessionEngine<ScriptedProvider> {
     SessionEngine::new(
         provider,
-        ToolServer::new()
+        RegistryBuilder::new()
             .tool(EchoTool {
                 calls: calls.clone(),
             })
-            .run(),
+            .build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -918,7 +917,7 @@ async fn ambiguous_or_upload_size_failures_never_authorize_context_replay() {
         let provider = ScriptedProvider::with_model_responses([Err(error)]);
         let mut engine = SessionEngine::new(
             provider,
-            ToolServer::new().run(),
+            RegistryBuilder::new().build(),
             test_policies(),
             transcript,
             Arc::new(SkillCatalog::default()),
@@ -962,7 +961,7 @@ async fn unresolved_image_admission_is_explicit_and_transitions_back_to_usage() 
         ScriptedProvider::with_model_responses([response(Message::assistant("measured"), true)]);
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -1089,7 +1088,7 @@ async fn observed_output_hosted_activity_or_accepted_response_veto_pre_execution
         };
         let mut engine = SessionEngine::new(
             provider,
-            ToolServer::new().run(),
+            RegistryBuilder::new().build(),
             test_policies(),
             transcript,
             Arc::new(SkillCatalog::default()),
@@ -1156,7 +1155,7 @@ async fn rejection_recovery_stops_for_resumed_disarm_spent_predictive_budget_or_
         };
         let mut engine = SessionEngine::new(
             ScriptedProvider::with_model_responses(responses),
-            ToolServer::new().run(),
+            RegistryBuilder::new().build(),
             test_policies(),
             transcript,
             Arc::new(SkillCatalog::default()),

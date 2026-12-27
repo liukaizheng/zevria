@@ -1,6 +1,6 @@
 use super::*;
-use rig_core::message::Message;
 use serde_json::json;
+use zevria_foundation::message::Message;
 use zevria_foundation::{ModelProfileRef, ModelRole, ReasoningLevel};
 use zevria_model::RetryCategory;
 use zevria_model::{ModelRequest, ModelRequestItem, ProviderReplay, ReplayMessage};
@@ -47,11 +47,15 @@ fn thinking_binding_survives_a_tool_loop_and_strips_after_system_edit() {
     let Message::Assistant(assistant) = replay.message() else {
         panic!()
     };
-    let rig_core::message::AssistantContent::ToolCall(call) = &assistant.content[1] else {
+    let zevria_foundation::message::AssistantContent::ToolCall(call) = &assistant.content[1] else {
         panic!()
     };
     let result =
-        Message::from(call.result(vec![rig_core::message::ToolResultContent::text("done")]));
+        Message::from(
+            call.result(vec![zevria_foundation::message::ToolResultContent::text(
+                "done",
+            )]),
+        );
     let input = [
         ModelRequestItem::message(&user),
         ModelRequestItem::replay_backed(&replay),

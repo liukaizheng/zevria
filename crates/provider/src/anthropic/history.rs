@@ -120,7 +120,7 @@ impl HistoryCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rig_core::message::Message;
+    use zevria_foundation::message::Message;
 
     #[test]
     fn local_assessment_extends_image_facts_and_invalidates_numeric_policy_only() {
@@ -133,9 +133,9 @@ mod tests {
             &[7, 11, 32, 255, 29, 31, 37, 255, 39, 41, 43, 255],
         )
         .unwrap();
-        let message = Message::from(vec![rig_core::message::UserContent::image_base64(
+        let message = Message::from(vec![zevria_foundation::message::UserContent::image_base64(
             image.base64(),
-            Some(rig_core::message::ImageMediaType::PNG),
+            Some(zevria_foundation::message::ImageMediaType::PNG),
             None,
         )]);
         let text = Message::user("text-only append");

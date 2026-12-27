@@ -96,7 +96,7 @@ fn production_domain_graph_has_only_approved_edges() {
         }
     }
     let lower = ["foundation", "content", "instructions", "model", "workflow"];
-    let allowed: [(&str, Vec<&str>); 23] = [
+    let allowed: [(&str, Vec<&str>); 24] = [
         ("foundation", vec![]),
         ("content", vec!["foundation"]),
         ("instructions", vec!["foundation", "content"]),
@@ -105,8 +105,22 @@ fn production_domain_graph_has_only_approved_edges() {
         ("transcript", lower.to_vec()),
         ("session-api", lower.to_vec()),
         (
+            "tool-runtime",
+            vec![
+                "foundation",
+                "model",
+                "instructions",
+                "workflow",
+                "session-api",
+            ],
+        ),
+        (
             "core",
-            [lower.as_slice(), &["session-api", "transcript"]].concat(),
+            [
+                lower.as_slice(),
+                &["session-api", "transcript", "tool-runtime"],
+            ]
+            .concat(),
         ),
         (
             "responses",
@@ -120,8 +134,14 @@ fn production_domain_graph_has_only_approved_edges() {
             "provider",
             [lower.as_slice(), &["responses", "anthropic", "session-api"]].concat(),
         ),
-        ("tools", [lower.as_slice(), &["session-api"]].concat()),
-        ("mcp", [lower.as_slice(), &["session-api"]].concat()),
+        (
+            "tools",
+            [lower.as_slice(), &["session-api", "tool-runtime"]].concat(),
+        ),
+        (
+            "mcp",
+            [lower.as_slice(), &["session-api", "tool-runtime"]].concat(),
+        ),
         (
             "acp",
             [lower.as_slice(), &["session-api", "transcript"]].concat(),
@@ -167,6 +187,7 @@ fn production_domain_graph_has_only_approved_edges() {
                     "core",
                     "provider",
                     "tools",
+                    "tool-runtime",
                     "mcp",
                     "acp",
                     "ensemble",

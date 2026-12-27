@@ -1,13 +1,13 @@
 //! The Build-mode task-list progress tool.
 
-use rig_agent::tool::{Tool, ToolContext};
-use rig_core::tool::ToolExecutionError;
 use schemars::schema_for;
 use zevria_foundation::TASK_TOOL_NAME;
 pub use zevria_foundation::TaskItem;
 use zevria_foundation::TaskList;
 pub use zevria_foundation::TaskStatus;
 use zevria_foundation::TaskValidationError;
+use zevria_tool_runtime::ToolExecutionError;
+use zevria_tool_runtime::{Tool, ToolContext};
 
 const DESCRIPTION: &str = r#"Maintain the live task list for substantial multi-step Build work.
 
@@ -52,8 +52,8 @@ impl Tool for TaskTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rig_agent::tool::server::ToolServer;
-    use rig_core::tool::ToolErrorKind;
+    use zevria_tool_runtime::RegistryBuilder;
+    use zevria_tool_runtime::ToolErrorKind;
 
     fn args() -> TaskArgs {
         TaskArgs {
@@ -92,7 +92,7 @@ mod tests {
     #[tokio::test]
     async fn accepted_snapshot_returns_a_compact_acknowledgement() {
         let output = TaskTool
-            .call(&mut ToolContext::new(), args())
+            .call(&mut ToolContext::default(), args())
             .await
             .expect("valid snapshot");
         assert_eq!(
@@ -103,7 +103,7 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_snapshot_is_a_model_fixable_argument_error() {
-        let server = ToolServer::new().tool(TaskTool).run();
+        let server = RegistryBuilder::new().tool(TaskTool).build();
         let result = server
             .snapshot()
             .get(TASK_TOOL_NAME)
@@ -116,7 +116,7 @@ mod tests {
                     ]
                 })
                 .to_string(),
-                &mut ToolContext::new(),
+                ToolContext::default(),
             )
             .await;
         assert!(!result.is_success());

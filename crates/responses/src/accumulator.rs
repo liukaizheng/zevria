@@ -4,12 +4,12 @@ use crate::wire::{
     CompletionResponse as OpenAiCompletionResponse, ContentPartChunkPart, ItemChunk, ItemChunkKind,
     SummaryPartChunkPart,
 };
-use rig_core::message::{
-    AssistantContent, Message, Reasoning as MessageReasoning, Text, ToolFunction, ToolName,
-};
 use zevria_content::{
-    message::tool_call_from_wire_text,
+    message::{tool_call_from_wire, tool_call_from_wire_text},
     reasoning::{self, ReasoningContent},
+};
+use zevria_foundation::message::{
+    AssistantContent, Message, Reasoning as MessageReasoning, Text, ToolFunction, ToolName,
 };
 use zevria_model::openai::{
     AssistantContent as OpenAiAssistantContent, Output, OutputText, ReasoningSummary,
@@ -17,7 +17,7 @@ use zevria_model::openai::{
 
 use zevria_model::TokenUsage;
 
-/// Raw output items captured before Rig normalizes them. The terminal output
+/// Raw output items captured before normalization. The terminal output
 /// array wins when present; otherwise completed item events are reconciled by
 /// their provider output index.
 #[derive(Default)]
@@ -811,26 +811,15 @@ impl PendingToolCall {
                 "OpenAI response stream tool call {id} completed without a function name"
             )
         })?;
-        let (arguments, raw) = match &self.arguments {
-            Some(arguments) => (
-                normalize_tool_arguments(arguments.clone()),
-                arguments
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| arguments.to_string()),
-            ),
-            None => (
-                parse_tool_arguments(&self.argument_deltas),
-                self.argument_deltas.clone(),
-            ),
+        let call_id = self.call_id.clone().unwrap_or_default();
+        let name = ToolName::new(name)?;
+        let tool_call = match &self.arguments {
+            Some(serde_json::Value::String(raw)) => {
+                tool_call_from_wire_text(id, call_id, name, raw.clone())
+            }
+            Some(value) => tool_call_from_wire(id, call_id, ToolFunction::new(name, value.clone())),
+            None => tool_call_from_wire_text(id, call_id, name, self.argument_deltas.clone()),
         };
-        let tool_call = tool_call_from_wire_text(
-            id,
-            self.call_id.clone().unwrap_or_default(),
-            ToolFunction::new(ToolName::new(name)?, arguments),
-            raw,
-        );
-
         Ok(AssistantContent::ToolCall(tool_call))
     }
 }
@@ -897,24 +886,6 @@ pub(crate) fn set_consistent_id(
     }
 }
 
-pub(crate) fn parse_tool_arguments(arguments: &str) -> serde_json::Value {
-    if arguments.trim().is_empty() {
-        return serde_json::json!({});
-    }
-    // Preserve malformed model output verbatim. Dispatch will fail to
-    // deserialize it against the tool's argument type, and that failure is
-    // returned as a correlated tool result so the model can recover.
-    serde_json::from_str(arguments)
-        .unwrap_or_else(|_| serde_json::Value::String(arguments.to_string()))
-}
-
-pub(crate) fn normalize_tool_arguments(arguments: serde_json::Value) -> serde_json::Value {
-    match arguments {
-        serde_json::Value::String(arguments) => parse_tool_arguments(&arguments),
-        arguments => arguments,
-    }
-}
-
 pub(crate) fn assistant_content_from_openai_output(output: Output) -> Vec<AssistantContent> {
     match output {
         Output::Message(message) => message
@@ -931,12 +902,7 @@ pub(crate) fn assistant_content_from_openai_output(output: Output) -> Vec<Assist
             let tool_call = tool_call_from_wire_text(
                 function.id,
                 function.call_id,
-                ToolFunction::new(
-                    function.name,
-                    normalize_tool_arguments(serde_json::Value::String(
-                        function.arguments.as_str().to_string(),
-                    )),
-                ),
+                function.name,
                 function.arguments.as_str().to_owned(),
             );
             vec![AssistantContent::ToolCall(tool_call)]
@@ -958,7 +924,7 @@ pub(crate) fn assistant_content_from_openai_output(output: Output) -> Vec<Assist
 
 pub fn normalize_openai_text(text: OutputText) -> Text {
     let AssistantContent::Text(text) = OpenAiAssistantContent::OutputText(text).into() else {
-        unreachable!("an OpenAI output-text block must convert to Rig text")
+        unreachable!("an OpenAI output-text block must convert to canonical text")
     };
     text
 }
@@ -968,7 +934,7 @@ pub fn message_reasoning(id: Option<String>, content: Vec<ReasoningContent>) -> 
 }
 
 /// Read GPT-5.6's cache-write counter from the lossless terminal event before
-/// Rig drops response fields it does not model. `Some(0)` deliberately remains
+/// The portable projection omits unmodeled fields. `Some(0)` deliberately remains
 /// distinct from an absent or malformed field.
 pub fn response_cache_write_tokens(payload: &str) -> Option<u64> {
     let event = serde_json::from_str::<serde_json::Value>(payload).ok()?;

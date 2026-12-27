@@ -244,7 +244,7 @@ compaction, reconnect, HTTP/WebSocket behavior and stale-continuation fallback.
 Especially important fixtures include:
 
 - `directive_wire::engine_skill_lifecycle_is_incremental_with_both_explicit_wire_roles`
-- `directive_wire::directive_only_preflight_count_and_http_use_identical_input_without_rig_fallback`
+- `directive_wire::directive_only_preflight_count_and_http_use_identical_input`
 - `native_output_items_survive_capture_and_full_replay_after_reconnect`
 - `chained_continuations_resend_byte_identical_instructions`
 - `models::lifecycle::explicit_a_b_a_switches_send_full_websocket_input_and_clear_all_continuations`

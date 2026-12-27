@@ -4,11 +4,6 @@ use std::{
     path::PathBuf,
 };
 
-use rig_agent::tool::{Tool, ToolContext};
-use rig_core::{
-    message::ToolResultContent,
-    tool::{ToolExecutionError, ToolOutput},
-};
 use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
@@ -18,6 +13,9 @@ use zevria_content::{
     image_preparation::{self, MAX_IMAGE_SOURCE_BYTES},
 };
 use zevria_foundation::READ_IMAGE_TOOL_NAME;
+use zevria_foundation::message::ToolResultContent;
+use zevria_tool_runtime::{Tool, ToolContext};
+use zevria_tool_runtime::{ToolExecutionError, ToolOutput};
 
 use crate::FileToolError;
 
@@ -159,8 +157,8 @@ impl Tool for ReadImageTool {
 
 #[cfg(test)]
 mod tests {
-    use rig_core::message::{DocumentSourceKind, ImageMediaType};
     use tempfile::TempDir;
+    use zevria_foundation::message::{DocumentSourceKind, ImageMediaType};
 
     use super::*;
 
@@ -205,7 +203,7 @@ mod tests {
             (external.to_string_lossy().into_owned(), external),
         ] {
             let output = tool
-                .call(&mut ToolContext::new(), args(file_path))
+                .call(&mut ToolContext::default(), args(file_path))
                 .await
                 .unwrap();
             let [
@@ -243,7 +241,7 @@ mod tests {
         fs::create_dir(workspace.path().join("directory")).unwrap();
         let tool = ReadImageTool::new(workspace.path().to_path_buf());
         let missing = tool
-            .call(&mut ToolContext::new(), args("missing.png"))
+            .call(&mut ToolContext::default(), args("missing.png"))
             .await
             .unwrap_err();
         assert!(matches!(missing, FileToolError::PathResolution(_)));
@@ -253,7 +251,7 @@ mod tests {
             ("", "must not be empty"),
         ] {
             let error = tool
-                .call(&mut ToolContext::new(), args(path))
+                .call(&mut ToolContext::default(), args(path))
                 .await
                 .unwrap_err();
             assert!(matches!(error, FileToolError::InvalidArguments(_)));
@@ -274,7 +272,7 @@ mod tests {
             fs::write(workspace.path().join(name), bytes).unwrap();
             let tool = ReadImageTool::new(workspace.path().to_path_buf());
             let error = tool
-                .call(&mut ToolContext::new(), args(name))
+                .call(&mut ToolContext::default(), args(name))
                 .await
                 .unwrap_err();
             assert!(matches!(error, FileToolError::InvalidArguments(_)));
@@ -296,7 +294,7 @@ mod tests {
             .unwrap();
         let tool = ReadImageTool::new(workspace.path().to_path_buf());
         let error = tool
-            .call(&mut ToolContext::new(), args("oversized.png"))
+            .call(&mut ToolContext::default(), args("oversized.png"))
             .await
             .unwrap_err();
         assert!(matches!(error, FileToolError::InvalidArguments(_)));
@@ -324,7 +322,7 @@ mod tests {
             fs::write(&path, &bytes).unwrap();
             let expected = image_preparation::prepare_file_bytes(bytes.clone()).unwrap();
             let output = tool
-                .call(&mut ToolContext::new(), args("original.bin"))
+                .call(&mut ToolContext::default(), args("original.bin"))
                 .await
                 .unwrap();
             let [
@@ -362,7 +360,7 @@ mod tests {
         std::os::unix::fs::symlink(&target, workspace.path().join("link.png")).unwrap();
         let tool = ReadImageTool::new(workspace.path().to_path_buf());
         let output = tool
-            .call(&mut ToolContext::new(), args("link.png"))
+            .call(&mut ToolContext::default(), args("link.png"))
             .await
             .unwrap();
         assert!(

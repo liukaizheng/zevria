@@ -220,7 +220,7 @@ fn truncated_reserved_boundaries_are_not_crash_debris() {
     let original = serde_json::to_string(&ordinary).unwrap();
     std::fs::write(
         &path,
-        format!("{original}\n{{\"type\":\"message\",\"message\":{{\"role\":\"user\",\"content\":["),
+        format!("{original}\n{{\"type\":\"message\",\"role\":\"user\",\"content\":["),
     )
     .unwrap();
     assert_eq!(load(&path).unwrap(), vec![ordinary.clone()]);
@@ -254,12 +254,13 @@ fn tool_result_sidecars_cannot_turn_ordinary_messages_into_lifecycle_records() {
 
 #[test]
 fn marker_shaped_tool_arguments_are_data_but_checkpoint_sidecars_are_not() {
-    use rig_core::message::{AssistantContent, CallId, ToolCall, ToolFunction};
-    let message = Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+    use zevria_foundation::message::{AssistantContent, CallId, ToolCall, ToolFunction};
+    let message = Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
         AssistantContent::ToolCall(ToolCall::new(
             CallId::from_wire("ordinary-call"),
             ToolFunction::new(
-                rig_core::message::ToolName::new("inspect_json").expect("nonempty tool name"),
+                zevria_foundation::message::ToolName::new("inspect_json")
+                    .expect("nonempty tool name"),
                 json!({
                     "zevria_skill_activation_v2": {}, "zevria_subtask_results": [],
                     "zevria_provider_replay": {"version": 1},

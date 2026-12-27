@@ -30,14 +30,10 @@ impl Tool for DetailTool {
 
     async fn call(&self, context: &mut ToolContext, _: NoArgs) -> Result<String, Self::Error> {
         if let Some(detail) = &self.detail {
-            context
-                .insert_result(detail.clone())
-                .expect("test metadata serializes");
+            context.effects.detail = Some(detail.clone());
         }
         if self.cancelled {
-            context
-                .insert_result(ToolCancelled)
-                .expect("test metadata serializes");
+            context.effects.cancelled = true;
         }
         if self.fail {
             Err(ExpectedToolFailure)
@@ -104,13 +100,13 @@ async fn dispatch_retains_details_with_partial_and_cancellation_precedence() {
         }
     }
     for (detail, fail, cancelled, turn_cancelled, expected) in cases {
-        let tools = ToolServer::new()
+        let tools = RegistryBuilder::new()
             .tool(DetailTool {
                 detail: detail.clone(),
                 fail,
                 cancelled,
             })
-            .run();
+            .build();
         let turn = TurnContext::new(TurnId::new(1), SessionMode::Build, CancellationToken::new());
         if turn_cancelled {
             turn.cancellation().cancel();
@@ -169,9 +165,7 @@ impl Tool for TerminalQuestionTool {
     }
 
     async fn call(&self, context: &mut ToolContext, _: NoArgs) -> Result<String, Self::Error> {
-        context
-            .insert_result(ToolResultDetail::QuestionDisposition(self.0))
-            .expect("test metadata serializes");
+        context.effects.detail = Some(ToolResultDetail::QuestionDisposition(self.0));
         if matches!(
             self.0,
             QuestionTerminalDisposition::Unavailable
@@ -192,9 +186,9 @@ async fn live_ensemble_question_gate_accepts_terminal_details_even_on_frontend_e
         QuestionTerminalDisposition::Unavailable,
         QuestionTerminalDisposition::InvalidFrontendResponse,
     ] {
-        let tools = ToolServer::new()
+        let tools = RegistryBuilder::new()
             .tool(TerminalQuestionTool(disposition))
-            .run();
+            .build();
         let (_directory, transcript) = test_transcript();
         let engine = SessionEngine::new(
             ScriptedProvider::new([]),
@@ -222,7 +216,7 @@ async fn live_ensemble_question_gate_accepts_terminal_details_even_on_frontend_e
         assert!(ensemble.requires_question());
         assert!(!ensemble.can_submit());
         let calls = assistant_tool_calls(&Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![named_tool_call(
+            zevria_foundation::message::AssistantMessage::new(vec![named_tool_call(
                 "terminal-question",
                 QUESTION_TOOL_NAME,
                 json!({}),
@@ -270,16 +264,16 @@ fn locally_denied_and_cancelled_calls_never_have_details() {
 #[tokio::test]
 async fn every_detail_variant_stays_out_of_provider_continuations() {
     for detail in specialized_details() {
-        let tools = ToolServer::new()
+        let tools = RegistryBuilder::new()
             .tool(DetailTool {
                 detail: Some(detail.clone()),
                 fail: false,
                 cancelled: false,
             })
-            .run();
+            .build();
         let provider = ScriptedProvider::new([
             Ok(Message::Assistant(
-                rig_core::message::AssistantMessage::new(vec![named_tool_call(
+                zevria_foundation::message::AssistantMessage::new(vec![named_tool_call(
                     "detail-call",
                     "metadata",
                     json!({}),

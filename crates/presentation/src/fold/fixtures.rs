@@ -1,6 +1,6 @@
 //! A single live/replay corpus for both renderers' turn folding tests.
 use crate::conversation::ConversationState;
-use rig_core::message::Message;
+use zevria_foundation::message::Message;
 pub fn indexed_response() -> zevria_transcript::TranscriptItem {
     use serde_json::json;
     zevria_transcript::TranscriptItem::provider_message(zevria_model::ProviderReplay::openai_responses(
@@ -19,7 +19,7 @@ pub fn indexed_response() -> zevria_transcript::TranscriptItem {
 }
 
 pub fn tool_round() -> Message {
-    use rig_core::message::{AssistantContent, CallId, ToolCall, ToolFunction, ToolName};
+    use zevria_foundation::message::{AssistantContent, CallId, ToolCall, ToolFunction, ToolName};
     Message::from(vec![
         AssistantContent::text("Tool preamble"),
         AssistantContent::ToolCall(ToolCall::new(

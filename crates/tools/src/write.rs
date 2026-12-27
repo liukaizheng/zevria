@@ -1,12 +1,12 @@
 use std::{fs, path::PathBuf};
 
-use rig_agent::tool::{Tool, ToolContext};
-use rig_core::tool::ToolExecutionError;
 use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 use zevria_foundation::FileChange;
 use zevria_foundation::FileChangeOutput;
 use zevria_foundation::{FileMutationScope, ToolResultDetail};
+use zevria_tool_runtime::ToolExecutionError;
+use zevria_tool_runtime::{Tool, ToolContext};
 
 use crate::{
     FileToolError,
@@ -126,13 +126,7 @@ impl Tool for WriteTool {
         args: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
         let (output, changes) = self.execute(args)?;
-        context
-            .insert_result(ToolResultDetail::FileChanges(changes))
-            .map_err(|error| {
-                FileToolError::io(format!(
-                    "file was written but mutation metadata could not be published: {error}"
-                ))
-            })?;
+        context.effects.detail = Some(ToolResultDetail::FileChanges(changes));
         Ok(output)
     }
 }
@@ -145,9 +139,9 @@ enum PreviousContent {
 
 #[cfg(test)]
 mod tests {
-    use rig_agent::tool::server::ToolServer;
-    use rig_core::tool::ToolErrorKind;
     use tempfile::TempDir;
+    use zevria_tool_runtime::RegistryBuilder;
+    use zevria_tool_runtime::ToolErrorKind;
 
     use super::*;
 
@@ -162,7 +156,7 @@ mod tests {
         tool: &WriteTool,
         args: WriteArgs,
     ) -> Result<(String, ToolContext), FileToolError> {
-        let mut context = ToolContext::new();
+        let mut context = ToolContext::default();
         let output = tool.call(&mut context, args).await?;
         Ok((output, context))
     }
@@ -186,8 +180,9 @@ mod tests {
             .await
             .expect("create");
         let changes = context
-            .result::<ToolResultDetail>()
-            .expect("result metadata decodes")
+            .effects
+            .detail
+            .clone()
             .expect("file changes")
             .file_changes()
             .to_vec();
@@ -201,8 +196,9 @@ mod tests {
             "after\n"
         );
         let changes = context
-            .result::<ToolResultDetail>()
-            .expect("result metadata decodes")
+            .effects
+            .detail
+            .clone()
             .expect("file changes")
             .file_changes()
             .to_vec();
@@ -227,8 +223,9 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).expect("contents"), "");
         assert!(result.contains("wrote 0 bytes"));
         let changes = context
-            .result::<ToolResultDetail>()
-            .expect("result metadata decodes")
+            .effects
+            .detail
+            .clone()
             .expect("changes")
             .file_changes()
             .to_vec();
@@ -250,8 +247,9 @@ mod tests {
             .await
             .expect("write");
         let changes = context
-            .result::<ToolResultDetail>()
-            .expect("result metadata decodes")
+            .effects
+            .detail
+            .clone()
             .expect("changes")
             .file_changes()
             .to_vec();
@@ -281,8 +279,9 @@ mod tests {
             .await
             .expect("write");
         let changes = context
-            .result::<ToolResultDetail>()
-            .expect("result metadata decodes")
+            .effects
+            .detail
+            .clone()
             .expect("changes")
             .file_changes()
             .to_vec();
@@ -318,8 +317,9 @@ mod tests {
             .expect("write");
         assert!(result.contains("previous file content unavailable:"));
         let changes = context
-            .result::<ToolResultDetail>()
-            .expect("result metadata decodes")
+            .effects
+            .detail
+            .clone()
             .expect("changes")
             .file_changes()
             .to_vec();
@@ -356,8 +356,9 @@ mod tests {
             content
         );
         let changes = context
-            .result::<ToolResultDetail>()
-            .expect("result metadata decodes")
+            .effects
+            .detail
+            .clone()
             .expect("changes")
             .file_changes()
             .to_vec();
@@ -373,9 +374,9 @@ mod tests {
     async fn rejects_missing_parent_and_outside_path_as_invalid_args() {
         let workspace = TempDir::new().expect("workspace");
         let outside = TempDir::new().expect("outside");
-        let tools = ToolServer::new()
+        let tools = RegistryBuilder::new()
             .tool(WriteTool::new(workspace.path().to_path_buf()))
-            .run();
+            .build();
 
         for arguments in [
             serde_json::json!({"file_path": "missing/file.txt", "content": "x"}),
@@ -384,20 +385,15 @@ mod tests {
                 "content": "x"
             }),
         ] {
-            let mut context = ToolContext::new();
+            let context = ToolContext::default();
             let result = tools
                 .snapshot()
                 .get("write")
                 .unwrap()
-                .execute(arguments.to_string(), &mut context)
+                .execute(arguments.to_string(), context)
                 .await;
             assert!(result.is_error_kind(ToolErrorKind::InvalidArgs));
-            assert!(
-                context
-                    .result::<ToolResultDetail>()
-                    .expect("result metadata decodes")
-                    .is_none()
-            );
+            assert!(result.effects.detail.clone().is_none());
         }
     }
 }

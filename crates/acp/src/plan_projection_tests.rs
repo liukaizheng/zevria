@@ -21,8 +21,8 @@ fn all_plan_authoring_tools_are_thinking_and_create_uses_the_derived_title() {
 #[test]
 fn draft_projection_path_is_a_display_only_tool_location() {
     let result = Message::tool_result(
-        rig_core::message::CallId::from_wire("save"),
-        rig_core::message::ToolName::new("update_plan").unwrap(),
+        zevria_foundation::message::CallId::from_wire("save"),
+        zevria_foundation::message::ToolName::new("update_plan").unwrap(),
         "Plan draft 2 saved.",
     );
     let metadata = ToolResultMetadata {

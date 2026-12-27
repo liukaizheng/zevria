@@ -1,6 +1,6 @@
 use crate::*;
-use rig_core::message::Message;
 use serde_json::json;
+use zevria_foundation::message::Message;
 
 fn attempt() -> ResponseAttempt {
     let mut attempt = ResponseAttempt::new(ModelProfileRef::new("p", "m"));

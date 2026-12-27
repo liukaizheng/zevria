@@ -1,8 +1,8 @@
 use super::*;
-use rig_core::message::{ToolResultContent, UserContent};
 use zevria_content::PromptBlock;
 use zevria_content::PromptImage;
 use zevria_content::UserPrompt;
+use zevria_foundation::message::{ToolResultContent, UserContent};
 use zevria_session_api::TurnEvent;
 
 fn prompt() -> UserPrompt {
@@ -230,8 +230,9 @@ fn accounting_does_not_charge_base64_or_scrub_arbitrary_tool_json() {
     if let Message::User { content } = &mut huge {
         for block in content {
             if let UserContent::Image(image) = block {
-                image.data =
-                    rig_core::message::DocumentSourceKind::Base64("A".repeat(5 * 1024 * 1024));
+                image.data = zevria_foundation::message::DocumentSourceKind::Base64(
+                    "A".repeat(5 * 1024 * 1024),
+                );
             }
         }
     }
@@ -298,8 +299,8 @@ async fn full_http_sse_retry_keeps_prepared_user_and_tool_image_data() {
     let call = zevria_content::message::tool_call_from_wire(
         "image-item",
         "image-call",
-        rig_core::message::ToolFunction::new(
-            rig_core::message::ToolName::new("read_image").unwrap(),
+        zevria_foundation::message::ToolFunction::new(
+            zevria_foundation::message::ToolName::new("read_image").unwrap(),
             json!({}),
         ),
     );
@@ -471,8 +472,8 @@ async fn retained_screenshots_404_counting_resume_and_same_mode_followup_use_rea
         let call = zevria_content::message::tool_call_from_wire(
             format!("shot-item-{index}"),
             format!("shot-call-{index}"),
-            rig_core::message::ToolFunction::new(
-                rig_core::message::ToolName::new("screenshot").unwrap(),
+            zevria_foundation::message::ToolFunction::new(
+                zevria_foundation::message::ToolName::new("screenshot").unwrap(),
                 json!({}),
             ),
         );
@@ -593,7 +594,7 @@ async fn retained_screenshots_404_counting_resume_and_same_mode_followup_use_rea
             .unwrap();
         let mut engine = SessionEngine::new(
             router,
-            ToolServer::new().run(),
+            RegistryBuilder::new().build(),
             test_policies(),
             writer,
             Arc::new(SkillCatalog::default()),

@@ -29,11 +29,11 @@ async fn loopback() -> (Client, Server, TcpListener) {
     provider.compatibility.send_prompt_cache_key = true;
     provider.responses_parameters = Some(json!({"prompt_cache_key":"test-session"}));
     let executions = Arc::new(AtomicUsize::new(0));
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(CountTool {
             executions: executions.clone(),
         })
-        .run();
+        .build();
     let directory = tempfile::tempdir().unwrap();
     let writer = TranscriptWriter::create(directory.path()).unwrap();
     let path = writer.path().to_owned();

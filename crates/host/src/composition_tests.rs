@@ -1,4 +1,3 @@
-use rig_agent::tool::Tool;
 use zevria_foundation::LAUNCH_SUBTASKS_TOOL_NAME;
 use zevria_foundation::ModelRole;
 use zevria_foundation::QUESTION_TOOL_NAME;
@@ -18,6 +17,7 @@ use zevria_session_api::SubtaskLauncher;
 use zevria_session_api::question_channels;
 use zevria_session_api::session_event_channel;
 use zevria_session_api::subtask_channels;
+use zevria_tool_runtime::Tool;
 use zevria_tools::{
     CommandTool, CreatePlanTool, DeleteTool, EditTool, LaunchSubtasksTool, QuestionTool,
     ReadImageTool, ReadPlanTool, ReconcileReportsTool, SkillTool, SubmitPlanTool, TaskTool,
@@ -64,7 +64,7 @@ async fn command_status_wait_registry_inherits_or_overrides_only_status_wait() {
         )
         .unwrap()
         .snapshot()
-        .take_definitions()
+        .declarations(|_| true)
     };
 
     let default = definitions(CommandConfig::default());
@@ -95,7 +95,7 @@ async fn command_status_wait_registry_inherits_or_overrides_only_status_wait() {
         ..config
     });
     assert_eq!(overridden.len(), inherited.len());
-    for (before, after) in inherited.iter().zip(&overridden) {
+    for (before, after) in inherited.iter().zip(overridden.iter()) {
         assert_eq!(after.name, before.name);
         if after.name == "command_status" {
             assert_eq!(
@@ -129,7 +129,7 @@ async fn production_registry_pins_names_order_and_schemas() {
     )
     .expect("tool server")
     .snapshot()
-    .take_definitions();
+    .declarations(|_| true);
 
     assert_eq!(
         definitions
@@ -321,7 +321,7 @@ async fn empty_skill_registry_keeps_skill_capable_mode_tools_advertised() {
     )
     .expect("tool server")
     .snapshot()
-    .take_definitions();
+    .declarations(|_| true);
     assert!(
         definitions
             .iter()
@@ -348,7 +348,7 @@ async fn explore_registry_is_command_only_and_uses_configured_limits() {
     let definitions = build_explore_tools(workspace.path(), command_config, None)
         .expect("tool server")
         .snapshot()
-        .take_definitions();
+        .declarations(|_| true);
     assert_eq!(
         definitions
             .iter()
@@ -536,7 +536,7 @@ async fn zero_background_cap_keeps_the_foreground_only_registry_and_policies() {
     )
     .unwrap()
     .snapshot()
-    .take_definitions();
+    .declarations(|_| true);
     let fixture: Vec<serde_json::Value> = serde_json::from_str(
         &std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/root-tools.json"),
@@ -603,7 +603,7 @@ async fn skill_tool_definition_has_a_stable_bodyless_contract() {
     )
     .expect("tool server")
     .snapshot()
-    .take_definitions();
+    .declarations(|_| true);
     let skill_definition = definitions
         .iter()
         .find(|definition| definition.name == SKILL_TOOL_NAME)

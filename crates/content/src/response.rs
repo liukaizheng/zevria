@@ -755,11 +755,11 @@ impl ResponseDisplay {
 /// A present activity-only value is different from a cleared stream (`None`).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct AssistantStreamSnapshot {
-    pub message: Option<rig_core::message::Message>,
+    pub message: Option<zevria_foundation::message::Message>,
     pub attempt: Option<ResponseAttempt>,
 }
-impl From<rig_core::message::Message> for AssistantStreamSnapshot {
-    fn from(message: rig_core::message::Message) -> Self {
+impl From<zevria_foundation::message::Message> for AssistantStreamSnapshot {
+    fn from(message: zevria_foundation::message::Message) -> Self {
         Self {
             message: Some(message),
             attempt: None,

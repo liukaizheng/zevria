@@ -1191,7 +1191,7 @@ async fn restoration_failures_reject_the_whole_session_without_model_calls() {
         ),
         (
             1,
-            format!("{missing}\n{{\"type\":\"message\",\"message\":"),
+            format!("{missing}\n{{\"type\":\"message\",\"role\":"),
             "Unavailable/Exact",
         ),
         (

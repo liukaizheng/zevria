@@ -6,11 +6,11 @@ pub(super) use std::io::Write;
 pub(super) use std::path::{Path, PathBuf};
 
 pub(super) use anyhow::Context as _;
-pub(super) use rig_core::message::{
-    AssistantContent, Message, ProviderCallId, ToolResult, UserContent,
-};
 pub(super) use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 pub(super) use uuid::Uuid;
+pub(super) use zevria_foundation::message::{
+    AssistantContent, Message, ProviderCallId, ToolResult, UserContent,
+};
 
 pub(super) use crate::instruction_replay::SkillLifecycleLocation;
 pub(super) use crate::models::SessionModels;

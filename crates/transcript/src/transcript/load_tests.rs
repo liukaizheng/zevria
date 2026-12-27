@@ -107,7 +107,7 @@ fn reopening_recovers_only_an_incomplete_final_record() {
     std::fs::write(
         &path,
         format!(
-            "{}\n{{\"type\":\"error\",\"error\":\"first\"}}\n{{\"type\":\"error\",\"error\":\"second\"}}\n{{\"type\":\"message\",\"message\":{{\"role\":\"user\",\"cont",
+            "{}\n{{\"type\":\"error\",\"error\":\"first\"}}\n{{\"type\":\"error\",\"error\":\"second\"}}\n{{\"type\":\"message\",\"role\":\"user\",\"cont",
             mode_json()
         ),
     )

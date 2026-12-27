@@ -5,11 +5,13 @@
 //! native Zevria and ACP transcripts the same selection, copying, styling,
 //! and cache invalidation rules.
 
-use rig_core::message::{ProviderCallId, Reasoning, ToolCall, ToolResult, ToolResultContent};
 use zevria_content::{CitedSource, HostedActivity, HostedActivityStatus, ImageReadSummary};
 use zevria_foundation::LAUNCH_SUBTASKS_TOOL_NAME;
 use zevria_foundation::ToolCallOutcome;
 use zevria_foundation::ToolResultMetadata;
+use zevria_foundation::message::{
+    ProviderCallId, Reasoning, ToolCall, ToolResult, ToolResultContent,
+};
 use zevria_foundation::subtask::{SubtaskDescriptor, SubtaskStatus};
 use zevria_foundation::{
     QUESTION_TOOL_NAME, QuestionAnswer, QuestionAnswerValue, QuestionResponse,
@@ -711,7 +713,7 @@ pub fn tool_argument(state: &NativeToolState, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// One shared tool block. Native calls retain the Rig value needed for result
+/// One shared tool block. Native calls retain the domain object needed for result
 /// correlation and specialized bodies; ACP calls use their normalized state.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PresentedTool {
@@ -1628,8 +1630,8 @@ fn unavailable_decision_disposition_label(
 
 #[cfg(test)]
 mod tests {
-    use rig_core::message::{CallId, ToolName};
     use zevria_foundation::READ_IMAGE_TOOL_NAME;
+    use zevria_foundation::message::{CallId, ToolName};
 
     use super::*;
 

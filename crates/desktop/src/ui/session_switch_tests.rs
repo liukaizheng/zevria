@@ -377,7 +377,7 @@ fn slash_switching_while_working_and_failed_resume_keep_sidebar_available(cx: &m
 #[gpui_kit::test]
 fn switching_back_restores_the_scroll_anchor_and_a_manual_fold(cx: &mut TestAppContext) {
     use crate::timeline::BlockKind;
-    use rig_core::message::{AssistantContent, AssistantMessage, Reasoning};
+    use zevria_foundation::message::{AssistantContent, AssistantMessage, Reasoning};
     use zevria_transcript::transcript::TranscriptItem;
     let (window, view, controller, _) = setup(cx);
     let (first, second, _rx) = controller.update(cx, |c, cx| {

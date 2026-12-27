@@ -80,7 +80,7 @@ pub async fn probe(
     } else {
         McpManagementRequest::List
     };
-    let tools = rig_agent::tool::server::ToolServer::new().run();
+    let tools = zevria_tool_runtime::RegistryBuilder::new().build();
     let manager = McpManager::start(source, vec![], workspace, tools, None).await?;
     let result = manager.query_view(&request);
     manager.shutdown(Duration::from_secs(5)).await;

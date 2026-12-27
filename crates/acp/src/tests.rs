@@ -32,7 +32,6 @@ use agent_client_protocol::v1::schema::{
     SetSessionModeRequest, StopReason,
 };
 use agent_client_protocol::{Channel, Client};
-use rig_core::message::{AssistantContent, CallId, Message, ToolCall, ToolFunction};
 use tokio::sync::{mpsc, oneshot};
 use zevria_foundation::QuestionOption;
 use zevria_foundation::QuestionPrompt;
@@ -45,6 +44,7 @@ use zevria_foundation::ToolCallOutcome;
 use zevria_foundation::ToolResultDetail;
 use zevria_foundation::ToolResultMetadata;
 use zevria_foundation::TurnId;
+use zevria_foundation::message::{AssistantContent, CallId, Message, ToolCall, ToolFunction};
 use zevria_session_api::SessionCommand;
 use zevria_session_api::SessionEvent;
 use zevria_session_api::session_event_channel;
@@ -271,11 +271,11 @@ fn tool_results_omit_titles_and_preserve_correlated_payloads_for_every_outcome()
     ] {
         let mut known = KnownTools::new();
         let calls = project_tool_calls(
-            &Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+            &Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
                 AssistantContent::ToolCall(ToolCall::new(
                     CallId::from_wire("call"),
                     ToolFunction::new(
-                        rig_core::message::ToolName::new(name.to_string())
+                        zevria_foundation::message::ToolName::new(name.to_string())
                             .expect("nonempty tool name"),
                         arguments.clone(),
                     ),
@@ -304,8 +304,8 @@ fn tool_results_omit_titles_and_preserve_correlated_payloads_for_every_outcome()
         ] {
             let updates = project_tool_results(
                 &Message::tool_result(
-                    rig_core::message::CallId::from_wire("call"),
-                    rig_core::message::ToolName::new(name).expect("nonempty tool name"),
+                    zevria_foundation::message::CallId::from_wire("call"),
+                    zevria_foundation::message::ToolName::new(name).expect("nonempty tool name"),
                     "output",
                 ),
                 &[ToolResultMetadata {
@@ -358,8 +358,8 @@ fn tool_results_omit_titles_and_preserve_correlated_payloads_for_every_outcome()
     }
     let unknown = project_tool_results(
         &Message::tool_result(
-            rig_core::message::CallId::from_wire("unknown"),
-            rig_core::message::ToolName::new("command").expect("nonempty tool name"),
+            zevria_foundation::message::CallId::from_wire("unknown"),
+            zevria_foundation::message::ToolName::new("command").expect("nonempty tool name"),
             "unmatched output",
         ),
         &[ToolResultMetadata {
@@ -1000,8 +1000,10 @@ impl SessionRuntimeFactory for FakeFactory {
                                 let call = ToolCall::new(
                                     CallId::from_wire("submit-plan-call"),
                                     ToolFunction::new(
-                                        rig_core::message::ToolName::new("submit_plan".to_string())
-                                            .expect("nonempty tool name"),
+                                        zevria_foundation::message::ToolName::new(
+                                            "submit_plan".to_string(),
+                                        )
+                                        .expect("nonempty tool name"),
                                         serde_json::json!({
                                             "title": artifact.title.clone(),
                                             "markdown": artifact.markdown.clone(),
@@ -1013,9 +1015,9 @@ impl SessionRuntimeFactory for FakeFactory {
                                         attempt_id: None,
                                         turn_id,
                                         message: Message::Assistant(
-                                            rig_core::message::AssistantMessage::new(vec![
-                                                AssistantContent::ToolCall(call),
-                                            ]),
+                                            zevria_foundation::message::AssistantMessage::new(
+                                                vec![AssistantContent::ToolCall(call)],
+                                            ),
                                         ),
                                     }))
                                     .await;
@@ -1023,11 +1025,13 @@ impl SessionRuntimeFactory for FakeFactory {
                                     .send(SessionEvent::Turn(TurnEvent::ToolResults {
                                         turn_id,
                                         message: Message::tool_result(
-                                            rig_core::message::CallId::from_wire(
+                                            zevria_foundation::message::CallId::from_wire(
                                                 "submit-plan-call",
                                             ),
-                                            rig_core::message::ToolName::new("submit_plan")
-                                                .expect("nonempty tool name"),
+                                            zevria_foundation::message::ToolName::new(
+                                                "submit_plan",
+                                            )
+                                            .expect("nonempty tool name"),
                                             "Plan accepted",
                                         ),
                                         metadata: vec![ToolResultMetadata {
@@ -1095,8 +1099,10 @@ impl SessionRuntimeFactory for FakeFactory {
                             let call = ToolCall::new(
                                 CallId::from_wire("call-1"),
                                 ToolFunction::new(
-                                    rig_core::message::ToolName::new("command".to_string())
-                                        .expect("nonempty tool name"),
+                                    zevria_foundation::message::ToolName::new(
+                                        "command".to_string(),
+                                    )
+                                    .expect("nonempty tool name"),
                                     serde_json::json!({"command": "printf ok"}),
                                 ),
                             );
@@ -1105,7 +1111,7 @@ impl SessionRuntimeFactory for FakeFactory {
                                     attempt_id: None,
                                     turn_id,
                                     message: Message::Assistant(
-                                        rig_core::message::AssistantMessage::new(vec![
+                                        zevria_foundation::message::AssistantMessage::new(vec![
                                             AssistantContent::ToolCall(call),
                                         ]),
                                     ),
@@ -1115,8 +1121,8 @@ impl SessionRuntimeFactory for FakeFactory {
                                 .send(SessionEvent::Turn(TurnEvent::ToolResults {
                                     turn_id,
                                     message: Message::tool_result(
-                                        rig_core::message::CallId::from_wire("call-1"),
-                                        rig_core::message::ToolName::new("command")
+                                        zevria_foundation::message::CallId::from_wire("call-1"),
+                                        zevria_foundation::message::ToolName::new("command")
                                             .expect("nonempty tool name"),
                                         "ok",
                                     ),

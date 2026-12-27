@@ -1,8 +1,6 @@
 use super::*;
-use zevria_foundation::{ToolContextRuntimeExt, TurnId};
-use zevria_workflow::{
-    PlanCandidate, PlanDraft, PlanId, PlanRecord, PlanWorkflowState, apply_plan_record,
-};
+use zevria_foundation::TurnId;
+use zevria_workflow::{PlanId, PlanRecord, PlanWorkflowState, apply_plan_record};
 
 #[tokio::test]
 async fn real_plan_tools_keep_strict_schemas_and_cache_prefix_over_http_and_websocket() {
@@ -61,12 +59,12 @@ async fn real_plan_tools_keep_strict_schemas_and_cache_prefix_over_http_and_webs
             }
             requests
         });
-        let tools = ToolServer::new()
+        let tools = RegistryBuilder::new()
             .tool(zevria_tools::CreatePlanTool::new(131_072))
             .tool(zevria_tools::UpdatePlanTool::new(131_072))
             .tool(zevria_tools::ReadPlanTool)
             .tool(zevria_tools::SubmitPlanTool::new(131_072))
-            .run();
+            .build();
         let declared = declarations(&tools, None);
         let mut provider = if websocket {
             let url = format!("ws://{address}/v1/responses");
@@ -108,20 +106,20 @@ async fn real_plan_tools_keep_strict_schemas_and_cache_prefix_over_http_and_webs
                 call.function.name.as_str(),
                 native["name"].as_str().unwrap()
             );
-            let mut context = ToolContext::new();
-            context.insert_scope(planning.draft_scope(TurnId::new(1)).unwrap());
+            let mut context = ToolContext::default();
+            context.plan = Some(planning.draft_scope(TurnId::new(1)).unwrap());
             let result = tools
                 .snapshot()
                 .get(call.function.name.as_str())
                 .unwrap()
-                .execute(call.function.raw_arguments(), &mut context)
+                .execute(call.function.raw_arguments(), context)
                 .await;
             assert!(result.is_success(), "{}", result.output().render());
-            if let Some(draft) = context.result::<PlanDraft>().unwrap() {
+            if let Some(draft) = result.effects.draft.clone() {
                 planning = apply_plan_record(planning, &PlanRecord::DraftSaved { draft }).unwrap();
             }
             if call.function.name == "submit_plan" {
-                let candidate = context.result::<PlanCandidate>().unwrap().unwrap();
+                let candidate = result.effects.candidate.clone().unwrap();
                 assert_eq!(
                     candidate.markdown(),
                     planning.working_copy().unwrap().markdown()

@@ -18,11 +18,11 @@ impl Tool for DescribedCommand {
         Ok(args.value)
     }
 }
-fn registry(description: &'static str, writes: Arc<Mutex<Vec<String>>>) -> ToolServerHandle {
-    ToolServer::new()
+fn registry(description: &'static str, writes: Arc<Mutex<Vec<String>>>) -> Registry {
+    RegistryBuilder::new()
         .tool(WriteTestTool { calls: writes })
         .tool(DescribedCommand(description))
-        .run()
+        .build()
 }
 fn policies() -> SessionPolicies {
     SessionPolicies::new(
@@ -88,7 +88,7 @@ async fn mode_changes_append_once_in_registry_order_and_forbidden_declared_calls
         Ok(Message::assistant("build one")),
         Ok(Message::assistant("build two")),
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![named_tool_call(
+            zevria_foundation::message::AssistantMessage::new(vec![named_tool_call(
                 "denied",
                 "write",
                 json!({"value":"must not execute"}),
@@ -282,13 +282,13 @@ async fn resume_redefines_only_changed_tools_without_rewriting_initial_or_additi
 async fn summary_keeps_full_prefix_including_skill_and_request_directives_then_freshens_window() {
     let (_directory, writer) = test_transcript();
     let writes = Arc::new(Mutex::new(Vec::new()));
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(WriteTestTool { calls: writes })
         .tool(DescribedCommand("command"))
         .tool(SkillStubTool {
             calls: Arc::new(Mutex::new(Vec::new())),
         })
-        .run();
+        .build();
     let mut policies = policies();
     policies
         .policy_mut(SessionMode::Build)
@@ -401,7 +401,7 @@ async fn synthetic_tool_calls_retry_once_with_identical_prefix_and_never_execute
     for repeated in [false, true] {
         let (_directory, writer) = test_transcript();
         let writes = Arc::new(Mutex::new(Vec::new()));
-        let call = Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+        let call = Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
             named_tool_call("synthetic", "write", json!({"value":"never"})),
         ]));
         let provider = ScriptedProvider::new([
@@ -552,7 +552,7 @@ fn empty_initial_still_latches_the_window_when_the_flag_is_disabled() {
     let (_directory, writer) = test_transcript();
     let mut engine = SessionEngine::new(
         ScriptedProvider::new([]),
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         policies(),
         writer,
         Arc::new(SkillCatalog::default()),
@@ -768,15 +768,15 @@ async fn management_only_mcp_keeps_both_provider_prefixes_byte_identical() {
 
 #[tokio::test]
 async fn mcp_additions_preserve_prefix_and_stale_tools_are_denied() {
-    use rig_core::tool::{DynamicTool, ManagedToolSink, ToolOutput};
     use std::sync::atomic::Ordering::Relaxed;
     use zevria_foundation::McpToolAccess;
+    use zevria_tool_runtime::{Registration, ToolOutput};
 
     let provider = ScriptedProvider::new([
         Ok(Message::assistant("first")),
         Ok(Message::assistant("after refresh")),
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![named_tool_call(
+            zevria_foundation::message::AssistantMessage::new(vec![named_tool_call(
                 "disallowed",
                 "mcp__fixture__write",
                 json!({}),
@@ -791,14 +791,16 @@ async fn mcp_additions_preserve_prefix_and_stale_tools_are_denied() {
     policies.policy_mut(SessionMode::Plan).mcp_access = McpToolAccess::PlanScoped;
     let tools = registry("command", Arc::new(Mutex::new(vec![])));
     let make_tool = |name| {
-        DynamicTool::new(
-            rig_core::message::ToolName::new(name).unwrap(),
+        Registration::dynamic(
+            zevria_foundation::message::ToolName::new(name).unwrap(),
             "fixture",
             json!({"type":"object","properties":{"maybe":{"type":"string"}}}),
-            |_| Box::pin(async { Ok(ToolOutput::text("MCP write unexpectedly ran")) }),
+            |_, _| Box::pin(async { Ok(ToolOutput::text("MCP write unexpectedly ran")) }),
         )
     };
-    tools.add_managed_tools(vec![make_tool("mcp__fixture__read")]);
+    tools
+        .publish(None, vec![make_tool("mcp__fixture__read")])
+        .unwrap();
     let fixture = Arc::new(McpFixture {
         connected: true.into(),
         changed: false.into(),
@@ -817,7 +819,9 @@ async fn mcp_additions_preserve_prefix_and_stale_tools_are_denied() {
     .build()
     .unwrap();
     submit(&mut engine, SessionMode::Build, "first").await;
-    tools.add_managed_tools(vec![make_tool("mcp__fixture__write")]);
+    tools
+        .publish(None, vec![make_tool("mcp__fixture__write")])
+        .unwrap();
     fixture.changed.store(true, Relaxed);
     submit(&mut engine, SessionMode::Build, "new catalog").await;
     submit(&mut engine, SessionMode::Plan, "try stale declaration").await;
@@ -865,7 +869,7 @@ async fn mcp_additions_preserve_prefix_and_stale_tools_are_denied() {
 }
 
 struct LazyMcpFixture {
-    tools: rig_agent::tool::server::ToolServerHandle,
+    tools: zevria_tool_runtime::Registry,
     pending: std::sync::atomic::AtomicUsize,
     connected: std::sync::atomic::AtomicBool,
     connect_calls: std::sync::atomic::AtomicUsize,
@@ -877,7 +881,7 @@ struct LazyMcpFixture {
 }
 
 impl LazyMcpFixture {
-    fn new(tools: rig_agent::tool::server::ToolServerHandle) -> Self {
+    fn new(tools: zevria_tool_runtime::Registry) -> Self {
         Self {
             tools,
             pending: 1.into(),
@@ -955,8 +959,8 @@ impl zevria_session_api::mcp::McpSessionService for LazyMcpFixture {
                 + '_,
         >,
     > {
-        use rig_core::tool::{DynamicTool, ManagedToolSink, ToolOutput};
         use std::sync::atomic::Ordering::Relaxed;
+        use zevria_tool_runtime::{Registration, ToolOutput};
         Box::pin(async move {
             if self.pending.load(Relaxed) == 0 {
                 return Ok(zevria_session_api::mcp::McpEnsureOutcome::default());
@@ -982,12 +986,17 @@ impl zevria_session_api::mcp::McpSessionService for LazyMcpFixture {
                     required_failures: vec!["lazy".into()],
                 });
             }
-            self.tools.add_managed_tools(vec![DynamicTool::new(
-                rig_core::message::ToolName::new("mcp__lazy__read").unwrap(),
-                "lazy read tool",
-                json!({"type":"object","properties":{}}),
-                |_| Box::pin(async { Ok(ToolOutput::text("lazy ok")) }),
-            )]);
+            self.tools
+                .publish(
+                    None,
+                    vec![Registration::dynamic(
+                        zevria_foundation::message::ToolName::new("mcp__lazy__read").unwrap(),
+                        "lazy read tool",
+                        json!({"type":"object","properties":{}}),
+                        |_, _| Box::pin(async { Ok(ToolOutput::text("lazy ok")) }),
+                    )],
+                )
+                .unwrap();
             self.connected.store(true, Relaxed);
             self.pending.store(0, Relaxed);
             Ok(zevria_session_api::mcp::McpEnsureOutcome {

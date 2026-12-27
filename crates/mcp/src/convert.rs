@@ -1,14 +1,12 @@
 //! Bounded conversion from external MCP content to trusted Zevria representations.
-use rig_core::{
-    message::ToolResultContent,
-    tool::{ToolExecutionError, ToolOutput},
-};
 use rmcp::model::{
     CallToolResult, ContentBlock, GetPromptResult, ReadResourceResult, ResourceContents, Role,
 };
 use serde_json::{Map, Value, json};
 use zevria_content::{PromptBlock, PromptImage, UserPrompt, image_preparation};
 use zevria_foundation::McpServerName;
+use zevria_foundation::message::ToolResultContent;
+use zevria_tool_runtime::{ToolExecutionError, ToolOutput};
 
 pub(crate) fn normalize_input_schema(schema: &Map<String, Value>) -> Value {
     let mut schema = schema.clone();

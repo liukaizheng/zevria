@@ -20,7 +20,7 @@ async fn single_messages_router_uses_the_core_local_summary_path() {
         send_http_response(&mut stream, "200 OK", "text/event-stream", answer()).await;
         request
     });
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let router = ProviderRouter::from_routes(
         [(
             ModelRole::Build,

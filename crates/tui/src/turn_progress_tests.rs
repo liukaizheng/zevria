@@ -121,8 +121,8 @@ fn call_durations_exclude_dispatch_delay_and_freeze_independently_after_tools() 
         SessionEvent::Turn(TurnEvent::ToolResults {
             turn_id: TEST_TURN_ID,
             message: Message::tool_result(
-                rig_core::message::CallId::from_wire("slow"),
-                rig_core::message::ToolName::new("command").expect("nonempty tool name"),
+                zevria_foundation::message::CallId::from_wire("slow"),
+                zevria_foundation::message::ToolName::new("command").expect("nonempty tool name"),
                 "done",
             ),
             metadata: Vec::new(),
@@ -237,8 +237,9 @@ fn long_command_headers_tick_without_events_until_all_their_tools_finish() {
                 SessionEvent::Turn(TurnEvent::ToolResults {
                     turn_id,
                     message: Message::tool_result(
-                        rig_core::message::CallId::from_wire(call),
-                        rig_core::message::ToolName::new("command").expect("nonempty tool name"),
+                        zevria_foundation::message::CallId::from_wire(call),
+                        zevria_foundation::message::ToolName::new("command")
+                            .expect("nonempty tool name"),
                         "done",
                     ),
                     metadata: Vec::new(),
@@ -255,8 +256,9 @@ fn long_command_headers_tick_without_events_until_all_their_tools_finish() {
             SessionEvent::Turn(TurnEvent::ToolResults {
                 turn_id: TEST_TURN_ID,
                 message: Message::tool_result(
-                    rig_core::message::CallId::from_wire("slow-b"),
-                    rig_core::message::ToolName::new("command").expect("nonempty tool name"),
+                    zevria_foundation::message::CallId::from_wire("slow-b"),
+                    zevria_foundation::message::ToolName::new("command")
+                        .expect("nonempty tool name"),
                     "done",
                 ),
                 metadata: Vec::new(),
@@ -318,8 +320,9 @@ fn late_tool_results_only_finish_their_own_header_not_a_new_model_call() {
             SessionEvent::Turn(TurnEvent::ToolResults {
                 turn_id: TEST_TURN_ID,
                 message: Message::tool_result(
-                    rig_core::message::CallId::from_wire("slow"),
-                    rig_core::message::ToolName::new("command").expect("nonempty tool name"),
+                    zevria_foundation::message::CallId::from_wire("slow"),
+                    zevria_foundation::message::ToolName::new("command")
+                        .expect("nonempty tool name"),
                     "late result",
                 ),
                 metadata: Vec::new(),
@@ -396,8 +399,9 @@ fn terminal_events_stop_headers_with_pending_commands() {
             SessionEvent::Turn(TurnEvent::ToolResults {
                 turn_id: TEST_TURN_ID,
                 message: Message::tool_result(
-                    rig_core::message::CallId::from_wire("slow"),
-                    rig_core::message::ToolName::new("command").expect("nonempty tool name"),
+                    zevria_foundation::message::CallId::from_wire("slow"),
+                    zevria_foundation::message::ToolName::new("command")
+                        .expect("nonempty tool name"),
                     "late result",
                 ),
                 metadata: Vec::new(),
@@ -724,8 +728,8 @@ fn call_start_stream_tools_and_completion_share_headers_not_status_indices() {
         app.reduce_without_effects(SessionEvent::Turn(TurnEvent::ToolResults {
             turn_id: TEST_TURN_ID,
             message: Message::tool_result(
-                rig_core::message::CallId::from_wire(id),
-                rig_core::message::ToolName::new("command").expect("nonempty tool name"),
+                zevria_foundation::message::CallId::from_wire(id),
+                zevria_foundation::message::ToolName::new("command").expect("nonempty tool name"),
                 "done",
             ),
             metadata: Vec::new(),
@@ -1085,16 +1089,16 @@ fn restore_counts_typed_anchors_and_canonical_responses_not_metadata_or_projecti
         )])),
         TranscriptItem::ToolResults {
             message: Message::tool_result(
-                rig_core::message::CallId::from_wire("a"),
-                rig_core::message::ToolName::new("command").expect("nonempty tool name"),
+                zevria_foundation::message::CallId::from_wire("a"),
+                zevria_foundation::message::ToolName::new("command").expect("nonempty tool name"),
                 "result",
             ),
             metadata: Vec::new(),
             skill_applications: Vec::new(),
         },
         TranscriptItem::Message(Message::tool_result(
-            rig_core::message::CallId::from_wire("b"),
-            rig_core::message::ToolName::new("command").expect("nonempty tool name"),
+            zevria_foundation::message::CallId::from_wire("b"),
+            zevria_foundation::message::ToolName::new("command").expect("nonempty tool name"),
             "legacy result",
         )),
         TranscriptItem::Compaction(Box::new(checkpoint())),

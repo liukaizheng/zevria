@@ -259,9 +259,9 @@ async fn repeated_new_replacements_inherit_configured_and_overridden_pairs_after
             TranscriptItem::SessionModels(Box::new(expected.clone())),
             TranscriptItem::SessionMode(SessionMode::Plan),
         ];
-        items.push(TranscriptItem::Message(rig_core::message::Message::user(
-            "SOURCE_CONVERSATION",
-        )));
+        items.push(TranscriptItem::Message(
+            zevria_foundation::message::Message::user("SOURCE_CONVERSATION"),
+        ));
         let skill = SkillSnapshot::new(
             SkillName::parse("source-skill").unwrap(),
             "Source-only skill",
@@ -486,7 +486,9 @@ async fn linked_resume_that_loses_the_lease_race_leaves_the_origin_live() {
             .rewrite(&[
                 TranscriptItem::SessionModels(Box::new(expected.clone())),
                 TranscriptItem::SessionMode(mode),
-                TranscriptItem::Message(rig_core::message::Message::user("retained history")),
+                TranscriptItem::Message(zevria_foundation::message::Message::user(
+                    "retained history",
+                )),
             ])
             .unwrap();
         writer.path().to_path_buf()
@@ -571,7 +573,9 @@ async fn fresh_implementation_uses_saved_build_route_and_keeps_source_in_plan() 
         .rewrite(&[
             TranscriptItem::SessionModels(Box::new(expected.clone())),
             TranscriptItem::SessionMode(SessionMode::Plan),
-            TranscriptItem::Message(rig_core::message::Message::user("prepare the Plan")),
+            TranscriptItem::Message(zevria_foundation::message::Message::user(
+                "prepare the Plan",
+            )),
             TranscriptItem::Plan(Box::new(PlanRecord::Started {
                 id: approved.artifact.version.id,
             })),

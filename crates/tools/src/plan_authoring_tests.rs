@@ -1,17 +1,17 @@
 use super::*;
-use rig_agent::tool::{Tool, ToolContext};
-use zevria_foundation::{ToolContextRuntimeExt, ToolResultDetail, TurnId};
+use zevria_foundation::TurnId;
+use zevria_tool_runtime::{Tool, ToolContext};
 use zevria_workflow::{
-    DirectWorkerPlan, PlanCandidate, PlanDraft, PlanEdit, PlanId, PlanRecord, PlanVersion,
-    PlanWorkflowState, apply_plan_record,
+    DirectWorkerPlan, PlanEdit, PlanId, PlanRecord, PlanVersion, PlanWorkflowState,
+    apply_plan_record,
 };
 
 fn markdown() -> String {
     "# Draft\n\n## Goal\nShip.\n\n## Decisions\nRust.\n\n## Implementation\nBuild.\n\n## Validation\nTest.\n\n## Risks\nNone.".into()
 }
 fn scoped(state: &PlanWorkflowState) -> ToolContext {
-    let mut context = ToolContext::new();
-    context.insert_scope(state.draft_scope(TurnId::new(1)).unwrap());
+    let mut context = ToolContext::default();
+    context.plan = Some(state.draft_scope(TurnId::new(1)).unwrap());
     context
 }
 fn initial() -> PlanWorkflowState {
@@ -47,7 +47,7 @@ async fn lifecycle_and_scope_contract() {
             },
         ],
     };
-    let mut unscoped = ToolContext::new();
+    let mut unscoped = ToolContext::default();
     assert!(create.call(&mut unscoped, args.clone()).await.is_err());
     assert!(update.call(&mut unscoped, edits.clone()).await.is_err());
     assert!(
@@ -68,16 +68,9 @@ async fn lifecycle_and_scope_contract() {
             markdown().len()
         )
     );
-    let draft = context.result::<PlanDraft>().unwrap().unwrap();
+    let draft = context.effects.draft.clone().unwrap();
     assert_eq!(draft.markdown, markdown());
-    assert_eq!(
-        context
-            .result::<ToolResultDetail>()
-            .unwrap()
-            .unwrap()
-            .file_changes(),
-        &[]
-    );
+    assert_eq!(context.effects.detail.clone().unwrap().file_changes(), &[]);
     let state = apply_plan_record(state, &PlanRecord::DraftSaved { draft }).unwrap();
     let mut context = scoped(&state);
     assert!(create.call(&mut context, args.clone()).await.is_err());
@@ -111,8 +104,8 @@ async fn lifecycle_and_scope_contract() {
         .await
         .expect_err("a blank title must reject the entire edit batch");
     assert!(error.to_string().contains("title must not be blank"));
-    assert!(context.result::<PlanDraft>().unwrap().is_none());
-    assert!(context.result::<ToolResultDetail>().unwrap().is_none());
+    assert!(context.effects.draft.clone().is_none());
+    assert!(context.effects.detail.clone().is_none());
     assert_eq!(
         ReadPlanTool
             .call(&mut context, ReadPlanArgs {})
@@ -126,14 +119,14 @@ async fn lifecycle_and_scope_contract() {
     );
     let result = update.call(&mut context, edits).await.unwrap();
     assert!(result.starts_with("Plan draft 2 for revision 1 saved"));
-    let detail = context.result::<ToolResultDetail>().unwrap().unwrap();
+    let detail = context.effects.detail.clone().unwrap();
     let detail = detail.plan_draft().unwrap();
     assert_eq!(detail.sequence, Some(2));
     assert_eq!(detail.title, updated_title);
     assert!(
         matches!(&detail.change, Some(zevria_foundation::FileChange::Update { unified_diff, .. }) if unified_diff.contains("+Ship drafts."))
     );
-    let draft = context.result::<PlanDraft>().unwrap().unwrap();
+    let draft = context.effects.draft.clone().unwrap();
     let expected =
         markdown()
             .replacen("# Draft", &new_heading, 1)
@@ -142,7 +135,7 @@ async fn lifecycle_and_scope_contract() {
     let state = apply_plan_record(state, &PlanRecord::DraftSaved { draft }).unwrap();
     let mut context = scoped(&state);
     submit.call(&mut context, SubmitPlanArgs {}).await.unwrap();
-    let candidate = context.result::<PlanCandidate>().unwrap().unwrap();
+    let candidate = context.effects.candidate.clone().unwrap();
     assert_eq!(candidate.title(), updated_title);
     assert_eq!(candidate.markdown(), expected);
 }
@@ -175,7 +168,7 @@ async fn loose_worker_markdown_is_read_exactly_and_validated_only_on_edit_or_sub
             .unwrap(),
         expected
     );
-    assert!(context.result::<ToolResultDetail>().unwrap().is_none());
+    assert!(context.effects.detail.clone().is_none());
     let submit = SubmitPlanTool::new(1024);
     assert!(
         submit
@@ -185,7 +178,7 @@ async fn loose_worker_markdown_is_read_exactly_and_validated_only_on_edit_or_sub
             .to_string()
             .contains("# <title>")
     );
-    assert!(context.result::<PlanCandidate>().unwrap().is_none());
+    assert!(context.effects.candidate.clone().is_none());
     let replace = |old: &str, new: &str| UpdatePlanArgs {
         edits: vec![PlanEdit::Replace {
             old_string: old.into(),
@@ -200,7 +193,7 @@ async fn loose_worker_markdown_is_read_exactly_and_validated_only_on_edit_or_sub
             .await
             .is_err()
     );
-    assert!(context.result::<PlanDraft>().unwrap().is_none());
+    assert!(context.effects.draft.clone().is_none());
     assert_eq!(
         ReadPlanTool
             .call(&mut context, ReadPlanArgs {})
@@ -214,7 +207,7 @@ async fn loose_worker_markdown_is_read_exactly_and_validated_only_on_edit_or_sub
         .call(&mut context, replace(source, &repaired))
         .await
         .unwrap();
-    let draft = context.result::<PlanDraft>().unwrap().unwrap();
+    let draft = context.effects.draft.clone().unwrap();
     assert_eq!(
         draft.target,
         PlanVersion {
@@ -236,14 +229,14 @@ async fn loose_worker_markdown_is_read_exactly_and_validated_only_on_edit_or_sub
     for section in ["Goal", "Decisions", "Implementation", "Validation", "Risks"] {
         assert!(missing.contains(section));
     }
-    assert!(context.result::<PlanCandidate>().unwrap().is_none());
+    assert!(context.effects.candidate.clone().is_none());
 
     let canonical = markdown().replace('\n', "\r\n") + "  \r\n";
     update
         .call(&mut context, replace(&repaired, &canonical))
         .await
         .unwrap();
-    let draft = context.result::<PlanDraft>().unwrap().unwrap();
+    let draft = context.effects.draft.clone().unwrap();
     let state = apply_plan_record(state, &PlanRecord::DraftSaved { draft }).unwrap();
     let mut context = scoped(&state);
     assert!(
@@ -252,14 +245,10 @@ async fn loose_worker_markdown_is_read_exactly_and_validated_only_on_edit_or_sub
             .await
             .is_err()
     );
-    assert!(context.result::<PlanCandidate>().unwrap().is_none());
+    assert!(context.effects.candidate.clone().is_none());
     submit.call(&mut context, SubmitPlanArgs {}).await.unwrap();
     assert_eq!(
-        context
-            .result::<PlanCandidate>()
-            .unwrap()
-            .unwrap()
-            .markdown(),
+        context.effects.candidate.clone().unwrap().markdown(),
         canonical
     );
 }
@@ -279,7 +268,7 @@ async fn incomplete_drafts_and_submission_checks() {
         .await
         .unwrap();
     assert!(message.contains("Goal") && message.contains("Risks"));
-    let draft = context.result::<PlanDraft>().unwrap().unwrap();
+    let draft = context.effects.draft.clone().unwrap();
     let mut context = scoped(
         &apply_plan_record(
             initial_with_id(draft.target.id),
@@ -292,7 +281,7 @@ async fn incomplete_drafts_and_submission_checks() {
         .await
         .unwrap_err();
     assert!(error.to_string().contains("update_plan"));
-    assert!(context.result::<PlanCandidate>().unwrap().is_none());
+    assert!(context.effects.candidate.clone().is_none());
     let mut context = scoped(&initial());
     assert!(
         CreatePlanTool::new(20)

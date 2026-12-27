@@ -4,7 +4,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use rig_core::message::{
+use zevria_foundation::message::{
     AssistantContent, AssistantMessage, Message, ToolResultContent, UserContent,
 };
 use zevria_foundation::{FileChange, SessionMode, ToolCallOutcome};

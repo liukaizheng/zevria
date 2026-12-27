@@ -1,5 +1,5 @@
-use rig_core::message::Message;
 use zevria_desktop::session::{InputRoute, WorkspaceModel, question::QuestionForm};
+use zevria_foundation::message::Message;
 use zevria_foundation::{
     QuestionAnswerValue, QuestionOption, QuestionPrompt, QuestionPromptKind, QuestionRequest,
     QuestionRequestId, QuestionResponse, RequestBehavior, SessionMode, SubtaskDescriptor,
@@ -615,9 +615,11 @@ fn terminal_subtask_status_does_not_regress_on_late_launch() {
 
 mod transcript_edits {
     use super::*;
-    use rig_core::message::{AssistantContent, ToolCall, ToolFunction, ToolName, UserContent};
     use zevria_content::{PromptBlock, PromptImage, UserPrompt};
     use zevria_desktop::session::DraftContent;
+    use zevria_foundation::message::{
+        AssistantContent, ToolCall, ToolFunction, ToolName, UserContent,
+    };
     use zevria_presentation::{
         blocks::{NativeToolCallStatus as ToolCallStatus, PresentationBlockKind},
         conversation::HistoryEntry,

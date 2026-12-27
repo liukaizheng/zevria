@@ -5,7 +5,7 @@ use zevria_session_api::TurnEvent;
 async fn simple_turn_has_authoritative_event_order() {
     let provider = ScriptedProvider::new([Ok(Message::assistant("hello"))]);
     let requests = provider.requests.clone();
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
@@ -73,7 +73,7 @@ async fn simple_turn_has_authoritative_event_order() {
 async fn loop_calls_count_dispatches_not_tools_and_restart_for_each_turn() {
     let provider = ScriptedProvider::new([
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![
+            zevria_foundation::message::AssistantMessage::new(vec![
                 tool_call("first", "one"),
                 tool_call("second", "two"),
             ]),
@@ -83,11 +83,11 @@ async fn loop_calls_count_dispatches_not_tools_and_restart_for_each_turn() {
     ]);
     let requests = provider.requests.clone();
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(EchoTool {
             calls: calls.clone(),
         })
-        .run();
+        .build();
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
@@ -191,11 +191,11 @@ async fn replay_message_drives_tools_events_history_and_persistence() {
     ]);
     let requests = provider.requests.clone();
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(EchoTool {
             calls: calls.clone(),
         })
-        .run();
+        .build();
     let (_directory, transcript) = test_transcript();
     let transcript_path = transcript.path().to_path_buf();
     let mut engine = SessionEngine::new(
@@ -275,7 +275,7 @@ async fn replay_message_drives_tools_events_history_and_persistence() {
 async fn resume_exposes_ready_without_startup_events_or_repairing_manual_projection_edits() {
     let (artifact, items) = ready_plan_fixture();
     let provider = ScriptedProvider::new(Vec::<anyhow::Result<Message>>::new());
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let (_directory, mut transcript) = test_transcript();
     let session_id = transcript.session_id().to_string();
     for item in &items {
@@ -335,7 +335,7 @@ async fn provider_failures_are_recorded_and_emit_an_authoritative_terminal_event
     let provider = ScriptedProvider::new([Err(anyhow::anyhow!("provider unavailable"))]);
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         writer,
         Arc::new(SkillCatalog::default()),
@@ -405,7 +405,7 @@ async fn usage_events_report_the_active_profile_role_and_window() {
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),

@@ -175,8 +175,9 @@ fn hosted_header_stays_live_while_its_native_command_executes() {
             SessionEvent::Turn(TurnEvent::ToolResults {
                 turn_id: TEST_TURN_ID,
                 message: Message::tool_result(
-                    rig_core::message::CallId::from_wire("slow"),
-                    rig_core::message::ToolName::new("command").expect("nonempty tool name"),
+                    zevria_foundation::message::CallId::from_wire("slow"),
+                    zevria_foundation::message::ToolName::new("command")
+                        .expect("nonempty tool name"),
                     "done"
                 ),
                 metadata: vec![file_metadata(
@@ -709,7 +710,7 @@ fn live_committed_and_restored_responses_have_identical_order_without_sidecars()
 #[test]
 fn summary_items_keep_markers_across_committed_and_streamed_messages() {
     let message = |text: &str| {
-        Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+        Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
             AssistantContent::Reasoning(zevria_content::reasoning::summaries(vec![text.into()])),
         ]))
     };
@@ -733,7 +734,7 @@ fn summary_items_keep_markers_across_committed_and_streamed_messages() {
         let reasoning = zevria_content::reasoning::from_blocks(None, content);
         assert!(
             HistoryEntry::from_message(
-                Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+                Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
                     AssistantContent::Reasoning(reasoning)
                 ])),
                 ToolCallStatus::Finished

@@ -1,9 +1,9 @@
 use super::*;
-use rig_core::message::{
+use serde_json::{Value, json};
+use zevria_foundation::message::{
     AssistantContent, Document, DocumentData, DocumentMediaType, DocumentSourceKind, Image,
     ImageMediaType, Message, ToolResultContent, UserContent,
 };
-use serde_json::{Value, json};
 use zevria_foundation::{ModelProfileRef, ModelRole, ReasoningLevel};
 use zevria_model::RetryCategory;
 use zevria_model::{

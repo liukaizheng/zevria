@@ -1,6 +1,6 @@
 use crate::{ModelRole, ProviderReplay, TokenUsage};
-use rig_core::message::{Message, UserContent};
 use std::fmt;
+use zevria_foundation::message::{Message, UserContent};
 
 pub const MAX_REVIEW_CONTEXT_BYTES: usize = 2048;
 
@@ -23,7 +23,7 @@ pub fn review_prompt_body<'a>(context: &str, message: &'a Message) -> anyhow::Re
 ///
 /// Provider-native data can either accompany the canonical message it
 /// represents or stand alone when the provider emitted an opaque item (for
-/// example a Responses compaction blob) with no valid Rig [`Message`] view.
+/// example a Responses compaction blob) with no valid [`Message`] view.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ModelRequestItem<'session> {
     Message(&'session Message),
@@ -190,8 +190,7 @@ pub(super) enum OwnedModelRequestItemRecord {
     },
     ReviewPrompt {
         context: String,
-        #[serde(deserialize_with = "deserialize_checkpoint_message")]
-        message: Message,
+        body: String,
     },
     ReplayBacked {
         replay: ProviderReplay,
@@ -205,16 +204,8 @@ pub(super) fn deserialize_checkpoint_message<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Message, D::Error> {
     use serde::de::Error as _;
-    let value = <serde_json::Value as serde::Deserialize>::deserialize(deserializer)?;
-    if value
-        .as_object()
-        .is_some_and(|object| object.keys().any(|key| key.starts_with("zevria_")))
-    {
-        return Err(D::Error::custom(
-            "checkpoint messages cannot contain reserved transcript sidecars",
-        ));
-    }
-    let message = serde_json::from_value(value).map_err(D::Error::custom)?;
+    // The shared codec rejects unknown fields including transcript sidecars.
+    let message = <Message as serde::Deserialize>::deserialize(deserializer)?;
     if matches!(message, Message::System { .. }) {
         return Err(D::Error::custom(
             "raw system messages must be typed directives",
@@ -255,7 +246,7 @@ impl serde::Serialize for ModelRequestItem<'_> {
             },
             ReviewPrompt {
                 context: &'a str,
-                message: &'a Message,
+                body: &'a str,
             },
             ReplayBacked {
                 replay: &'a ProviderReplay,
@@ -289,8 +280,8 @@ impl serde::Serialize for ModelRequestItem<'_> {
             }
             Self::Message(message) => BorrowedRecord::Message { message },
             Self::ReviewPrompt { context, message } => {
-                review_prompt_body(context, message).map_err(S::Error::custom)?;
-                BorrowedRecord::ReviewPrompt { context, message }
+                let body = review_prompt_body(context, message).map_err(S::Error::custom)?;
+                BorrowedRecord::ReviewPrompt { context, body }
             }
             Self::ReplayBacked(item) => BorrowedRecord::ReplayBacked {
                 replay: item.replay(),
@@ -322,7 +313,8 @@ impl<'de> serde::Deserialize<'de> for OwnedModelRequestItem {
                 Ok(Self::RequestInstruction(directive))
             }
             OwnedModelRequestItemRecord::Message { message } => Ok(Self::Message(message)),
-            OwnedModelRequestItemRecord::ReviewPrompt { context, message } => {
+            OwnedModelRequestItemRecord::ReviewPrompt { context, body } => {
+                let message = Message::user(body);
                 review_prompt_body(&context, &message).map_err(D::Error::custom)?;
                 Ok(Self::ReviewPrompt { context, message })
             }

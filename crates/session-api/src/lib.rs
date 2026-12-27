@@ -1,5 +1,4 @@
 //! Storage-independent commands, events, channels and runtime extension points.
-use rig_core::message::Message;
 use std::{
     collections::HashMap,
     fmt,
@@ -10,6 +9,7 @@ use std::{
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use zevria_content::*;
+use zevria_foundation::message::Message;
 use zevria_foundation::*;
 use zevria_instructions::skill;
 use zevria_instructions::*;

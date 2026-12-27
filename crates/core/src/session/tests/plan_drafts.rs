@@ -25,13 +25,14 @@ pub(super) async fn prompt<P: ModelProvider>(
         .unwrap();
 }
 fn batch(messages: Vec<Message>) -> Message {
-    Message::Assistant(rig_core::message::AssistantMessage::new(
+    Message::Assistant(zevria_foundation::message::AssistantMessage::new(
         messages
             .iter()
             .flat_map(|message| assistant_tool_calls(message).into_iter())
             .enumerate()
             .map(|(index, mut call)| {
-                call.id = rig_core::message::CallId::from_wire(format!("{}-{index}", call.id));
+                call.id =
+                    zevria_foundation::message::CallId::from_wire(format!("{}-{index}", call.id));
                 AssistantContent::ToolCall(call)
             })
             .collect(),
@@ -212,7 +213,7 @@ async fn draft_requests_extend_the_same_cacheable_prefix() {
         Ok(create_plan_call(&text)),
         Ok(update_plan_call("Original.", "Updated.")),
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![named_tool_call(
+            zevria_foundation::message::AssistantMessage::new(vec![named_tool_call(
                 "read-plan",
                 READ_PLAN_TOOL_NAME,
                 json!({}),

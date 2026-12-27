@@ -1,4 +1,4 @@
-use rig_core::message::{AssistantContent, Message, ToolCall, ToolFunction};
+use zevria_foundation::message::{AssistantContent, Message, ToolCall, ToolFunction, ToolName};
 
 /// Preserve Responses' output-item ID separately from its call correlator.
 pub fn tool_call_from_wire(
@@ -7,18 +7,26 @@ pub fn tool_call_from_wire(
     function: ToolFunction,
 ) -> ToolCall {
     let arguments = function.raw_arguments();
-    tool_call_from_wire_text(item_id, call_id, function, arguments)
+    attach_call(item_id.into(), call_id.into(), function, arguments)
 }
 
-/// Ingest the exact argument text before Rig normalizes its canonical object.
+/// Ingest the exact argument text before normalizing the canonical object.
 pub fn tool_call_from_wire_text(
     item_id: impl Into<String>,
     call_id: impl Into<String>,
+    name: ToolName,
+    arguments: String,
+) -> ToolCall {
+    let function = ToolFunction::parse(name, &arguments);
+    attach_call(item_id.into(), call_id.into(), function, arguments)
+}
+
+fn attach_call(
+    item_id: String,
+    call_id: String,
     function: ToolFunction,
     arguments: String,
 ) -> ToolCall {
-    let item_id: String = item_id.into();
-    let call_id: String = call_id.into();
     let arguments = if arguments.trim().is_empty() {
         function.raw_arguments()
     } else {
@@ -37,11 +45,7 @@ pub fn tool_call_from_wire_text(
 
 /// Copy the wire text while its native attachment still matches this call.
 pub fn raw_tool_arguments(call: &ToolCall) -> String {
-    let block = AssistantContent::ToolCall(call.clone());
-    block
-        .native_item()
-        .and_then(|item| item.get("arguments"))
-        .and_then(serde_json::Value::as_str)
+    call.source_arguments()
         .map(str::to_owned)
         .unwrap_or_else(|| call.function.raw_arguments())
 }
@@ -75,14 +79,17 @@ pub fn assistant_plain_text(message: &Message) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rig_core::message::ToolName;
     use serde_json::json;
 
     #[test]
     fn wire_argument_text_survives_storage_but_not_a_canonical_edit() {
         let raw = r#"{ "command": "echo 界", "ratio": 1.0 }"#;
-        let function = ToolFunction::parse(ToolName::new("command").unwrap(), raw);
-        let call = tool_call_from_wire_text("fc_original", "call_original", function, raw.into());
+        let call = tool_call_from_wire_text(
+            "fc_original",
+            "call_original",
+            ToolName::new("command").unwrap(),
+            raw.into(),
+        );
         assert_eq!(raw_tool_arguments(&call), raw);
         let mut restored: ToolCall =
             serde_json::from_str(&serde_json::to_string(&call).unwrap()).unwrap();

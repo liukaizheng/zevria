@@ -112,15 +112,15 @@ async fn failed_children_surface_as_correlated_tool_errors() {
         });
     });
 
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(LaunchTestTool {
             launcher: channels.launcher.clone(),
             calls: Arc::new(Mutex::new(Vec::new())),
         })
-        .run();
+        .build();
     let provider = ScriptedProvider::new([
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![launch_call(
+            zevria_foundation::message::AssistantMessage::new(vec![launch_call(
                 "call-a",
                 "doomed explore task",
             )]),

@@ -93,7 +93,7 @@ evidence of equivalent processing. Presets/rule version 1 are pinned in
 golden tests. Unsupported identities/details remain unknown. Verified tile-model
 `auto` uses the documented high-detail sizing rule; verified patch presets map
 low/high/auto according to their own model table, not another family's defaults.
-The Anthropic renderer sends no detail preference, so Rig detail never changes
+The Anthropic renderer sends no detail preference, so the domain image detail never changes
 its local calculation.
 
 Expert overrides can select `openai_patch`, `openai_tile`, or `anthropic_patch`.
@@ -224,3 +224,11 @@ Native reading uses pinned `arboard 3.6.1` with image support and Linux Wayland 
 Headless processes and SSH sessions usually cannot access the local terminal client's desktop image clipboard. No remote clipboard forwarding or image fetching is added. Use an ACP client capable of sending embedded images when native desktop access is unavailable.
 
 Automated tests use fake clipboard backends, never the real system clipboard. Live macOS, Windows, Linux/X11, Linux/Wayland, terminal interception, headless/SSH, and vision-endpoint checks require separate manual acceptance; dependency API verification and unit tests do not establish that platform coverage.
+
+
+In session JSONL, a user image is a `type: "image"` block in the ordered
+`content` of `message` or `request_prompt`. Tool images live in the correlated
+`tool_results.results[].content`, alongside model-visible text, never in the
+file-change detail. Prompt validation checks the media again on reopen. Neither
+provider reads image input directly from the storage JSON. Older session
+payloads are not migrated or guaranteed readable.

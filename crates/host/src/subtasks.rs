@@ -12,7 +12,6 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use rig_agent::tool::server::ToolServerHandle;
 use tokio::{
     sync::{Semaphore, mpsc::Receiver},
     task::JoinSet,
@@ -22,6 +21,7 @@ use zevria_instructions::SkillCatalog;
 use zevria_model::config::CompactionPolicy;
 use zevria_provider::ProviderRouterFactory;
 use zevria_session_api::{SessionEventSender, subtask::SubtaskLaunchRequest};
+use zevria_tool_runtime::Registry;
 
 mod child;
 use child::{finish_cancelled, run_child};
@@ -56,7 +56,7 @@ pub(crate) struct SubtaskSupervisorConfig {
     /// Session-opening assignments, independent of root model switching.
     pub explore_factory: ProviderRouterFactory,
     pub builder_factory: ProviderRouterFactory,
-    pub explore_tools: ToolServerHandle,
+    pub explore_tools: Registry,
     pub web_search: Option<Arc<dyn zevria_session_api::WebSearchExecutor>>,
     pub startup_workspace: PathBuf,
     pub empty_skills: Arc<SkillCatalog>,
@@ -149,10 +149,9 @@ mod build_tests;
 
 #[cfg(test)]
 mod tests {
-    use rig_agent::tool::server::ToolServer;
-    use rig_core::message::Message;
     use zevria_foundation::ModelContextPolicy;
     use zevria_foundation::TurnId;
+    use zevria_foundation::message::Message;
     use zevria_foundation::subtask::SubtaskKind;
     use zevria_foundation::subtask::SubtaskOutcome;
     use zevria_model::openai::ReasoningSummaryLevel;
@@ -162,6 +161,7 @@ mod tests {
     };
     use zevria_session_api::TurnContext;
     use zevria_session_api::subtask::subtask_channels;
+    use zevria_tool_runtime::RegistryBuilder;
 
     use super::*;
 
@@ -230,8 +230,8 @@ mod tests {
 
     #[test]
     fn assistant_reports_join_only_text_content() {
-        use rig_core::message::AssistantContent;
-        let message = Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+        use zevria_foundation::message::AssistantContent;
+        let message = Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
             AssistantContent::Reasoning(zevria_content::reasoning::summaries(vec![
                 "thinking".to_string(),
             ])),
@@ -345,7 +345,7 @@ mod tests {
                 None,
                 "Test preamble",
             ),
-            explore_tools: ToolServer::new().run(),
+            explore_tools: RegistryBuilder::new().build(),
             web_search: None,
             startup_workspace: std::fs::canonicalize(subsessions_dir.parent().unwrap()).unwrap(),
             command_config: crate::config::CommandConfig::default(),
@@ -708,7 +708,7 @@ mod tests {
         );
 
         // Keep `channels.launcher` alive across shutdown (mirroring a shared
-        // `ToolServerHandle` clone held by another subsystem such as MCP).
+        // `Registry` clone held by another subsystem such as MCP).
         shutdown.cancel();
         tokio::time::timeout(std::time::Duration::from_secs(1), supervisor)
             .await

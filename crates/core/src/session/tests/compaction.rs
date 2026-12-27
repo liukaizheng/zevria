@@ -18,7 +18,7 @@ async fn guidance_checkpoint_and_maintenance_preserve_both_components_and_cleare
     let roots = zevria_instructions::GuidanceRoots::fixture(Some(&global), &project);
     let mut engine = SessionEngine::new(
         ScriptedProvider::new((0..4).map(|_| Ok(Message::assistant("summary")))),
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         writer,
         test_skills(),
@@ -45,7 +45,7 @@ async fn guidance_checkpoint_and_maintenance_preserve_both_components_and_cleare
             std::fs::remove_file(global.join("AGENTS.md")).unwrap();
             engine = SessionEngine::new(
                 ScriptedProvider::new([Ok(Message::assistant("summary"))]),
-                ToolServer::new().run(),
+                RegistryBuilder::new().build(),
                 test_policies(),
                 TranscriptWriter::append_to(path.clone()).unwrap(),
                 test_skills(),
@@ -124,7 +124,7 @@ async fn ensemble_reports_run_normal_pre_synthesis_compaction() {
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -425,7 +425,7 @@ async fn edited_submission_atomically_compacts_its_retained_prefix_before_the_re
         Ok(Message::assistant("revised answer")),
     ]);
     let requests = provider.requests.clone();
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
@@ -659,7 +659,7 @@ async fn edited_overflow_reports_a_prepared_but_uninstalled_checkpoint() {
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -735,7 +735,7 @@ async fn manual_local_compaction_installs_checkpoint_and_replaces_next_request_h
         Ok(Message::assistant("second answer")),
     ]);
     let requests = provider.requests.clone();
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
@@ -867,7 +867,7 @@ async fn manual_compaction_uses_the_selected_mode_model_role() {
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -920,7 +920,7 @@ async fn compaction_reinjects_the_latest_successful_task_snapshot() {
         Ok(Message::assistant("continued")),
     ]);
     let requests = provider.requests.clone();
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
@@ -945,7 +945,7 @@ async fn compaction_reinjects_the_latest_successful_task_snapshot() {
         .expect("prompt persists");
     engine
         .record_completed(TranscriptItem::Message(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![named_tool_call(
+            zevria_foundation::message::AssistantMessage::new(vec![named_tool_call(
                 "task-one",
                 zevria_foundation::TASK_TOOL_NAME,
                 arguments,
@@ -957,8 +957,8 @@ async fn compaction_reinjects_the_latest_successful_task_snapshot() {
             skill_applications: Vec::new(),
             message: Message::User {
                 content: vec![UserContent::tool_result(
-                    rig_core::message::CallId::from_wire("task-one"),
-                    rig_core::message::ToolName::new(zevria_foundation::TASK_TOOL_NAME)
+                    zevria_foundation::message::CallId::from_wire("task-one"),
+                    zevria_foundation::message::ToolName::new(zevria_foundation::TASK_TOOL_NAME)
                         .expect("nonempty tool name"),
                     vec![ToolResultContent::text(snapshot.update_summary())],
                 )],
@@ -1012,7 +1012,7 @@ async fn compaction_reinjects_the_latest_successful_task_snapshot() {
 async fn manual_compaction_without_a_prompt_makes_no_model_request_or_checkpoint() {
     let provider = ScriptedProvider::new([]);
     let requests = provider.requests.clone();
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
@@ -1104,7 +1104,7 @@ fn mode_changes_preserve_role_specific_arming_and_required_replies_rearm_all() {
     let (_directory, writer) = test_transcript();
     let mut engine = SessionEngine::new(
         ScriptedProvider::new([]),
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         writer,
         test_skills(),
@@ -1148,7 +1148,7 @@ async fn successful_checkpoint_is_not_automatically_recompacted_before_new_work(
         Ok(Message::assistant("second answer")),
     ]);
     let requests = provider.requests.clone();
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
@@ -1206,7 +1206,7 @@ async fn failed_local_compaction_installs_nothing_and_keeps_existing_history() {
         Ok(Message::assistant("first answer")),
         Err(anyhow::anyhow!("summary failed")),
     ]);
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
@@ -1292,7 +1292,7 @@ async fn irreducible_small_plan_profile_rejects_without_compaction_or_prompt_com
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -1349,7 +1349,7 @@ async fn prospective_overflow_compacts_then_rejects_without_committing_prompt_if
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -1416,7 +1416,7 @@ async fn automatic_compaction_triggers_at_the_exact_threshold_before_next_prompt
         Ok(model_response(Message::assistant("second answer"))),
     ]);
     let requests = provider.requests.clone();
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let (_directory, transcript) = test_transcript();
     let compaction = test_compaction_policy(2_000, 50, 20);
     let mut engine = SessionEngine::new(
@@ -1480,7 +1480,7 @@ async fn automatic_compaction_does_not_trigger_one_token_below_threshold() {
         Ok(model_response(Message::assistant("second answer"))),
     ]);
     let requests = provider.requests.clone();
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
@@ -1533,7 +1533,7 @@ async fn exact_count_compacts_once_rechecks_and_dispatches_when_it_fits() {
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -1592,7 +1592,7 @@ async fn exact_over_limit_after_one_compaction_rejects_truthfully_without_loopin
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -1652,7 +1652,7 @@ async fn repeated_oversized_prompt_installs_only_one_checkpoint() {
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -1748,7 +1748,7 @@ async fn plan_handoff_pre_turn_compaction_remeasures_and_enforces_the_hard_limit
         let (_directory, transcript) = test_transcript();
         let mut engine = SessionEngine::new(
             provider,
-            ToolServer::new().run(),
+            RegistryBuilder::new().build(),
             test_policies(),
             transcript,
             Arc::new(SkillCatalog::default()),
@@ -1906,7 +1906,7 @@ async fn resumed_plan_handoff_history_compacts_manually_or_before_a_new_prompt()
             let evidence = "tool evidence ".repeat(180);
             items.extend([
                 TranscriptItem::Message(Message::Assistant(
-                    rig_core::message::AssistantMessage::new(vec![tool_call(
+                    zevria_foundation::message::AssistantMessage::new(vec![tool_call(
                         "prior-tool",
                         &evidence,
                     )]),
@@ -1915,8 +1915,9 @@ async fn resumed_plan_handoff_history_compacts_manually_or_before_a_new_prompt()
                     skill_applications: Vec::new(),
                     message: Message::User {
                         content: vec![UserContent::tool_result(
-                            rig_core::message::CallId::from_wire("prior-tool"),
-                            rig_core::message::ToolName::new("echo").expect("nonempty tool name"),
+                            zevria_foundation::message::CallId::from_wire("prior-tool"),
+                            zevria_foundation::message::ToolName::new("echo")
+                                .expect("nonempty tool name"),
                             vec![ToolResultContent::text(evidence)],
                         )],
                     },
@@ -1947,7 +1948,7 @@ async fn resumed_plan_handoff_history_compacts_manually_or_before_a_new_prompt()
         let requests = provider.requests.clone();
         let mut engine = SessionEngine::new(
             provider,
-            ToolServer::new().run(),
+            RegistryBuilder::new().build(),
             test_policies(),
             TranscriptWriter::append_to(path.clone()).expect("reopen transcript"),
             Arc::new(SkillCatalog::default()),
@@ -2052,20 +2053,21 @@ async fn plan_handoff_mid_turn_compaction_obeys_usage_threshold_and_complete_too
             artifact,
             "source-session",
         );
-        let tool_response = Message::Assistant(rig_core::message::AssistantMessage::new(vec![
-            tool_call("first", "one"),
-            tool_call("second", "two"),
-        ]));
+        let tool_response =
+            Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
+                tool_call("first", "one"),
+                tool_call("second", "two"),
+            ]));
         let tool_results = Message::User {
             content: vec![
                 UserContent::tool_result(
-                    rig_core::message::CallId::from_wire("first"),
-                    rig_core::message::ToolName::new("echo").expect("nonempty tool name"),
+                    zevria_foundation::message::CallId::from_wire("first"),
+                    zevria_foundation::message::ToolName::new("echo").expect("nonempty tool name"),
                     vec![ToolResultContent::text("one")],
                 ),
                 UserContent::tool_result(
-                    rig_core::message::CallId::from_wire("second"),
-                    rig_core::message::ToolName::new("echo").expect("nonempty tool name"),
+                    zevria_foundation::message::CallId::from_wire("second"),
+                    zevria_foundation::message::ToolName::new("echo").expect("nonempty tool name"),
                     vec![ToolResultContent::text("two")],
                 ),
             ],
@@ -2088,11 +2090,11 @@ async fn plan_handoff_mid_turn_compaction_obeys_usage_threshold_and_complete_too
         let count_calls = provider.input_count_calls.clone();
         let requests = provider.requests.clone();
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let tools = ToolServer::new()
+        let tools = RegistryBuilder::new()
             .tool(EchoTool {
                 calls: calls.clone(),
             })
-            .run();
+            .build();
         let (_directory, transcript) = test_transcript();
         let mut engine = SessionEngine::new(
             provider,
@@ -2266,18 +2268,18 @@ async fn mid_turn_compaction_waits_for_the_complete_tool_result_batch() {
     };
     let provider = ScriptedProvider::with_model_responses([
         Ok(model_response(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![tool_call("call-mid", "value")]),
+            zevria_foundation::message::AssistantMessage::new(vec![tool_call("call-mid", "value")]),
         ))
         .with_usage(Some(usage))),
         Ok(model_response(Message::assistant("mid-turn summary"))),
         Ok(model_response(Message::assistant("finished"))),
     ]);
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(EchoTool {
             calls: calls.clone(),
         })
-        .run();
+        .build();
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,

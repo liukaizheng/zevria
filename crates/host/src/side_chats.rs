@@ -43,7 +43,7 @@ pub(crate) struct SideChatServices {
     pub command: crate::config::CommandConfig,
     pub web_search: Option<Arc<dyn zevria_session_api::WebSearchExecutor>>,
     pub mcp: Option<Arc<zevria_mcp::McpManager>>,
-    pub mcp_tools: rig_agent::tool::server::ToolServerHandle,
+    pub mcp_tools: zevria_tool_runtime::Registry,
 }
 
 #[derive(Clone)]

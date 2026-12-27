@@ -3,7 +3,7 @@ use ratatui::{
     style::Style,
     text::{Line, Span},
 };
-use rig_core::message::ToolCall;
+use zevria_foundation::message::ToolCall;
 use zevria_foundation::{
     DELETE_TOOL_NAME, EDIT_TOOL_NAME, FileChange, FileChangeOutput, ToolCallOutcome,
     WRITE_TOOL_NAME,

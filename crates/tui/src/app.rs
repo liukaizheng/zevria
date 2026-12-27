@@ -38,13 +38,13 @@ use std::time::{Duration, Instant};
 use ratatui::crossterm::event::Event;
 #[cfg(test)]
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
-#[cfg(test)]
-use rig_core::message::Message;
 use zevria_foundation::ModelProfileRef;
 use zevria_foundation::ModelRole;
 use zevria_foundation::SessionMode;
 use zevria_foundation::SideChatStatus;
 use zevria_foundation::TurnId;
+#[cfg(test)]
+use zevria_foundation::message::Message;
 use zevria_foundation::subtask::{SubtaskId, SubtaskKind, SubtaskStatus};
 use zevria_instructions::SkillMeta;
 use zevria_session_api::SessionEvent;

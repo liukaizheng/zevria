@@ -4,11 +4,11 @@ use std::collections::BTreeMap;
 
 use crate::openai::{AssistantContent as OpenAiAssistantContent, Output, ReasoningSummary};
 use anyhow::Context as _;
-use rig_core::message::{AssistantContent, CallId, Message, Text, ToolCall, ToolFunction};
 use zevria_content::{
     message::tool_call_from_wire_text,
     reasoning::{self, ReasoningContent},
 };
+use zevria_foundation::message::{AssistantContent, CallId, Message, Text, ToolCall, ToolFunction};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -285,10 +285,7 @@ impl ProviderReplay {
                     let id = CallId::from_wire(portable_id);
                     content.push(AssistantContent::ToolCall(ToolCall::new(
                         id,
-                        ToolFunction::new(
-                            function.name,
-                            normalize_tool_arguments(function.arguments.as_str()),
-                        ),
+                        ToolFunction::parse(function.name, function.arguments.as_str()),
                     )));
                 }
                 _ => {}
@@ -302,7 +299,7 @@ impl ProviderReplay {
         })
     }
 
-    /// Derive the canonical Rig assistant message represented by this replay.
+    /// Derive the canonical assistant message represented by this replay.
     ///
     /// Native item order is authoritative. Unknown output-item types remain in
     /// the replay ledger but have no provider-neutral message representation.
@@ -340,12 +337,12 @@ impl ProviderReplay {
                 Output::Message(message) => {
                     content.extend(message.content.into_iter().map(|block| match block {
                         OpenAiAssistantContent::OutputText(text) => {
-                            // Rig's wire conversion retains non-empty unknown
+                            // The portable conversion retains non-empty unknown
                             // output-text siblings in `additional_params`.
                             let AssistantContent::Text(text) =
                                 OpenAiAssistantContent::OutputText(text).into()
                             else {
-                                unreachable!("an output_text block must convert to Rig text")
+                                unreachable!("an output_text block must convert to canonical text")
                             };
                             AssistantContent::Text(text)
                         }
@@ -355,11 +352,10 @@ impl ProviderReplay {
                     }));
                 }
                 Output::FunctionCall(function) => {
-                    let arguments = normalize_tool_arguments(function.arguments.as_str());
                     content.push(AssistantContent::ToolCall(tool_call_from_wire_text(
                         function.id,
                         function.call_id,
-                        ToolFunction::new(function.name, arguments),
+                        function.name,
                         function.arguments.as_str().to_owned(),
                     )));
                 }
@@ -638,14 +634,6 @@ fn portable_tool_call_id(
     id
 }
 
-pub fn normalize_tool_arguments(arguments: &str) -> serde_json::Value {
-    if arguments.trim().is_empty() {
-        return serde_json::json!({});
-    }
-    serde_json::from_str(arguments)
-        .unwrap_or_else(|_| serde_json::Value::String(arguments.to_string()))
-}
-
 fn canonical_reasoning_content(
     summary: Vec<ReasoningSummary>,
     reasoning_text: Vec<String>,
@@ -702,7 +690,7 @@ mod tests {
     }
 
     #[test]
-    fn native_tool_argument_text_survives_the_rig_canonical_projection() {
+    fn native_tool_argument_text_survives_the_canonical_projection() {
         let raw = r#"{ "command": "echo 界", "ratio": 1.0 }"#;
         let replay = ProviderReplay::openai_responses(
             ModelProfileRef::new("test", "model"),
@@ -720,6 +708,43 @@ mod tests {
         assert_eq!(call.function.arguments["command"], "echo 界");
         assert_eq!(call.native.as_ref().unwrap().item["id"], "fc_raw");
         assert_eq!(replay.items[0]["arguments"], raw);
+    }
+
+    #[test]
+    fn invalid_wire_text_survives_native_and_portable_projection() {
+        for raw in [
+            "[ 1, 2 ]",
+            " 1.00e+2 ",
+            r#""not an object""#,
+            r#"{ "city": "Paris", "more":"#,
+        ] {
+            let replay = ProviderReplay::openai_responses(
+                test_profile(),
+                vec![json!({
+                    "type":"function_call", "id":"fc_bad", "call_id":"call_bad", "name":"weather", "arguments":raw, "status":"completed"
+                })],
+            );
+            for message in [
+                replay.to_message().unwrap(),
+                replay.portable_projection().unwrap().message.unwrap(),
+            ] {
+                let Message::Assistant(assistant) = message else {
+                    panic!("assistant")
+                };
+                let AssistantContent::ToolCall(call) = &assistant.content[0] else {
+                    panic!("tool call")
+                };
+                assert!(call.function.arguments.is_empty());
+                assert_eq!(call.function.invalid_arguments.as_deref(), Some(raw));
+                assert_eq!(zevria_content::message::raw_tool_arguments(call), raw);
+                assert_eq!(
+                    zevria_content::message::tool_arguments(&call.function),
+                    json!(raw)
+                );
+                assert_eq!(call.function.raw_arguments(), raw);
+            }
+            assert_eq!(replay.items[0]["arguments"], raw);
+        }
     }
 
     #[test]
@@ -809,7 +834,7 @@ mod tests {
 
         assert_eq!(
             message,
-            Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+            Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
                 AssistantContent::Text(annotated_text),
                 AssistantContent::text("cannot comply"),
                 AssistantContent::Reasoning(zevria_content::reasoning::from_blocks(
@@ -832,7 +857,7 @@ mod tests {
                     "fc_valid",
                     "call_valid",
                     ToolFunction::new(
-                        rig_core::message::ToolName::new("weather".to_string())
+                        zevria_foundation::message::ToolName::new("weather".to_string())
                             .expect("nonempty tool name"),
                         json!({"city": "Paris", "units": 1.0})
                     ),
@@ -842,7 +867,7 @@ mod tests {
                     "fc_malformed",
                     "call_malformed",
                     ToolFunction::new(
-                        rig_core::message::ToolName::new("weather".to_string())
+                        zevria_foundation::message::ToolName::new("weather".to_string())
                             .expect("nonempty tool name"),
                         serde_json::Value::String(malformed_arguments.to_string())
                     ),
@@ -851,7 +876,7 @@ mod tests {
                     "fc_empty",
                     "call_empty",
                     ToolFunction::new(
-                        rig_core::message::ToolName::new("refresh".to_string())
+                        zevria_foundation::message::ToolName::new("refresh".to_string())
                             .expect("nonempty tool name"),
                         json!({})
                     ),
@@ -916,7 +941,12 @@ mod tests {
         let Message::Assistant(assistant) = message else {
             panic!("portable replay must be an assistant message");
         };
-        assert_eq!(assistant.origin, None);
+        // Portable messages have no ledger or provider identity.
+        assert!(
+            !serde_json::to_string(&Message::Assistant(assistant.clone()))
+                .unwrap()
+                .contains("call_native")
+        );
         let content = assistant.content;
         assert_eq!(content.len(), 3);
         assert_eq!(content[0], AssistantContent::text("visible answer"));

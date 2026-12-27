@@ -1,12 +1,12 @@
 //! Read-only projection of original root transcript evidence. No model input,
 //! process handles, delivery cursors or wall clock are involved in replay.
 use crate::TranscriptItem;
-use rig_core::message::{
-    AssistantContent, Message, ToolCall, ToolResult, ToolResultContent, UserContent,
-};
 use std::{
     collections::{HashMap, HashSet},
     time::Duration,
+};
+use zevria_foundation::message::{
+    AssistantContent, Message, ToolCall, ToolResult, ToolResultContent, UserContent,
 };
 use zevria_foundation::{
     COMMAND_JOB_MODEL_STREAM_BYTES, COMMAND_STATUS_TOOL_NAME, COMMAND_TERMINATE_TOOL_NAME,
@@ -23,7 +23,7 @@ pub struct CommandHistory {
 }
 
 /// Borrowed raw occurrences. A frontend editing an already restored prefix can
-/// reuse the original paired Rig values in its native blocks, not screen text.
+/// reuse the original paired call values in its native blocks, not screen text.
 #[derive(Clone, Copy)]
 pub enum JobEvidence<'a> {
     Result(&'a ToolCall, &'a ToolResult, &'a ToolResultMetadata),

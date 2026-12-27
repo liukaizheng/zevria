@@ -8,7 +8,6 @@ zevria-foundation = { workspace = true }
 zevria-content = { workspace = true }
 anyhow = { workspace = true }
 pulldown-cmark = { workspace = true }
-rig-core = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

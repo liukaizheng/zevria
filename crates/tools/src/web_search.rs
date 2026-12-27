@@ -2,22 +2,19 @@
 
 use std::{collections::HashSet, sync::Arc};
 
-use rig_agent::tool::{Tool, ToolContext};
-use rig_core::{
-    message::ToolResultContent,
-    tool::{ToolExecutionError, ToolOutput},
-};
 use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 use zevria_content::citations::safe_http_url;
+use zevria_foundation::message::ToolResultContent;
 use zevria_foundation::{
-    ToolCancelled, ToolResultDetail, WEB_SEARCH_TOOL_NAME, WebSearchDepth,
-    web_search::validate_search_domains,
+    ToolResultDetail, WEB_SEARCH_TOOL_NAME, WebSearchDepth, web_search::validate_search_domains,
 };
-use zevria_session_api::{
-    TurnContext, WebSearchExecutor, WebSearchOutput, WebSearchProgress, WebSearchRequest,
-};
+#[cfg(test)]
+use zevria_session_api::WebSearchProgress;
+use zevria_session_api::{WebSearchExecutor, WebSearchOutput, WebSearchRequest};
+use zevria_tool_runtime::{Tool, ToolContext};
+use zevria_tool_runtime::{ToolExecutionError, ToolOutput};
 
 const MAX_OUTPUT_BYTES: usize = 32 * 1024;
 const MAX_SOURCE_LIST_BYTES: usize = 8 * 1024;
@@ -110,13 +107,12 @@ impl Tool for WebSearchTool {
             allowed_domains: args.allowed_domains,
         };
         let cancellation = context
-            .scope::<TurnContext>()
+            .turn
+            .as_ref()
             .map_or_else(CancellationToken::new, |turn| {
                 turn.cancellation().child_token()
             });
-        let progress = context
-            .scope::<WebSearchProgress>()
-            .map(|progress| progress.as_ref().clone());
+        let progress = context.progress.clone();
         let result = tokio::select! {
             biased;
             _ = cancellation.cancelled() => Err(WebSearchError::Cancelled),
@@ -129,15 +125,11 @@ impl Tool for WebSearchTool {
             }
         };
         if matches!(result, Err(WebSearchError::Cancelled)) {
-            context
-                .insert_result(ToolCancelled)
-                .expect("cancellation markers serialize");
+            context.effects.cancelled = true;
         }
         let output = result?;
         let text = format_output(&output);
-        context
-            .insert_result(ToolResultDetail::WebSearch(output.detail))
-            .expect("search result detail serializes");
+        context.effects.detail = Some(ToolResultDetail::WebSearch(output.detail));
         Ok(ToolOutput::content(vec![ToolResultContent::text(text)]).expect("one text block"))
     }
 }
@@ -206,7 +198,7 @@ mod tests {
     #[tokio::test]
     async fn executor_cancellation_winning_the_select_marks_the_tool_cancelled() {
         let tool = WebSearchTool::new(Arc::new(CancelDuringPoll));
-        let mut context = ToolContext::new();
+        let mut context = ToolContext::default();
         let result = tool
             .call(
                 &mut context,
@@ -219,7 +211,7 @@ mod tests {
             )
             .await;
         assert!(matches!(result, Err(WebSearchError::Cancelled)));
-        assert!(context.result::<ToolCancelled>().unwrap().is_some());
+        assert!(context.effects.cancelled);
     }
 
     #[test]

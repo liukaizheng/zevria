@@ -1,7 +1,7 @@
 //! Request lifecycle validation, independent of the skill ledger and launch evidence.
 use crate::TranscriptItem;
-use rig_core::message::{AssistantContent, Message};
 use std::{collections::BTreeSet, sync::Arc};
+use zevria_foundation::message::{AssistantContent, Message};
 use zevria_foundation::{RequestBehavior, RequestMetadata};
 use zevria_instructions::{RequestDirective, RequestDirectiveKind};
 use zevria_workflow::PlanRecord;

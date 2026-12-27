@@ -77,7 +77,7 @@ pub(super) async fn run_child(
     // owns execution, its permit and its workspace. Aborting the supervisor
     // still fails the unresolved oneshot immediately. It cancels, rather than
     // aborts, execution so command process cleanup is awaited before reuse.
-    // Rig's pinned ToolServerHandle directly awaits tool futures; none of the
+    // The registry directly awaits tool futures; none of the
     // registered tools spawns detached mutations beyond command cleanup.
     let child = ChildSession {
         descriptor: request.descriptor.clone(),

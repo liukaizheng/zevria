@@ -1,9 +1,9 @@
 //! Opening-only composition. No engine escapes before its complete history,
 //! guidance, policy and capabilities receive one initial accounting pass.
 use super::{SessionEngine, kernel::state::GuidanceState};
-use rig_core::message::Message;
 use std::{path::PathBuf, sync::Arc};
 use zevria_foundation::SessionMode;
+use zevria_foundation::message::Message;
 use zevria_instructions::{
     GuidanceRoots, GuidanceSnapshot, SkillCatalog, skill::SkillManagementService,
 };

@@ -14,7 +14,6 @@ zevria-workflow = { workspace = true }
 
 anyhow = { workspace = true }
 agent-client-protocol = { workspace = true, features = ["stdio"] }
-rig-core = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }

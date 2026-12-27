@@ -1,6 +1,6 @@
 //! Responses wire DTOs shared by the HTTP and WebSocket transports.
 //!
-//! These are protocol payloads, not Rig runtime events. Keeping this boundary
+//! These are protocol payloads, not engine events. Keeping this boundary
 //! local lets the two transports use identical strict decoding and replay.
 //! These DTOs are decode-only: faithful replay serializes the original JSON,
 //! never a projection that may have discarded future provider fields.

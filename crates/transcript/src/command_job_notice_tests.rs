@@ -1,5 +1,5 @@
 use crate::*;
-use rig_core::message::{
+use zevria_foundation::message::{
     AssistantContent, AssistantMessage, CallId, Message, ToolCall, ToolFunction, ToolName,
 };
 use zevria_foundation::{
@@ -78,14 +78,21 @@ fn notice_envelope_rejects_nonstandalone_duplicate_and_invalid_fields() {
         );
     }
     // The tool-result decoder runs before the notice decoder. A reserved
-    // notice must not be swallowed as an ignored Rig message field there.
+    // notice must not be swallowed as an ignored message field there.
     let mut combined = serde_json::to_value(TranscriptItem::ToolResults {
         message: Message::tool_result(
             CallId::from_wire("call"),
             ToolName::new("command").unwrap(),
             "done",
         ),
-        metadata: vec![],
+        metadata: vec![zevria_foundation::ToolResultMetadata {
+            id: "call".into(),
+            call_id: Some("call".into()),
+            tool_name: "command".into(),
+            outcome: zevria_foundation::ToolCallOutcome::Success,
+            diagnostic: None,
+            detail: None,
+        }],
         skill_applications: vec![],
     })
     .unwrap();

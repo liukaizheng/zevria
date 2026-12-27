@@ -22,9 +22,9 @@ uuid = { workspace = true }
 eventsource-stream = { workspace = true }
 futures-util = { workspace = true }
 reqwest = { workspace = true, features = ["http2"] }
-rig-core = { workspace = true }
 serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true }
+thiserror = { workspace = true }
 sha2 = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
@@ -33,7 +33,7 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 zevria-content = { workspace = true, features = ["test-support"] }
-rig-agent = { workspace = true }
+zevria-tool-runtime = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 zevria-tools = { workspace = true }
 zevria-transcript = { workspace = true }

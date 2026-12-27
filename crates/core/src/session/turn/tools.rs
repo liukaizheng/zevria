@@ -4,20 +4,16 @@ use crate::session::SessionEngine;
 use crate::session::kernel::request_plan::RequestPlan;
 use crate::session::kernel::timing::LifecycleTiming;
 use crate::session::workflow::plan::PlanSubmissionGate;
-use rig_agent::tool::ToolContext;
-use rig_agent::tool::server::ToolServerHandle;
-use rig_core::message::{
+use std::fmt;
+use std::sync::Arc;
+use zevria_foundation::message::{
     AssistantContent, DocumentSourceKind, ImageMediaType, Message, ToolCall, ToolResult,
     ToolResultContent, UserContent,
 };
-use std::fmt;
-use std::sync::Arc;
 use zevria_foundation::policy::{SessionMode, TurnPolicy};
 use zevria_foundation::question::{QUESTION_TOOL_NAME, QuestionTerminalDisposition};
 use zevria_foundation::subtask::LAUNCH_SUBTASKS_TOOL_NAME;
-use zevria_foundation::tool_result::{
-    ToolCallId, ToolCallOutcome, ToolCancelled, ToolResultDetail, ToolResultMetadata,
-};
+use zevria_foundation::tool_result::{ToolCallOutcome, ToolResultDetail, ToolResultMetadata};
 use zevria_foundation::{
     CREATE_PLAN_TOOL_NAME, McpToolAccess, READ_PLAN_TOOL_NAME, RECONCILE_REPORTS_TOOL_NAME,
     SKILL_TOOL_NAME, SUBMIT_PLAN_TOOL_NAME, UPDATE_PLAN_TOOL_NAME, WEB_SEARCH_TOOL_NAME,
@@ -25,13 +21,13 @@ use zevria_foundation::{
 use zevria_instructions::skill::{ActiveSkills, SkillRequest};
 use zevria_session_api::provider::ModelProvider;
 use zevria_session_api::{SessionEventSender, WebSearchProgress, turn::TurnContext};
+use zevria_tool_runtime::Registry;
+use zevria_tool_runtime::ToolContext;
 use zevria_workflow::ensemble::{ReportReconciliationCatalog, ValidatedReportReconciliation};
 use zevria_workflow::plan::{
     PlanCandidate, PlanDraft, PlanDraftScope, PlanId, PlanRecord, PlanWorkflowState,
     apply_plan_record,
 };
-
-use zevria_foundation::ToolContextRuntimeExt;
 
 #[cfg(test)]
 #[path = "tools_metadata_tests.rs"]
@@ -158,9 +154,9 @@ pub(in crate::session) fn assistant_tool_calls(message: &Message) -> Vec<ToolCal
 }
 
 pub(in crate::session) fn tool_arguments_for_dispatch(
-    function: &rig_core::message::ToolFunction,
+    function: &zevria_foundation::message::ToolFunction,
 ) -> String {
-    // Never turn Rig's partially recovered object into an executable call.
+    // Never turn a partially recovered object into an executable call.
     // Invalid arguments must reach dispatch as the original model bytes.
     function.raw_arguments()
 }
@@ -214,13 +210,13 @@ pub(in crate::session) fn cancelled_slot(call: &EngineCall<'_>) -> ToolCallSlot 
     )
 }
 
-/// Strict parsing is engine-owned; raw tool dispatch cannot admit an application.
+/// Argument admission is shared with handlers; only the engine can authorize a pin.
 pub(in crate::session) fn skill_call_request(
     call: &EngineCall<'_>,
 ) -> anyhow::Result<SkillRequest> {
-    Ok(serde_json::from_str(&tool_arguments_for_dispatch(
-        &call.function,
-    ))?)
+    Ok(zevria_tool_runtime::decode_arguments(
+        &tool_arguments_for_dispatch(&call.function),
+    )?)
 }
 
 pub(in crate::session) fn skill_lifecycle_error_slot(
@@ -245,7 +241,7 @@ pub(in crate::session) struct DispatchContext<'a> {
 }
 
 pub(in crate::session) async fn dispatch_tool_call(
-    tools: &ToolServerHandle,
+    tools: &Registry,
     call: &EngineCall<'_>,
     turn: &TurnContext,
     dispatch: DispatchContext<'_>,
@@ -261,40 +257,38 @@ pub(in crate::session) async fn dispatch_tool_call(
     // Per-call context carries the assistant call id into the tool, so tools
     // that announce work to the frontend (the subtask tool) can correlate
     // their events with this pending call's row.
-    let mut context = ToolContext::new();
-    context
-        .insert(ToolCallId(call.id.to_string()))
-        .expect("call IDs are serializable");
-    context.insert_scope(turn.clone());
+    let mut context = ToolContext::default();
+    context.call_id = Some(call.id.to_string());
+    context.turn = Some(turn.clone());
     if call.tool == EngineTool::WebSearch
         && let Some(events) = events
     {
-        context.insert_scope(WebSearchProgress::new(
+        context.progress = Some(WebSearchProgress::new(
             turn.id,
             call.id.to_string(),
             events.clone(),
         ));
     }
     if !mcp_access.is_none() && zevria_foundation::is_mcp_tool_name(&call.function.name) {
-        context.insert_scope(mcp_access);
+        context.access = Some(mcp_access);
     }
     if let Some(skill_context) = skill_context {
-        context.insert_scope(skill_context.clone());
+        context.skills = Some(skill_context.clone());
     }
     if let Some(catalog) = reconciliation_catalog {
-        context.insert_scope(catalog.clone());
+        context.reports = Some(catalog.clone());
     }
     if let Some(scope) = plan_scope {
-        context.insert_scope(scope.clone());
+        context.plan = Some(scope.clone());
     }
-    let catalog = tools.snapshot();
-    let execution = match catalog.get(call.function.name.as_str()) {
-        Some(tool) => tool.execute(arguments, &mut context).await,
-        None => rig_core::tool::ToolResult::failed(rig_core::tool::ToolExecutionError::not_found(
-            format!("tool `{}` not found", call.function.name),
-        )),
+    let execution = tools
+        .execute(call.function.name.as_str(), arguments, context)
+        .await;
+    let mut outcome = if execution.is_success() {
+        ToolCallOutcome::Success
+    } else {
+        ToolCallOutcome::Error
     };
-    let mut outcome = ToolCallOutcome::from(&execution);
     let blocks = execution.output().as_content();
     let has_images = blocks
         .iter()
@@ -352,16 +346,16 @@ pub(in crate::session) async fn dispatch_tool_call(
         (vec![ToolResultContent::text(output)], diagnostic)
     };
     // Mutation metadata is truthful even when a later apply or rollback step
-    // failed. Do not erase it merely because Rig classified the call as an
+    // failed. Do not erase it merely because the tool returned an
     // error.
-    let detail = context
-        .result::<ToolResultDetail>()
-        .expect("published tool details must decode");
-    if context
-        .result::<ToolCancelled>()
-        .expect("published cancellation must decode")
-        .is_some()
-    {
+    let zevria_tool_runtime::Effects {
+        detail,
+        cancelled,
+        candidate,
+        draft,
+        reconciliation,
+    } = execution.effects;
+    if cancelled {
         outcome = ToolCallOutcome::Cancelled;
     } else if !outcome.is_success()
         && detail
@@ -373,16 +367,14 @@ pub(in crate::session) async fn dispatch_tool_call(
         outcome = ToolCallOutcome::Cancelled;
     }
     let candidate = (outcome.is_success() && call.tool == EngineTool::SubmitPlan)
-        .then(|| context.result::<PlanCandidate>().ok().flatten())
+        .then(|| candidate)
         .flatten();
     let draft = (outcome.is_success() && call.tool.authors_draft())
-        .then(|| context.result::<PlanDraft>().ok().flatten())
+        .then(|| draft)
         .flatten();
     let reconciliation = (successful && call.tool == EngineTool::ReconcileReports)
         .then(|| {
-            let accepted = context
-                .result::<ValidatedReportReconciliation>()
-                .expect("published reconciliation must decode")?;
+            let accepted = reconciliation?;
             let catalog = reconciliation_catalog?;
             accepted.declaration.clone().validate(catalog).ok()
         })
@@ -391,12 +383,12 @@ pub(in crate::session) async fn dispatch_tool_call(
         .as_ref()
         .and_then(ToolResultDetail::question_disposition);
     ToolCallSlot {
-        result: UserContent::ToolResult(ToolResult {
-            call: call.id.clone(),
-            name: call.function.name.clone(),
+        result: UserContent::ToolResult(ToolResult::for_outcome(
+            call.id.clone(),
+            call.function.name.clone(),
             content,
-            is_error: !outcome.is_success(),
-        }),
+            outcome,
+        )),
         metadata: ToolResultMetadata {
             diagnostic,
             id: call.id.to_string(),
@@ -425,7 +417,7 @@ pub(in crate::session) async fn dispatch_tool_call(
 
 pub(in crate::session) struct ToolExecutionScope<'a> {
     side_chat: Option<&'a crate::session::SideChatReadOnlyConfig>,
-    pub(in crate::session) tools: &'a ToolServerHandle,
+    pub(in crate::session) tools: &'a Registry,
     pub(in crate::session) mcp: Option<&'a dyn zevria_session_api::mcp::McpSessionService>,
     pub(in crate::session) mode: SessionMode,
     pub(in crate::session) policy: &'a TurnPolicy,
@@ -1095,12 +1087,12 @@ impl ToolCallSlot {
 
     fn local(call: &EngineCall<'_>, outcome: ToolCallOutcome, output: String) -> Self {
         Self {
-            result: UserContent::ToolResult(ToolResult {
-                call: call.id.clone(),
-                name: call.function.name.clone(),
-                content: vec![ToolResultContent::text(output)],
-                is_error: !outcome.is_success(),
-            }),
+            result: UserContent::ToolResult(ToolResult::for_outcome(
+                call.id.clone(),
+                call.function.name.clone(),
+                vec![ToolResultContent::text(output)],
+                outcome,
+            )),
             metadata: ToolResultMetadata {
                 diagnostic: None,
                 id: call.id.to_string(),

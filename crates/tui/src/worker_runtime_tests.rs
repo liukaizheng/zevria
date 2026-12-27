@@ -310,7 +310,9 @@ fn visible_selection_uses_workspace_header_geometry_in_root_worker_and_inspect_p
     fn entries() -> Vec<TranscriptItem> {
         (0..8)
             .map(|index| {
-                TranscriptItem::Message(rig_core::message::Message::user(format!("item {index}")))
+                TranscriptItem::Message(zevria_foundation::message::Message::user(format!(
+                    "item {index}"
+                )))
             })
             .collect()
     }

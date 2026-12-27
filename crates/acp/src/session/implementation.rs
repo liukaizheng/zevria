@@ -71,14 +71,16 @@ impl ImplementationRelay {
             ),
             SessionEvent::Turn(TurnEvent::Completed {
                 turn_id,
-                message: rig_core::message::Message::Assistant(assistant),
+                message: zevria_foundation::message::Message::Assistant(assistant),
                 ..
             }) => {
                 let text = assistant
                     .content
                     .iter()
                     .filter_map(|part| match part {
-                        rig_core::message::AssistantContent::Text(text) => Some(text.text.as_str()),
+                        zevria_foundation::message::AssistantContent::Text(text) => {
+                            Some(text.text.as_str())
+                        }
                         _ => None,
                     })
                     .collect::<Vec<_>>()

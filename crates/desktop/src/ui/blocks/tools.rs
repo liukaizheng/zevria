@@ -2,9 +2,9 @@
 use super::command::CommandOutput;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use gpui_kit::component::diff::DiffFile;
-use rig_core::message::ToolCall;
 use std::{ops::Range, sync::Arc, time::SystemTime};
 use zevria_content::{ImageReadSummary, readable::sanitize_readable};
+use zevria_foundation::message::ToolCall;
 use zevria_foundation::{
     CommandJobId, CommandJobSnapshot, FileChange, FileChangeOutput, READ_IMAGE_TOOL_NAME,
     RECONCILE_REPORTS_TOOL_NAME, TASK_TOOL_NAME, WEB_SEARCH_TOOL_NAME, WebSearchResultDetail,
@@ -675,8 +675,8 @@ pub fn diff_height(changes: &[FileChangeOutput], file_headers: bool) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rig_core::message::{CallId, ToolFunction, ToolName};
     use serde_json::json;
+    use zevria_foundation::message::{CallId, ToolFunction, ToolName};
     use zevria_foundation::{ToolCallOutcome, ToolResultMetadata};
 
     #[test]

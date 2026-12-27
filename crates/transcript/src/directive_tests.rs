@@ -1,5 +1,5 @@
 use crate::*;
-use rig_core::message::{AssistantContent, CallId, Message, ToolCall, ToolFunction};
+use zevria_foundation::message::{AssistantContent, CallId, Message, ToolCall, ToolFunction};
 
 fn snapshot() -> SkillSnapshot {
     SkillSnapshot::new(
@@ -45,20 +45,23 @@ fn checkpoint() -> TranscriptItem {
 }
 fn call() -> TranscriptItem {
     TranscriptItem::Message(Message::Assistant(
-        rig_core::message::AssistantMessage::new(vec![AssistantContent::ToolCall(ToolCall::new(
-            CallId::from_wire("pending"),
-            ToolFunction::new(
-                rig_core::message::ToolName::new("command").expect("nonempty tool name"),
-                serde_json::json!({}),
+        zevria_foundation::message::AssistantMessage::new(vec![AssistantContent::ToolCall(
+            ToolCall::new(
+                CallId::from_wire("pending"),
+                ToolFunction::new(
+                    zevria_foundation::message::ToolName::new("command")
+                        .expect("nonempty tool name"),
+                    serde_json::json!({}),
+                ),
             ),
-        ))]),
+        )]),
     ))
 }
 fn result() -> TranscriptItem {
     TranscriptItem::ToolResults {
         message: Message::tool_result(
-            rig_core::message::CallId::from_wire("pending"),
-            rig_core::message::ToolName::new("command").expect("nonempty tool name"),
+            zevria_foundation::message::CallId::from_wire("pending"),
+            zevria_foundation::message::ToolName::new("command").expect("nonempty tool name"),
             "done",
         ),
         metadata: vec![],

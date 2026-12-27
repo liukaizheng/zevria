@@ -1,9 +1,11 @@
 //! Strict decode-only views of known Messages content blocks. The raw ledger
 //! remains authoritative, including unknown fields and future block types.
-use rig_core::message::{AssistantContent, CallId, Text, ToolCall, ToolFunction, ToolName};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 use zevria_content::reasoning::{self, ReasoningContent};
+use zevria_foundation::message::{
+    AssistantContent, CallId, Text, ToolCall, ToolFunction, ToolName,
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ContentBlock {

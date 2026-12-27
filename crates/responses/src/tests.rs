@@ -1,8 +1,8 @@
 use crate::wire::ResponsesWebSocketEvent;
 use crate::{accumulator::*, protocol::parse_server_event};
-use rig_core::message::{AssistantContent, Message, Text, ToolFunction};
 use serde_json::{Value, json};
 use zevria_content::reasoning::ReasoningContent;
+use zevria_foundation::message::{AssistantContent, Message, Text, ToolFunction};
 fn record_item(accumulator: &mut AssistantMessageAccumulator, value: Value) {
     let event = parse_server_event(&value.to_string())
         .expect("event should parse")
@@ -88,7 +88,7 @@ fn reasoning_summary_text_done_preserves_indexes_and_replaces_deltas() {
 
             assert_eq!(
                 accumulator.assistant_message().unwrap(),
-                Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+                Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
                     AssistantContent::Reasoning(message_reasoning(
                         Some("rs_summary".into()),
                         vec![
@@ -208,7 +208,7 @@ fn sparse_out_of_order_indexes_preserve_content_order() {
         }),
     );
 
-    let expected = Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+    let expected = Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
         AssistantContent::Reasoning(message_reasoning(
             Some("rs_sparse".to_string()),
             vec![
@@ -398,7 +398,7 @@ fn streaming_items_preserve_order_structure_and_done_values() {
             "annotations": [{"type": "citation", "source": "stream"}]
         }),
     );
-    let expected = Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+    let expected = Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
         AssistantContent::Reasoning(message_reasoning(
             Some("rs_1".to_string()),
             vec![
@@ -414,7 +414,7 @@ fn streaming_items_preserve_order_structure_and_done_values() {
             "fc_1",
             "call_1",
             ToolFunction::new(
-                rig_core::message::ToolName::new("weather".to_string())
+                zevria_foundation::message::ToolName::new("weather".to_string())
                     .expect("nonempty tool name"),
                 json!({"city": "Paris"}),
             ),
@@ -423,7 +423,7 @@ fn streaming_items_preserve_order_structure_and_done_values() {
             "fc_2",
             "call_2",
             ToolFunction::new(
-                rig_core::message::ToolName::new("weather".to_string())
+                zevria_foundation::message::ToolName::new("weather".to_string())
                     .expect("nonempty tool name"),
                 json!({"city": "Tokyo"}),
             ),

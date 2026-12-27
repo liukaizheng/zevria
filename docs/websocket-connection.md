@@ -80,8 +80,7 @@ from its hashed profile-cache key. The configured header is installed in both
 the actual `reqwest` client's default headers and the stored WebSocket handshake
 headers. Consequently, initial handshakes, reconnects, HTTP fallback/retry,
 completion, exact counting, and configured remote compaction retain the same
-name/value. Configuring only Rig's client would not cover the separate HTTP
-request builders. Authorization and transport-owned headers cannot be replaced.
+name/value. Configuring just the WebSocket handshake would miss HTTP fallback. Authorization and transport-owned headers cannot be replaced.
 
 The ID does not rotate with socket generations, continuation resets,
 cancellation, or model/profile changes. Resume recovers the transcript filename
@@ -421,8 +420,10 @@ ProviderReplay {
 }
 ```
 
-The canonical Rig assistant message is derived from this replay and is used for
-display, tool dispatch, persistence, resume, and future requests. There is no
+Only the replay ledger is stored in `provider_message`. The engine derives a
+canonical assistant message for display and dispatch. Same-profile continuation
+uses the ordered native items; portable projection for a different profile can
+omit opaque material or reject the request. Preview text is never a replay. There is no
 generic terminal-message fallback if native capture or conversion fails.
 
 `openai.responses` names the persisted wire protocol. It is unrelated to a

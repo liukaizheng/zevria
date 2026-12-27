@@ -1,7 +1,7 @@
 //! Responses WebSocket dispatch, framing and socket reuse.
 use crate::diagnostics::Diagnostics;
+use crate::protocol::ProviderError as CompletionError;
 use crate::recovery::{AttemptError, AttemptProgress, ProgressClock, RecoveryPolicy};
-use rig_core::error::ProviderError as CompletionError;
 use tokio_tungstenite::tungstenite::Message as WebSocketMessage;
 use zevria_model::ModelResponse;
 use zevria_session_api::ProgressReporter;

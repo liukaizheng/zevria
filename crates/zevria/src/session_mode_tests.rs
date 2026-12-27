@@ -408,9 +408,9 @@ async fn roots_without_selected_mode_metadata_use_the_engine_plan_fallback() {
         ),
     ] {
         let mut items = headers.clone();
-        items.push(TranscriptItem::Message(rig_core::message::Message::user(
-            "saved conversation",
-        )));
+        items.push(TranscriptItem::Message(
+            zevria_foundation::message::Message::user("saved conversation"),
+        ));
         items.extend(
             records
                 .into_iter()

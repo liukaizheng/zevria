@@ -911,8 +911,8 @@ pub(crate) fn profile_cache_key(session_id: &str, profile: &ResolvedModelProfile
 mod tests {
     use super::*;
     use crate::{ModeAssignments, ModelAssignment, ProviderConfig};
-    use rig_core::message::Message;
     use serde_json::json;
+    use zevria_foundation::message::Message;
     use zevria_model::{ModelInputIdentity, ModelRequestItem};
 
     #[test]

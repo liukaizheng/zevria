@@ -2,11 +2,10 @@
 use crate::session::SessionEngine;
 use crate::session::kernel::records::TurnAnchor;
 use crate::session::workflow::prompt::PromptTurnInput;
-use rig_agent::tool::ToolContext;
-use rig_core::message::Message;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use zevria_foundation::SKILL_TOOL_NAME;
+use zevria_foundation::message::Message;
 use zevria_foundation::policy::{ModelRole, SessionMode, SessionPolicies, TurnId, TurnPolicy};
 use zevria_instructions::skill::{
     SkillApplication, SkillCatalog, SkillInvocation, SkillName, SkillRequest,
@@ -15,6 +14,7 @@ use zevria_model::request::{InputTokenCount, ModelRequest};
 use zevria_session_api::event::ProgressReporter;
 use zevria_session_api::provider::{InputTokenCountFuture, ModelProvider, ProviderFuture};
 use zevria_session_api::turn::TurnContext;
+use zevria_tool_runtime::ToolContext;
 use zevria_transcript::transcript::{TranscriptItem, TranscriptWriter};
 
 #[path = "benchmark_round.rs"]
@@ -34,7 +34,7 @@ impl ModelProvider for NoNetwork {
 
 /// Never executed: admission only needs the advertised engine-owned capability.
 struct SkillCapability;
-impl rig_agent::tool::Tool for SkillCapability {
+impl zevria_tool_runtime::Tool for SkillCapability {
     const NAME: &'static str = SKILL_TOOL_NAME;
     type Error = std::convert::Infallible;
     type Args = SkillRequest;
@@ -63,7 +63,7 @@ impl AdmissionFixture {
         let policy = TurnPolicy::new("benchmark policy", None, ModelRole::Build, true);
         let engine = SessionEngine::new(
             NoNetwork,
-            rig_agent::tool::server::ToolServer::new().run(),
+            zevria_tool_runtime::RegistryBuilder::new().build(),
             SessionPolicies::new(policy.clone(), policy),
             writer,
             Arc::new(SkillCatalog::default()),
@@ -90,9 +90,9 @@ impl AdmissionFixture {
         let snapshot = definition.snapshot();
         let catalog = Arc::new(SkillCatalog::new([definition]).unwrap());
         let mut fixture = Self::new(Vec::new());
-        fixture.engine.tools = rig_agent::tool::server::ToolServer::new()
+        fixture.engine.tools = zevria_tool_runtime::RegistryBuilder::new()
             .tool(SkillCapability)
-            .run();
+            .build();
         fixture.engine = fixture.engine.with_skill_catalog(catalog).unwrap();
         let policy = fixture.engine.policies.policy(SessionMode::Build).clone();
         fixture.engine.reconcile_before_dispatch(&policy).unwrap();

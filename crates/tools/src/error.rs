@@ -1,5 +1,5 @@
-use rig_core::tool::ToolExecutionError;
 use thiserror::Error;
+use zevria_tool_runtime::ToolExecutionError;
 
 /// Descriptive failure shared by the structured file-mutation tools.
 #[derive(Debug, Error)]
@@ -37,7 +37,7 @@ impl FileToolError {
 
 #[cfg(test)]
 mod tests {
-    use rig_core::tool::ToolErrorKind;
+    use zevria_tool_runtime::ToolErrorKind;
 
     use super::*;
 

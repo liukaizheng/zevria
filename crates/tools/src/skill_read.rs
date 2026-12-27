@@ -1,11 +1,11 @@
 //! Bounded text access to live auxiliary resources of active packages.
 
-use rig_agent::tool::{Tool, ToolContext};
-use rig_core::tool::ToolExecutionError;
 use schemars::schema_for;
 use zevria_foundation::SKILL_READ_TOOL_NAME;
-use zevria_instructions::skill::SkillContext;
+
 use zevria_instructions::skill::SkillReadRequest;
+use zevria_tool_runtime::ToolExecutionError;
+use zevria_tool_runtime::{Tool, ToolContext};
 
 #[derive(Clone, Copy)]
 pub struct SkillReadTool;
@@ -35,7 +35,8 @@ impl Tool for SkillReadTool {
         request: Self::Args,
     ) -> Result<String, Self::Error> {
         let trusted = context
-            .scope::<SkillContext>()
+            .skills
+            .as_ref()
             .ok_or_else(|| {
                 SkillReadError("skill_read requires an engine-supplied turn context".into())
             })?
@@ -65,7 +66,7 @@ mod tests {
             serde_json::from_str(r#"{"skill":"review","resource":"guide"}"#).expect("request");
         assert!(
             SkillReadTool
-                .call(&mut ToolContext::new(), request)
+                .call(&mut ToolContext::default(), request)
                 .await
                 .is_err()
         );

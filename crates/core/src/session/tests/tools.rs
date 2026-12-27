@@ -26,10 +26,7 @@ impl Tool for ParallelSearchProbe {
         args: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
         use std::sync::atomic::Ordering::SeqCst;
-        assert!(
-            ctx.scope::<zevria_session_api::WebSearchProgress>()
-                .is_some()
-        );
+        assert!(ctx.progress.as_ref().is_some());
         let n = args["index"].as_u64().unwrap();
         let active = self.active.fetch_add(1, SeqCst) + 1;
         self.peak.fetch_max(active, SeqCst);
@@ -47,7 +44,7 @@ async fn web_search_batch_bounds_concurrency_and_keeps_assistant_call_order() {
         peak: Default::default(),
         completed: Default::default(),
     };
-    let tools = ToolServer::new().tool(probe.clone()).run();
+    let tools = RegistryBuilder::new().tool(probe.clone()).build();
     let (_directory, transcript) = test_transcript();
     let engine = SessionEngine::new(
         ScriptedProvider::new([]),
@@ -84,14 +81,14 @@ async fn web_search_batch_bounds_concurrency_and_keeps_assistant_call_order() {
 #[tokio::test]
 async fn side_chat_denies_inherited_privileged_tools_and_background_commands() {
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(CommandTestTool {
             calls: calls.clone(),
         })
         .tool(WriteTestTool {
             calls: calls.clone(),
         })
-        .run();
+        .build();
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         ScriptedProvider::new([]),
@@ -192,8 +189,10 @@ fn image_result_content() -> Vec<ToolResultContent> {
     ]
 }
 
-async fn dispatch_rich_output(output: rig_core::tool::ToolOutput, id: &str) -> ToolCallSlot {
-    let tools = ToolServer::new().tool(RichOutputTestTool(output)).run();
+async fn dispatch_rich_output(output: zevria_tool_runtime::ToolOutput, id: &str) -> ToolCallSlot {
+    let tools = RegistryBuilder::new()
+        .tool(RichOutputTestTool(output))
+        .build();
     let AssistantContent::ToolCall(call) = named_tool_call(id, "rich_output", json!({})) else {
         unreachable!();
     };
@@ -210,14 +209,14 @@ async fn dispatch_rich_output(output: rig_core::tool::ToolOutput, id: &str) -> T
 #[tokio::test]
 async fn image_tool_results_persist_reload_and_reach_the_next_provider_request() {
     let expected_content = image_result_content();
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(RichOutputTestTool(
-            rig_core::tool::ToolOutput::content(expected_content.clone()).unwrap(),
+            zevria_tool_runtime::ToolOutput::content(expected_content.clone()).unwrap(),
         ))
-        .run();
+        .build();
     let provider = ScriptedProvider::new([
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![named_tool_call(
+            zevria_foundation::message::AssistantMessage::new(vec![named_tool_call(
                 "image-call",
                 "rich_output",
                 json!({}),
@@ -296,7 +295,7 @@ async fn multimodal_dispatch_preserves_order_and_renders_only_json_blocks_as_tex
     content.insert(1, ToolResultContent::json(json!({"key": [1, 2]})));
     content.push(ToolResultContent::text("after"));
     let slot = dispatch_rich_output(
-        rig_core::tool::ToolOutput::content(content.clone()).unwrap(),
+        zevria_tool_runtime::ToolOutput::content(content.clone()).unwrap(),
         "mixed",
     )
     .await;
@@ -313,9 +312,9 @@ async fn multimodal_dispatch_preserves_order_and_renders_only_json_blocks_as_tex
 #[tokio::test]
 async fn non_image_outputs_keep_their_exact_historical_rendering() {
     for output in [
-        rig_core::tool::ToolOutput::text("  literal\ntext\n"),
-        rig_core::tool::ToolOutput::json(json!({"value": [1, "two"]})),
-        rig_core::tool::ToolOutput::content(vec![
+        zevria_tool_runtime::ToolOutput::text("  literal\ntext\n"),
+        zevria_tool_runtime::ToolOutput::json(json!({"value": [1, "two"]})),
+        zevria_tool_runtime::ToolOutput::content(vec![
             ToolResultContent::text("before"),
             ToolResultContent::json(json!({"key": "value"})),
             ToolResultContent::text("after"),
@@ -335,7 +334,7 @@ async fn non_image_outputs_keep_their_exact_historical_rendering() {
 
 #[tokio::test]
 async fn unsupported_image_blocks_become_error_results_without_payloads() {
-    use rig_core::message::ImageMediaType;
+    use zevria_foundation::message::ImageMediaType;
     for image in [
         ToolResultContent::image_url(
             "https://example.com/image.png",
@@ -347,7 +346,7 @@ async fn unsupported_image_blocks_become_error_results_without_payloads() {
         ToolResultContent::image_base64("AA==", Some(ImageMediaType::SVG), None),
     ] {
         let slot =
-            dispatch_rich_output(rig_core::tool::ToolOutput::one(image), "unsupported").await;
+            dispatch_rich_output(zevria_tool_runtime::ToolOutput::one(image), "unsupported").await;
         let UserContent::ToolResult(result) = slot.result else {
             panic!("tool result")
         };
@@ -385,14 +384,18 @@ async fn image_batch_admits_eight_images_then_errors_the_ninth_slot_in_call_orde
     for index in 0..9 {
         slots.push(
             dispatch_rich_output(
-                rig_core::tool::ToolOutput::content(image_result_content()).unwrap(),
+                zevria_tool_runtime::ToolOutput::content(image_result_content()).unwrap(),
                 &format!("image-{index}"),
             )
             .await,
         );
     }
     slots.push(
-        dispatch_rich_output(rig_core::tool::ToolOutput::text("text still fits"), "text").await,
+        dispatch_rich_output(
+            zevria_tool_runtime::ToolOutput::text("text still fits"),
+            "text",
+        )
+        .await,
     );
     let batch = assemble_tool_result_batch(slots, None);
     assert_eq!(batch.message.images().count(), 8);
@@ -429,7 +432,11 @@ fn mock_image_of_size(bytes: usize) -> ToolResultContent {
         2 => "AAA=",
         _ => "",
     });
-    ToolResultContent::image_base64(data, Some(rig_core::message::ImageMediaType::PNG), None)
+    ToolResultContent::image_base64(
+        data,
+        Some(zevria_foundation::message::ImageMediaType::PNG),
+        None,
+    )
 }
 
 #[tokio::test]
@@ -441,7 +448,7 @@ async fn image_batch_limits_decoded_bytes_and_does_not_charge_rejected_slots() {
     for (index, bytes) in [max, max, max, max - 1, 2, 1].into_iter().enumerate() {
         slots.push(
             dispatch_rich_output(
-                rig_core::tool::ToolOutput::one(mock_image_of_size(bytes)),
+                zevria_tool_runtime::ToolOutput::one(mock_image_of_size(bytes)),
                 &format!("bytes-{index}"),
             )
             .await,
@@ -470,7 +477,7 @@ async fn image_batch_rejects_whole_multimodal_slots_instead_of_truncating_them()
     for index in 0..7 {
         slots.push(
             dispatch_rich_output(
-                rig_core::tool::ToolOutput::content(image_result_content()).unwrap(),
+                zevria_tool_runtime::ToolOutput::content(image_result_content()).unwrap(),
                 &format!("single-{index}"),
             )
             .await,
@@ -478,7 +485,7 @@ async fn image_batch_rejects_whole_multimodal_slots_instead_of_truncating_them()
     }
     slots.push(
         dispatch_rich_output(
-            rig_core::tool::ToolOutput::content(
+            zevria_tool_runtime::ToolOutput::content(
                 image_result_content()
                     .into_iter()
                     .chain(image_result_content())
@@ -491,7 +498,7 @@ async fn image_batch_rejects_whole_multimodal_slots_instead_of_truncating_them()
     );
     slots.push(
         dispatch_rich_output(
-            rig_core::tool::ToolOutput::content(image_result_content()).unwrap(),
+            zevria_tool_runtime::ToolOutput::content(image_result_content()).unwrap(),
             "last",
         )
         .await,
@@ -514,7 +521,7 @@ async fn image_batch_rejects_whole_multimodal_slots_instead_of_truncating_them()
 #[tokio::test]
 async fn ensemble_plan_gate_denies_out_of_order_calls_and_keeps_progress_recoverable() {
     let command_calls = Arc::new(Mutex::new(Vec::new()));
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(CommandTestTool {
             calls: command_calls.clone(),
         })
@@ -523,7 +530,7 @@ async fn ensemble_plan_gate_denies_out_of_order_calls_and_keeps_progress_recover
         .tool(UpdatePlanStubTool)
         .tool(ReadPlanStubTool)
         .tool(SubmitPlanStubTool)
-        .run();
+        .build();
     let policy = TurnPolicy::new(
         "gate test",
         Some(vec![
@@ -623,7 +630,7 @@ async fn ensemble_plan_gate_denies_out_of_order_calls_and_keeps_progress_recover
     assert!(!gate.ensemble.as_ref().expect("gate").requires_question());
 
     let unnecessary_question = call_batch(Message::Assistant(
-        rig_core::message::AssistantMessage::new(vec![named_tool_call(
+        zevria_foundation::message::AssistantMessage::new(vec![named_tool_call(
             "duplicate-question",
             QUESTION_TOOL_NAME,
             json!({}),
@@ -655,7 +662,7 @@ async fn ensemble_plan_gate_denies_out_of_order_calls_and_keeps_progress_recover
 async fn ensemble_plan_question_gate_rejects_same_batch_and_malformed_attempts() {
     let (events, _receiver) = session_event_channel(8);
     let questions = question_channels(events);
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(ReconcileReportsStubTool)
         .tool(QuestionStubTool {
             requester: questions.requester,
@@ -664,7 +671,7 @@ async fn ensemble_plan_question_gate_rejects_same_batch_and_malformed_attempts()
         .tool(UpdatePlanStubTool)
         .tool(ReadPlanStubTool)
         .tool(SubmitPlanStubTool)
-        .run();
+        .build();
     let policy = TurnPolicy::new(
         "question gate test",
         Some(vec![
@@ -710,12 +717,13 @@ async fn ensemble_plan_question_gate_rejects_same_batch_and_malformed_attempts()
     assert!(gate.ensemble.as_ref().expect("gate").requires_question());
 
     let mixed = assistant_tool_calls(&Message::Assistant(
-        rig_core::message::AssistantMessage::new(vec![
+        zevria_foundation::message::AssistantMessage::new(vec![
             named_tool_call("same-batch-question", QUESTION_TOOL_NAME, json!({})),
             match submit_plan_call() {
-                Message::Assistant(rig_core::message::AssistantMessage { mut content, .. }) => {
-                    content.remove(0)
-                }
+                Message::Assistant(zevria_foundation::message::AssistantMessage {
+                    mut content,
+                    ..
+                }) => content.remove(0),
                 _ => unreachable!(),
             },
         ]),
@@ -740,7 +748,7 @@ async fn ensemble_plan_question_gate_rejects_same_batch_and_malformed_attempts()
     );
 
     let malformed = assistant_tool_calls(&Message::Assistant(
-        rig_core::message::AssistantMessage::new(vec![named_tool_call(
+        zevria_foundation::message::AssistantMessage::new(vec![named_tool_call(
             "malformed-question",
             QUESTION_TOOL_NAME,
             serde_json::Value::String("{".to_string()),
@@ -810,7 +818,7 @@ fn post_reports_tail_reconstructs_reconciliation_and_terminal_question() {
             "accepted",
         ),
         TranscriptItem::Message(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![named_tool_call(
+            zevria_foundation::message::AssistantMessage::new(vec![named_tool_call(
                 "tail-question",
                 QUESTION_TOOL_NAME,
                 json!({}),
@@ -819,8 +827,9 @@ fn post_reports_tail_reconstructs_reconciliation_and_terminal_question() {
         TranscriptItem::ToolResults {
             skill_applications: Vec::new(),
             message: Message::tool_result(
-                rig_core::message::CallId::from_wire("tail-question"),
-                rig_core::message::ToolName::new(QUESTION_TOOL_NAME).expect("nonempty tool name"),
+                zevria_foundation::message::CallId::from_wire("tail-question"),
+                zevria_foundation::message::ToolName::new(QUESTION_TOOL_NAME)
+                    .expect("nonempty tool name"),
                 r#"{"status":"dismissed"}"#,
             ),
             metadata: vec![ToolResultMetadata {
@@ -858,16 +867,31 @@ fn post_reports_tail_reconstructs_reconciliation_and_terminal_question() {
     ] {
         for correlated in [false, true] {
             let mut items = items.clone();
-            let Some(TranscriptItem::ToolResults { metadata, .. }) = items.last_mut() else {
+            let Some(TranscriptItem::ToolResults {
+                message: Message::User { content },
+                metadata,
+                ..
+            }) = items.last_mut()
+            else {
                 unreachable!()
             };
+            let UserContent::ToolResult(result) = &mut content[0] else {
+                unreachable!()
+            };
+            result.is_error = !outcome.is_success();
             metadata[0].detail = disposition.map(ToolResultDetail::QuestionDisposition);
             metadata[0].outcome = outcome;
             if !correlated {
                 metadata[0].id = "unrelated-question".into();
             }
-            let items: Vec<TranscriptItem> =
-                serde_json::from_value(serde_json::to_value(items).unwrap()).unwrap();
+            let items: Vec<TranscriptItem> = if correlated {
+                serde_json::from_value(serde_json::to_value(items).unwrap()).unwrap()
+            } else {
+                // A mismatched pair can no longer be persisted. Still check
+                // the gate against an untrusted, in-memory candidate.
+                assert!(serde_json::to_value(&items).is_err());
+                items
+            };
             let gate = plan_submission_gate_after_reports(&items, &run_id)
                 .expect("valid catalog")
                 .expect("recovered gate");
@@ -885,14 +909,14 @@ fn post_reports_tail_reconstructs_reconciliation_and_terminal_question() {
 async fn one_batch_activates_each_distinct_skill_once() {
     let dispatched = Arc::new(Mutex::new(Vec::new()));
     let skills = test_skills();
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(SkillStubTool {
             calls: dispatched.clone(),
         })
-        .run();
+        .build();
     let provider = ScriptedProvider::new([
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![
+            zevria_foundation::message::AssistantMessage::new(vec![
                 named_tool_call("commit-call", SKILL_TOOL_NAME, json!({"skill": "commit"})),
                 named_tool_call(
                     "review-call",
@@ -946,7 +970,7 @@ async fn mixed_batches_return_ordinary_and_subtask_results_together() {
     autocomplete_requests(channels.requests);
 
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(EchoTool {
             calls: calls.clone(),
         })
@@ -954,10 +978,10 @@ async fn mixed_batches_return_ordinary_and_subtask_results_together() {
             launcher: channels.launcher.clone(),
             calls: calls.clone(),
         })
-        .run();
+        .build();
     let provider = ScriptedProvider::new([
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![
+            zevria_foundation::message::AssistantMessage::new(vec![
                 tool_call("call-echo", "ordinary"),
                 launch_call("call-launch", "new explore task"),
             ]),
@@ -1064,15 +1088,15 @@ async fn parallel_launches_in_one_batch_run_concurrently() {
         }
     });
 
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(LaunchTestTool {
             launcher: channels.launcher.clone(),
             calls: Arc::new(Mutex::new(Vec::new())),
         })
-        .run();
+        .build();
     let provider = ScriptedProvider::new([
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![
+            zevria_foundation::message::AssistantMessage::new(vec![
                 launch_call("call-a", "first explore task"),
                 launch_call("call-b", "second explore task"),
             ]),

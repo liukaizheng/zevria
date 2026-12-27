@@ -332,7 +332,7 @@ async fn gateway_http_search_is_durable_model_inert_and_portable_without_local_d
             .collect::<String>();
         send_http_response(&mut socket, "200 OK", "text/event-stream", body).await;
     });
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let mut openai = connect_http_test_provider(url).await;
     openai.input_token_count_url = None;
     let directory = tempfile::tempdir().unwrap();
@@ -384,7 +384,7 @@ async fn gateway_http_search_is_durable_model_inert_and_portable_without_local_d
             .contains("[Rust guide](https://www.rust-lang.org/learn)")
     );
     assert!(
-        matches!(&portable, Message::Assistant(rig_core::message::AssistantMessage { content, .. }) if content.iter().all(|block| !matches!(block,AssistantContent::ToolCall(_))))
+        matches!(&portable, Message::Assistant(zevria_foundation::message::AssistantMessage { content, .. }) if content.iter().all(|block| !matches!(block,AssistantContent::ToolCall(_))))
     );
     let input = transcript::model_input(&items);
     assert!(

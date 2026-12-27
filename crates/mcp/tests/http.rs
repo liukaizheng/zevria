@@ -4,33 +4,30 @@ mod http_fixture;
 use std::{sync::atomic::Ordering, time::Duration};
 
 use http_fixture::{Fixture, server};
-use rig_agent::tool::server::ToolServer;
-use rig_core::{
-    message::ToolResultContent,
-    tool::{ToolContext, ToolResult},
-};
 use serde_json::json;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
 };
 use tokio_util::sync::CancellationToken;
+use zevria_foundation::message::ToolResultContent;
 use zevria_foundation::*;
 use zevria_mcp::{McpConfigSource, McpManager};
 use zevria_session_api::{TurnContext, mcp::McpSessionService};
+use zevria_tool_runtime::RegistryBuilder;
+use zevria_tool_runtime::{Execution, ToolContext};
 
 async fn execute(
-    tools: &rig_agent::tool::server::ToolServerHandle,
+    tools: &zevria_tool_runtime::Registry,
     name: &str,
     args: &str,
     cancel: CancellationToken,
-) -> (ToolResult, ToolContext) {
-    let mut context = ToolContext::new();
-    context.insert_scope(TurnContext::new(TurnId::new(1), SessionMode::Build, cancel));
-    context.insert_scope(McpToolAccess::AllEnabled);
+) -> Execution {
+    let mut context = ToolContext::default();
+    context.turn = Some(TurnContext::new(TurnId::new(1), SessionMode::Build, cancel));
+    context.access = Some(McpToolAccess::AllEnabled);
     let tool = tools.snapshot().get(name).unwrap().clone();
-    let result = tool.execute(args.to_owned(), &mut context).await;
-    (result, context)
+    tool.execute(args.to_owned(), context).await
 }
 
 #[tokio::test]
@@ -38,7 +35,7 @@ async fn http_discovery_calls_policy_notifications_and_cleanup() {
     let fixture = Fixture::default();
     let (url, server) = server(fixture.clone(), false, true).await;
     let dir = tempfile::tempdir().unwrap();
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let source = McpConfigSource {
         revision: "fixture".into(),
         config: serde_json::from_value(json!({
@@ -69,7 +66,7 @@ async fn http_discovery_calls_policy_notifications_and_cleanup() {
         "fixture://{id}"
     );
     let cancel = CancellationToken::new();
-    let (result, context) = execute(&tools, "mcp__fixture__read", "{}", cancel.clone()).await;
+    let result = execute(&tools, "mcp__fixture__read", "{}", cancel.clone()).await;
     assert!(result.is_success());
     assert!(result.output().render().contains("MCP output truncated"));
     assert!(
@@ -80,14 +77,14 @@ async fn http_discovery_calls_policy_notifications_and_cleanup() {
             .any(|block| matches!(block, ToolResultContent::Image(_)))
     );
     assert!(
-        matches!(context.result::<ToolResultDetail>().unwrap(), Some(ToolResultDetail::Mcp(detail)) if detail.truncated)
+        matches!(result.effects.detail.clone(), Some(ToolResultDetail::Mcp(detail)) if detail.truncated)
     );
-    let (result, _) = execute(&tools, "mcp__fixture__fail", "{}", cancel.clone()).await;
+    let result = execute(&tools, "mcp__fixture__fail", "{}", cancel.clone()).await;
     assert!(!result.is_success());
     assert!(result.output().render().contains("fixture tool error"));
-    let (result, _) = execute(&tools, MCP_LIST_RESOURCES_TOOL_NAME, "{}", cancel.clone()).await;
+    let result = execute(&tools, MCP_LIST_RESOURCES_TOOL_NAME, "{}", cancel.clone()).await;
     assert!(result.output().render().contains("fixture://index"));
-    let (result, _) = execute(
+    let result = execute(
         &tools,
         MCP_READ_RESOURCE_TOOL_NAME,
         r#"{"server":"fixture","uri":"fixture://index"}"#,
@@ -123,7 +120,7 @@ async fn http_discovery_calls_policy_notifications_and_cleanup() {
         fixture.started.notified().await;
         cancel.cancel();
     };
-    let ((result, context), ()) = tokio::time::timeout(Duration::from_secs(4), async {
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(4), async {
         tokio::join!(
             execute(&tools, "mcp__fixture__slow", "{}", cancel.clone()),
             cancellation
@@ -132,11 +129,11 @@ async fn http_discovery_calls_policy_notifications_and_cleanup() {
     .await
     .expect("slow request reached the fixture and cancelled");
     assert!(!result.is_success());
-    assert!(context.result::<ToolCancelled>().unwrap().is_some());
+    assert!(result.effects.cancelled);
     tokio::time::timeout(Duration::from_secs(4), fixture.stopped.notified())
         .await
         .unwrap();
-    let (result, _) = execute(&tools, "mcp__fixture__slow", "{}", CancellationToken::new()).await;
+    let result = execute(&tools, "mcp__fixture__slow", "{}", CancellationToken::new()).await;
     assert!(result.output().render().contains("timed out"));
     tokio::time::timeout(Duration::from_secs(4), fixture.stopped.notified())
         .await
@@ -182,7 +179,7 @@ async fn aborting_startup_closes_a_parked_http_handshake_socket() {
             source,
             vec![],
             workspace.path().into(),
-            ToolServer::new().run(),
+            RegistryBuilder::new().build(),
             None,
         ));
         let mut socket = tokio::time::timeout(Duration::from_secs(5), async {
@@ -238,7 +235,7 @@ async fn http_refreshes_command_credentials_after_401_and_hides_url_query() {
         source,
         vec![],
         dir.path().into(),
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         None,
     )
     .await
@@ -271,7 +268,7 @@ async fn lazy_http_manager_defers_connection_until_ensure_connected_and_cancella
         source,
         vec![],
         workspace.path().into(),
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         None,
     )
     .unwrap();
@@ -356,7 +353,7 @@ async fn project_conflicts_with_acp_and_removal_retires_live_http_catalog() {
     });
     active.project_servers.insert(name.clone(), false);
     let empty = McpConfigSource::default();
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let new = |source, next, delegated| {
         McpManager::new(
             source,

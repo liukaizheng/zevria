@@ -112,12 +112,12 @@ async fn provider_failure_after_submit_plan_leaves_workflow_planning() {
         )),
     ]);
     let requests = provider.requests.clone();
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(CreatePlanStubTool)
         .tool(UpdatePlanStubTool)
         .tool(ReadPlanStubTool)
         .tool(SubmitPlanStubTool)
-        .run();
+        .build();
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
@@ -182,14 +182,14 @@ async fn model_proposed_skill_uses_exact_capacity_instead_of_legacy_tracker_tota
         .expect("definition")])
         .expect("registry"),
     );
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(SkillStubTool {
             calls: Arc::new(Mutex::new(Vec::new())),
         })
-        .run();
+        .build();
     let provider = ScriptedProvider::new([
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![named_tool_call(
+            zevria_foundation::message::AssistantMessage::new(vec![named_tool_call(
                 "activate-review-call",
                 SKILL_TOOL_NAME,
                 json!({"skill": "review"}),
@@ -252,18 +252,18 @@ async fn model_proposed_skill_uses_exact_capacity_instead_of_legacy_tracker_tota
 async fn provider_failure_resets_provider_and_next_prompt_recovers() {
     let provider = ScriptedProvider::new([
         Ok(Message::Assistant(
-            rig_core::message::AssistantMessage::new(vec![tool_call("call", "once")]),
+            zevria_foundation::message::AssistantMessage::new(vec![tool_call("call", "once")]),
         )),
         Err(anyhow::anyhow!("scripted continuation failure")),
         Ok(Message::assistant("recovered")),
     ]);
     let requests = provider.requests.clone();
     let tool_calls = Arc::new(Mutex::new(Vec::new()));
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(EchoTool {
             calls: tool_calls.clone(),
         })
-        .run();
+        .build();
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
@@ -323,16 +323,16 @@ async fn provider_failure_resets_provider_and_next_prompt_recovers() {
 async fn finite_tool_continuations_complete_with_sequential_calls_and_preserved_results() {
     const CONTINUATIONS: usize = 6;
     let tool_calls = Arc::new(Mutex::new(Vec::new()));
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(EchoTool {
             calls: tool_calls.clone(),
         })
-        .run();
+        .build();
     let provider = ScriptedProvider::new(
         (0..CONTINUATIONS)
             .map(|index| {
                 Ok(Message::Assistant(
-                    rig_core::message::AssistantMessage::new(vec![tool_call(
+                    zevria_foundation::message::AssistantMessage::new(vec![tool_call(
                         &format!("call-{index}"),
                         &format!("value-{index}"),
                     )]),
@@ -442,7 +442,7 @@ async fn ensemble_review_capacity_uses_review_profile_not_build_profile() {
     let (_directory, transcript) = test_transcript();
     let mut engine = SessionEngine::new(
         provider,
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),

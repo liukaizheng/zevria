@@ -7,7 +7,7 @@ use ratatui::{
     crossterm::event::{KeyEvent, KeyModifiers},
     style::{Color, Modifier, Style},
 };
-use rig_core::message::Message;
+use zevria_foundation::message::Message;
 use zevria_theme::{HexRgb, generate_theme, install_theme};
 use zevria_tui_widgets::render_startup_frame;
 

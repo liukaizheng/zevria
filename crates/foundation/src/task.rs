@@ -64,7 +64,7 @@ pub struct TaskList {
 }
 
 impl TaskList {
-    /// Decode provider arguments in either Rig's structured or JSON-string
+    /// Decode provider arguments in either structured or JSON-string
     /// representation, then apply the same validation used by the tool.
     pub fn from_tool_arguments(arguments: &serde_json::Value) -> Result<Self, TaskValidationError> {
         let arguments = match arguments {

@@ -102,7 +102,7 @@ async fn recalled_new_submission_and_intentional_edit_prepare_only_the_new_suffi
             Ok(Message::assistant("new image")),
             Ok(Message::assistant("edited image")),
         ]),
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         Arc::new(SkillCatalog::default()),
@@ -160,7 +160,7 @@ async fn failed_or_cancelled_preparation_never_commits_a_new_prompt() {
         let before = std::fs::read(&path).unwrap();
         let mut engine = SessionEngine::new(
             ScriptedProvider::new([]),
-            ToolServer::new().run(),
+            RegistryBuilder::new().build(),
             test_policies(),
             transcript,
             Arc::new(SkillCatalog::default()),
@@ -499,7 +499,7 @@ async fn ready_skill_revision_rejections_preserve_plan_history_and_pins() {
                     .policy_mut(SessionMode::Plan)
                     .allowed_tool_names = Some(vec!["command".into()])
             }
-            "unregistered" => engine.tools = ToolServer::new().run(),
+            "unregistered" => engine.tools = RegistryBuilder::new().build(),
             "stale" => expected.revision += 1,
             _ => {}
         }

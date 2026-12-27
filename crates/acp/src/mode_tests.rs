@@ -3,8 +3,8 @@
 use super::*;
 use agent_client_protocol::v1::schema::{ContentBlock, SessionNotification};
 use agent_client_protocol::{Agent, Channel, Client};
-use rig_core::message::Message;
 use std::{future::Future, time::Duration};
+use zevria_foundation::message::Message;
 use zevria_session_api::ManagementCommand;
 use zevria_session_api::session_event_channel;
 use zevria_session_api::{ManagementEvent, PlanEvent, TurnEvent};

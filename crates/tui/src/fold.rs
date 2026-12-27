@@ -97,8 +97,8 @@ pub(crate) fn is_default_collapsed_block_key(history: &[HistoryEntry], key: Fold
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rig_core::message::Message;
     use std::collections::HashSet;
+    use zevria_foundation::message::Message;
     use zevria_presentation::blocks::{BlockVisibility, DisplayTurn, NativeHeader};
     use zevria_presentation::conversation::{EnsembleHistory, ToolCallStatus};
     use zevria_presentation::{

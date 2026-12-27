@@ -565,7 +565,7 @@ mod tests {
 
     #[test]
     fn references_project_identically_on_acceptance_and_restore() {
-        use rig_core::message::Message;
+        use zevria_foundation::message::Message;
         use zevria_foundation::{RequestMetadata, TurnId};
         let id = SideChatId::random();
         let reference = SideChatReferenceAttachment {
@@ -649,7 +649,7 @@ mod tests {
             },
             None,
         );
-        use rig_core::message::Message;
+        use zevria_foundation::message::Message;
         pane.model.conversation.restore(vec![
             TranscriptItem::Message(Message::user("question")),
             TranscriptItem::Message(Message::assistant("conclusion")),
@@ -727,8 +727,8 @@ mod tests {
     #[test]
     fn side_chat_draft_slot_and_queue_preserve_in_progress_drafts() {
         use crate::queue::{QueuedFollowUp, QueuedWork};
-        use rig_core::message::Message;
         use zevria_foundation::TurnId;
+        use zevria_foundation::message::Message;
 
         let id = SideChatId::random();
         let mut pane = SideChatPane::new(

@@ -8,11 +8,11 @@ use zevria_session_api::{ManagementEvent, TurnEvent};
 fn engine(responses: usize) -> (tempfile::TempDir, SessionEngine<ScriptedProvider>) {
     let (dir, writer) = test_transcript();
     let skills = test_skills();
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(SkillStubTool {
             calls: Arc::new(Mutex::new(Vec::new())),
         })
-        .run();
+        .build();
     (
         dir,
         SessionEngine::new(
@@ -319,11 +319,11 @@ async fn skill_catalog_resume_edit_and_compaction_preserve_recorded_boundaries()
     let skills = Arc::new(SkillCatalog::default());
     let mut resumed = SessionEngine::new(
         ScriptedProvider::new((0..4).map(|_| Ok(Message::assistant("done")))),
-        ToolServer::new()
+        RegistryBuilder::new()
             .tool(SkillStubTool {
                 calls: Arc::new(Mutex::new(Vec::new())),
             })
-            .run(),
+            .build(),
         test_policies(),
         TranscriptWriter::append_to(path).unwrap(),
         skills,
@@ -415,7 +415,7 @@ fn skill_catalog_requires_advertised_registered_activation_and_preserves_worker_
     let (_dir, writer) = test_transcript();
     let no_tool = SessionEngine::new(
         ScriptedProvider::new([]),
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         writer,
         test_skills(),
@@ -461,7 +461,7 @@ async fn skill_catalog_prospective_capacity_uses_identical_full_instruction_stat
     engine.compaction = test_compaction_policy(limit, 100, 0);
     let scope = ToolExecutionScope::new(&engine, SessionMode::Build, &policy, &turn, &gate);
     let calls = assistant_tool_calls(&Message::Assistant(
-        rig_core::message::AssistantMessage::new(vec![named_tool_call(
+        zevria_foundation::message::AssistantMessage::new(vec![named_tool_call(
             "one",
             "skill",
             json!({"skill":"commit"}),
@@ -634,7 +634,7 @@ async fn mixed_skill_batches_dispatch_nothing_even_concurrent_subtasks_or_plan_t
     let dispatched = Arc::new(AtomicUsize::new(0));
     let skills = test_skills();
     let skill_calls = Arc::new(Mutex::new(Vec::new()));
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(SkillStubTool {
             calls: skill_calls.clone(),
         })
@@ -643,7 +643,7 @@ async fn mixed_skill_batches_dispatch_nothing_even_concurrent_subtasks_or_plan_t
         .tool(BoundaryTool::<2>(dispatched.clone()))
         .tool(BoundaryTool::<3>(dispatched.clone()))
         .tool(BoundaryTool::<4>(dispatched.clone()))
-        .run();
+        .build();
     let (_dir, writer) = test_transcript();
     let engine = SessionEngine::new(
         ScriptedProvider::new([]),
@@ -677,7 +677,7 @@ async fn mixed_skill_batches_dispatch_nothing_even_concurrent_subtasks_or_plan_t
                         &gate,
                     );
                     let mut calls = assistant_tool_calls(&Message::Assistant(
-                        rig_core::message::AssistantMessage::new(vec![
+                        zevria_foundation::message::AssistantMessage::new(vec![
                             named_tool_call("activate", "skill", json!({"skill":"commit"})),
                             named_tool_call("other", name, json!({})),
                         ]),

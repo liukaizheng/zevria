@@ -1,5 +1,108 @@
 use super::*;
 
+/// Captured from the pre-migration HTTP path. Only the destination changes:
+/// native replay preserves the ledger, foreign replay renders portable calls.
+#[tokio::test]
+async fn cross_profile_argument_wire_bytes() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1/responses", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let mut requests = Vec::new();
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            requests.push(receive_http_json(&mut stream).await.raw);
+            send_http_response(
+                &mut stream,
+                "200 OK",
+                "text/event-stream",
+                sse_data(completed_event("resp_test", "msg_test", "ok").to_string()),
+            )
+            .await;
+        }
+        requests
+    });
+    let mut router = ProviderRouter::from_routes(
+        [
+            (
+                ModelRole::Build,
+                profile("A", &url),
+                ReasoningEffort::Medium,
+                None,
+            ),
+            (
+                ModelRole::Plan,
+                profile("B", &url),
+                ReasoningEffort::Medium,
+                None,
+            ),
+        ],
+        "stable",
+        "argument-replay",
+    )
+    .unwrap();
+    let raw_args = [
+        "[ 1, 2 ]",
+        " 1.00e+2 ",
+        r#""not an object""#,
+        r#"{ "city": "Paris", "more":"#,
+        r#""[ 1, 2 ]""#,
+        r#""{\"z\": 1.0, \"a\": true}""#,
+        "null",
+    ];
+    let mut history = vec![OwnedModelRequestItem::message(Message::user("start"))];
+    for (index, raw) in raw_args.iter().enumerate() {
+        let replay = ProviderReplay::openai_responses(
+            ModelProfileRef::new("catalog", "A"),
+            vec![json!({
+                "type":"function_call", "id":format!("fc_{index}"), "call_id":format!("call_{index}"),
+                "name":"inspect", "arguments":raw, "status":"completed"
+            })],
+        );
+        let result = tool_result(&replay);
+        history.push(OwnedModelRequestItem::replay_backed(replay).unwrap());
+        history.push(OwnedModelRequestItem::message(result));
+    }
+    history.push(OwnedModelRequestItem::message(Message::user("continue")));
+    for model_role in [ModelRole::Build, ModelRole::Plan] {
+        router
+            .complete(
+                ModelRequest {
+                    input_identity: None,
+                    tools: &[],
+                    forbid_tool_calls: false,
+                    instructions: "stable",
+                    input: history
+                        .iter()
+                        .map(OwnedModelRequestItem::as_borrowed)
+                        .collect(),
+                    model_role,
+                    allowed_tool_names: None,
+                },
+                discard_updates(),
+            )
+            .await
+            .unwrap();
+    }
+    assert_wire_bytes(
+        server.await.unwrap(),
+        include_str!("portable-arguments.http.jsonl"),
+    );
+    for (item, raw) in history
+        .iter()
+        .filter_map(OwnedModelRequestItem::replay_ref)
+        .zip(raw_args)
+    {
+        assert_eq!(item.items[0]["arguments"], raw);
+        let Message::Assistant(assistant) = item.to_message().unwrap() else {
+            panic!("assistant")
+        };
+        let AssistantContent::ToolCall(call) = &assistant.content[0] else {
+            panic!("tool call")
+        };
+        assert_eq!(zevria_content::message::raw_tool_arguments(call), raw);
+    }
+}
+
 #[tokio::test]
 async fn target_counting_uses_portable_input_and_exact_or_conservative_admission() {
     for scope in [Scope::SessionOnly, Scope::SessionAndDefault] {
@@ -53,7 +156,14 @@ async fn target_counting_uses_portable_input_and_exact_or_conservative_admission
                 TranscriptItem::ToolResults {
                     skill_applications: Vec::new(),
                     message: result,
-                    metadata: vec![],
+                    metadata: vec![zevria_foundation::ToolResultMetadata {
+                        id: "count-call".into(),
+                        call_id: Some("count-call".into()),
+                        tool_name: "command".into(),
+                        outcome: zevria_foundation::ToolCallOutcome::Success,
+                        diagnostic: None,
+                        detail: None,
+                    }],
                 },
             ];
             let settings = Arc::new(Settings::default());

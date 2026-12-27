@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use crate::{ModelRequestItem, provider_replay::responses_tool_handles};
-use rig_core::message::{AssistantContent, Message, UserContent};
+use zevria_foundation::message::{AssistantContent, Message, UserContent};
 
 #[derive(Debug)]
 struct Occurrence<T> {

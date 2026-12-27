@@ -13,8 +13,7 @@ zevria-workflow = { workspace = true }
 anyhow = { workspace = true }
 diffy = { workspace = true }
 futures-util = { workspace = true }
-rig-agent = { workspace = true }
-rig-core = { workspace = true }
+zevria-tool-runtime = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

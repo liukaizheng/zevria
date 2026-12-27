@@ -1,10 +1,10 @@
 //! Same-input comparison of the full capacity path and its append cache.
 //! History/identity construction and cache priming are outside the timed work.
 use criterion::{BatchSize, Criterion};
-use rig_core::message::Message;
 use serde_json::json;
 use std::{hint::black_box, time::Duration};
 use zevria_foundation::ModelProfileRef;
+use zevria_foundation::message::Message;
 use zevria_model::{ModelInputIdentity, OwnedModelRequestItem, ProviderReplay};
 use zevria_responses::replay::{PreflightCache, preflight};
 

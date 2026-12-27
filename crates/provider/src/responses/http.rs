@@ -1,11 +1,11 @@
 //! Responses http responsibilities.
 use crate::diagnostics::Diagnostics;
 use crate::http::{bounded_http_error_body, retry_hint};
+use crate::protocol::ProviderError as CompletionError;
 use crate::recovery::AttemptError;
 use crate::recovery::{AttemptProgress, ProgressClock, RecoveryPolicy};
 use eventsource_stream::{EventStreamError, Eventsource};
 use futures_util::StreamExt;
-use rig_core::error::ProviderError as CompletionError;
 use zevria_model::ModelResponse;
 use zevria_model::RetryCategory;
 use zevria_session_api::event::NetworkStatus;
@@ -165,8 +165,11 @@ pub(super) async fn run_http_model_request_inner(
                 .iter()
                 .any(|key| value["error"][key].as_str() == Some("insufficient_quota"))
         });
-        let error = CompletionError::from_http_response(status, detail)
-            .with_provider_request_id(upstream_request_id.clone());
+        let error = CompletionError::Http {
+            status,
+            detail: detail,
+            request_id: upstream_request_id.clone(),
+        };
         if status == reqwest::StatusCode::UNAUTHORIZED {
             let error = anyhow::Error::from(error);
             return Err(AttemptError::Terminal {

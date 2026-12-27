@@ -19,8 +19,7 @@ zevria-content = { workspace = true }
 zevria-foundation = { workspace = true }
 anyhow = { workspace = true }
 futures-util = { workspace = true }
-rig-agent = { workspace = true }
-rig-core = { workspace = true }
+zevria-tool-runtime = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

@@ -2,11 +2,6 @@
 //! server; Zevria never dereferences a URI itself.
 use std::{sync::Weak, time::Instant};
 
-use rig_core::{
-    completion::ToolAnnotations,
-    message::ToolName,
-    tool::{DynamicTool, ToolContext, ToolExecutionError, ToolOutput},
-};
 use rmcp::model::{
     CallToolRequest, CallToolRequestParams, ReadResourceRequest, ReadResourceRequestParams,
     ServerResult, Tool,
@@ -15,8 +10,10 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
+use zevria_foundation::message::ToolName;
 use zevria_foundation::*;
-use zevria_session_api::TurnContext;
+
+use zevria_tool_runtime::{Registration, ToolContext, ToolExecutionError, ToolOutput};
 
 use crate::{
     convert::{
@@ -47,29 +44,19 @@ fn schema<T: JsonSchema>() -> Value {
     serde_json::to_value(schemars::schema_for!(T)).expect("JSON schema")
 }
 
-fn read_annotations() -> ToolAnnotations {
-    ToolAnnotations {
-        read_only_hint: Some(true),
-        destructive_hint: Some(false),
-        open_world_hint: Some(true),
-        ..ToolAnnotations::default()
-    }
-}
-
 fn access(context: &ToolContext) -> McpToolAccess {
-    context
-        .scope::<McpToolAccess>()
-        .map_or(McpToolAccess::None, |a| *a)
+    context.access.as_ref().map_or(McpToolAccess::None, |a| *a)
 }
 fn cancellation(context: &ToolContext) -> CancellationToken {
     context
-        .scope::<TurnContext>()
+        .turn
+        .as_ref()
         .map_or_else(CancellationToken::new, |turn| turn.cancellation().clone())
 }
 
-pub(crate) fn helpers(manager: Weak<McpManager>) -> [DynamicTool; 2] {
+pub(crate) fn helpers(manager: Weak<McpManager>) -> [Registration; 2] {
     let list_manager = manager.clone();
-    let list = DynamicTool::new_with_context(
+    let list = Registration::dynamic(
         ToolName::new(MCP_LIST_RESOURCES_TOOL_NAME).unwrap(),
         "List readable MCP resources and URI templates. Use the server name and URI with mcp_read_resource.",
         schema::<ListArgs>(),
@@ -78,8 +65,8 @@ pub(crate) fn helpers(manager: Weak<McpManager>) -> [DynamicTool; 2] {
             let access = access(context);
             Box::pin(async move { list_resources(manager, access, args) })
         },
-    ).with_annotations(read_annotations());
-    let read = DynamicTool::new_with_context(
+    );
+    let read = Registration::dynamic(
         ToolName::new(MCP_READ_RESOURCE_TOOL_NAME).unwrap(),
         "Read a resource from its MCP server, using a concrete URI from a resource or URI template.",
         schema::<ReadArgs>(),
@@ -87,7 +74,7 @@ pub(crate) fn helpers(manager: Weak<McpManager>) -> [DynamicTool; 2] {
             let manager = manager.upgrade();
             Box::pin(async move { read_resource(manager, context, args).await })
         },
-    ).with_annotations(read_annotations());
+    );
     [list, read]
 }
 
@@ -179,7 +166,7 @@ async fn read_resource(
     }
 }
 
-pub(crate) fn external_tool(target: Target, tool: &Tool, wire: &str) -> DynamicTool {
+pub(crate) fn external_tool(target: Target, tool: &Tool, wire: &str) -> Registration {
     let name = tool.name.to_string();
     let description = tool
         .description
@@ -187,19 +174,8 @@ pub(crate) fn external_tool(target: Target, tool: &Tool, wire: &str) -> DynamicT
         .map(|s| display_text(s, 4096))
         .unwrap_or_default();
     let schema = normalize_input_schema(&tool.input_schema);
-    let annotations = tool
-        .annotations
-        .as_ref()
-        .map(|a| ToolAnnotations {
-            title: a.title.as_deref().map(|title| display_text(title, 256)),
-            read_only_hint: a.read_only_hint,
-            destructive_hint: a.destructive_hint,
-            idempotent_hint: a.idempotent_hint,
-            open_world_hint: a.open_world_hint,
-        })
-        .unwrap_or_default();
     let check_target = target.clone();
-    DynamicTool::new_with_context(
+    Registration::dynamic(
         ToolName::new(wire).expect("valid MCP name"),
         description,
         schema,
@@ -209,7 +185,6 @@ pub(crate) fn external_tool(target: Target, tool: &Tool, wire: &str) -> DynamicT
             Box::pin(async move { call_tool(target, name, context, arguments).await })
         },
     )
-    .with_annotations(annotations)
     .with_liveness(move || {
         !check_target.connection_stop.is_cancelled() && !check_target.peer.is_transport_closed()
     })
@@ -306,7 +281,7 @@ fn fail(
     error: RequestFailure,
 ) -> Result<ToolOutput, ToolExecutionError> {
     if matches!(error, RequestFailure::Cancelled) {
-        let _ = context.insert_result(ToolCancelled);
+        context.effects.cancelled = true;
     }
     record(
         context,
@@ -328,7 +303,7 @@ fn record(
     start: Instant,
     stats: ConversionStats,
 ) {
-    let _ = context.insert_result(ToolResultDetail::Mcp(McpCallDetail {
+    context.effects.detail = Some(ToolResultDetail::Mcp(McpCallDetail {
         server: target.server.clone(),
         tool: name.into(),
         duration_ms: start.elapsed().as_millis() as u64,

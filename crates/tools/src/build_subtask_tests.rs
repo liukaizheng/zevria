@@ -1,14 +1,12 @@
 use super::*;
-use rig_core::tool::ToolErrorKind;
 use tokio_util::sync::CancellationToken;
-#[cfg(test)]
-use zevria_foundation::ToolContextRuntimeExt;
 use zevria_session_api::SessionEvent;
 use zevria_session_api::SessionUpdate;
 use zevria_session_api::SubtaskChannels;
 use zevria_session_api::SubtaskEvent;
 use zevria_session_api::session_event_channel;
 use zevria_session_api::subtask_channels;
+use zevria_tool_runtime::ToolErrorKind;
 
 const ORCHESTRATE_REQUIRED: &str = "tasks[0]: Builder subtasks require an explicit /orchestrate <prompt> request; use `explore` where available or ask the user to submit `/orchestrate <prompt>` in Build";
 
@@ -30,9 +28,9 @@ fn args(workspace: Option<&str>) -> LaunchSubtaskSpec {
 }
 
 fn context_for_mode(mode: Option<SessionMode>, authorized: bool) -> ToolContext {
-    let mut context = ToolContext::new();
+    let mut context = ToolContext::default();
     if let Some(mode) = mode {
-        context.insert_scope(
+        context.turn = Some(
             TurnContext::new(TurnId::new(1), mode, CancellationToken::new())
                 .with_build_subtasks(authorized),
         );
@@ -62,12 +60,7 @@ async fn invalid_kind_workspace_arguments_reject_before_preparation() {
         let error = tool.call(&mut context, batch(args)).await.unwrap_err();
         assert_eq!(error.to_string(), format!("tasks[0]: {expected}"));
         assert_eq!(tool.map_error(error).kind(), ToolErrorKind::InvalidArgs);
-        assert!(
-            context
-                .result::<ToolResultDetail>()
-                .expect("result metadata decodes")
-                .is_none()
-        );
+        assert!(context.effects.detail.clone().is_none());
         assert!(channels.requests.try_recv().is_err());
         assert!(!root.path().join("fresh").exists());
     }
@@ -97,16 +90,14 @@ async fn launch_capability_matrix_is_independent_of_nominal_mode() {
             let mut channels = subtask_channels("root", events);
             let tool =
                 LaunchSubtasksTool::new(channels.launcher.clone(), root.path().to_path_buf());
-            let mut context = ToolContext::new();
+            let mut context = ToolContext::default();
             if let Some(mode) = mode {
-                context.insert_scope(
+                context.turn = Some(
                     TurnContext::new(TurnId::new(1), mode, CancellationToken::new())
                         .with_build_subtasks(build_subtasks),
                 );
             }
-            context
-                .insert(ToolCallId("call-mode-matrix".into()))
-                .expect("call IDs serialize");
+            context.call_id = Some("call-mode-matrix".into());
             let arguments = LaunchSubtaskSpec {
                 r#type: kind,
                 workspace: (kind == LaunchSubtaskType::Build).then(|| "fresh/nested".into()),
@@ -152,8 +143,9 @@ async fn launch_capability_matrix_is_independent_of_nominal_mode() {
             if let Some(descriptor) = descriptor {
                 assert!(result.unwrap().contains("mode matrix report"));
                 let metadata = context
-                    .result::<ToolResultDetail>()
-                    .expect("result metadata decodes")
+                    .effects
+                    .detail
+                    .clone()
                     .as_ref()
                     .and_then(|detail| detail.subtasks().first())
                     .and_then(|entry| entry.launch.as_ref())
@@ -173,19 +165,9 @@ async fn launch_capability_matrix_is_independent_of_nominal_mode() {
                     result.expect_err("missing capability must reject builders regardless of mode");
                 assert_eq!(error.to_string(), ORCHESTRATE_REQUIRED);
                 assert_eq!(tool.map_error(error).kind(), ToolErrorKind::InvalidArgs);
-                assert!(
-                    context
-                        .result::<ToolResultDetail>()
-                        .expect("result metadata decodes")
-                        .is_none()
-                );
+                assert!(context.effects.detail.clone().is_none());
             }
-            assert!(
-                context
-                    .result::<ToolCancelled>()
-                    .expect("result metadata decodes")
-                    .is_none()
-            );
+            assert!(context.effects.cancelled.then_some(()).is_none());
             assert!(
                 channels.requests.try_recv().is_err(),
                 "no unexpected launch queued"
@@ -235,12 +217,7 @@ async fn forbidden_builder_modes_reject_before_workspace_resolution_or_reservati
                 "mode {mode:?} must be checked before workspace {workspace:?}"
             );
             assert_eq!(tool.map_error(error).kind(), ToolErrorKind::InvalidArgs);
-            assert!(
-                context
-                    .result::<ToolResultDetail>()
-                    .expect("result metadata decodes")
-                    .is_none()
-            );
+            assert!(context.effects.detail.clone().is_none());
         }
         // Even an unresolvable startup root must not be inspected first.
         let mut context = context_for_mode(mode, false);
@@ -253,12 +230,7 @@ async fn forbidden_builder_modes_reject_before_workspace_resolution_or_reservati
             missing_startup.map_error(error).kind(),
             ToolErrorKind::InvalidArgs
         );
-        assert!(
-            context
-                .result::<ToolResultDetail>()
-                .expect("result metadata decodes")
-                .is_none()
-        );
+        assert!(context.effects.detail.clone().is_none());
         assert!(channels.requests.try_recv().is_err());
         assert!(
             channels.launcher.reserve_workspace(&reserved).is_err(),
@@ -440,8 +412,9 @@ async fn accepted_success_failure_and_cancel_keep_workspace_metadata_and_artifac
         request.outcome.send(outcome.clone()).unwrap();
         let (result, context) = call.await.unwrap();
         let metadata = context
-            .result::<ToolResultDetail>()
-            .expect("result metadata decodes")
+            .effects
+            .detail
+            .clone()
             .as_ref()
             .and_then(|detail| detail.subtasks().first())
             .and_then(|entry| entry.launch.as_ref())
@@ -475,25 +448,16 @@ async fn already_cancelled_launch_never_creates_a_directory_or_metadata() {
     let (root, tool, mut channels) = fixture();
     let token = CancellationToken::new();
     token.cancel();
-    let mut context = ToolContext::new();
-    context.insert_scope(
-        TurnContext::new(TurnId::new(1), SessionMode::Build, token).with_build_subtasks(true),
-    );
+    let mut context = ToolContext::default();
+    context.turn =
+        Some(TurnContext::new(TurnId::new(1), SessionMode::Build, token).with_build_subtasks(true));
     assert!(
         tool.call(&mut context, batch(args(Some("fresh"))))
             .await
             .is_err()
     );
-    assert!(
-        context
-            .result::<ToolCancelled>()
-            .expect("result metadata decodes")
-            .is_some()
-    );
-    let detail = context
-        .result::<ToolResultDetail>()
-        .expect("result metadata decodes")
-        .unwrap();
+    assert!(context.effects.cancelled);
+    let detail = context.effects.detail.clone().unwrap();
     assert_eq!(detail.subtasks().len(), 1);
     assert!(detail.subtasks()[0].launch.is_none());
     assert_eq!(detail.subtasks()[0].status, SubtaskStatus::Cancelled);

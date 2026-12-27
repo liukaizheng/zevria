@@ -24,7 +24,7 @@ zevria-session-api = { workspace = true }
 zevria-transcript = { workspace = true }
 zevria-workflow = { workspace = true }
 anyhow = { workspace = true }
-rig-agent = { workspace = true }
+zevria-tool-runtime = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 jsonc-parser = { workspace = true }
@@ -41,7 +41,6 @@ libc = { workspace = true }
 
 [dev-dependencies]
 zevria-core = { workspace = true, features = ["test-support"] }
-rig-core = { workspace = true }
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_System_Console", "Win32_System_Threading"] }

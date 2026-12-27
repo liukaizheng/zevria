@@ -1068,7 +1068,7 @@ fn live_edit_result_matches_the_inline_diff_and_copy_is_metadata_free() {
 
 #[test]
 fn read_image_renders_compact_facts_and_preserves_raw_copy() {
-    use rig_core::message::{ToolFunction, ToolName};
+    use zevria_foundation::message::ToolName;
 
     let image = zevria_content::PromptImage::from_rgba(1, 1, &[1, 2, 3, 255]).unwrap();
     let bytes = image.encoded_len();
@@ -1076,10 +1076,7 @@ fn read_image_renders_compact_facts_and_preserves_raw_copy() {
     let call = zevria_content::message::tool_call_from_wire_text(
         "fc_image_read",
         "image-read",
-        ToolFunction::new(
-            ToolName::new("read_image").unwrap(),
-            serde_json::from_str(arguments).unwrap(),
-        ),
+        ToolName::new("read_image").unwrap(),
         arguments.to_owned(),
     );
     for resized in [false, true] {
@@ -1988,13 +1985,15 @@ fn duplicate_file_metadata_follows_result_order() {
             message: Message::User {
                 content: vec![
                     UserContent::tool_result(
-                        rig_core::message::CallId::from_wire("same"),
-                        rig_core::message::ToolName::new("write").expect("nonempty tool name"),
+                        zevria_foundation::message::CallId::from_wire("same"),
+                        zevria_foundation::message::ToolName::new("write")
+                            .expect("nonempty tool name"),
                         vec![ToolResultContent::text("one output")],
                     ),
                     UserContent::tool_result(
-                        rig_core::message::CallId::from_wire("same"),
-                        rig_core::message::ToolName::new("write").expect("nonempty tool name"),
+                        zevria_foundation::message::CallId::from_wire("same"),
+                        zevria_foundation::message::ToolName::new("write")
+                            .expect("nonempty tool name"),
                         vec![ToolResultContent::text("two output")],
                     ),
                 ],
@@ -2526,13 +2525,15 @@ fn duplicate_call_identifiers_keep_result_order() {
             message: Message::User {
                 content: vec![
                     UserContent::tool_result(
-                        rig_core::message::CallId::from_wire("same_call"),
-                        rig_core::message::ToolName::new("first").expect("nonempty tool name"),
+                        zevria_foundation::message::CallId::from_wire("same_call"),
+                        zevria_foundation::message::ToolName::new("first")
+                            .expect("nonempty tool name"),
                         vec![ToolResultContent::text("first output")],
                     ),
                     UserContent::tool_result(
-                        rig_core::message::CallId::from_wire("same_call"),
-                        rig_core::message::ToolName::new("second").expect("nonempty tool name"),
+                        zevria_foundation::message::CallId::from_wire("same_call"),
+                        zevria_foundation::message::ToolName::new("second")
+                            .expect("nonempty tool name"),
                         vec![ToolResultContent::text("second output")],
                     ),
                 ],
@@ -2628,8 +2629,9 @@ fn mixed_user_intermediate_preserves_only_non_tool_content() {
             message: Message::User {
                 content: vec![
                     UserContent::tool_result(
-                        rig_core::message::CallId::from_wire("call_1"),
-                        rig_core::message::ToolName::new("command").expect("nonempty tool name"),
+                        zevria_foundation::message::CallId::from_wire("call_1"),
+                        zevria_foundation::message::ToolName::new("command")
+                            .expect("nonempty tool name"),
                         vec![ToolResultContent::text("hidden output")],
                     ),
                     UserContent::Text(Text::new("visible note")),
@@ -3016,8 +3018,9 @@ fn restored_calls_are_finished_and_result_content_is_omitted() {
         TranscriptItem::Message(Message::User {
             content: vec![
                 UserContent::tool_result(
-                    rig_core::message::CallId::from_wire("orphan"),
-                    rig_core::message::ToolName::new("unknown").expect("nonempty tool name"),
+                    zevria_foundation::message::CallId::from_wire("orphan"),
+                    zevria_foundation::message::ToolName::new("unknown")
+                        .expect("nonempty tool name"),
                     vec![ToolResultContent::text("orphan output")],
                 ),
                 UserContent::Text(Text::new("restored note")),
@@ -3073,14 +3076,14 @@ fn renders_roles_markdown_reasoning_and_finished_tool_calls() {
     let mut app = App::new();
     app.seed_history_entry(history_message(Message::user("hello there")));
     app.seed_history_entry(history_message(Message::Assistant(
-        rig_core::message::AssistantMessage::new(vec![
+        zevria_foundation::message::AssistantMessage::new(vec![
             AssistantContent::Reasoning(zevria_content::reasoning::summaries(vec![
                 "pondering".to_string(),
             ])),
             AssistantContent::ToolCall(ToolCall::new(
                 CallId::from_wire("call_1"),
                 ToolFunction::new(
-                    rig_core::message::ToolName::new("get_weather".to_string())
+                    zevria_foundation::message::ToolName::new("get_weather".to_string())
                         .expect("nonempty tool name"),
                     json!({ "city": "Paris" }),
                 ),
@@ -3948,11 +3951,11 @@ fn restored_diagnostics_require_typed_evidence_and_never_parse_result_envelopes(
     let title = "Summarize UI and CLI model changes";
     let reason = format!("title must be 3-5 words, got 6: {title:?}");
     for with_metadata in [true, false] {
-        let result = tool_result_message(
-            "fc-call-historical",
-            Some("call-historical"),
-            "launch_subtasks",
+        let result = Message::tool_result_with_outcome(
+            zevria_foundation::message::CallId::from_wire("call-historical"),
+            zevria_foundation::message::ToolName::new("launch_subtasks").unwrap(),
             format!("status: error\nerror: {reason}"),
+            ToolCallOutcome::Error,
         );
         // A minimal synthetic transcript, not a copy of the user's session.
         let items = [
@@ -4342,14 +4345,14 @@ fn concurrent_launch_rows_update_independently_before_the_result_batch() {
             message: Message::User {
                 content: vec![
                     UserContent::tool_result(
-                        rig_core::message::CallId::from_wire("call-first"),
-                        rig_core::message::ToolName::new("launch_subtasks")
+                        zevria_foundation::message::CallId::from_wire("call-first"),
+                        zevria_foundation::message::ToolName::new("launch_subtasks")
                             .expect("nonempty tool name"),
                         vec![ToolResultContent::text("first report body")],
                     ),
                     UserContent::tool_result(
-                        rig_core::message::CallId::from_wire("call-second"),
-                        rig_core::message::ToolName::new("launch_subtasks")
+                        zevria_foundation::message::CallId::from_wire("call-second"),
+                        zevria_foundation::message::ToolName::new("launch_subtasks")
                             .expect("nonempty tool name"),
                         vec![ToolResultContent::text("second report body")],
                     ),
@@ -5805,7 +5808,9 @@ fn reconcile_reports_copy_and_restore_keep_full_artifact_access() {
         live.reduce_without_effects(SessionEvent::Turn(TurnEvent::Completed {
             attempt_id: None,
             turn_id: TEST_TURN_ID,
-            message: Message::Assistant(rig_core::message::AssistantMessage::new(Vec::new())),
+            message: Message::Assistant(zevria_foundation::message::AssistantMessage::new(
+                Vec::new(),
+            )),
         }));
         live.set_view_for_test(0, false);
         let live_rendered = rendered_text(&mut live, 160, 80);

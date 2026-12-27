@@ -16,7 +16,7 @@ use std::hash::{Hash, Hasher};
 
 use crate::fold::{BlockFold, FoldMode, SpanSummary};
 use ratatui::text::Line;
-use rig_core::message::Message;
+use zevria_foundation::message::Message;
 
 use crate::app::{
     ActiveSelection, EntryFolds, FoldState, HeaderTimings, HistoryEntry, Selection, SelectionScope,
@@ -1691,9 +1691,9 @@ impl ConversationCache {
     }
 }
 
-/// Content hash used as the revision for ephemeral Rig snapshots. Committed
+/// Content hash used as the revision for ephemeral message snapshots. Committed
 /// blocks get reducer-owned monotonic revisions; streams have no such state,
-/// so hashing preserves the same cache contract without leaking Rig types
+/// so hashing preserves the same cache contract without leaking message types
 /// into rendering.
 fn streaming_block_revision(block: &PresentationBlock) -> u64 {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -1726,8 +1726,8 @@ fn streaming_block_revision(block: &PresentationBlock) -> u64 {
 mod tests {
     use super::*;
     use crate::app::{EnsembleHistory, FoldKey};
-    use rig_core::message::AssistantContent;
     use zevria_foundation::TurnId;
+    use zevria_foundation::message::AssistantContent;
     use zevria_workflow::EnsembleRunId;
     use zevria_workflow::EnsembleWorkflow;
     use zevria_workflow::PlanArtifact;
@@ -1737,7 +1737,7 @@ mod tests {
 
     fn conversation_entry() -> HistoryEntry {
         HistoryEntry::from_message(
-            Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+            Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
                 AssistantContent::text("first block\nwith a wrapped line of text\nlast row"),
                 AssistantContent::text("second block\ninterior row\nlast row"),
             ])),
@@ -1817,7 +1817,7 @@ mod tests {
         let header = conversation.allocate_call(turn);
         conversation.start_header(header, now);
         conversation.commit_response(
-            Message::Assistant(rig_core::message::AssistantMessage::new(vec![
+            Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
                 AssistantContent::text("**cached Markdown**\n\n```rust\nfn main() {}\n```"),
                 AssistantContent::text("second block\n\nlast row"),
             ])),
@@ -1983,7 +1983,7 @@ mod tests {
 
         let mut conversation = ConversationState::default();
         let HistoryEntry::Conversation(mut mixed) = HistoryEntry::from_message(
-            Message::Assistant(rig_core::message::AssistantMessage::new(
+            Message::Assistant(zevria_foundation::message::AssistantMessage::new(
                 [
                     "prefix",
                     "diagnostic",

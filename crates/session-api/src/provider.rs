@@ -144,7 +144,7 @@ pub trait ModelProvider: Send + 'static {
         estimate.validate_media_constraints()?;
         let fixed = zevria_model::compaction::approximate_tokens(request.instructions)
             .saturating_add(zevria_model::compaction::approximate_tokens_from_bytes(
-                rig_core::serde_json::to_vec(request.tools)?.len(),
+                serde_json::to_vec(request.tools)?.len(),
             ));
         Ok(crate::models::ReplayPreflight::Compatible(
             estimate.saturating_add(zevria_model::ContextTokenEstimate::new(fixed, fixed)),

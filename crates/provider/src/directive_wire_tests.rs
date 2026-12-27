@@ -47,15 +47,11 @@ async fn request_activation_correction_and_standard_reset_preserve_wire_prefix_a
         let (socket, _) = connect_async(&url).await.unwrap();
         let mut provider = test_session_with_url(&url, socket, None);
         provider.compatibility.developer_messages = developer_messages;
-        let tools = ToolServer::new()
+        let tools = RegistryBuilder::new()
             .tool(PolicyCommandTool)
             .tool(PolicyWriteTool)
-            .run();
-        let declarations = zevria_model::ToolDeclarations::from_definitions(
-            tools.snapshot().definitions(),
-            |_| true,
-        )
-        .unwrap();
+            .build();
+        let declarations = tools.snapshot().declarations(|_| true);
         let instructions =
             test_instruction_set("Stable Build with conditional orchestration").render();
         let orchestrated = RequestMetadata::new(RequestBehavior::Orchestrate);
@@ -417,7 +413,7 @@ async fn engine_skill_lifecycle_is_incremental_with_both_explicit_wire_roles() {
             ])
             .unwrap(),
         );
-        let tools = ToolServer::new().tool(ApplySkill).run();
+        let tools = RegistryBuilder::new().tool(ApplySkill).build();
         let mut provider = test_session(socket, None);
         provider.compatibility.developer_messages = developer_messages;
         provider.compatibility.send_prompt_cache_key = true;
@@ -616,7 +612,7 @@ async fn engine_skill_lifecycle_is_incremental_with_both_explicit_wire_roles() {
 }
 
 #[tokio::test]
-async fn directive_only_preflight_count_and_http_use_identical_input_without_rig_fallback() {
+async fn directive_only_preflight_count_and_http_use_identical_input() {
     for developer_messages in [true, false] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();

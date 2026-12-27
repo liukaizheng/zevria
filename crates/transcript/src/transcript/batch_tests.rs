@@ -73,7 +73,7 @@ fn repairing_a_torn_tail_preserves_complete_batch_envelopes_and_prefix_bytes() {
     conversation.push_required_batch(messages()).unwrap();
     let original = std::fs::read(conversation.path()).unwrap();
     let mut damaged = original.clone();
-    damaged.extend_from_slice(b"{\"type\":\"message\",\"message\":{\"role\":\"user\",\"cont");
+    damaged.extend_from_slice(b"{\"type\":\"message\",\"role\":\"user\",\"cont");
     std::fs::write(conversation.path(), damaged).unwrap();
     let loaded = load_report(conversation.path()).unwrap();
     assert_eq!(loaded.recoverable_lines, 1);

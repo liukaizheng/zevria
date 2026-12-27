@@ -1,6 +1,6 @@
-use rig_core::message::{AssistantContent, Message, ToolResultContent};
 use serde_json::json;
 use zevria_foundation::ModelProfileRef;
+use zevria_foundation::message::{AssistantContent, Message, ToolResultContent};
 use zevria_model::{ModelRequestItem, ProviderReplay, ReplayMessage};
 
 #[test]

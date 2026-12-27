@@ -1,7 +1,6 @@
 //! Responses hosted-search wire controls. Session activation and model
 //! selection are owned by the host, not by the provider's tool renderer.
 
-use rig_core::providers::openai::responses_api::ResponsesToolDefinition;
 use serde::{Deserialize, Serialize};
 use zevria_foundation::{WebSearchDepth, web_search::validate_search_domains};
 
@@ -180,22 +179,16 @@ impl WebSearchConfig {
         &self,
         context_size: SearchContextSize,
         requested_allowed_domains: Option<&[String]>,
-    ) -> anyhow::Result<ResponsesToolDefinition> {
-        let mut tool = ResponsesToolDefinition::web_search()
-            .with_config("external_web_access", self.external_web_access.into())
-            .with_config("search_context_size", serde_json::to_value(context_size)?)
-            .with_config(
-                "return_token_budget",
-                serde_json::to_value(self.return_token_budget)?,
-            );
+    ) -> anyhow::Result<serde_json::Value> {
+        let mut tool = serde_json::json!({"type":"web_search", "external_web_access":self.external_web_access,"search_context_size":context_size,"return_token_budget":self.return_token_budget});
         let filters = self.filters_for_call(requested_allowed_domains)?;
         if filters != WebSearchFilters::default() {
-            tool = tool.with_config("filters", serde_json::to_value(filters)?);
+            tool["filters"] = serde_json::to_value(filters)?;
         }
         if let Some(location) = &self.user_location {
             let mut location = serde_json::to_value(location)?;
             location["type"] = "approximate".into();
-            tool = tool.with_config("user_location", location);
+            tool["user_location"] = location;
         }
         Ok(tool)
     }
@@ -214,7 +207,6 @@ mod tests {
                 default
                     .tool_for_call(SearchContextSize::Medium, None)
                     .unwrap()
-                    .with_strict()
             )
             .unwrap(),
             json!({"type":"web_search", "external_web_access":true, "search_context_size":"medium", "return_token_budget":"default"})

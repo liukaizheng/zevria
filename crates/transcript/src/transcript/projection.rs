@@ -8,11 +8,11 @@ use crate::plan::PlanRecord;
 use crate::task::TASK_TOOL_NAME;
 use crate::task::TaskList;
 use crate::tool_result::ToolResultMetadata;
-use rig_core::message::AssistantContent;
-use rig_core::message::Message;
-use rig_core::message::ProviderCallId;
-use rig_core::message::ToolResult;
-use rig_core::message::UserContent;
+use zevria_foundation::message::AssistantContent;
+use zevria_foundation::message::Message;
+use zevria_foundation::message::ProviderCallId;
+use zevria_foundation::message::ToolResult;
+use zevria_foundation::message::UserContent;
 
 #[cfg(test)]
 #[allow(unused_imports)]
@@ -85,7 +85,7 @@ fn is_workflow_prompt(item: &TranscriptItem) -> bool {
     )
 }
 
-/// Extract only ordinary Rig messages for resumed model history.
+/// Extract only ordinary messages for resumed model history.
 ///
 /// Compound tool-result metadata is intentionally inaccessible through this
 /// path, preserving the structural model/UI boundary.

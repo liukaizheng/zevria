@@ -345,7 +345,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let definitions = tools.snapshot().take_definitions();
+        let definitions = tools.snapshot().declarations(|_| true);
         assert_eq!(
             definitions
                 .iter()
@@ -777,10 +777,10 @@ mod tests {
             command_job_limits(CommandConfig::default()),
             Some(event_tx.clone()),
         );
-        use rig_agent::tool::Tool as _;
+        use zevria_tool_runtime::Tool as _;
         CommandTool::with_jobs(directory.path().into(), jobs.clone())
             .call(
-                &mut rig_agent::tool::ToolContext::new(),
+                &mut zevria_tool_runtime::ToolContext::default(),
                 zevria_tools::CommandArgs {
                     command: "echo $$ > job-pid; sleep 0.5; printf leaked > leaked".into(),
                     background: Some(true),

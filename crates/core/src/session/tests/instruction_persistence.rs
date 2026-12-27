@@ -295,7 +295,7 @@ async fn resumed_session_reuses_the_pre_shutdown_prefix_after_tool_activation() 
         let mut provider = Provider::new(native, "CURRENT_APPLICATION_SENTINEL");
         provider.normal = ScriptedProvider::new([
             Ok(Message::Assistant(
-                rig_core::message::AssistantMessage::new(vec![named_tool_call(
+                zevria_foundation::message::AssistantMessage::new(vec![named_tool_call(
                     "activate-review",
                     "skill",
                     json!({"skill":"review"}),
@@ -500,11 +500,11 @@ async fn analysis_resume_and_compaction_keep_current_policy_and_scratch_as_histo
         ]);
         let mut engine = SessionEngine::new(
             provider,
-            ToolServer::new()
+            RegistryBuilder::new()
                 .tool(CommandTestTool {
                     calls: Arc::new(Mutex::new(Vec::new())),
                 })
-                .run(),
+                .build(),
             policies(OLD),
             writer,
             Arc::new(SkillCatalog::default()),
@@ -519,7 +519,7 @@ async fn analysis_resume_and_compaction_keep_current_policy_and_scratch_as_histo
 
         let mut resumed = SessionEngine::new(
             Provider::new(native, "application"),
-            ToolServer::new().run(),
+            RegistryBuilder::new().build(),
             policies(ENSEMBLE_WORKER_REVIEW_INSTRUCTIONS),
             TranscriptWriter::append_to(path.clone()).unwrap(),
             Arc::new(SkillCatalog::default()),

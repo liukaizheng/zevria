@@ -1,10 +1,10 @@
 use crate::conversation::HistoryEntry;
 use crate::session::OperationKind;
 use crate::{ConversationTail, SessionModel, Settlement};
-use rig_core::message::{
+use std::time::Instant;
+use zevria_foundation::message::{
     AssistantContent, AssistantMessage, CallId, Message, ToolCall, ToolFunction, ToolName,
 };
-use std::time::Instant;
 use zevria_foundation::{RequestBehavior, SessionMode, TurnId};
 use zevria_session_api::SessionStreamState;
 use zevria_session_api::{

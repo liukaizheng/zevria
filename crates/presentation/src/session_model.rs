@@ -7,13 +7,13 @@ use crate::{
     session::*,
     workflow::WorkflowState,
 };
-use rig_core::message::Message;
 use std::{
     collections::HashSet,
     sync::Arc,
     time::{Duration, Instant},
 };
 use zevria_content::UserPrompt;
+use zevria_foundation::message::Message;
 use zevria_foundation::{
     ModelProfileRef, ModelRole, ReasoningLevel, RequestBehavior, SessionMode, TurnId,
 };
@@ -790,7 +790,7 @@ impl SessionModel {
             .conversation
             .commit_edit(edit.target_index, edit.checkpoint);
         if self.scope.is_root() {
-            // Native blocks already own the original correlated Rig values. Do
+            // Native blocks already own the original correlated call values. Do
             // not retain a second transcript or an unbounded history index.
             use zevria_transcript::command_history::{JobEvidence, project_evidence};
             let mut evidence = Vec::new();

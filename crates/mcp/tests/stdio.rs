@@ -8,8 +8,6 @@ use std::{
     time::Duration,
 };
 
-use rig_agent::tool::server::ToolServer;
-use rig_core::tool::ToolContext;
 use serde_json::{Value, json};
 use zevria_foundation::{
     MCP_LIST_RESOURCES_TOOL_NAME, MCP_READ_RESOURCE_TOOL_NAME, McpManagementRequest,
@@ -17,6 +15,8 @@ use zevria_foundation::{
 };
 use zevria_mcp::{McpConfigPersister, McpConfigSource, McpManager};
 use zevria_session_api::mcp::McpSessionService;
+use zevria_tool_runtime::RegistryBuilder;
+use zevria_tool_runtime::ToolContext;
 
 fn serve() {
     eprintln!("fixture stderr");
@@ -105,7 +105,7 @@ async fn main() {
         }
     })).unwrap(), ..Default::default() }
     };
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let manager = McpManager::start(
         source(false),
         vec![],
@@ -124,9 +124,9 @@ async fn main() {
     let status = view.selected.unwrap().summary.status;
     assert!(matches!(status, McpServerStatus::Failed { .. }));
     assert!(!format!("{status:?}").contains("private-test-secret"));
-    let mut context = ToolContext::new();
+    let context = ToolContext::default();
     let tool = tools.snapshot().get("mcp__stdio__env").unwrap().clone();
-    let result = tool.execute("{}".to_owned(), &mut context).await;
+    let result = tool.execute("{}".to_owned(), context).await;
     assert!(result.is_success());
     assert_eq!(result.output().render(), "piped correctly");
     manager.shutdown(Duration::from_secs(5)).await;
@@ -177,7 +177,7 @@ async fn main() {
 
 async fn disconnected_resource_server_denies_dispatch_before_registry_sync() {
     let dir = tempfile::tempdir().unwrap();
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let source = McpConfigSource {
         revision: "disconnect".into(),
         config: serde_json::from_value(json!({
@@ -201,7 +201,7 @@ async fn disconnected_resource_server_denies_dispatch_before_registry_sync() {
     }
     let wire = "mcp__fixture__env";
     let tool = tools.snapshot().get(wire).unwrap().clone();
-    let result = tool.execute("{}".into(), &mut ToolContext::new()).await;
+    let result = tool.execute("{}".into(), ToolContext::default()).await;
     assert!(!result.is_success());
     tokio::time::timeout(Duration::from_secs(5), async {
         while manager.tool_allowed(McpToolAccess::AllEnabled, wire) {
@@ -268,7 +268,7 @@ async fn reload_preserves_unchanged_server() {
         source,
         vec![],
         dir.path().into(),
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         Some(store.clone()),
     )
     .await
@@ -331,7 +331,7 @@ async fn parked_manager(dir: &Path) -> (Arc<McpManager>, Arc<Store>) {
         source,
         vec![],
         dir.into(),
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         Some(store.clone()),
     )
     .await
@@ -441,7 +441,7 @@ async fn aborted_disable_keeps_catalog_invalidation_pending() {
             }
         })).unwrap(), ..Default::default() };
     let store = Arc::new(Store(Mutex::new(source.clone())));
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let manager = McpManager::start(
         source,
         vec![],
@@ -509,7 +509,7 @@ async fn lazy_manager_defers_spawning_until_ensure_connected() {
             }
         }))
         .unwrap(), ..Default::default() };
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let manager = McpManager::new(source, vec![], dir.path().into(), tools.clone(), None).unwrap();
     for name in ["alpha", "beta", "disabled"] {
         assert!(!dir.path().join(name).join("launches").exists(), "{name}");
@@ -600,7 +600,7 @@ async fn lazy_connect_cancellation_aborts_handshake_and_restores_pending() {
         .unwrap(),
         ..Default::default()
     };
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let manager = McpManager::new(source, vec![], dir.path().into(), tools.clone(), None).unwrap();
     let cancel = tokio_util::sync::CancellationToken::new();
     let connect = tokio::spawn({
@@ -648,7 +648,7 @@ async fn lazy_required_failure_retries_while_optional_failure_warns_once() {
             }
         }))
         .unwrap(), ..Default::default() };
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let manager = McpManager::new(source, vec![], dir.path().into(), tools.clone(), None).unwrap();
     let first = manager
         .ensure_connected(tokio_util::sync::CancellationToken::new(), true)
@@ -688,7 +688,7 @@ async fn changing_origin_reconnects_identical_stdio() {
     })).unwrap(), ..Default::default() };
     let name: McpServerName = "same".parse().unwrap();
     let store = Arc::new(Store(Mutex::new(source.clone())));
-    let tools = ToolServer::new().run();
+    let tools = RegistryBuilder::new().build();
     let manager = McpManager::start(
         source,
         vec![],

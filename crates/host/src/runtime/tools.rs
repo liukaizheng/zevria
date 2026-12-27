@@ -5,7 +5,6 @@ use std::{
     sync::Arc,
 };
 
-use rig_agent::tool::server::{ToolServer, ToolServerHandle};
 use zevria_foundation::{
     CREATE_PLAN_TOOL_NAME, FileMutationScope, LAUNCH_SUBTASKS_TOOL_NAME, ModelRole,
     QUESTION_TOOL_NAME, READ_IMAGE_TOOL_NAME, READ_PLAN_TOOL_NAME, SUBMIT_PLAN_TOOL_NAME,
@@ -19,6 +18,7 @@ use zevria_instructions::prompts::{
 use zevria_session_api::{
     CommandJobLimits, CommandJobs, QuestionRequester, SubtaskLauncher, WebSearchExecutor,
 };
+use zevria_tool_runtime::{Registry, RegistryBuilder};
 use zevria_tools::{
     CommandLimits, CommandStatusTool, CommandTerminateTool, CommandTool, CreatePlanTool,
     DeleteTool, EditTool, LaunchSubtasksTool, QuestionTool, ReadImageTool, ReadPlanTool,
@@ -39,10 +39,10 @@ pub(crate) fn build_tools(
     max_plan_artifact_bytes: usize,
     jobs: Option<CommandJobs>,
     web_search: Option<Arc<dyn WebSearchExecutor>>,
-) -> anyhow::Result<ToolServerHandle> {
+) -> anyhow::Result<Registry> {
     let workspace = workspace.to_path_buf();
     let server = if let Some(jobs) = jobs {
-        ToolServer::new()
+        RegistryBuilder::new()
             .tool(CommandTool::with_jobs(workspace.clone(), jobs.clone()))
             .tool(
                 CommandStatusTool::new(jobs.clone()).with_wait_timeout(
@@ -53,7 +53,7 @@ pub(crate) fn build_tools(
             )
             .tool(CommandTerminateTool::new(jobs))
     } else {
-        ToolServer::new().tool(command_tool(workspace.clone(), command_config)?)
+        RegistryBuilder::new().tool(command_tool(workspace.clone(), command_config)?)
     };
     let server = server
         .tool(TaskTool)
@@ -81,26 +81,26 @@ pub(crate) fn build_tools(
         .tool(SubmitPlanTool::new(max_plan_artifact_bytes))
         // Append new root declarations so existing cacheable bytes keep their order.
         .tool(ReadImageTool::new(workspace));
-    Ok(append_web_search(server, web_search).run())
+    Ok(append_web_search(server, web_search).build())
 }
 
 pub(crate) fn build_side_chat_tools(
     workspace: &Path,
     config: CommandConfig,
     web_search: Option<Arc<dyn WebSearchExecutor>>,
-) -> anyhow::Result<ToolServerHandle> {
+) -> anyhow::Result<Registry> {
     // Use private foreground-only jobs, never the parent's session registry.
-    let server = ToolServer::new()
+    let server = RegistryBuilder::new()
         .tool(command_tool(workspace.into(), config)?)
         .tool(ReadImageTool::new(workspace.into()))
         .tool(SkillReadTool);
-    Ok(append_web_search(server, web_search).run())
+    Ok(append_web_search(server, web_search).build())
 }
 
 fn append_web_search(
-    server: ToolServer,
+    server: RegistryBuilder,
     executor: Option<Arc<dyn WebSearchExecutor>>,
-) -> ToolServer {
+) -> RegistryBuilder {
     match executor {
         Some(executor) => server.tool(WebSearchTool::new(executor)),
         None => server,
@@ -130,9 +130,10 @@ pub(crate) fn build_explore_tools(
     workspace: &Path,
     command_config: CommandConfig,
     web_search: Option<Arc<dyn WebSearchExecutor>>,
-) -> anyhow::Result<ToolServerHandle> {
-    let server = ToolServer::new().tool(command_tool(workspace.to_path_buf(), command_config)?);
-    Ok(append_web_search(server, web_search).run())
+) -> anyhow::Result<Registry> {
+    let server =
+        RegistryBuilder::new().tool(command_tool(workspace.to_path_buf(), command_config)?);
+    Ok(append_web_search(server, web_search).build())
 }
 
 /// Private Build-child registry. Both provider and engine receive this same
@@ -141,15 +142,15 @@ pub(crate) fn build_isolated_build_tools(
     child_workspace: &Path,
     command_config: CommandConfig,
     web_search: Option<Arc<dyn WebSearchExecutor>>,
-) -> anyhow::Result<ToolServerHandle> {
+) -> anyhow::Result<Registry> {
     let workspace = child_workspace.to_path_buf();
-    let server = ToolServer::new()
+    let server = RegistryBuilder::new()
         .tool(command_tool(workspace.clone(), command_config)?)
         .tool(TaskTool)
         .tool(EditTool::new(workspace.clone()))
         .tool(WriteTool::new(workspace.clone()))
         .tool(DeleteTool::new(workspace));
-    Ok(append_web_search(server, web_search).run())
+    Ok(append_web_search(server, web_search).build())
 }
 
 pub(crate) fn command_job_limits(config: CommandConfig) -> CommandJobLimits {
@@ -285,13 +286,13 @@ pub(super) fn worker_tools(
     questions: QuestionRequester,
     config: &Config,
     web_search: Option<Arc<dyn WebSearchExecutor>>,
-) -> anyhow::Result<ToolServerHandle> {
-    let server = ToolServer::new()
+) -> anyhow::Result<Registry> {
+    let server = RegistryBuilder::new()
         .tool(command_tool(workspace.to_path_buf(), config.command)?)
         .tool(QuestionTool::new(questions))
         .tool(CreatePlanTool::new(config.session.plan.max_artifact_bytes))
         .tool(UpdatePlanTool::new(config.session.plan.max_artifact_bytes))
         .tool(ReadPlanTool)
         .tool(SubmitPlanTool::new(config.session.plan.max_artifact_bytes));
-    Ok(append_web_search(server, web_search).run())
+    Ok(append_web_search(server, web_search).build())
 }

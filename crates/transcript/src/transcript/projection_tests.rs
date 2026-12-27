@@ -16,8 +16,8 @@ fn latest_task_snapshot_requires_a_correlated_successful_result() {
 
     // A result with no success metadata is not authoritative.
     items.push(TranscriptItem::Message(Message::tool_result(
-        rig_core::message::CallId::from_wire("interrupted"),
-        rig_core::message::ToolName::new(TASK_TOOL_NAME).expect("nonempty tool name"),
+        zevria_foundation::message::CallId::from_wire("interrupted"),
+        zevria_foundation::message::ToolName::new(TASK_TOOL_NAME).expect("nonempty tool name"),
         "Task list updated: 0/1 completed, 1 in progress, 0 pending.",
     )));
     let snapshot = latest_successful_task_snapshot(&items).expect("first snapshot survives");
@@ -190,6 +190,15 @@ fn plan_handoff_retention_is_bounded_and_carried_forward_once_after_reload() {
                 synthesis_input: Message::user("worker evidence is not a retained instruction"),
                 agents: Vec::new(),
             })),
+            TranscriptItem::Message(Message::from(vec![AssistantContent::ToolCall(
+                ToolCall::from_wire(
+                    "provider_call_1",
+                    ToolFunction::new(
+                        zevria_foundation::message::ToolName::new("write").unwrap(),
+                        json!({}),
+                    ),
+                ),
+            )])),
             compound_tool_results(),
         ] {
             conversation.push_required(item).expect("seed history");

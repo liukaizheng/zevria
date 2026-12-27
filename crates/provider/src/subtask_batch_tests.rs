@@ -51,12 +51,12 @@ async fn one_batch_call_preserves_arrays_strict_schema_replay_and_cache_prefix_o
             let root = tempfile::tempdir().unwrap();
             let (events, _) = session_event_channel(32);
             let channels = zevria_session_api::subtask_channels("root", events);
-            let tools = ToolServer::new()
+            let tools = RegistryBuilder::new()
                 .tool(zevria_tools::LaunchSubtasksTool::new(
                     channels.launcher,
                     root.path().to_path_buf(),
                 ))
-                .run();
+                .build();
             let declared = declarations(&tools, None);
             let params = parallel
                 .map(|parallel| BTreeMap::from([("parallel_tool_calls".into(), json!(parallel))]))
@@ -88,8 +88,10 @@ async fn one_batch_call_preserves_arrays_strict_schema_replay_and_cache_prefix_o
                 .await
                 .unwrap();
                 let message = attempt_message(&state);
-                let Message::Assistant(rig_core::message::AssistantMessage { content, .. }) =
-                    message
+                let Message::Assistant(zevria_foundation::message::AssistantMessage {
+                    content,
+                    ..
+                }) = message
                 else {
                     panic!("assistant call")
                 };
@@ -113,8 +115,8 @@ async fn one_batch_call_preserves_arrays_strict_schema_replay_and_cache_prefix_o
                     vec![native.clone()]
                 );
                 state.history.push(Message::tool_result(
-                    rig_core::message::CallId::from_wire(format!("outer-{index}")),
-                    rig_core::message::ToolName::new("launch_subtasks")
+                    zevria_foundation::message::CallId::from_wire(format!("outer-{index}")),
+                    zevria_foundation::message::ToolName::new("launch_subtasks")
                         .expect("nonempty tool name"),
                     "all outcomes",
                 ));

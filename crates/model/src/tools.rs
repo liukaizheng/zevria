@@ -1,6 +1,5 @@
 //! Provider-neutral, ordered function declarations. Host-only annotations never
 //! enter the model-visible declaration or its durable representation.
-use rig_core::completion::ToolDefinition;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::{collections::BTreeSet, ops::Deref, sync::Arc};
 
@@ -28,18 +27,6 @@ impl ToolDeclaration {
     }
 }
 
-impl From<&ToolDefinition> for ToolDeclaration {
-    fn from(tool: &ToolDefinition) -> Self {
-        Self {
-            name: tool.name.to_string(),
-            description: tool.description.clone(),
-            parameters: tool.parameters.clone(),
-            strict: zevria_foundation::is_mcp_external_tool_name(tool.name.as_str())
-                .then_some(false),
-        }
-    }
-}
-
 /// A cheap-to-clone declaration snapshot. Array order and schema key order are
 /// preserved through JSONL round trips; neither is canonicalized or sorted.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -50,19 +37,6 @@ impl ToolDeclarations {
         let declarations = Self(tools.into());
         declarations.validate()?;
         Ok(declarations)
-    }
-
-    pub fn from_definitions(
-        definitions: &[Arc<ToolDefinition>],
-        mut filter: impl FnMut(&ToolDefinition) -> bool,
-    ) -> anyhow::Result<Self> {
-        Self::new(
-            definitions
-                .iter()
-                .filter(|tool| filter(tool))
-                .map(|tool| ToolDeclaration::from(tool.as_ref()))
-                .collect(),
-        )
     }
 
     pub fn validate(&self) -> anyhow::Result<()> {

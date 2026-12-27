@@ -11,7 +11,7 @@ fn engine() -> (tempfile::TempDir, SessionEngine<ScriptedProvider>) {
     let (directory, transcript) = test_transcript();
     let engine = SessionEngine::new(
         ScriptedProvider::new([]),
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         transcript,
         test_skills(),
@@ -159,7 +159,7 @@ async fn loaded_report_writer_and_engine_share_one_load_and_validation() {
         let writer = TranscriptWriter::append_loaded(&loaded).unwrap();
         SessionEngine::from_loaded(
             ScriptedProvider::new([]),
-            ToolServer::new().run(),
+            RegistryBuilder::new().build(),
             test_policies(),
             writer,
             test_skills(),
@@ -285,7 +285,7 @@ async fn fatal_shutdown_never_repairs_invalid_in_memory_evidence() {
     let path = writer.path().to_path_buf();
     let mut engine = SessionEngine::new(
         ScriptedProvider::new([]),
-        ToolServer::new().run(),
+        RegistryBuilder::new().build(),
         test_policies(),
         writer,
         test_skills(),
@@ -439,13 +439,17 @@ impl ModelProvider for RepeatedSkillProvider {
                 progress.turn().cancellation().cancel();
             }
             ModelResponse::plain(Message::Assistant(
-                rig_core::message::AssistantMessage::new(vec![
+                zevria_foundation::message::AssistantMessage::new(vec![
                     named_tool_call(
                         "repeated",
                         SKILL_TOOL_NAME,
                         json!({"skill":"commit"})
                     );
-                    if self.calls == 2 { 2 } else { 1 }
+                    if self.calls == 2 {
+                        2
+                    } else {
+                        1
+                    }
                 ]),
             ))
         })
@@ -462,7 +466,7 @@ async fn invalid_committed_replay_is_fatal_but_a_cancelled_response_never_commit
                 calls: 0,
                 cancel_on_failure,
             },
-            ToolServer::new().run(),
+            RegistryBuilder::new().build(),
             test_policies(),
             transcript,
             test_skills(),

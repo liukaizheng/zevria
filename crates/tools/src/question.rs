@@ -2,12 +2,8 @@
 
 use std::collections::HashSet;
 #[cfg(test)]
-use zevria_foundation::ToolContextRuntimeExt;
-#[cfg(test)]
 use zevria_session_api::QuestionEvent;
 
-use rig_agent::tool::{Tool, ToolContext};
-use rig_core::tool::ToolExecutionError;
 use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 use zevria_foundation::QUESTION_TOOL_NAME;
@@ -18,10 +14,11 @@ use zevria_foundation::QuestionPromptKind;
 use zevria_foundation::QuestionRequestError;
 use zevria_foundation::QuestionResponse;
 use zevria_foundation::QuestionTerminalDisposition;
-use zevria_foundation::ToolCancelled;
 use zevria_foundation::ToolResultDetail;
 use zevria_session_api::QuestionRequester;
 use zevria_session_api::TurnContext;
+use zevria_tool_runtime::ToolExecutionError;
+use zevria_tool_runtime::{Tool, ToolContext};
 
 const DESCRIPTION: &str = r#"Ask the user for one to three consequential Plan decisions and continue this turn with their answers.
 
@@ -150,14 +147,11 @@ impl Tool for QuestionTool {
         context: &mut ToolContext,
         args: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
-        let turn = context
-            .scope::<TurnContext>()
-            .map(|turn| turn.as_ref().clone())
-            .ok_or_else(|| {
-                QuestionError::Unavailable(
-                    "question requires an active session turn context".to_string(),
-                )
-            })?;
+        let turn = context.turn.clone().ok_or_else(|| {
+            QuestionError::Unavailable(
+                "question requires an active session turn context".to_string(),
+            )
+        })?;
         let result = self.execute(args, turn).await;
         match &result {
             Ok(output) => {
@@ -169,29 +163,22 @@ impl Tool for QuestionTool {
                     Err(_) => None,
                 };
                 if let Some(disposition) = disposition {
-                    context
-                        .insert_result(ToolResultDetail::QuestionDisposition(disposition))
-                        .expect("question dispositions serialize");
+                    context.effects.detail =
+                        Some(ToolResultDetail::QuestionDisposition(disposition));
                 }
             }
             Err(QuestionError::InvalidResponse(_)) => {
-                context
-                    .insert_result(ToolResultDetail::QuestionDisposition(
-                        QuestionTerminalDisposition::InvalidFrontendResponse,
-                    ))
-                    .expect("question dispositions serialize");
+                context.effects.detail = Some(ToolResultDetail::QuestionDisposition(
+                    QuestionTerminalDisposition::InvalidFrontendResponse,
+                ));
             }
             Err(QuestionError::Unavailable(_)) => {
-                context
-                    .insert_result(ToolResultDetail::QuestionDisposition(
-                        QuestionTerminalDisposition::Unavailable,
-                    ))
-                    .expect("question dispositions serialize");
+                context.effects.detail = Some(ToolResultDetail::QuestionDisposition(
+                    QuestionTerminalDisposition::Unavailable,
+                ));
             }
             Err(QuestionError::Cancelled(_)) => {
-                context
-                    .insert_result(ToolCancelled)
-                    .expect("cancellation markers serialize");
+                context.effects.cancelled = true;
             }
             Err(QuestionError::InvalidArguments(_)) => {}
         }
@@ -616,8 +603,8 @@ mod tests {
             spec.options[0].label = "Core".into();
             spec.options[1].label = "TUI".into();
             let call = tokio::spawn(async move {
-                let mut context = ToolContext::new();
-                context.insert_scope(turn(CancellationToken::new()));
+                let mut context = ToolContext::default();
+                context.turn = Some(turn(CancellationToken::new()));
                 let result = tool.call(&mut context, args).await;
                 (result, context)
             });
@@ -633,8 +620,9 @@ mod tests {
             let (result, context) = call.await.unwrap();
             assert_eq!(
                 context
-                    .result::<ToolResultDetail>()
-                    .unwrap()
+                    .effects
+                    .detail
+                    .clone()
                     .as_ref()
                     .and_then(ToolResultDetail::question_disposition),
                 Some(expected)
@@ -806,8 +794,8 @@ mod tests {
             let channels = question_channels(events_tx);
             let tool = QuestionTool::new(channels.requester);
             let call = tokio::spawn(async move {
-                let mut context = ToolContext::new();
-                context.insert_scope(turn(CancellationToken::new()));
+                let mut context = ToolContext::default();
+                context.turn = Some(turn(CancellationToken::new()));
                 let result = tool.call(&mut context, args()).await;
                 (result, context)
             });
@@ -826,8 +814,9 @@ mod tests {
             );
             assert_eq!(
                 context
-                    .result::<ToolResultDetail>()
-                    .expect("result metadata decodes")
+                    .effects
+                    .detail
+                    .clone()
                     .as_ref()
                     .and_then(ToolResultDetail::question_disposition),
                 Some(expected)
@@ -840,16 +829,17 @@ mod tests {
         let (events_tx, events_rx) = session_event_channel(8);
         drop(events_rx);
         let tool = QuestionTool::new(question_channels(events_tx).requester);
-        let mut context = ToolContext::new();
-        context.insert_scope(turn(CancellationToken::new()));
+        let mut context = ToolContext::default();
+        context.turn = Some(turn(CancellationToken::new()));
         assert!(matches!(
             tool.call(&mut context, args()).await,
             Err(QuestionError::Unavailable(_))
         ));
         assert_eq!(
             context
-                .result::<ToolResultDetail>()
-                .expect("result metadata decodes")
+                .effects
+                .detail
+                .clone()
                 .as_ref()
                 .and_then(ToolResultDetail::question_disposition),
             Some(QuestionTerminalDisposition::Unavailable)
@@ -860,8 +850,8 @@ mod tests {
     async fn malformed_arguments_produce_no_detail() {
         let (events_tx, mut events_rx) = session_event_channel(8);
         let tool = QuestionTool::new(question_channels(events_tx).requester);
-        let mut context = ToolContext::new();
-        context.insert_scope(turn(CancellationToken::new()));
+        let mut context = ToolContext::default();
+        context.turn = Some(turn(CancellationToken::new()));
         assert!(matches!(
             tool.call(
                 &mut context,
@@ -872,12 +862,7 @@ mod tests {
             .await,
             Err(QuestionError::InvalidArguments(_))
         ));
-        assert!(
-            context
-                .result::<ToolResultDetail>()
-                .expect("result metadata decodes")
-                .is_none()
-        );
+        assert!(context.effects.detail.clone().is_none());
         assert!(events_rx.try_recv().is_err());
     }
 
@@ -889,8 +874,8 @@ mod tests {
         let cancellation = CancellationToken::new();
         let child_cancellation = cancellation.clone();
         let call = tokio::spawn(async move {
-            let mut context = ToolContext::new();
-            context.insert_scope(turn(child_cancellation));
+            let mut context = ToolContext::default();
+            context.turn = Some(turn(child_cancellation));
             let result = tool.call(&mut context, args()).await;
             (result, context)
         });
@@ -898,17 +883,7 @@ mod tests {
         cancellation.cancel();
         let (result, context) = call.await.expect("join");
         assert!(matches!(result, Err(QuestionError::Cancelled(_))));
-        assert!(
-            context
-                .result::<ToolCancelled>()
-                .expect("result metadata decodes")
-                .is_some()
-        );
-        assert!(
-            context
-                .result::<ToolResultDetail>()
-                .expect("result metadata decodes")
-                .is_none()
-        );
+        assert!(context.effects.cancelled);
+        assert!(context.effects.detail.clone().is_none());
     }
 }

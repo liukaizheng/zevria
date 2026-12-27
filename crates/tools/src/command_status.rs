@@ -1,12 +1,12 @@
 //! Incremental model-facing command job inspection.
 use crate::command::CommandError;
-use rig_agent::tool::{Tool, ToolContext, ToolExecutionError};
 use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
-use zevria_foundation::{CommandJobEntry, CommandJobId, ToolCancelled, command_job_window};
+use zevria_foundation::{CommandJobEntry, CommandJobId, command_job_window};
+use zevria_session_api::CommandJobs;
 use zevria_session_api::command_render as render;
-use zevria_session_api::{CommandJobs, TurnContext};
+use zevria_tool_runtime::{Tool, ToolContext, ToolExecutionError};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -90,7 +90,8 @@ impl CommandStatusTool {
         };
         if let Some(seconds) = args.wait_seconds {
             let cancellation = context
-                .scope::<TurnContext>()
+                .turn
+                .as_ref()
                 .map(|t| t.cancellation().clone())
                 .unwrap_or_default();
             if seconds > 0 {
@@ -98,9 +99,7 @@ impl CommandStatusTool {
                 job.wait_terminal(timeout, &cancellation).await;
             }
             if cancellation.is_cancelled() {
-                context
-                    .insert_result(ToolCancelled)
-                    .expect("cancellation markers serialize");
+                context.effects.cancelled = true;
                 return Err(CommandError::Cancelled { output: "Status wait cancelled; the command job is still running or has completed independently.".into() });
             }
         }

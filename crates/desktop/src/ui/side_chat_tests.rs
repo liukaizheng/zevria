@@ -874,8 +874,8 @@ fn image_chooser_captures_input_and_failed_side_creation_retains_the_attached_dr
 
 #[gpui_kit::test]
 fn side_live_activity_stays_above_its_composer_until_the_turn_finishes(cx: &mut TestAppContext) {
-    use rig_core::message::{AssistantContent, Reasoning};
     use zevria_content::AssistantStreamSnapshot;
+    use zevria_foundation::message::{AssistantContent, Reasoning};
     use zevria_session_api::{SessionStreamBatch, SessionStreamState, SessionUpdate};
 
     let (window, _, controller, _) = setup(cx);

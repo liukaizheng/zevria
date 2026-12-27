@@ -34,7 +34,7 @@ fn arguments_decode_once_but_copy_keeps_the_original_representation() {
         json!("{ \"command\": \"echo 界\" }"),
         json!("{malformed"),
     ] {
-        // Rig 0.46 normalizes canonical arguments; exact wire text belongs
+        // The domain model normalizes arguments; exact wire text belongs
         // in the native attachment captured at the provider boundary.
         let wire_text = raw.as_str().map_or_else(|| raw.to_string(), str::to_owned);
         let call = tool_call("call", None, "command", raw.clone()).with_native(json!({

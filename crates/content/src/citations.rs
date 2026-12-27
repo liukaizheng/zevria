@@ -1,10 +1,10 @@
 //! Shared display/portable projection of Responses URL annotations. Raw text
 //! and annotations are never modified in native replay.
 
-use rig_core::message::{AssistantContent, Text};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
+use zevria_foundation::message::{AssistantContent, Text};
 
 pub(crate) const MAX_SOURCES: usize = 64;
 pub(crate) const MAX_SOURCE_URL_BYTES: usize = 8 * 1024;
@@ -183,7 +183,7 @@ fn is_citation_marker(text: &str) -> bool {
             })
 }
 
-/// Preserve Responses text metadata in Rig's native attachment rather than
+/// Preserve Responses text metadata in the text annotations rather than
 /// flattening annotations into the canonical text or the request cache prefix.
 pub fn text_with_openai_extras(text: impl Into<String>, extras: Value) -> Text {
     match AssistantContent::Text(Text::new(text)).with_native(extras) {

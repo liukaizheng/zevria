@@ -1,11 +1,11 @@
 //! Borrowed structural accounting views. Substitution precedes byte counting;
 //! no sanitized payload clones, URL fetches, raster decoding, or transport mutations.
 use crate::compaction::{ContextTokenEstimate, approximate_tokens_from_bytes};
-use rig_core::message::MimeType;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use zevria_content::image_facts::{self, ImageFacts, ImageSource};
 use zevria_foundation::image_accounting::{ImageAccountingPolicy, ImageDetail};
+use zevria_foundation::message::MimeType;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnresolvedMedia {
@@ -227,7 +227,7 @@ fn size(
                 source["file_id"].as_str().unwrap_or_default(),
             )
         };
-        // The renderer sends no detail. Never use a Rig preference here.
+        // The renderer sends no detail. Never use a message preference here.
         estimate.add_image(&facts, ImageDetail::Auto, policy);
     }
     if file || anthropic_file {
@@ -406,10 +406,10 @@ pub fn anthropic_replay(input: &[Value], policy: &ImageAccountingPolicy) -> Cont
 }
 
 pub fn canonical_image(
-    image: &rig_core::message::Image,
+    image: &zevria_foundation::message::Image,
     policy: &ImageAccountingPolicy,
 ) -> ContextTokenEstimate {
-    use rig_core::message::{DocumentSourceKind as Source, ImageDetail as Detail};
+    use zevria_foundation::message::{DocumentSourceKind as Source, ImageDetail as Detail};
     let facts = match &image.data {
         Source::Base64(data) => {
             image_facts::embedded(image.media_type.as_ref().map(|m| m.to_mime_type()), data)

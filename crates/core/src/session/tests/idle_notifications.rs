@@ -9,12 +9,12 @@ async fn idle_barrier_follows_completion_and_ready_plan_publication() {
         Ok(create_and_submit_plan_call(title, &markdown)),
         Ok(Message::assistant("Ready.")),
     ]);
-    let tools = ToolServer::new()
+    let tools = RegistryBuilder::new()
         .tool(CreatePlanStubTool)
         .tool(UpdatePlanStubTool)
         .tool(ReadPlanStubTool)
         .tool(SubmitPlanStubTool)
-        .run();
+        .build();
     let (_directory, transcript) = test_transcript();
     let engine = SessionEngine::new(
         provider,

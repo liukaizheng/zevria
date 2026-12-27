@@ -227,18 +227,13 @@ impl<'de, const ALLOW_BATCH: bool> Visitor<'de> for PickerLine<ALLOW_BATCH> {
             }
             RecordType::Message | RecordType::RequestPrompt => {
                 #[derive(Deserialize)]
-                struct Prompt<'a> {
-                    #[serde(borrow)]
-                    message: PromptMessage<'a>,
-                }
-                #[derive(Deserialize)]
                 struct PromptMessage<'a> {
                     #[serde(borrow)]
                     role: Cow<'a, str>,
                     #[serde(default)]
                     content: PreviewBlocks,
                 }
-                let prompt = Prompt::deserialize(fields)?.message;
+                let prompt = PromptMessage::deserialize(fields)?;
                 (prompt.role == "user" && !prompt.content.0.is_empty())
                     .then(|| preview_line(&prompt.content.0))
             }

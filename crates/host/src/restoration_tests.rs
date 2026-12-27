@@ -63,9 +63,9 @@ async fn restoration_moves_heavy_data_once_and_retains_cleanup_identity() {
             subtasks: vec![RestoredSubtask {
                 id: zevria_foundation::SubtaskId::new("child"),
                 launch: None,
-                items: vec![TranscriptItem::Message(rig_core::message::Message::user(
-                    "child",
-                ))],
+                items: vec![TranscriptItem::Message(
+                    zevria_foundation::message::Message::user("child"),
+                )],
             }],
             agent_runs: Vec::new(),
         },
