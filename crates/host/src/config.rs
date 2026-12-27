@@ -709,6 +709,7 @@ impl CommandConfig {
         if self.capture_bytes < 2 {
             anyhow::bail!("command.capture_bytes must be at least 2");
         }
+        crate::runtime::tools::command_job_limits(self).background_capacity()?;
         Ok(())
     }
 }

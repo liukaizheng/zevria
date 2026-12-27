@@ -63,6 +63,7 @@ fn job_continuation_admission_is_mode_tagged_quiescent_and_never_binds_to_submit
     ));
     assert!(model.continue_after_jobs().is_none());
     let accepted = model.reduce(E::Job(JobEvent::ContinuationStarted {
+        delivery: vec![],
         turn_id: TURN,
         mode: SessionMode::Build,
         notice: Box::new(job_notice(Continuation)),
@@ -97,6 +98,7 @@ fn job_continuation_admission_is_mode_tagged_quiescent_and_never_binds_to_submit
 
     let mut submit = pending();
     let result = submit.reduce(E::Job(JobEvent::ContinuationStarted {
+        delivery: vec![],
         turn_id: TURN,
         mode: SessionMode::Build,
         notice: Box::new(job_notice(Continuation)),
@@ -284,6 +286,74 @@ fn start(model: &mut SessionModel) -> crate::Reduction {
         references: Vec::new(),
     }))
 }
+#[test]
+fn stopped_jobs_feedback_is_local_counted_and_only_for_accepted_cancellation() {
+    use zevria_foundation::{CommandJobId, CommandJobNoticeKind::Update, CommandJobStatus};
+    let mut model = pending();
+    start(&mut model);
+    let mut job = job_notice(Update).jobs()[0].clone();
+    let done = job.status.clone();
+    job.status = CommandJobStatus::Running;
+    job.finished_at = None;
+    let update = |job| E::Job(JobEvent::Updated { job: Box::new(job) });
+    model.reduce(update(job.clone()));
+    let mut other = job.clone();
+    other.id = CommandJobId::new("job-other");
+    model.reduce(update(other.clone()));
+    model.reduce(E::Turn(TurnEvent::Cancelled {
+        turn_id: TurnId::new(99),
+    }));
+    assert!(model.stopped_jobs_feedback().is_none());
+    model.reduce(E::Turn(TurnEvent::Cancelled { turn_id: TURN }));
+    assert_eq!(
+        model.stopped_jobs_feedback().as_deref(),
+        Some("Agent stopped · 2 background commands still running")
+    );
+    assert!(
+        matches!(model.conversation.history().last(),Some(HistoryEntry::Error(text)) if text == crate::blocks::TURN_CANCELLED)
+    );
+    other.status = done.clone();
+    model.reduce(update(other));
+    assert_eq!(
+        model.stopped_jobs_feedback().as_deref(),
+        Some("Agent stopped · 1 background command still running")
+    );
+    model.jobs_inspector_mut().close();
+    assert!(model.stopped_jobs_feedback().is_some());
+    job.status = done;
+    model.reduce(update(job));
+    assert!(model.stopped_jobs_feedback().is_none());
+}
+
+#[test]
+fn job_delivery_metadata_does_not_leak_into_history_or_copy() {
+    use zevria_foundation::CommandJobNoticeKind::Update;
+    use zevria_session_api::JobOutputDelivery;
+    let notice = job_notice(Update);
+    let mut model = pending();
+    start(&mut model);
+    model.reduce(E::Job(JobEvent::Reported {
+        turn_id: TURN,
+        notice: Box::new(notice.clone()),
+        delivery: vec![JobOutputDelivery::StatusOnly],
+    }));
+    let HistoryEntry::JobNotice(live, _) = model.conversation.history().last().unwrap() else {
+        panic!()
+    };
+    let (rows, _) = live.rows();
+    assert_eq!(rows[0].delivery_label(), Some("Status only"));
+    assert_eq!(crate::jobs::JobSummary::new(&rows).first_failure, Some(0));
+    assert_eq!(live.text(), notice.text());
+    model.restore_transcript(vec![
+        zevria_transcript::transcript::TranscriptItem::CommandJobNotice(Box::new(notice)),
+    ]);
+    let HistoryEntry::JobNotice(restored, _) = model.conversation.history().last().unwrap() else {
+        panic!()
+    };
+    assert!(restored.restored());
+    assert_eq!(restored.rows().0[0].delivery, None);
+}
+
 fn artifact() -> PlanArtifact {
     PlanArtifact {
         version: PlanVersion {

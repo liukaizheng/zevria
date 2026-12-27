@@ -68,7 +68,7 @@ async fn registration_cancellation_rolls_back_and_terminal_state_precedes_backpr
         !task.is_finished(),
         "only frontend publication should be blocked"
     );
-    jobs.mark_reported(&id);
+    jobs.take_unread(&id).unwrap();
     assert!(jobs.pending_completions().is_empty());
     receiver.recv().await.unwrap();
     task.await.unwrap();
@@ -261,8 +261,8 @@ async fn listing_keeps_unread_completions_pending_and_pinned() {
         .register("empty".into(), None, CommandJobMode::Background, None)
         .await
         .unwrap();
-    jobs.mark_listed(&CommandJobId::new("unknown"));
-    jobs.mark_listed(&empty.snapshot().id);
+    listed(&jobs, &CommandJobId::new("unknown"));
+    listed(&jobs, &empty.snapshot().id);
     assert_eq!(
         jobs.snapshot(&empty.snapshot().id).unwrap().status,
         CommandJobStatus::Running
@@ -277,14 +277,14 @@ async fn listing_keeps_unread_completions_pending_and_pinned() {
             signal: None,
         })
         .await;
-        jobs.mark_listed(&job.snapshot().id);
+        listed(&jobs, &job.snapshot().id);
     }
     let pending = jobs.pending_completions();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].snapshot.id, unread.snapshot().id);
     assert!(pending[0].output_detached());
-    jobs.acknowledge_completions(&[(unread.snapshot().id, false)]);
-    jobs.mark_listed(&unread.snapshot().id);
+    pending[0].reserve().unwrap().status_only().commit();
+    listed(&jobs, &unread.snapshot().id);
     for _ in 0..=jobs.limits().retained_finished {
         let job = jobs
             .register("later".into(), None, CommandJobMode::Background, None)
@@ -296,7 +296,7 @@ async fn listing_keeps_unread_completions_pending_and_pinned() {
             signal: None,
         })
         .await;
-        jobs.mark_listed(&job.snapshot().id);
+        listed(&jobs, &job.snapshot().id);
     }
     assert!(jobs.pending_completions().is_empty());
     assert!(jobs.snapshot(&unread.snapshot().id).is_ok());
@@ -304,7 +304,7 @@ async fn listing_keeps_unread_completions_pending_and_pinned() {
         jobs.take_unread(&unread.snapshot().id).unwrap().0.head,
         "still unread"
     );
-    jobs.mark_listed(&unread.snapshot().id);
+    listed(&jobs, &unread.snapshot().id);
     // Releasing the pin makes this oldest job evictable at the next overflow.
     let next = jobs
         .register("overflow".into(), None, CommandJobMode::Background, None)
@@ -415,4 +415,10 @@ fn incremental_utf8_and_lossy_frontend_tails_stay_bounded() {
     let mut buffer = StreamBuffer::new(32_768);
     buffer.append(&vec![0xff; 32_768]);
     assert!(buffer.tail_preview(8192).len() <= 8192);
+}
+
+fn listed(jobs: &CommandJobs, id: &CommandJobId) {
+    if let Some(receipt) = jobs.prepare_listing(id) {
+        receipt.commit();
+    }
 }

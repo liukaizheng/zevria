@@ -146,11 +146,13 @@ impl CommandTool {
             let snapshot = job.snapshot();
             if snapshot.status.is_terminal() {
                 guard.armed = false;
-                self.jobs.mark_reported(&snapshot.id);
-                let streams = job.retained();
-                let note = job
-                    .output_detached()
-                    .then_some(render::DETACHED_OUTPUT_NOTE);
+                let read = job.read();
+                // A capture failure returns only its diagnostic, not the streams.
+                if !matches!(snapshot.status, CommandJobStatus::Failed { .. }) {
+                    context.effects.job_reads.extend(read.receipt);
+                }
+                let streams = read.streams;
+                let note = read.output_detached.then_some(render::DETACHED_OUTPUT_NOTE);
                 if matches!(snapshot.status, CommandJobStatus::Exited { .. }) {
                     return Ok(render::foreground_result(&snapshot, &streams, note));
                 }
@@ -177,9 +179,11 @@ impl CommandTool {
                 guard.armed = false;
                 job.publish_mode_change().await;
                 attach_job(context, &job, CommandJobDisposition::MovedToBackground);
+                let read = job.read();
+                context.effects.job_reads.extend(read.receipt);
                 return Ok(render::job_report(
-                    &snapshot,
-                    &job.take_unread(),
+                    &read.snapshot,
+                    &read.streams,
                     Some(render::MOVED_TO_BACKGROUND_NOTE),
                 ));
             }

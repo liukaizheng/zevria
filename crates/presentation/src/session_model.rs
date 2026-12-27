@@ -109,6 +109,7 @@ pub struct SessionModel {
     is_linked_build: bool,
     has_implementation_approval: bool,
     jobs: crate::jobs::JobsInspector,
+    stopped_with_jobs: bool,
     pending_edit: Option<PendingEdit>,
     pending_prompt: Option<PromptPreview>,
     /// The latest local acceptance can beat the first render. Its probe belongs
@@ -143,6 +144,16 @@ impl SessionModel {
     pub fn running_job_count(&self) -> usize {
         self.jobs.running_count()
     }
+    /// Transient root feedback; deliberately not a transcript entry.
+    pub fn stopped_jobs_feedback(&self) -> Option<String> {
+        let count = self.running_job_count();
+        (self.stopped_with_jobs && count > 0).then(|| {
+            format!(
+                "Agent stopped · {count} background command{} still running",
+                if count == 1 { "" } else { "s" }
+            )
+        })
+    }
     pub fn job_for_call(&self, call: &str) -> Option<&zevria_foundation::CommandJobSnapshot> {
         self.jobs.job_for_call(call)
     }
@@ -170,16 +181,16 @@ impl SessionModel {
             SessionEvent::Job(JobEvent::ContinuationChanged { mode }) => {
                 if self.scope.is_root() { self.continuation_offer = mode; }
             }
-            SessionEvent::Job(JobEvent::ContinuationStarted { turn_id, mode, notice }) => {
+            SessionEvent::Job(JobEvent::ContinuationStarted { turn_id, mode, notice, delivery }) => {
                 if self.session.start_job_continuation(turn_id, mode).is_none() { return effects; }
                 self.continuation_offer = None;
                 effects.accepted = self.session.operation_kind();
                 let turn = self.conversation.allocate_turn();
                 self.session.bind_display_turn(turn);
-                self.conversation.push_job_notice(*notice, Some(crate::presentation::NativeHeader::Prompt(turn)));
+                self.conversation.push_job_notice(crate::jobs::NoticeProjection::live(*notice,delivery), Some(crate::presentation::NativeHeader::Prompt(turn)));
             }
-            SessionEvent::Job(JobEvent::Reported { turn_id, notice }) => {
-                if self.session.progress(turn_id) { self.conversation.push_job_notice(*notice, None); }
+            SessionEvent::Job(JobEvent::Reported { turn_id, notice, delivery }) => {
+                if self.session.progress(turn_id) { self.conversation.push_job_notice(crate::jobs::NoticeProjection::live(*notice,delivery), None); }
             }
             SessionEvent::EngineIdle => self.session.observe_engine_idle(),
             SessionEvent::Turn(TurnEvent::ResponseAttemptUpdated { turn_id, attempt }) => {
@@ -538,6 +549,7 @@ impl SessionModel {
                 };
                 self.pending_edit = None;
                 effects.settled = Some((kind, Settlement::Cancelled));
+                self.stopped_with_jobs = self.scope.is_root() && self.running_job_count()>0;
                 if kind.is_plan_decision() {
                     self.workflow.restore_dialog_after_failure();
                 }
@@ -563,6 +575,9 @@ impl SessionModel {
                     self.session.retry(turn_id, attempt, retry_after, retrying_for, error);
                 }
             }
+        }
+        if effects.accepted.is_some() || self.running_job_count() == 0 {
+            self.stopped_with_jobs = false;
         }
         effects
     }
@@ -821,6 +836,7 @@ impl SessionModel {
     pub fn restore_transcript(&mut self, items: Vec<TranscriptItem>) {
         self.session.reset_for_restore();
         self.jobs.disconnect();
+        self.stopped_with_jobs = false;
         if self.scope.is_root() {
             let history = zevria_transcript::command_history::command_history(&items);
             self.jobs.replace_history(history.records);
@@ -1165,6 +1181,7 @@ impl SessionModel {
     pub fn disconnected(&mut self) -> Reduction {
         self.session.set_mcp_loading(false);
         self.jobs.disconnect();
+        self.stopped_with_jobs = false;
         if let Some((id, _)) = self.session.mode_selection() {
             let id = id.to_owned();
             return Reduction {

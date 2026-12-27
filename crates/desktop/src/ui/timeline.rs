@@ -17,7 +17,7 @@ use zevria_presentation::{
     compaction::{CompactionEntry, CompactionIssue},
     conversation::{ConversationState, HistoryEntry, ToolCallStatus},
     fold::FoldState,
-    jobs::{JobsInspector, NoticeJobRow, structured_notice_rows},
+    jobs::{JobsInspector, NoticeJobRow},
     status_icon::StatusIcon,
 };
 
@@ -381,9 +381,13 @@ impl TimelineRow {
         }
     }
 
+    pub fn is_current_notice(&self) -> bool {
+        self.phase != Phase::Restored && matches!(self.data.kind, BlockKind::Jobs { .. })
+    }
+
     pub fn default_expanded(&self) -> bool {
         match &self.data.kind {
-            BlockKind::Jobs { .. } => self.phase != Phase::Restored,
+            BlockKind::Jobs { .. } => false,
             _ => self.data.default_expanded(),
         }
     }
@@ -927,7 +931,7 @@ fn project_entry(
             )]
         }
         HistoryEntry::JobNotice(notice, _) => {
-            let (finished, running) = structured_notice_rows(notice);
+            let (finished, running) = notice.rows();
             let mut data = BlockData::new(
                 format!("{key}-jobs-{stamp}"),
                 index,

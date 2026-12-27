@@ -146,6 +146,18 @@ mod native {
             });
         std::fs::create_dir_all(&directory)?;
         let light = zevria_theme::ZEVRIA_GRAPHITE_LIGHT;
+        if std::env::var_os("ZEVRIA_DESKTOP_GALLERY_JOBS_ONLY").is_some() {
+            for width in [720., 1240.] {
+                capture(
+                    Scene::Jobs,
+                    width,
+                    840.,
+                    zevria_theme::ZEVRIA_GRAPHITE,
+                    &directory.join(format!("jobs-{width}.png")),
+                )?;
+            }
+            return Ok(());
+        }
         if std::env::var_os("ZEVRIA_DESKTOP_GALLERY_COMPACTION_ONLY").is_some() {
             for (width, height) in [(720., 520.), (1240., 840.)] {
                 for (suffix, theme) in [("", zevria_theme::ZEVRIA_GRAPHITE), ("-light", light)] {
@@ -1603,10 +1615,10 @@ references: Vec::new(), }), cx);
             for (key, command, age, mode, finished) in [
                 ("517cd1", "npm run build", 57, CommandJobMode::Background, true),
                 ("5b9ef6", "tail -f /tmp/release-trace.log", 44, CommandJobMode::Background, false),
-                ("db03c8", "rtk cargo test --release -p zevria-presentation", 42, CommandJobMode::Foreground, false),
+                ("db03c8", "rtk cargo test --release -p zevria-presentation", 42, CommandJobMode::Background, true),
             ] {
                 let started_at = now - Duration::from_secs(age);
-                let status = if finished { CommandJobStatus::Exited { code: Some(0), success: true, signal: None } } else { CommandJobStatus::Running };
+                let status = if finished { let success=key=="517cd1"; CommandJobStatus::Exited { code: Some(if success {0} else {101}), success, signal: None } } else { CommandJobStatus::Running };
                 let call_id = format!("call-{key}");
                 let snapshot = CommandJobSnapshot { id: CommandJobId::new(format!("job-{key}")),
                     call_id: Some(call_id.clone()), command: command.into(), mode, status, started_at,
@@ -1620,17 +1632,18 @@ references: Vec::new(), }), cx);
                 snapshots.push(snapshot);
             }
             let text = format!(
-                "Command job update: these background jobs finished.\n\n{}\n<stdout>\nBuild succeeded (0 warnings)\nBundled the native desktop assets\n</stdout>\n\nStill running:\n{}",
+                "Command job update: these background jobs finished.\n\n{}\n<stdout>\nBuild succeeded (0 warnings)\nBundled the native desktop assets\n</stdout>\n\n{}\n<stderr>\nerror: job history regression\n</stderr>\n\nStill running:\n{}",
                 zevria_foundation::command_job_line_at(&snapshots[0], now),
+                zevria_foundation::command_job_line_at(&snapshots[2], now),
                 zevria_foundation::command_job_line_at(&snapshots[1], now),
             );
             let notice = CommandJobNotice::new(
                 CommandJobNoticeKind::Update,
-                vec![snapshots[0].clone()],
+                vec![snapshots[0].clone(),snapshots[2].clone()],
                 vec![snapshots[1].clone()],
                 text,
             ).with_reported_at(now);
-            c.fixture_event(E::Job(JobEvent::Reported { turn_id, notice: Box::new(notice) }), cx);
+            c.fixture_event(E::Job(JobEvent::Reported { turn_id, notice: Box::new(notice), delivery: vec![zevria_session_api::JobOutputDelivery::Included;2] }), cx);
             c.toggle_jobs(cx);
             for _ in 0..2 {
                 let SessionCommand::Control(ControlCommand::Command(request)) = receiver.try_recv()? else {

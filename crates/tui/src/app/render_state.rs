@@ -366,6 +366,11 @@ impl App {
         });
         let status = StatusBarView {
             jobs: running_jobs,
+            stopped_jobs: if pane.is_root() {
+                model.stopped_jobs_feedback()
+            } else {
+                None
+            },
             subtasks: if pane.is_root() { *active_subtasks } else { 0 },
             side_chats: if pane.is_root() { *side_chat_count } else { 0 },
             primary,

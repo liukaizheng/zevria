@@ -159,12 +159,14 @@ fn job_notice_is_a_compact_system_block_without_stream_output() {
     );
     let mut app = App::new();
     app.reduce_without_effects(SessionEvent::Job(JobEvent::ContinuationStarted {
+        delivery: vec![],
         turn_id: TEST_TURN_ID,
         mode: SessionMode::Build,
         notice: Box::new(notice),
     }));
     let text = rendered_text(&mut app, 100, 24);
     assert!(text.contains("Background jobs finished"));
+    assert!(text.contains("Agent resumed automatically"));
     assert!(text.contains("✗ exited 1 · 0.0s · sleep 5; false"));
     assert!(!text.contains("hidden stream output"));
     assert!(matches!(

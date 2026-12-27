@@ -335,7 +335,13 @@ pub(super) fn stop_turn_button(
     cx: &App,
 ) -> ActionButton {
     let t = palette(cx);
-    let label = if stopping { "Stopping" } else { "Stop" };
+    let label = if stopping {
+        "Stopping"
+    } else if side_chat {
+        "Stop"
+    } else {
+        "Stop turn"
+    };
     let accessible = if stopping {
         "Stopping turn"
     } else if side_chat {
@@ -1023,6 +1029,44 @@ impl DesktopWindow {
                 style::Measure::column()
                     .id("composer-column")
                     .test_support()
+                    .when_some(
+                        self.controller
+                            .read(cx)
+                            .model()
+                            .root
+                            .stopped_jobs_feedback()
+                            .filter(|_| self.controller.read(cx).can_inspect_jobs()),
+                        |column, text| {
+                            column.child(
+                                div()
+                                    .id("stopped-jobs-feedback")
+                                    .test_support()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(style::SPACE_M))
+                                    .mb(px(style::SPACE_S))
+                                    .child(
+                                        style::meta()
+                                            .min_w_0()
+                                            .text_color(t.text.secondary)
+                                            .child(style::observed_text(text)),
+                                    )
+                                    .child(
+                                        Button::new("stopped-jobs")
+                                            .ghost()
+                                            .small()
+                                            .label("Jobs")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.controller.update(cx, |c, cx| {
+                                                    if !c.model().jobs_panel_visible() {
+                                                        c.toggle_jobs(cx)
+                                                    }
+                                                });
+                                            })),
+                                    ),
+                            )
+                        },
+                    )
                     .children(queue_tray.map(|tray| div().mb(px(style::SPACE_S)).child(tray)))
                     .child(field),
             )

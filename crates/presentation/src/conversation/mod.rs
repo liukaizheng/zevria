@@ -171,7 +171,7 @@ pub enum HistoryEntry {
     PlanHandoff(PlanHandoff, Option<NativeHeader>),
     ImplementationReviewStart(ImplementationReviewStart),
     ImplementationFix(ImplementationFixHistory),
-    JobNotice(zevria_foundation::CommandJobNotice, Option<NativeHeader>),
+    JobNotice(crate::jobs::NoticeProjection, Option<NativeHeader>),
     Ensemble(EnsembleHistory),
     Compaction(crate::compaction::CompactionEntry),
     CompactionIssue(crate::compaction::CompactionIssue),
@@ -1044,7 +1044,7 @@ impl ConversationState {
 
     pub fn push_job_notice(
         &mut self,
-        notice: zevria_foundation::CommandJobNotice,
+        notice: crate::jobs::NoticeProjection,
         header: Option<NativeHeader>,
     ) {
         self.push_entry(HistoryEntry::JobNotice(notice, header));

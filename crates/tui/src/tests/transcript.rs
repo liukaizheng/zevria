@@ -422,7 +422,7 @@ fn job_notice_rows_hide_routing_and_copy_exact_notice_text() {
         exact.into(),
     );
     let mut app = App::new();
-    app.seed_history_entry(HistoryEntry::JobNotice(notice, None));
+    app.seed_history_entry(HistoryEntry::JobNotice(notice.into(), None));
     app.select_for_test(cursor(0, 0));
     let rendered = rendered_text(&mut app, 120, 16);
     assert!(rendered.contains("cargo test"));

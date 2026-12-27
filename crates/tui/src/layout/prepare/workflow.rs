@@ -57,44 +57,70 @@ pub(crate) fn render_plan_handoff(
 }
 
 pub(crate) fn render_job_notice(
-    notice: &zevria_foundation::CommandJobNotice,
+    notice: &zevria_presentation::jobs::NoticeProjection,
     header: Option<NativeHeader>,
     lines: &mut Vec<Line<'static>>,
     wrap_width: u16,
     folded: FoldMode,
 ) -> RowRange {
+    use zevria_presentation::jobs::{JobSummary, NoticeJobRow, RESUMED};
+    let (finished, running) = notice.rows();
+    let summary = JobSummary::new(&finished);
     let mut title = role_header("Background jobs finished", theme().roles.system);
     append_native_header(&mut title, header);
     lines.push(title);
     let start = lines.len();
-    let (finished, running) = zevria_presentation::jobs::notice_rows(notice);
     let muted = Style::new().fg(theme().text.muted);
-    let job_line = |row: zevria_presentation::jobs::JobRow, at_notice: bool| {
+    if finished.len() > 1 {
+        lines.push(Line::styled(
+            summary.title(),
+            Style::new().fg(theme().text.secondary),
+        ));
+    }
+    if notice.kind() == zevria_foundation::CommandJobNoticeKind::Continuation {
+        lines.push(Line::styled(RESUMED, muted));
+    }
+    let job_line = |row: &NoticeJobRow, at_notice: bool| {
         let (icon, status) = if at_notice || row.icon == StatusIcon::Running {
             (StatusIcon::Pending, "was running")
         } else {
             (row.icon, row.status.as_str())
         };
-        let mut meta = String::new();
-        if let Some(duration) = row.duration {
-            meta.push_str(&format!(" · {duration}"));
-        }
-        meta.push_str(&format!(" · {}", row.command.text));
+        let duration = row
+            .recorded_duration
+            .as_ref()
+            .map(|d| format!(" · {d}"))
+            .unwrap_or_default();
+        let delivery = row
+            .delivery_label()
+            .map(|s| format!(" · {s}"))
+            .unwrap_or_default();
         Line::from(vec![
             Span::styled(
                 format!("{} {status}", icon.glyph(0)),
                 Style::new().fg(crate::jobs::job_ink(icon)),
             ),
-            Span::styled(meta, muted),
+            Span::styled(
+                format!("{duration} · {}{delivery}", row.command.text),
+                muted,
+            ),
         ])
     };
-    lines.extend(finished.into_iter().map(|row| job_line(row, false)));
+    // Keep the first failure in the folded preview; copy always uses the original notice.
+    if let Some(index) = summary.first_failure {
+        lines.push(job_line(&finished[index], false));
+    }
+    for (i, row) in finished.iter().enumerate() {
+        if Some(i) != summary.first_failure {
+            lines.push(job_line(row, false));
+        }
+    }
     if !running.is_empty() {
         lines.push(Line::styled(
             "Also running at the time:",
             Style::new().fg(theme().text.secondary),
         ));
-        lines.extend(running.into_iter().map(|row| job_line(row, true)));
+        lines.extend(running.iter().map(|row| job_line(row, true)));
     }
     fold_body_rows(lines, start, wrap_width, None, None, None, folded);
     RowRange::new(

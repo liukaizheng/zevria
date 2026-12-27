@@ -509,10 +509,14 @@ impl BlockView {
             return None;
         }
         match &self.data.kind {
-            BlockKind::Jobs { finished, .. } if finished.len() == 1 => self
-                .jobs_inspector(cx)?
-                .entry(&finished[0].id)
-                .map(|job| job.id()),
+            BlockKind::Jobs { finished, .. }
+                if finished.len() == 1 && finished[0].icon != StatusIcon::Failed =>
+            {
+                let jobs = self.jobs_inspector(cx)?;
+                self.notice_inspectable(jobs, &finished[0])
+                    .then(|| jobs.entry(&finished[0].id).map(|job| job.id()))
+                    .flatten()
+            }
             BlockKind::Step(Step::Tool(tool)) => self
                 .jobs_inspector(cx)?
                 .entry(tool.job_id.as_ref()?)

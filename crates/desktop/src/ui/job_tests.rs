@@ -950,6 +950,7 @@ fn job_notice_copies_original_model_visible_text(cx: &mut TestAppContext) {
     event(
         &controller,
         E::Job(JobEvent::Reported {
+            delivery: vec![],
             turn_id: TURN,
             notice: Box::new(CommandJobNotice::new(
                 CommandJobNoticeKind::Update,
@@ -973,6 +974,97 @@ fn job_notice_copies_original_model_visible_text(cx: &mut TestAppContext) {
                 .as_deref(),
             Some(text)
         );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn collapsed_failure_opens_the_right_output_and_cancel_feedback_is_local(cx: &mut TestAppContext) {
+    let (window, desktop, controller, _) = setup_at_size(cx, 720., 840.);
+    event(
+        &controller,
+        E::Turn(TurnEvent::Started {
+            turn_id: TURN,
+            mode: SessionMode::Build,
+            message: Message::user("Run checks"),
+            file_selections: Default::default(),
+            references: vec![],
+        }),
+        cx,
+    );
+    let running = job("watch", CommandJobMode::Background);
+    let failed = exited(job("check", CommandJobMode::Background), 101);
+    for snapshot in [&running, &failed] {
+        event(
+            &controller,
+            E::Job(JobEvent::Updated {
+                job: Box::new(snapshot.clone()),
+            }),
+            cx,
+        );
+    }
+    event(
+        &controller,
+        E::Job(JobEvent::Reported {
+            turn_id: TURN,
+            notice: Box::new(notice_fixture(failed.clone(), running.clone())),
+            delivery: vec![zevria_session_api::JobOutputDelivery::Included],
+        }),
+        cx,
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let row = &notice_rows(&desktop, cx)[0];
+        assert!(!row.expanded);
+        assert!(painted(window, "Notice · Build trace"));
+        assert!(window.try_find("notice-resumed").is_none());
+        let focus = desktop
+            .read(cx)
+            .transcript
+            .read(cx)
+            .test_focus(&row.data.key, cx);
+        window.focus(&focus, cx);
+        for _ in 0..5 {
+            if window.find("notice-show-in-jobs").focused() == Some(true) {
+                break;
+            }
+            window.press("tab", cx);
+        }
+        assert_eq!(window.find("notice-show-in-jobs").focused(), Some(true));
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    controller.read_with(cx, |c, _| {
+        assert_eq!(
+            c.model().root.jobs_inspector().inspected(),
+            Some(&failed.id)
+        )
+    });
+    controller.update(cx, |c, cx| c.toggle_jobs(cx));
+    event(
+        &controller,
+        E::Turn(TurnEvent::Cancelled { turn_id: TURN }),
+        cx,
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("stopped-jobs-feedback").visible());
+        window.click("stopped-jobs", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    controller.read_with(cx, |c, _| assert!(c.model().jobs_panel_visible()));
+    event(
+        &controller,
+        E::Job(JobEvent::Updated {
+            job: Box::new(exited(running, 0)),
+        }),
+        cx,
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("stopped-jobs-feedback").is_none());
     })
     .unwrap();
 }
@@ -1090,6 +1182,7 @@ fn live_notice_settles_without_history_changes_or_collapsing(cx: &mut TestAppCon
     event(
         &controller,
         E::Job(JobEvent::Reported {
+            delivery: vec![],
             turn_id: TURN,
             notice: Box::new(
                 notice_fixture(done.clone(), running.clone())
@@ -1099,6 +1192,13 @@ fn live_notice_settles_without_history_changes_or_collapsing(cx: &mut TestAppCon
         cx,
     );
     let row_id = format!("notice-row-running-{}", running.id);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("block-disclosure").expanded(), Some(false));
+        window.click("block-disclosure", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
     paths.borrow_mut().clear();
     let key = cx
         .update_window(window.into(), |_, window, cx| {
@@ -1287,11 +1387,18 @@ fn plan_review_hides_notice_inspection_without_hiding_stop(cx: &mut TestAppConte
     event(
         &controller,
         E::Job(JobEvent::Reported {
+            delivery: vec![],
             turn_id: TURN,
             notice: Box::new(notice_fixture(exited(running.clone(), 0), running.clone())),
         }),
         cx,
     );
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("block-disclosure", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(window.find("notice-finished-heading").visible());
@@ -1432,7 +1539,7 @@ fn continuation_notice_summarizes_multiple_jobs_and_expands_captured_output(
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(window.find("notice-resumed").visible());
-        assert!(painted(window, "2 finished · 1 failed"));
+        assert!(painted(window, "1 failed · 1 succeeded"));
         assert_eq!(window.find("block-disclosure").expanded(), Some(false));
         window.click("block-disclosure", cx);
     })
@@ -1491,6 +1598,7 @@ fn resumed_session_keeps_old_notice_folded_when_new_notice_arrives(cx: &mut Test
     event(
         &controller,
         E::Job(JobEvent::Reported {
+            delivery: vec![],
             turn_id: TURN,
             notice: Box::new(fixture("new")),
         }),
@@ -1502,7 +1610,7 @@ fn resumed_session_keeps_old_notice_folded_when_new_notice_arrives(cx: &mut Test
         assert_eq!(old.phase, Phase::Restored);
         assert!(!old.expanded);
         assert_ne!(new.phase, Phase::Restored);
-        assert!(new.expanded);
+        assert!(!new.expanded);
         assert_eq!(
             window
                 .within(old.data.key.clone())
@@ -1515,7 +1623,7 @@ fn resumed_session_keeps_old_notice_folded_when_new_notice_arrives(cx: &mut Test
                 .within(new.data.key.clone())
                 .find("block-disclosure")
                 .expanded(),
-            Some(true)
+            Some(false)
         );
     })
     .unwrap();
@@ -1637,6 +1745,13 @@ fn returned_background_command_ticks_settles_and_restores_static(cx: &mut TestAp
     ] {
         event(&controller, update, cx);
     }
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("block-disclosure").expanded(), Some(false));
+        window.click("block-disclosure", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
     paths.borrow_mut().clear();
     let key = cx
         .update_window(window.into(), |_, window, cx| {

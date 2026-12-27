@@ -63,7 +63,10 @@ impl CommandStatusTool {
                     CommandJobEntry::Runtime(job) => {
                         lines.push(render::job_line(job));
                         if job.status.is_terminal() {
-                            self.jobs.mark_listed(&job.id);
+                            context
+                                .effects
+                                .job_reads
+                                .extend(self.jobs.prepare_listing(&job.id));
                         }
                     }
                 }
@@ -103,17 +106,7 @@ impl CommandStatusTool {
                 return Err(CommandError::Cancelled { output: "Status wait cancelled; the command job is still running or has completed independently.".into() });
             }
         }
-        let snapshot = job.snapshot();
-        let streams = job.take_unread();
-        if snapshot.status.is_terminal() {
-            self.jobs.mark_reported(&snapshot.id);
-        }
-        Ok(render::job_report(
-            &snapshot,
-            &streams,
-            job.output_detached()
-                .then_some(render::DETACHED_OUTPUT_NOTE),
-        ))
+        Ok(report_read(context, job.read()))
     }
 }
 impl Tool for CommandStatusTool {
@@ -163,4 +156,13 @@ impl Tool for CommandStatusTool {
 }
 pub(crate) fn job_error(error: impl std::fmt::Display) -> CommandError {
     CommandError::Job(error.to_string())
+}
+
+pub(crate) fn report_read(context: &mut ToolContext, read: zevria_session_api::JobRead) -> String {
+    context.effects.job_reads.extend(read.receipt);
+    render::job_report(
+        &read.snapshot,
+        &read.streams,
+        read.output_detached.then_some(render::DETACHED_OUTPUT_NOTE),
+    )
 }

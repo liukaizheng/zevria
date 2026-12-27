@@ -1,6 +1,6 @@
 //! Append-only completion delivery and engine-owned continuation eligibility.
 use crate::session::SessionEngine;
-use crate::session::kernel::records::{RecordChange, TurnAnchor, recoverable};
+use crate::session::kernel::records::{RecordChange, RecordError, TurnAnchor};
 use crate::session::kernel::state::EnginePhase;
 use crate::session::turn::execution::{AcceptedKind, AcceptedTurn, Failure, Rejection};
 use crate::session::workflow::plan::{PlanSubmissionGate, workflow_transition_for_mode};
@@ -14,10 +14,16 @@ use zevria_transcript::SessionReplayError;
 use zevria_transcript::transcript::TranscriptItem;
 
 use zevria_foundation::{
-    COMMAND_STATUS_TOOL_NAME, CommandJobId, CommandJobNotice, CommandJobNoticeKind,
-    CommandJobSnapshot, CommandJobStatus, command_job_line_at,
+    COMMAND_STATUS_TOOL_NAME, CommandJobNotice, CommandJobNoticeKind, CommandJobSnapshot,
+    CommandJobStatus, command_job_line_at,
 };
-use zevria_session_api::{PendingCompletion, command_render};
+use zevria_session_api::{DeliveryReceipt, JobOutputDelivery, PendingCompletion, command_render};
+
+struct PreparedNotice {
+    notice: CommandJobNotice,
+    delivery: Vec<JobOutputDelivery>,
+    receipts: Vec<DeliveryReceipt>,
+}
 
 pub(in crate::session) struct JobFollowState {
     pub(in crate::session) limit: u32,
@@ -53,7 +59,7 @@ impl JobFollowState {
         kind: CommandJobNoticeKind,
         completions: &[PendingCompletion],
         running: Vec<CommandJobSnapshot>,
-    ) -> (CommandJobNotice, Vec<(CommandJobId, bool)>) {
+    ) -> Option<PreparedNotice> {
         let reported_at = SystemTime::now();
         let mut text = match kind {
             CommandJobNoticeKind::Update => "Command job update: these background jobs finished.",
@@ -61,15 +67,17 @@ impl JobFollowState {
         }.to_owned();
         let mut remaining = 32 * 1024usize;
         let mut first_followed = true;
-        let mut acknowledgements = Vec::new();
+        let mut receipts = Vec::new();
+        let mut delivery = Vec::new();
         for completion in completions {
+            let receipt = completion.reserve()?;
             text.push_str("\n\n");
             text.push_str(&command_job_line_at(&completion.snapshot, reported_at));
             if completion.output_detached() {
                 text.push_str("\nnote: ");
                 text.push_str(command_render::DETACHED_OUTPUT_NOTE);
             }
-            let mut consumed = false;
+            let mut output = JobOutputDelivery::StatusOnly;
             if self.is_followed(completion) {
                 let (stdout, stderr) = completion.unread_bytes();
                 // Lossy UTF-8 can expand each raw byte to three bytes. Include
@@ -93,13 +101,24 @@ impl JobFollowState {
                         text.push('\n');
                         text.push_str(&blocks);
                     }
-                    consumed = true;
+                    output = if blocks.is_empty() {
+                        JobOutputDelivery::NoNewOutput
+                    } else {
+                        JobOutputDelivery::Included
+                    };
                 } else {
+                    output = JobOutputDelivery::BudgetOmitted;
                     text.push_str("\nnote: output not included; use command_status to read it");
                 }
                 first_followed = false;
             }
-            acknowledgements.push((completion.snapshot.id.clone(), consumed));
+            delivery.push(output);
+            receipts.push(match output {
+                JobOutputDelivery::StatusOnly | JobOutputDelivery::BudgetOmitted => {
+                    receipt.status_only()
+                }
+                JobOutputDelivery::Included | JobOutputDelivery::NoNewOutput => receipt,
+            });
         }
         if !running.is_empty() {
             text.push_str("\n\nStill running:");
@@ -111,16 +130,17 @@ impl JobFollowState {
         if kind == CommandJobNoticeKind::Continuation {
             text.push_str("\n\nEvaluate these results against the conversation so far. Continue any work they affect; otherwise report them briefly. Do not start unrelated work.");
         }
-        (
-            CommandJobNotice::new(
+        Some(PreparedNotice {
+            notice: CommandJobNotice::new(
                 kind,
                 completions.iter().map(|c| c.snapshot.clone()).collect(),
                 running,
                 text,
             )
             .with_reported_at(reported_at),
-            acknowledgements,
-        )
+            delivery,
+            receipts,
+        })
     }
 }
 
@@ -149,17 +169,31 @@ impl<P: ModelProvider> SessionEngine<P> {
         if completions.is_empty() {
             return Ok(());
         }
-        let (notice, ack) = self.capabilities.job_follow.render_notice(
+        let Some(PreparedNotice {
+            notice,
+            delivery,
+            receipts,
+        }) = self.capabilities.job_follow.render_notice(
             CommandJobNoticeKind::Update,
             &completions,
             jobs.running_model_jobs(),
+        )
+        else {
+            return Ok(());
+        };
+        if progress.turn().is_cancelled() {
+            return Ok(());
+        }
+        let result = self.record_job_results(
+            TranscriptItem::CommandJobNotice(Box::new(notice.clone())),
+            receipts,
         );
-        let persistence = recoverable(
-            self.record_completed(TranscriptItem::CommandJobNotice(Box::new(notice.clone()))),
-        )?;
-        // push_completed keeps completed evidence in memory on degraded writes.
+        let persistence = match result {
+            Ok(_) => None,
+            Err(RecordError::Degraded(error)) => Some(error),
+            Err(error) => return Err(error.into()),
+        };
         self.context.invalidate_prepared_count();
-        jobs.acknowledge_completions(&ack);
         if let Some(error) = persistence {
             self.persistence_failed(&error, progress.events()).await?;
         }
@@ -168,6 +202,7 @@ impl<P: ModelProvider> SessionEngine<P> {
             .send(SessionEvent::Job(JobEvent::Reported {
                 turn_id: progress.turn().id,
                 notice: Box::new(notice),
+                delivery,
             }))
             .await;
         Ok(())
@@ -266,11 +301,21 @@ impl<P: ModelProvider> SessionEngine<P> {
             .clone()
             .expect("eligible jobs");
         let completions = jobs.pending_completions();
-        let (notice, ack) = self.capabilities.job_follow.render_notice(
-            CommandJobNoticeKind::Continuation,
-            &completions,
-            jobs.running_model_jobs(),
-        );
+        let PreparedNotice {
+            notice,
+            delivery,
+            receipts,
+        } = self
+            .capabilities
+            .job_follow
+            .render_notice(
+                CommandJobNoticeKind::Continuation,
+                &completions,
+                jobs.running_model_jobs(),
+            )
+            .ok_or_else(|| {
+                Rejection::Rejected("background result is already being delivered".into())
+            })?;
         let mut records = vec![TranscriptItem::CommandJobNotice(Box::new(notice.clone()))];
         let policy = self.policies.policy(mode);
         let boundary = self.standard_request_boundary(policy);
@@ -284,12 +329,17 @@ impl<P: ModelProvider> SessionEngine<P> {
             policy,
             self.active_skills()?,
         )?);
+        if turn.is_cancelled() {
+            return Err(Rejection::Cancelled);
+        }
         if let Err(error) = self.commit(RecordChange::anchored(TurnAnchor::Append, records, mode)) {
             return Err(self
                 .acceptance_failed("background job continuation", error, events)
                 .await);
         }
-        jobs.acknowledge_completions(&ack);
+        for receipt in receipts {
+            receipt.commit();
+        }
         self.capabilities.job_follow.consecutive += 1;
         self.emit_selected_mode(events).await;
         if events
@@ -297,6 +347,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                 turn_id: turn.id,
                 mode,
                 notice: Box::new(notice),
+                delivery,
             }))
             .await
             .is_ok()

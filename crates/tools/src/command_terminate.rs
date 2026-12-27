@@ -4,7 +4,7 @@ use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use zevria_foundation::{CommandJobId, TerminationOrigin};
-use zevria_session_api::{CommandJobs, command_render as render};
+use zevria_session_api::CommandJobs;
 use zevria_tool_runtime::{Tool, ToolContext, ToolExecutionError};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -57,14 +57,7 @@ impl Tool for CommandTerminateTool {
             if !terminal {
                 return Err(CommandError::Job(format!("termination requested for {id}; cleanup is still in progress; use command_status to inspect it")));
             }
-            let snapshot = job.snapshot();
-            let streams = job.take_unread();
-            self.jobs.mark_reported(&snapshot.id);
-            Ok(render::job_report(
-                &snapshot,
-                &streams,
-                job.output_detached().then_some(render::DETACHED_OUTPUT_NOTE),
-            ))
+            Ok(crate::command_status::report_read(context,job.read()))
         }.await
     }
 }

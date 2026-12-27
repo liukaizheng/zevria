@@ -103,6 +103,7 @@ impl std::ops::Deref for EngineCall<'_> {
 /// Question disposition is a typed result-detail sidecar and may accompany a
 /// successful Plan effect. Retain that historical combination explicitly.
 pub(in crate::session) enum ToolEffect {
+    JobReads(Vec<zevria_session_api::DeliveryReceipt>),
     None,
     Candidate(Box<PlanCandidate>, Option<QuestionTerminalDisposition>),
     Draft(Box<PlanDraft>, Option<QuestionTerminalDisposition>),
@@ -134,7 +135,7 @@ impl ToolEffect {
             Self::Candidate(_, value) | Self::Draft(_, value) | Self::Reconciliation(_, value) => {
                 *value
             }
-            Self::None | Self::Skill(_) => None,
+            Self::None | Self::Skill(_) | Self::JobReads(_) => None,
         }
     }
 }
@@ -163,6 +164,7 @@ pub(in crate::session) fn tool_arguments_for_dispatch(
 
 #[derive(Debug)]
 pub(in crate::session) struct ToolResultBatch {
+    pub(in crate::session) job_reads: Vec<zevria_session_api::DeliveryReceipt>,
     pub(in crate::session) message: Message,
     pub(in crate::session) metadata: Vec<ToolResultMetadata>,
     pub(in crate::session) candidate: Option<PlanCandidate>,
@@ -349,6 +351,7 @@ pub(in crate::session) async fn dispatch_tool_call(
     // failed. Do not erase it merely because the tool returned an
     // error.
     let zevria_tool_runtime::Effects {
+        job_reads,
         detail,
         cancelled,
         candidate,
@@ -401,7 +404,9 @@ pub(in crate::session) async fn dispatch_tool_call(
             detail,
         },
         tool: call.tool,
-        effect: if let Some(value) = candidate {
+        effect: if !job_reads.is_empty() {
+            ToolEffect::JobReads(job_reads)
+        } else if let Some(value) = candidate {
             ToolEffect::Candidate(Box::new(value), question_disposition)
         } else if let Some(value) = draft {
             ToolEffect::Draft(Box::new(value), question_disposition)
@@ -992,6 +997,7 @@ pub(in crate::session) fn assemble_tool_result_batch(
     let mut inspection_attempted = false;
     let mut skill_applications = Vec::new();
     let mut drafts = Vec::new();
+    let mut job_reads = Vec::new();
     for slot in slots {
         if slot.tool == EngineTool::Command
             && !matches!(slot.metadata.outcome, ToolCallOutcome::Denied)
@@ -1007,6 +1013,7 @@ pub(in crate::session) fn assemble_tool_result_batch(
                     candidate = Some(*value);
                 }
             }
+            ToolEffect::JobReads(reads) => job_reads.extend(reads),
             ToolEffect::Draft(value, _) => drafts.push(*value),
             ToolEffect::Reconciliation(value, _) => reconciliation = Some(*value),
             ToolEffect::Skill(value) => skill_applications.push(*value),
@@ -1017,6 +1024,7 @@ pub(in crate::session) fn assemble_tool_result_batch(
     }
 
     ToolResultBatch {
+        job_reads,
         message: Message::User { content: results },
         metadata,
         candidate,

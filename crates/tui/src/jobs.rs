@@ -17,7 +17,8 @@ use ratatui::{
 use std::time::Instant;
 use zevria_foundation::{CommandJobEntry, CommandJobId};
 use zevria_presentation::jobs::{
-    JobRow, JobsInspector, JobsMessage, summary_title, tail_byte_label, terminal_tail_text,
+    JobRow, JobsInspector, JobsMessage, group_heading, summary_title, tail_byte_label,
+    terminal_tail_text,
 };
 use zevria_tui_widgets::overlay::{ListAction, ListNav, modal};
 
@@ -55,6 +56,7 @@ impl JobsOverlay {
             self.opened_at = Instant::now();
             self.follow = false;
             self.keys.clear();
+            self.nav.selected = 0;
             self.nav.request_reveal();
             self.invalidate_geometry();
             inspector.show();
@@ -142,8 +144,9 @@ impl JobsOverlay {
         match action {
             Action::Cancel | Action::Close => inspector.close(),
             Action::Back => {
+                let anchor = self.selection_anchor(inspector);
                 inspector.back();
-                self.return_to_list();
+                self.reconcile(inspector, anchor);
             }
             Action::Confirm if inspector.inspected().is_none() => {
                 if let Some(job) = self.selected(inspector) {
@@ -207,6 +210,29 @@ impl JobsOverlay {
             &self.hint_eligibility(inspector),
             title_width,
         );
+        let footer = if title_width < 45 {
+            let stop = self
+                .selected(inspector)
+                .is_some_and(CommandJobEntry::running);
+            let hint = match (inspect, stop) {
+                (true, true) => "b list · x stop · Esc",
+                (true, false) => "b list · Esc",
+                (false, true) => "Enter view · x stop · Esc",
+                (false, false) => "Enter view · Esc",
+            };
+            Line::raw(if title_width < hint.len() {
+                match (inspect, stop) {
+                    (true, true) => "b x Esc",
+                    (true, false) => "b Esc",
+                    (false, true) => "Enter x Esc",
+                    (false, false) => "Enter Esc",
+                }
+            } else {
+                hint
+            })
+        } else {
+            footer
+        };
         let mut inner = modal(frame, area, title, footer);
         let width = usize::from(inner.width);
         let muted = Style::new().fg(theme().text.muted);
@@ -221,7 +247,11 @@ impl JobsOverlay {
             } else {
                 "manual"
             };
-            let mut summary = format!("{id} · {mode}");
+            let mut summary = if width >= 50 {
+                format!("{id} · {mode}")
+            } else {
+                mode.to_owned()
+            };
             if let Some(detail) = inspector.detail() {
                 summary.push_str(&format!(
                     " · stdout {} · stderr {}",
@@ -336,12 +366,12 @@ impl JobsOverlay {
         if lines.is_empty() {
             let text = if inspector.inspecting_history() {
                 "No output recorded in this session."
+            } else if inspector.detail().is_none() {
+                "Loading output tails…"
             } else if row.is_some_and(|row| row.icon != StatusIcon::Running) {
                 "No output."
-            } else if inspector.detail().is_some() {
-                "No output yet."
             } else {
-                "Loading output tails…"
+                "No output yet."
             };
             lines.push(Line::styled(text, Style::new().fg(t.text.muted)));
         }
@@ -366,6 +396,23 @@ fn shell_spans(command: &str, width: usize) -> Vec<Span<'static>> {
 }
 
 fn inspect_title(row: &JobRow, width: usize, spin: usize) -> Line<'static> {
+    if width < 58 {
+        let result = if row.mode == "history" {
+            format!("history · {}", row.status)
+        } else {
+            row.status.clone()
+        };
+        let prefix = format!(" {} {} · ", row.icon.glyph(spin), result);
+        let mut spans = vec![Span::styled(
+            truncate_display_width(&prefix, width),
+            Style::new().fg(job_ink(row.icon)),
+        )];
+        spans.extend(shell_spans(
+            &row.command.text,
+            width.saturating_sub(display_width(&prefix)),
+        ));
+        return Line::from(spans);
+    }
     let mut meta = format!(" · {} · {}", row.mode, row.status);
     if let Some(duration) = &row.duration {
         meta.push_str(&format!(" · {duration}"));
@@ -398,23 +445,43 @@ fn list_lines(
     let mut ranges = Vec::with_capacity(jobs.len());
     for (index, job) in jobs.iter().enumerate() {
         let row = JobRow::from(*job);
+        if let Some(label) = group_heading(jobs, index) {
+            lines.push(Line::styled(label, Style::new().fg(theme().text.secondary)));
+        }
         let start = lines.len();
+        if width < 45 {
+            let prefix = if row.mode == "history" {
+                "history · "
+            } else {
+                ""
+            };
+            let status = format!("{prefix}{} · ", row.status);
+            let available = usize::from(width.saturating_sub(2));
+            let mut label = Line::from(focus_marker(index == focused));
+            label.spans.push(Span::styled(
+                truncate_display_width(&status, available),
+                Style::new().fg(job_ink(row.icon)),
+            ));
+            label.spans.extend(shell_spans(
+                &row.command.text,
+                available.saturating_sub(display_width(&status)),
+            ));
+            lines.push(label);
+            ranges.push(crate::viewport::RowRange::new(start, lines.len()));
+            continue;
+        }
         let content_width = width.saturating_sub(2).max(1);
         let command = Line::from(shell_spans(&row.command.text, usize::MAX));
         let mut rows = crate::text::wrap_lines(&[command], content_width).into_iter();
         let mut label = Line::from(focus_marker(index == focused));
         let first = rows.next().unwrap_or_default();
         label.spans.extend(first.spans);
-        let mut tail = if width >= 35 {
-            format!(
-                "{}  {}  {}  ",
-                row.mode,
-                row.duration.as_deref().unwrap_or("—"),
-                row.status
-            )
-        } else {
-            String::new()
-        };
+        let mut tail = format!(
+            "{}  {}  {}  ",
+            row.status,
+            row.duration.as_deref().unwrap_or("—"),
+            row.mode
+        );
         tail.push_str(row.icon.glyph(0));
         // Keep the first row's entire command wherever possible. If metadata
         // would force truncation, give it its own row instead.

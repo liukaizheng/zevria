@@ -551,7 +551,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                 staged.skills(),
             )?);
         }
-        self.record_completed(records)?;
+        self.record_job_results(records, std::mem::take(&mut batch.job_reads))?;
         gate.observe(&plan.calls, &batch);
         let force_exact_recheck = !batch.skill_applications.is_empty();
         submission_gate.apply_batch(&batch);

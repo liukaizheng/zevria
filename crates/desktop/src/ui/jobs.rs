@@ -16,7 +16,7 @@ use gpui_kit::{
 use std::collections::HashMap;
 use zevria_foundation::{CommandJobEntry, CommandJobId};
 use zevria_presentation::jobs::{
-    JobOutput, JobRow, JobsInspector, JobsMessage, summary_title, tail_byte_label,
+    JobOutput, JobRow, JobsInspector, JobsMessage, byte_label, group_heading, summary_title,
     terminal_tail_text,
 };
 
@@ -28,6 +28,7 @@ pub(super) struct JobsPanelView {
     list_scroll: ScrollHandle,
     output_scroll: ScrollHandle,
     selected: Option<(SlotId, CommandJobId)>,
+    selected_index: Option<usize>,
     copy_feedback: style::CopyFeedback,
 }
 
@@ -41,6 +42,7 @@ impl JobsPanelView {
             list_scroll: ScrollHandle::new(),
             output_scroll: ScrollHandle::new(),
             selected: None,
+            selected_index: None,
             copy_feedback: style::CopyFeedback::default(),
         }
     }
@@ -58,18 +60,20 @@ impl JobsPanelView {
     pub(super) fn sync_selection(&mut self, inspector: Option<(SlotId, &JobsInspector)>) {
         let selected = inspector
             .and_then(|(slot, inspector)| inspector.inspected().cloned().map(|id| (slot, id)));
-        if self.selected == selected {
+        let index = inspector.and_then(|(_, jobs)| {
+            jobs.entries()
+                .iter()
+                .position(|job| Some(job.id()) == jobs.inspected())
+        });
+        if self.selected != selected {
+            self.selected = selected;
+            self.copy_feedback.clear();
+            self.output_scroll = ScrollHandle::new();
+        } else if self.selected_index == index {
             return;
         }
-        self.selected = selected;
-        self.copy_feedback.clear();
-        self.output_scroll = ScrollHandle::new();
-        if let Some((_, inspector)) = inspector
-            && let Some(index) = inspector
-                .entries()
-                .into_iter()
-                .position(|job| Some(job.id()) == inspector.inspected())
-        {
+        self.selected_index = index;
+        if let Some(index) = index {
             self.list_scroll.scroll_to_item(index);
         }
     }
@@ -188,7 +192,7 @@ impl DesktopWindow {
                     .child(style::observed_text("No background jobs in this session.")),
             );
         }
-        for job in jobs {
+        for (index, job) in jobs.iter().copied().enumerate() {
             let id = job.id().clone();
             let row_focus = view
                 .row_focus
@@ -259,18 +263,33 @@ impl DesktopWindow {
                         ),
                 );
             }
+            // Group headings share the item's layout slot, not its focus target.
+            let slot =
+                div()
+                    .flex_shrink_0()
+                    .when_some(group_heading(&jobs, index), |slot, label| {
+                        slot.child(
+                            style::label()
+                                .px(px(10.))
+                                .py(px(4.))
+                                .text_color(t.text.secondary)
+                                .child(style::observed_text(label)),
+                        )
+                    });
             list = list.child(
-                item.when(active, |item| {
-                    item.child(style::selection_marker("job-row-marker", ink))
-                })
-                .when(keyboard_focus, |item| {
-                    item.child(style::control_focus_ring(
-                        "job-row-focus-ring",
-                        style::RADIUS_M,
-                        style::CONTROL_FOCUS_OUTSET,
-                        cx,
-                    ))
-                }),
+                slot.child(
+                    item.when(active, |item| {
+                        item.child(style::selection_marker("job-row-marker", ink))
+                    })
+                    .when(keyboard_focus, |item| {
+                        item.child(style::control_focus_ring(
+                            "job-row-focus-ring",
+                            style::RADIUS_M,
+                            style::CONTROL_FOCUS_OUTSET,
+                            cx,
+                        ))
+                    }),
+                ),
             );
         }
         // Compare with the old extent before laying out the new tail. If the
@@ -343,10 +362,12 @@ pub(super) fn job_command(command: &zevria_presentation::shell::ShellDisplay, cx
 
 fn job_row(row: &JobRow, ink: Hsla, cx: &App) -> Div {
     let t = palette(cx);
-    let mut meta = format!("{} · {} · ", row.id, row.mode);
-    if let Some(duration) = &row.duration {
-        meta.push_str(&format!("{duration} · "));
-    }
+    let elapsed = row
+        .duration
+        .as_ref()
+        .map(|s| format!(" · {s}"))
+        .unwrap_or_default();
+    let meta = format!("{elapsed} · {} · {}", row.mode, row.id);
     div()
         .flex()
         .items_start()
@@ -371,14 +392,14 @@ fn job_row(row: &JobRow, ink: Hsla, cx: &App) -> Div {
                         .flex()
                         .min_w_0()
                         .text_color(t.text.muted)
-                        .child(meta)
                         .child(
                             div()
                                 .min_w_0()
                                 .truncate()
                                 .text_color(style::status_color(row.icon, ink, cx))
                                 .child(row.status.clone()),
-                        ),
+                        )
+                        .child(style::meta().min_w_0().truncate().child(meta)),
                 ),
         )
 }
@@ -392,16 +413,13 @@ pub(super) fn stop_button(id: CommandJobId, controller: Entity<SessionController
 }
 
 pub(super) fn background_button(id: CommandJobId, controller: Entity<SessionController>) -> Button {
-    style::icon_button(
-        "job-background",
-        IconName::ArrowDown,
-        "Move command to background",
+    style::icon_button("job-background", IconName::ArrowDown, "Move to background").on_click(
+        move |_, _, cx| {
+            controller.update(cx, |controller, cx| {
+                controller.background_job(id.clone(), cx)
+            });
+        },
     )
-    .on_click(move |_, _, cx| {
-        controller.update(cx, |controller, cx| {
-            controller.background_job(id.clone(), cx)
-        });
-    })
 }
 
 fn detail(
@@ -422,16 +440,18 @@ fn detail(
         .flex_shrink_0()
         .px(px(style::INSPECTOR_INSET))
         .py(px(style::SPACE_M))
-        .child(
-            style::meta()
-                .font_family(style::MONO_FONT)
-                .text_color(t.text.secondary)
-                .rounded(px(style::RADIUS_S))
-                .bg(tone.list_selected)
-                .px(px(5.))
-                .py(px(style::SPACE_XXS))
-                .child(id.to_string()),
-        );
+        .child(div().min_w_0().flex_1().flex().flex_col().when_some(
+            job.map(JobRow::from),
+            |d, row| {
+                d.child(job_command(&row.command, cx)).child(
+                    style::meta().text_color(t.text.secondary).child(format!(
+                        "{} · {}",
+                        row.status,
+                        row.duration.as_deref().unwrap_or("duration unknown")
+                    )),
+                )
+            },
+        ));
     let mut output = div()
         .id("job-output")
         .test_support()
@@ -445,13 +465,16 @@ fn detail(
         .px(px(style::INSPECTOR_INSET))
         .pb(px(style::SPACE_XL));
     let history = matches!(job, Some(CommandJobEntry::History(_)));
-    if history {
-        output = output.child(
-            style::meta()
-                .text_color(t.text.muted)
-                .child("Read-only session fragments"),
-        );
-    }
+    let source = if history {
+        "History · read-only fragments"
+    } else {
+        "Current output tail"
+    };
+    output = output.child(
+        style::meta()
+            .text_color(t.text.muted)
+            .child(format!("{source} · {id}")),
+    );
     if let Some(view) =
         view.filter(|view| !view.stdout_tail.is_empty() || !view.stderr_tail.is_empty())
     {
@@ -493,9 +516,6 @@ fn detail(
             ),
             ("stderr", &view.stderr_tail, view.stderr_bytes, tone.stderr),
         ] {
-            if tail.is_empty() {
-                continue;
-            }
             well = well.child(
                 div()
                     .flex()
@@ -512,7 +532,11 @@ fn detail(
                             .bg(t.surfaces.canvas)
                             .text_color(t.text.muted)
                             .child(label)
-                            .child(tail_byte_label(bytes)),
+                            .child(format!(
+                                "{} of {}",
+                                byte_label(tail.len()),
+                                byte_label(bytes)
+                            )),
                     )
                     .child(
                         style::mono()

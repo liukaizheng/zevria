@@ -1,6 +1,6 @@
 //! A completion notice is a record; only the current inspector can make an
 //! "also running" row live or actionable.
-use super::{BlockKind, BlockView, Phase, jobs, settled_job_badge, style};
+use super::{BlockKind, BlockView, Phase, jobs, style};
 use crate::{
     timeline::job_notice_status,
     ui::{
@@ -10,16 +10,19 @@ use crate::{
 };
 use gpui_kit::{
     assets::IconName as Lucide,
-    base::TestTextExt,
-    component::{IconName, tooltip::Tooltip},
+    component::{
+        IconName, Sizable,
+        button::{Button, ButtonVariants},
+        tooltip::Tooltip,
+    },
     prelude::*,
     *,
 };
 use zevria_foundation::CommandJobNoticeKind;
 use zevria_presentation::{
     jobs::{
-        JobsInspector, NoticeJobOutput, NoticeJobRow, format_job_duration, job_status_icon,
-        job_status_text,
+        JobSummary, JobsInspector, NoticeJobOutput, NoticeJobRow, OutputSource, RESUMED,
+        format_job_duration, job_status_icon, job_status_text,
     },
     status_icon::StatusIcon,
 };
@@ -72,26 +75,40 @@ impl BlockView {
         self.jobs_inspector(cx)
     }
 
+    pub(super) fn notice_inspectable(&self, inspector: &JobsInspector, row: &NoticeJobRow) -> bool {
+        matches!(
+            inspector.notice_source(row, self.row.phase == Phase::Restored),
+            OutputSource::CurrentTail | OutputSource::HistoryFragment
+        )
+    }
+
     pub(super) fn sync_notice_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut actions = Vec::new();
-        if self.row.expanded
-            && let BlockKind::Jobs {
-                finished, running, ..
-            } = &self.data.kind
+        if let BlockKind::Jobs {
+            finished, running, ..
+        } = &self.data.kind
             && let Some(inspector) = self.jobs_inspector(cx)
         {
-            actions.extend(
-                finished
-                    .iter()
-                    .map(|row| (false, &row.id))
-                    .chain(running.iter().map(|row| (true, &row.id)))
-                    .filter_map(|(was_running, id)| {
-                        let job = inspector.entry(id)?;
-                        let can_stop =
-                            was_running && self.row.phase != Phase::Restored && job.running();
-                        Some(((was_running, id.clone()), can_stop))
-                    }),
-            );
+            let failure = JobSummary::new(finished).first_failure;
+            for (index, row) in finished.iter().enumerate() {
+                if (self.row.expanded
+                    || (self.row.phase != Phase::Restored && Some(index) == failure))
+                    && self.notice_inspectable(inspector, row)
+                {
+                    actions.push(((false, row.id.clone()), false));
+                }
+            }
+            if self.row.expanded {
+                for row in running {
+                    if self.notice_inspectable(inspector, row) {
+                        let can_stop = self.row.phase != Phase::Restored
+                            && inspector
+                                .job(&row.id)
+                                .is_some_and(JobsInspector::can_terminate);
+                        actions.push(((true, row.id.clone()), can_stop));
+                    }
+                }
+            }
         }
         let can_inspect = self.can_inspect_jobs(cx);
         let mut old = std::mem::take(&mut self.notice_job_focus);
@@ -137,96 +154,56 @@ impl BlockView {
             .iter()
             .filter(|row| {
                 inspector
+                    .filter(|jobs| self.notice_inspectable(jobs, row))
                     .and_then(|inspector| inspector.job(&row.id))
                     .is_some_and(JobsInspector::can_terminate)
             })
             .count();
-        let count = finished.len();
-        let failed = finished
-            .iter()
-            .filter(|row| row.icon == StatusIcon::Failed)
-            .count();
+        let summary = JobSummary::new(finished);
         let outcome = job_notice_status(finished);
-        let (label, summary) = if let [job] = finished {
-            ("Background job", jobs::job_command(&job.command, cx))
-        } else {
-            let mut text = format!("{count} finished");
-            let start = text.len();
-            if failed > 0 {
-                text.push_str(&format!(" · {failed} failed"));
-            }
-            let highlights = (failed > 0).then(|| (start..text.len(), t.feedback.error.into()));
-            let text: SharedString = text.into();
-            (
-                "Background jobs",
-                style::meta()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(t.text.secondary)
-                    .child(
-                        StyledText::new(text.clone())
-                            .with_highlights(highlights)
-                            .test_text(text),
-                    ),
-            )
-        };
+        let first_failure = summary.first_failure.map(|i| &finished[i]);
         let mut header = div()
             .flex_1()
             .min_w_0()
             .flex()
             .items_center()
             .gap(px(8.))
-            .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .child(style::step_icon(Lucide::SquareTerminal, t.text.muted)),
-            )
-            .child(
-                style::label()
-                    .flex_shrink_0()
-                    .whitespace_nowrap()
-                    .text_color(t.text.secondary)
-                    .child(label),
-            )
-            .when(kind == CommandJobNoticeKind::Continuation, |header| {
-                header.child(
-                    style::tag("Resumed", t.text.secondary, cx)
-                        .whitespace_nowrap()
-                        .flex_shrink_0()
-                        .id("notice-resumed")
-                        .test_support(),
-                )
-            })
-            .child(summary.flex_1());
-        if let [job] = finished {
-            header = header
-                .when_some(
-                    settled_job_badge(&job.status_kind, cx)
-                        .filter(|_| job.icon != StatusIcon::Done),
-                    |header, (text, ink)| header.child(style::step_badge(text, ink)),
-                )
-                .when_some(job.recorded_duration.as_ref(), |header, duration| {
-                    header.child(style::step_badge(duration.clone(), t.text.muted))
-                });
-        }
-        header = header
-            .when(live_count > 0, |header| {
-                header.child(
-                    style::step_badge(format!("{live_count} still running"), ink)
-                        .id("notice-live-badge")
-                        .test_support(),
-                )
-            })
             .child(div().flex().flex_shrink_0().child(style::step_status(
                 outcome,
                 t.text.muted,
                 cx,
             )));
-        let title = match finished {
-            [job] => format!("{label}: {}", job.command.text),
-            _ => format!("{label}: {count} finished"),
+        let title = if let [job] = finished {
+            header = header
+                .child(style::step_badge(
+                    job.status.clone(),
+                    style::status_color(outcome, ink, cx),
+                ))
+                .child(jobs::job_command(&job.command, cx).flex_1())
+                .when_some(job.recorded_duration.as_ref(), |header, duration| {
+                    header.child(style::step_badge(duration.clone(), t.text.muted))
+                });
+            format!("{}: {}", job.status, job.command.text)
+        } else {
+            let title = summary.title();
+            header = header.child(
+                style::label()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(t.text.secondary)
+                    .child(style::observed_text(title.clone())),
+            );
+            title
         };
+        header = header.when(live_count > 0, |h| {
+            h.child(
+                style::step_badge(format!("{live_count} still running"), ink)
+                    .id("notice-live-badge")
+                    .test_support(),
+            )
+        });
+        let preview =
+            first_failure.filter(|_| !self.row.expanded && self.row.phase != Phase::Restored);
         div()
             .id("timeline-jobs-notice")
             .test_support()
@@ -239,6 +216,47 @@ impl BlockView {
             .border_color(tones(cx).hairline)
             .bg(t.surfaces.panel)
             .child(self.disclosure_header(title, header, window, cx))
+            .when(kind == CommandJobNoticeKind::Continuation, |card| {
+                card.child(
+                    style::meta()
+                        .mx(px(12.))
+                        .mb(px(6.))
+                        .text_color(ink)
+                        .child(RESUMED)
+                        .id("notice-resumed")
+                        .test_support(),
+                )
+            })
+            .when_some(preview, |card, row| {
+                card.child(
+                    div()
+                        .mx(px(12.))
+                        .mb(px(8.))
+                        .min_w_0()
+                        .child(self.notice_job_row(row, false, ink, window, cx))
+                        .when_some(row.preview(), |d, line| {
+                            d.child(
+                                style::mono()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(t.text.secondary)
+                                    .child(style::observed_text(format!("Notice · {line}"))),
+                            )
+                        })
+                        .when(
+                            !self.notice_job_focus.contains_key(&(false, row.id.clone())),
+                            |d| {
+                                d.child(style::meta().text_color(t.text.muted).child(
+                                    if row.has_fragment() {
+                                        "Expand for captured output"
+                                    } else {
+                                        "No captured output available"
+                                    },
+                                ))
+                            },
+                        ),
+                )
+            })
             .when(self.row.expanded, |card| {
                 card.child(self.notice_details(finished, running, live_count, ink, window, cx))
             })
@@ -338,7 +356,10 @@ impl BlockView {
         cx: &App,
     ) -> impl IntoElement {
         let t = palette(cx);
-        let live = self.notice_inspector(cx).and_then(|jobs| jobs.job(&row.id));
+        let live = self
+            .notice_inspector(cx)
+            .filter(|jobs| self.notice_inspectable(jobs, row))
+            .and_then(|jobs| jobs.job(&row.id));
         let historical = was_running && live.is_none();
         let (icon, elapsed, status_text) = match (was_running, live) {
             (true, Some(job)) if JobsInspector::can_terminate(job) => (
@@ -373,10 +394,13 @@ impl BlockView {
                 row.status.clone(),
             ),
         };
-        let facts = elapsed.map_or_else(
-            || format!("{} · ", row.id),
-            |time| format!("{} · {time} · ", row.id),
-        );
+        let mut facts = elapsed.map_or_else(String::new, |time| format!(" · {time}"));
+        if let Some(label) = row.delivery_label() {
+            facts.push_str(&format!(" · {label}"));
+        }
+        if self.row.expanded {
+            facts.push_str(&format!(" · {}", row.id));
+        }
         let actions = self.notice_job_focus.get(&(was_running, row.id.clone()));
         let can_inspect = actions.is_some() && self.can_inspect_jobs(cx);
         let section = if was_running { "running" } else { "finished" };
@@ -415,14 +439,8 @@ impl BlockView {
                             .flex()
                             .min_w_0()
                             .text_color(t.text.muted)
-                            .child(style::observed_text(facts))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(style::status_color(icon, ink, cx))
-                                    .child(style::observed_text(status_text)),
-                            ),
+                            .text_color(style::status_color(icon, ink, cx))
+                            .child(style::observed_text(format!("{status_text}{facts}"))),
                     ),
             )
             .id("notice-select-job")
@@ -460,23 +478,32 @@ impl BlockView {
                             .flex_shrink_0()
                             .items_center()
                             .gap(px(2.))
-                            .opacity(if focus.is_focused(window) { 1. } else { 0. })
+                            .opacity(
+                                if row.icon == StatusIcon::Failed || focus.is_focused(window) {
+                                    1.
+                                } else {
+                                    0.
+                                },
+                            )
                             .group_hover("notice-job", |s| s.opacity(1.))
                             .when(can_inspect, |actions| {
-                                actions.child(
+                                let button = if row.icon == StatusIcon::Failed {
+                                    Button::new("notice-show-in-jobs")
+                                        .ghost()
+                                        .xsmall()
+                                        .label("View output")
+                                } else {
                                     style::icon_button(
                                         "notice-show-in-jobs",
                                         IconName::ExternalLink,
                                         "Show in Jobs",
                                     )
-                                    .track_focus(&focus.show.handle)
-                                    .on_click(
-                                        move |_, _, cx| {
-                                            controller
-                                                .update(cx, |c, cx| c.inspect_job(id.clone(), cx))
-                                        },
-                                    ),
-                                )
+                                };
+                                actions.child(button.track_focus(&focus.show.handle).on_click(
+                                    move |_, _, cx| {
+                                        controller.update(cx, |c, cx| c.inspect_job(id.clone(), cx))
+                                    },
+                                ))
                             })
                             .when_some(focus.stop.as_ref(), |actions, stop| {
                                 actions.child(
@@ -522,6 +549,11 @@ fn captured_output(output: &NoticeJobOutput, budget: &mut usize, cx: &App) -> Op
             .bg(t.surfaces.canvas)
             .px(px(10.))
             .py(px(7.))
+            .child(
+                style::meta()
+                    .text_color(t.text.muted)
+                    .child("Captured in notice"),
+            )
             .when_some(note, |output, text| {
                 output.child(
                     style::SECONDARY

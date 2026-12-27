@@ -91,6 +91,7 @@ async fn acp_ignores_offers_and_projects_live_and_replayed_notices_as_thought_ch
                 sender
                     .send(SessionEvent::Job(JobEvent::Reported {
                         turn_id: TurnId::new(1),
+                        delivery: vec![],
                         notice: Box::new(notice("job-live", CommandJobNoticeKind::Update)),
                     }))
                     .await
@@ -99,6 +100,7 @@ async fn acp_ignores_offers_and_projects_live_and_replayed_notices_as_thought_ch
                     .send(SessionEvent::Job(JobEvent::ContinuationStarted {
                         turn_id: TurnId::new(2),
                         mode: SessionMode::Build,
+                        delivery: vec![],
                         notice: Box::new(notice(
                             "job-defensive",
                             CommandJobNoticeKind::Continuation,

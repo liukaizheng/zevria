@@ -84,8 +84,8 @@ resuming history does not reopen a form.
 `Alt+J` opens the Jobs overlay from the composer (including completion), Normal,
 or Selection without changing the draft. `/jobs` opens it too, even while the
 root is busy or has queued follow-ups. Neither starts a turn or sends text to the
-model. The list shows all running background jobs first, then up to eight
-recent records. Each new completion takes a slot ahead of restored history.
+model. **Running** and **Recent** group all active background commands and
+up to eight recent records. Group headings are skipped during navigation. Each new completion takes a slot ahead of restored history.
 Rows show a status glyph, shell-highlighted command, mode, elapsed time when
 known, and status.
 
@@ -111,7 +111,19 @@ row opens locally without polling or controls. It shows only session fragments
 (up to 8 KiB per stream), not a full log. If the session ended before a result
 or output was recorded, the detail says so. The model can request these records
 with `command_status`; reopening does not send them again. Older records remain
-in the conversation but cannot be looked up by job ID.
+in the conversation but cannot be looked up by job ID after restoration.
+
+After stopping the agent, a local count with `Alt+J` shows which commands
+are still running. It clears on the next turn or when none remain. A completion
+summary reports failures and exit codes, not inferred test counts. **Status
+only** means this notice did not carry streams, not that the model has never
+read them. **Agent resumed automatically** marks an accepted automatic turn.
+Use Selection copy for the exact notice; Jobs shows current tails instead.
+
+The default per-root background capture budget is 16 MiB across up to 16
+running and finished records. If the agent owes a read outside Recent, it can
+use `command_status` with the ID in a capacity error before retrying. No need
+to dismiss results or clear logs.
 
 `Alt+S` opens the Subtasks list from the composer (including completion), Normal,
 or Selection without changing the draft. `/subtasks` opens it from the root

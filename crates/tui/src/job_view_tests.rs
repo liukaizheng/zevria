@@ -179,7 +179,8 @@ fn styled_list_and_inspect_hide_shell_routing_and_render_bounded_streams() {
     let list_text = text(&list);
     assert!(list_text.contains("Jobs · 0 running · 1 finished"));
     assert!(list_text.contains("▸ cargo test"));
-    assert!(list_text.contains("bg  1.2s  exited 0"));
+    assert!(list_text.contains("Recent"));
+    assert!(list_text.contains("exited 0  1.2s  bg"));
     assert!(!list_text.contains("rtk") && !list_text.contains("job-inspect"));
     assert!(
         list.backend()
@@ -190,7 +191,7 @@ fn styled_list_and_inspect_hide_shell_routing_and_render_bounded_streams() {
     );
     let (unselected, _) = list_lines(&[CommandJobEntry::Runtime(&job)], 80, 1);
     assert!(
-        unselected[0]
+        unselected[1]
             .spans
             .iter()
             .any(|span| span.content.ends_with('✓')
@@ -287,6 +288,42 @@ fn reopened_jobs_are_read_only_and_never_tick() {
     assert_eq!(model.jobs_inspector().commands.len(), 1); // initial list only
     press(&mut overlay, &mut model, KeyCode::Backspace);
     assert!(model.jobs_inspector().inspected().is_none());
+}
+
+#[test]
+fn grouped_jobs_preserve_id_on_back_and_keep_exit_code_in_small_windows() {
+    let mut overlay = JobsOverlay::default();
+    let mut model = SessionModel::default();
+    let mut first = snapshot(CommandJobMode::Background);
+    let mut second = first.clone();
+    second.id = CommandJobId::new("job-second");
+    second.command = "tail -f log".into();
+    let update = |job| SessionEvent::Job(JobEvent::Updated { job: Box::new(job) });
+    model.reduce(update(first.clone()));
+    model.reduce(update(second));
+    overlay.show(model.jobs_inspector_mut());
+    press(&mut overlay, &mut model, KeyCode::Enter);
+    first.status = CommandJobStatus::Exited {
+        code: Some(101),
+        success: false,
+        signal: None,
+    };
+    first.finished_at = Some(SystemTime::now());
+    model.reduce(update(first.clone()));
+    press(&mut overlay, &mut model, KeyCode::Backspace);
+    let list = text(&render(&mut overlay, &model, 36, 10));
+    assert!(list.contains("Running") && list.contains("Recent"));
+    assert!(list.contains("▸ exited 101") && list.contains("Enter"));
+    assert_eq!(
+        overlay.selection_anchor(model.jobs_inspector()),
+        (false, Some(first.id))
+    );
+    press(&mut overlay, &mut model, KeyCode::Enter);
+    let detail = text(&render(&mut overlay, &model, 36, 8));
+    assert!(
+        detail.contains("exited 101") && detail.contains("cargo test") && detail.contains("b list")
+    );
+    assert!(!detail.contains("x stop"));
 }
 
 #[test]

@@ -11,6 +11,7 @@ use zevria_foundation::{
     command_job_elapsed_at, command_job_line_for, command_job_window,
 };
 use zevria_session_api::JobEvent;
+pub use zevria_session_api::JobOutputDelivery;
 use zevria_session_api::{
     CommandControl, CommandControlAction as Request, CommandControlResult as Reply, ControlCommand,
     SessionCommand, SessionEvent,
@@ -174,11 +175,137 @@ pub struct NoticeJobRow {
     pub started_at: SystemTime,
     pub recorded_duration: Option<String>,
     pub output: Option<NoticeJobOutput>,
+    pub delivery: Option<JobOutputDelivery>,
+}
+
+/// The notice is verbatim evidence. Only this display projection carries live
+/// delivery metadata; replay cannot infer a missing stream from byte counts.
+#[derive(Debug)]
+pub struct NoticeProjection {
+    notice: CommandJobNotice,
+    delivery: Option<Vec<JobOutputDelivery>>,
+}
+impl From<CommandJobNotice> for NoticeProjection {
+    fn from(notice: CommandJobNotice) -> Self {
+        Self {
+            notice,
+            delivery: None,
+        }
+    }
+}
+impl std::ops::Deref for NoticeProjection {
+    type Target = CommandJobNotice;
+    fn deref(&self) -> &Self::Target {
+        &self.notice
+    }
+}
+impl NoticeProjection {
+    pub(crate) fn live(notice: CommandJobNotice, delivery: Vec<JobOutputDelivery>) -> Self {
+        Self {
+            notice,
+            delivery: Some(delivery),
+        }
+    }
+    pub fn restored(&self) -> bool {
+        self.delivery.is_none()
+    }
+    pub fn rows(&self) -> (Vec<NoticeJobRow>, Vec<NoticeJobRow>) {
+        let (mut finished, running) = structured_notice_rows(self);
+        if let Some(delivery) = &self.delivery
+            && delivery.len() == finished.len()
+        {
+            for (row, &kind) in finished.iter_mut().zip(delivery) {
+                row.delivery = Some(kind);
+            }
+        }
+        (finished, running)
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct JobSummary {
+    pub succeeded: usize,
+    pub failed: usize,
+    pub terminated: usize,
+    pub unknown: usize,
+    pub first_failure: Option<usize>,
+}
+impl JobSummary {
+    pub fn new(rows: &[NoticeJobRow]) -> Self {
+        let mut summary = Self::default();
+        for (index, row) in rows.iter().enumerate() {
+            match row.icon {
+                StatusIcon::Done => summary.succeeded += 1,
+                StatusIcon::Failed => {
+                    summary.failed += 1;
+                    summary.first_failure.get_or_insert(index);
+                }
+                StatusIcon::Interrupted => summary.terminated += 1,
+                _ => summary.unknown += 1,
+            }
+        }
+        summary
+    }
+    pub fn title(&self) -> String {
+        [
+            (self.failed, "failed"),
+            (self.succeeded, "succeeded"),
+            (self.terminated, "terminated"),
+            (self.unknown, "unknown"),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, label)| format!("{count} {label}"))
+        .collect::<Vec<_>>()
+        .join(" · ")
+    }
+}
+
+pub const RESUMED: &str = "Agent resumed automatically";
+impl NoticeJobRow {
+    pub fn has_fragment(&self) -> bool {
+        self.output
+            .as_ref()
+            .is_some_and(|o| o.stdout.is_some() || o.stderr.is_some())
+    }
+    pub fn delivery_label(&self) -> Option<&'static str> {
+        Some(match self.delivery? {
+            JobOutputDelivery::Included => "Output included",
+            JobOutputDelivery::NoNewOutput => "No new output",
+            JobOutputDelivery::BudgetOmitted => "Output omitted · notice limit",
+            JobOutputDelivery::StatusOnly => "Status only",
+        })
+    }
+    pub fn preview(&self) -> Option<String> {
+        let o = self.output.as_ref()?;
+        let line = [o.stderr.as_deref(), o.stdout.as_deref()]
+            .into_iter()
+            .flatten()
+            .find_map(|s| s.lines().rev().map(str::trim).find(|s| !s.is_empty()))?;
+        Some(line.chars().take(160).collect())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputSource {
+    CurrentTail,
+    HistoryFragment,
+    NoticeFragment,
+    Unavailable,
+}
+
+/// An entry starts a group at these two positions only. Headers are never jobs.
+pub fn group_heading(entries: &[CommandJobEntry<'_>], index: usize) -> Option<&'static str> {
+    let running = entries.get(index)?.running();
+    if index != 0 && entries[index - 1].running() == running {
+        return None;
+    }
+    Some(if running { "Running" } else { "Recent" })
 }
 
 pub fn structured_notice_rows(notice: &CommandJobNotice) -> (Vec<NoticeJobRow>, Vec<NoticeJobRow>) {
     let mut outputs = notice_outputs(notice);
-    let row = |job: &CommandJobSnapshot, output| {
+    let row = |job: &CommandJobSnapshot, output: Option<NoticeJobOutput>| {
         let display = notice_row(notice, job);
         NoticeJobRow {
             id: display.id,
@@ -189,6 +316,19 @@ pub fn structured_notice_rows(notice: &CommandJobNotice) -> (Vec<NoticeJobRow>, 
             status_kind: job.status.clone(),
             started_at: job.started_at,
             recorded_duration: display.duration,
+            delivery: output.as_ref().and_then(|o| {
+                if o.stdout.is_some() || o.stderr.is_some() {
+                    Some(JobOutputDelivery::Included)
+                } else if o.note.as_ref().is_some_and(|notes| {
+                    notes
+                        .lines()
+                        .any(|line| line == "output not included; use command_status to read it")
+                }) {
+                    Some(JobOutputDelivery::BudgetOmitted)
+                } else {
+                    None
+                }
+            }),
             output,
         }
     };
@@ -357,6 +497,19 @@ impl JobsInspector {
                 .find(|j| &j.id == id)
                 .map(CommandJobEntry::History)
         })
+    }
+
+    pub fn notice_source(&self, row: &NoticeJobRow, restored: bool) -> OutputSource {
+        match self.entry(&row.id) {
+            Some(CommandJobEntry::Runtime(job))
+                if !restored && job.started_at == row.started_at =>
+            {
+                OutputSource::CurrentTail
+            }
+            Some(CommandJobEntry::History(_)) if restored => OutputSource::HistoryFragment,
+            _ if row.has_fragment() => OutputSource::NoticeFragment,
+            _ => OutputSource::Unavailable,
+        }
     }
 
     pub fn inspecting_history(&self) -> bool {

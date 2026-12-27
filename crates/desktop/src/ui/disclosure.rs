@@ -4,6 +4,7 @@ use zevria_presentation::blocks::NativeHeader;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DisclosureOverride {
+    ExpandedNotice,
     Expanded,
     Collapsed,
 }
@@ -16,7 +17,7 @@ impl DisclosureState {
     pub fn is_expanded(&self, key: &str, default: bool) -> bool {
         self.overrides
             .get(key)
-            .map_or(default, |value| *value == DisclosureOverride::Expanded)
+            .map_or(default, |value| *value != DisclosureOverride::Collapsed)
     }
 
     /// A click pins an intent even when it happens to match today's default.
@@ -29,6 +30,21 @@ impl DisclosureState {
                 DisclosureOverride::Collapsed
             },
         );
+    }
+
+    pub fn set_block(&mut self, key: String, expanded: bool, notice: bool) {
+        if notice && expanded {
+            self.overrides
+                .insert(key, DisclosureOverride::ExpandedNotice);
+        } else {
+            self.set(key, expanded);
+        }
+    }
+
+    /// Unfolding a turn must not close an explicitly opened result card.
+    pub fn reset_for_unfold(&mut self) {
+        self.overrides
+            .retain(|_, value| *value == DisclosureOverride::ExpandedNotice);
     }
 
     pub fn remove(&mut self, key: &str) {

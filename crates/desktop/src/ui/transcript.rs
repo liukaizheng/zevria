@@ -660,7 +660,7 @@ impl TranscriptView {
     pub fn unfold_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Desktop restores dynamic defaults. In particular, do not pin a live
         // thought open after it commits or revive an old tool override.
-        self.pane.disclosures.clear();
+        self.pane.disclosures.reset_for_unfold();
         self.pane.folds.clear();
         if self.pane.fold_revision != self.pane.folds.revision() {
             self.sync(window, cx);
@@ -747,14 +747,14 @@ impl TranscriptView {
             }
             return;
         }
-        match action {
-            LocalFold::Toggle => self
-                .pane
-                .disclosures
-                .toggle(key, self.pane.rows[index].expanded),
-            LocalFold::Open => self.pane.disclosures.set(key, true),
-            LocalFold::Close => self.pane.disclosures.set(key, false),
-        }
+        let expanded = match action {
+            LocalFold::Toggle => !self.pane.rows[index].expanded,
+            LocalFold::Open => true,
+            LocalFold::Close => false,
+        };
+        self.pane
+            .disclosures
+            .set_block(key, expanded, self.pane.rows[index].is_current_notice());
         self.update_disclosures(index..index + 1, window, cx);
     }
     fn update_disclosures(
@@ -832,7 +832,8 @@ impl TranscriptView {
                         }
                         return;
                     }
-                    this.pane.disclosures.set(key, event.expanded);
+                    let notice = this.pane.rows[index].is_current_notice();
+                    this.pane.disclosures.set_block(key, event.expanded, notice);
                     this.update_disclosures(index..index + 1, window, cx);
                 }
             },

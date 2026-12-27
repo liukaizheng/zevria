@@ -2557,9 +2557,30 @@ budget is re-armed when a foreground job is moved to the background.
 restores the foreground-only root registry and policies. Eight finished background
 jobs are normally retained, using the shared foundation
 `RETAINED_FINISHED_COMMAND_JOBS` constant in the host and both frontend job states;
-pending delivery and promised unread output pin jobs
-past that retention bound until acknowledged/read. Completed foreground jobs are
-removed immediately.
+the window is not an output queue. Admission and foreground conversion reserve
+one whole capture under the registry lock. For M running slots and H recent
+slots the registry holds at most M+H background records (running **and**
+terminal), each capped at C = `command.capture_bytes`. The default is 16 ×
+1 MiB = 16 MiB of logical capture per root, not an RSS bound. Foreground jobs,
+restored fragments and transient rendering copies are separate. Invalid sizes
+and overflowing sums/products are rejected. Failed admission never demotes a
+background request or changes a foreground timeout.
+
+Completion replaces supervision with a terminal record. A finish-order index
+points to records pending notification, owing output after status delivery, or
+settled. Only settled records outside the recent window can be evicted. At
+capacity the tool error identifies the oldest protected off-list ID: a retained
+`command_status` result for that ID frees the slot. No user acknowledgement is
+needed. A non-cloneable receipt reserves a specific terminal cursor range;
+tool results and passive updates commit receipts after in-memory retention
+(including degraded persistence). Continuations commit only after forced
+acceptance. Dropping a batch releases its reservations. Live reads remain
+incremental. Completed foreground jobs are removed immediately.
+
+Display-only delivery kinds travel with the lifecycle event, not transcript
+records, provider input or tool declarations. A notice describes that delivery,
+not whether the model understood the result. Only an accepted continuation
+indicates automatic resumption.
 Each job keeps bounded head/tail capture, with 16 KiB per-stream model elision
 and independent, non-consuming 8 KiB frontend tails, bounded by foundation's
 `COMMAND_JOB_FRONTEND_TAIL_BYTES`. UTF-8 fragments at the

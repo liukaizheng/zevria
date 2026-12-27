@@ -90,6 +90,10 @@ async fn history_window_is_read_only_and_does_not_acknowledge_hidden_runtime_job
     assert_eq!(list.lines().count(), 8);
     assert!(!list.contains("history:"));
     assert_eq!(status.call(&mut context, read(None)).await.unwrap(), list);
+    assert_eq!(jobs.pending_completions().len(), 10);
+    for read in context.effects.job_reads.drain(..) {
+        read.commit();
+    }
     assert_eq!(jobs.pending_completions().len(), 2);
     assert!(
         status
@@ -98,6 +102,24 @@ async fn history_window_is_read_only_and_does_not_acknowledge_hidden_runtime_job
             .unwrap()
             .contains("unread")
     );
+    let again = read(Some(ids[1].as_str()));
+    assert!(
+        !status
+            .call(&mut context, again.clone())
+            .await
+            .unwrap()
+            .contains("unread")
+    );
+    context.effects.job_reads.clear(); // rejected batch
+    assert!(
+        status
+            .call(&mut context, again)
+            .await
+            .unwrap()
+            .contains("unread")
+    );
+    context.effects.job_reads.pop().unwrap().commit();
+    assert!(jobs.snapshot(&ids[1]).is_err());
 }
 
 #[tokio::test]

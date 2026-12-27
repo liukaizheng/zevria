@@ -34,6 +34,8 @@ pub struct ToolContext {
 
 #[derive(Default)]
 pub struct Effects {
+    /// Commit only after the correlated tool results are retained by the engine.
+    pub job_reads: Vec<zevria_session_api::DeliveryReceipt>,
     pub detail: Option<ToolResultDetail>,
     pub cancelled: bool,
     pub candidate: Option<PlanCandidate>,

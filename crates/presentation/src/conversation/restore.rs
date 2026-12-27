@@ -245,7 +245,7 @@ impl ConversationState {
                         } else {
                             None
                         };
-                    self.push_job_notice(*notice, header);
+                    self.push_job_notice((*notice).into(), header);
                 }
                 TranscriptItem::SkillInvocation(invocation) => {
                     let turn = self.allocate_turn();

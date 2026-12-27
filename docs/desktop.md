@@ -653,7 +653,7 @@ narrower windows.
 Jobs and Subtasks share an inspector (about 518 px at 1440 px) with 18/24 px
 headings, 11/14 px summaries and 12 px list insets. Two-line rows distinguish a
 neutral selected fill and short marker from the keyboard focus ring. The Jobs
-list shows all running background processes first and selects the first running
+list groups commands under **Running** and **Recent**. It selects the first running
 one on open. The next eight slots are shared by new completions (newest first)
 and restored history. Click a row or use Up/Down to inspect another. Rows show
 the command, job ID, mode, elapsed time when known and status. Running rows use static dots
@@ -664,8 +664,11 @@ new output only while at the end; scroll up to read without jumping.
 
 On a running foreground command's transcript row, **Stop command** stops just
 that command. At narrow widths the control becomes an icon with the same
-accessible name. **Move command to background** releases the blocked call so
-the turn can continue. The composer **Stop** stops the turn, not a job by ID. Once moved, the job appears in the status bar and panel, and
+accessible name. **Move to background** releases the blocked call so
+the turn can continue. The composer **Stop turn** stops the agent, not a
+background process. If commands remain, a local **Agent stopped** message
+shows the current count and a Jobs shortcut until the next turn or last exit.
+Once moved, the job appears in the status bar and panel, and
 **Show in Jobs** becomes available on the transcript row. Background command
 rows show a static rail dot and elapsed time while running. A restored command
 shows **Background** without implying a process is running.
@@ -677,12 +680,18 @@ are read-only session fragments (up to 8 KiB per stream); missing output or an
 unrecorded final status is labeled, not inferred. Browsing does not notify the
 model. It can query the same window on demand with `command_status`.
 
-**Background job** and **Background jobs** cards show finished command outcomes
-and the output captured in the notice. New cards start expanded; restored cards
-start collapsed. Click the header or use **Unfold** / **Fold** on it
-to read the breakdown, and **Show all lines** to expand a long output preview.
-**Copy notice** copies the exact text delivered to the model. A **Resumed** tag
-means Zevria continued a turn after a background job finished.
+Completion cards start folded. A success takes one line; new failures surface
+the first failed command, reason and any captured preview. **View output**
+opens the matching record in Jobs. If it has expired, expand the card to see
+only what was captured then. The inspector's current tail is separate. Expand
+for all results in completion order and **Show all lines** for longer fragments.
+**Copy notice** copies the exact original text. **Status only** describes that
+notice, not what the agent has read. **Agent resumed automatically** appears
+only when an automatic turn was accepted.
+
+By default a root reserves up to 16 captures (16 MiB). If undelivered results
+fill them, the agent can read the ID in the capacity error with `command_status`
+even outside Recent. Browsing, copying and closing never consume that output.
 
 In an expanded card, **Still running** means at least one listed job is active
 now. It uses static dots. On hover or keyboard focus, use **Show in Jobs** to

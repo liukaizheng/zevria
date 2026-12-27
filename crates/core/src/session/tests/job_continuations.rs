@@ -131,7 +131,7 @@ async fn listed_job_with_detached_output_still_delivers_its_note_and_unread_outp
     let completed = job(&jobs, 1, b"probe-output-line").await;
     completed.mark_output_detached();
     finish(&completed).await;
-    jobs.mark_listed(&completed.snapshot().id);
+    assert!(jobs.prepare_listing(&completed.snapshot().id).is_none());
     let (provider, mut calls) = GatedProvider::new();
     let engine = job_engine(provider, transcript, &jobs, 3);
     let (events, receiver) = session_event_channel(64);
@@ -1101,6 +1101,11 @@ async fn burst_output_budget_omits_later_streams_without_consuming_or_evicting_t
     let input = notice_in(&next.request);
     assert!(input.contains("output not included; use command_status to read it"));
     assert!(!input.contains("later-output-still-readable"));
+    use zevria_session_api::JobOutputDelivery::{BudgetOmitted, Included};
+    assert!(run.lifecycle.iter().any(|event| matches!(event,
+        SessionEvent::Job(JobEvent::Reported { delivery, notice, .. })
+        if delivery == &[Included, BudgetOmitted] && !notice.text().contains("BudgetOmitted")
+    )));
     assert!(jobs.take_unread(&first.snapshot().id).unwrap().0.is_empty());
     assert_eq!(
         jobs.take_unread(&later.snapshot().id).unwrap().0.head,

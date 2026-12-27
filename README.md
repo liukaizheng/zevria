@@ -593,11 +593,18 @@ Other useful commands:
 | `/compact` | Summarize the active model context into a saved checkpoint. |
 | `/model` | Select this role's model, reasoning, and optional tier; save to the session and global configuration. |
 | `/model-session` | Select this mode's model, reasoning, and optional tier; retain on reset/resume without changing global defaults. |
-| `/jobs` | Inspect all running background jobs and up to eight recent records in the terminal or desktop. Closing stops processes; reopening restores recorded results and output fragments. |
+| `/jobs` | Inspect all running background jobs and up to eight recent records in the terminal or desktop. Closing Jobs leaves processes running; closing the session stops them. Reopening restores recorded results and fragments. |
 | `/subtasks` | List session subtasks and open one for inspection in the terminal or desktop, even during a turn. |
 | `/side [question]`, `/btw [question]` | Open a read-only side conversation without interrupting the main session. |
 | `/skills` | Inspect, enable, disable, and reload local skills. |
 | `/ensemble-review <prompt>` | Collect independent ACP reviews and synthesize a read-only review. |
+
+Stopping the agent does not stop background commands. Use Jobs to stop an
+individual command or inspect its output without consuming the agent's read.
+A status-only notification need not include output; automatic resumption is
+marked separately. Each root reserves up to 16 MiB of background capture by
+default. If the budget fills, the agent can read the older result named in the
+error with `command_status`, even outside the eight recent records.
 
 ### Side Chat
 

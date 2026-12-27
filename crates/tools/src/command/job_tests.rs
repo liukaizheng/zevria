@@ -45,16 +45,21 @@ async fn start(tool: &CommandTool, command: &str) -> CommandJobId {
     id
 }
 async fn status(jobs: &CommandJobs, id: &CommandJobId, wait: Option<u64>) -> String {
-    CommandStatusTool::new(jobs.clone())
+    let mut context = ToolContext::default();
+    let result = CommandStatusTool::new(jobs.clone())
         .call(
-            &mut ToolContext::default(),
+            &mut context,
             CommandStatusArgs {
                 id: Some(id.to_string()),
                 wait_seconds: wait,
             },
         )
         .await
-        .unwrap()
+        .unwrap();
+    for receipt in context.effects.job_reads {
+        receipt.commit();
+    }
+    result
 }
 #[tokio::test]
 async fn background_returns_promptly_incremental_output_cap_and_no_footers() {
@@ -274,9 +279,10 @@ async fn lists_share_job_lines_and_do_not_consume_unread_streams() {
         })
         .await;
     assert_eq!(jobs.pending_completions().len(), 1);
+    let mut context = ToolContext::default();
     CommandStatusTool::new(jobs.clone())
         .call(
-            &mut ToolContext::default(),
+            &mut context,
             CommandStatusArgs {
                 id: None,
                 wait_seconds: None,
@@ -284,6 +290,10 @@ async fn lists_share_job_lines_and_do_not_consume_unread_streams() {
         )
         .await
         .unwrap();
+    assert_eq!(jobs.pending_completions().len(), 1);
+    for receipt in context.effects.job_reads {
+        receipt.commit();
+    }
     assert!(jobs.pending_completions().is_empty());
 }
 

@@ -195,6 +195,25 @@ impl<P: ModelProvider> SessionEngine<P> {
         Ok(committed)
     }
 
+    /// An acknowledgement belongs to retained evidence, not to execution or
+    /// persistence alone. A degraded writer can still install the full batch.
+    pub(in crate::session) fn record_job_results(
+        &mut self,
+        items: impl Into<CompletedItems>,
+        receipts: Vec<zevria_session_api::DeliveryReceipt>,
+    ) -> Result<Committed, RecordError> {
+        let start = self.conversation.items().len();
+        let result = self.record_completed(items);
+        if matches!(result, Ok(_) | Err(RecordError::Degraded(_)))
+            && self.conversation.items().len() > start
+        {
+            for receipt in receipts {
+                receipt.commit();
+            }
+        }
+        result
+    }
+
     /// Completed external work remains installed even when persistence degrades.
     pub(in crate::session) fn record_completed(
         &mut self,

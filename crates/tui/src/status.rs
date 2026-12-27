@@ -72,6 +72,7 @@ pub(crate) enum StatusTone {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct StatusBarView {
     pub(crate) jobs: usize,
+    pub(crate) stopped_jobs: Option<String>,
     pub(crate) subtasks: usize,
     pub(crate) side_chats: usize,
     pub(crate) primary: String,
@@ -365,6 +366,20 @@ pub(crate) fn render_status_bar(frame: &mut Frame, area: Rect, view: &StatusBarV
 }
 
 fn build_status(view: &StatusBarView, width: usize) -> Line<'_> {
+    if let Some(feedback) = &view.stopped_jobs
+        && view.tone == StatusTone::Normal
+    {
+        let full = format!("{feedback} · Alt+J");
+        let short = format!("Stopped · {} running · Alt+J", view.jobs);
+        let label = if rendered_width(&full) <= width {
+            full
+        } else if rendered_width(&short) <= width {
+            short
+        } else {
+            format!("Alt+J · {} running", view.jobs)
+        };
+        return Line::styled(label, Style::new().fg(theme().text.primary));
+    }
     let primary = view.primary.as_str();
     let primary_parts = if view.tone == StatusTone::Normal
         && let Some((role, state)) = primary.split_once(SEPARATOR)

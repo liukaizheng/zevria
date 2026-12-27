@@ -322,6 +322,15 @@ pub enum ManagementEvent {
     },
 }
 
+/// Display-only evidence, in notice.jobs() order. Never part of the transcript.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobOutputDelivery {
+    Included,
+    NoNewOutput,
+    BudgetOmitted,
+    StatusOnly,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum JobEvent {
     /// Runtime-only display state, independent of turn acceptance and persistence.
@@ -336,10 +345,12 @@ pub enum JobEvent {
         turn_id: TurnId,
         mode: SessionMode,
         notice: Box<CommandJobNotice>,
+        delivery: Vec<JobOutputDelivery>,
     },
     Reported {
         turn_id: TurnId,
         notice: Box<CommandJobNotice>,
+        delivery: Vec<JobOutputDelivery>,
     },
 }
 
