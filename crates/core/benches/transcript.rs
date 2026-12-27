@@ -20,6 +20,9 @@ use zevria_transcript::transcript::TranscriptWriter;
 #[path = "support/allocations.rs"]
 mod allocations;
 
+#[path = "support/side_chats.rs"]
+mod side_chats;
+
 fn in_memory(c: &mut Criterion) {
     for workload in [
         Workload::Plain,
@@ -44,16 +47,16 @@ fn in_memory(c: &mut Criterion) {
                 group.bench_function("encode", |b| {
                     b.iter(|| {
                         for item in &f.items {
-                            black_box(serde_json::to_vec(black_box(item)).unwrap());
+                            black_box(transcript::fixture_commit(std::slice::from_ref(black_box(
+                                item,
+                            ))));
                         }
                     })
                 });
                 group.bench_function("decode", |b| {
                     b.iter(|| {
                         for line in &f.lines {
-                            black_box(
-                                serde_json::from_slice::<TranscriptItem>(black_box(line)).unwrap(),
-                            );
+                            black_box(transcript::decode_fixture_commit(black_box(line)));
                         }
                     })
                 });
@@ -80,7 +83,7 @@ fn in_memory(c: &mut Criterion) {
                 // File setup is outside the timed load; includes bounded reading,
                 // per-record decode and complete replay/lifecycle validation.
                 let directory = tempfile::tempdir().unwrap();
-                let path = directory.path().join("load.jsonl");
+                let path = directory.path().join(format!("{}.jsonl", workload.name()));
                 std::fs::write(&path, &f.jsonl).unwrap();
                 group.bench_function("load", |b| {
                     b.iter(|| black_box(transcript::load(black_box(&path)).unwrap()))
@@ -191,7 +194,18 @@ fn transactions(c: &mut Criterion) {
                 TranscriptItem::Message(Message::from(vec![
                     zevria_foundation::message::AssistantContent::ToolCall(call),
                 ])),
-                TranscriptItem::Message(result),
+                TranscriptItem::fixture_results(
+                    result,
+                    vec![zevria_foundation::ToolResultMetadata {
+                        id: "benchmark_round_call".into(),
+                        call_id: Some("benchmark_round_call".into()),
+                        tool_name: "command".into(),
+                        outcome: zevria_foundation::ToolCallOutcome::Success,
+                        diagnostic: None,
+                        detail: None,
+                    }],
+                    Vec::new(),
+                ),
             ];
             group.bench_function("tool_batch", |b| {
                 b.iter_batched_ref(
@@ -371,14 +385,16 @@ fn record_codecs(c: &mut Criterion) {
     let f = fixture(Workload::Mixed, 10, 128);
     let mut group = c.benchmark_group("records");
     for (index, item) in f.items.iter().enumerate() {
-        let bytes = serde_json::to_vec(item).unwrap();
+        let bytes = transcript::fixture_commit(std::slice::from_ref(item)).into_bytes();
         group.bench_with_input(BenchmarkId::new("encode", index), item, |b, item| {
-            b.iter(|| black_box(serde_json::to_vec(black_box(item)).unwrap()))
+            b.iter(|| {
+                black_box(transcript::fixture_commit(std::slice::from_ref(black_box(
+                    item,
+                ))))
+            })
         });
         group.bench_with_input(BenchmarkId::new("decode", index), &bytes, |b, bytes| {
-            b.iter(|| {
-                black_box(serde_json::from_slice::<TranscriptItem>(black_box(bytes)).unwrap())
-            })
+            b.iter(|| black_box(transcript::decode_fixture_commit(black_box(bytes))))
         });
     }
     group.finish();
@@ -394,6 +410,11 @@ fn main() {
     }
     #[cfg(not(feature = "allocation-probe"))]
     {
+        let cell = std::env::var("ZEVRIA_SIDE_MATRIX_CELL").ok();
+        side_chats::run(cell.as_deref());
+        if cell.is_some() {
+            return;
+        }
         let mut c = Criterion::default()
             .sample_size(20)
             .warm_up_time(Duration::from_millis(100))

@@ -179,7 +179,7 @@ fn ensemble_image_previews_use_actual_commands_without_raster_decoding() {
         let path = directory.path().join("preview.jsonl");
         // Picker projection is intentionally independent of image validation;
         // opening this corrupt history still rejects at the durable boundary.
-        std::fs::write(&path, serde_json::json!({"type":"ensemble", "ensemble": {"start": {"workflow": workflow, "prompt": [{"type":"image", "value":{"mime_type":"image/png", "data":"not a valid bitmap"}}]}}}).to_string()).unwrap();
+        std::fs::write(&path, format!("{}\n{}",crate::fixture_header("preview"), serde_json::json!({"type":"commit","events":[{"type":"ensemble.record", "ensemble": {"start": {"workflow": workflow, "prompt": [{"type":"image", "value":{"mime_type":"image/png", "data":"not a valid bitmap"}}]}}}]}))).unwrap();
         assert_eq!(
             scan_root(&path, true).1.unwrap(),
             format!("{} [image]", workflow.slash_command())

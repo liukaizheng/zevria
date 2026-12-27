@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use zevria_foundation::{SubtaskId, SubtaskLaunchMetadata};
 use zevria_transcript::{
     AGENT_RUN_TRANSCRIPT_VERSION, AgentRunTranscriptHeader, AgentRunTranscriptReader,
-    AgentRunTranscriptRecord, TranscriptItem, agent_run_path, subtask_launch_metadata, transcript,
+    AgentRunTranscriptRecord, agent_run_path, subtask_launch_metadata, transcript,
 };
 
 enum Load {
@@ -70,10 +70,10 @@ impl Load {
     }
 }
 
-pub(super) async fn preflight(
+pub(super) async fn preflight<'a>(
     children: &Path,
     agents: &Path,
-    items: &[TranscriptItem],
+    items: impl Into<transcript::Items<'a>>,
 ) -> anyhow::Result<(Vec<RestoredSubtask>, Vec<RestoredAgentRun>)> {
     // The caller owns the authoritative root load report. Revalidating it (or
     // children after load_report) would duplicate the same replay work.
@@ -81,6 +81,7 @@ pub(super) async fn preflight(
     let paths = tokio::task::spawn_blocking(move || transcript::subsession_files(&children))
         .await
         .context("subsession discovery task failed")??;
+    let items = items.into();
     let launches = subtask_launch_metadata(items);
     let mut loads = paths
         .into_iter()
@@ -116,25 +117,6 @@ pub(super) async fn preflight(
         }
     }
     Ok((subtasks, agent_runs))
-}
-
-pub(super) async fn side_chats(
-    workspace: &Path,
-    root_id: &str,
-) -> anyhow::Result<Vec<crate::side_chats::Restore>> {
-    let directory = transcript::side_chats_dir(workspace, root_id);
-    let files =
-        tokio::task::spawn_blocking(move || transcript::side_chat_files(&directory)).await??;
-    join_loads(
-        files
-            .into_iter()
-            .map(|(id, path)| {
-                let root_id = root_id.to_owned();
-                move || crate::side_chats::read_restored(&path, &root_id, &id)
-            })
-            .collect(),
-    )
-    .await
 }
 
 async fn join_loads<T, F>(loads: Vec<F>) -> anyhow::Result<Vec<T>>
@@ -188,6 +170,7 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
     };
     use std::time::Duration;
+    use zevria_transcript::TranscriptItem;
 
     #[tokio::test]
     async fn blocking_dependency_loads_overlap_but_results_keep_input_order() {
@@ -257,11 +240,15 @@ mod tests {
         let children = directory.path().join("children");
         std::fs::create_dir(&children).unwrap();
         let recoverable = children.join("a.jsonl");
-        let mut bytes = serde_json::to_vec(&TranscriptItem::Message(
-            zevria_foundation::message::Message::user("saved"),
-        ))
-        .unwrap();
-        bytes.extend_from_slice(b"\n{\"type\":\"message\",\"role\":");
+        let mut writer = transcript::TranscriptWriter::create_with_id(&children, "a").unwrap();
+        writer
+            .append(&TranscriptItem::Message(
+                zevria_foundation::message::Message::user("saved"),
+            ))
+            .unwrap();
+        drop(writer);
+        let mut bytes = std::fs::read(&recoverable).unwrap();
+        bytes.extend_from_slice(br#"{"type":"commit","events":["#);
         std::fs::write(&recoverable, &bytes).unwrap();
         assert_eq!(
             transcript::load_report(&recoverable)

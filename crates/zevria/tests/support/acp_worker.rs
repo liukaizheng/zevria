@@ -449,8 +449,8 @@ fn actual_worker_external_reads_and_private_scratch_survive_plan_review_load_and
                 .any(|item| matches!(item, transcript::TranscriptItem::Directive(_)))
         );
         assert!(records.iter().any(|item| matches!(item,
-            transcript::TranscriptItem::ToolResults { metadata, .. }
-                if metadata.iter().any(|tool| tool.tool_name == "write" && tool.outcome == zevria_foundation::ToolCallOutcome::Denied)
+            transcript::TranscriptItem::ToolResults(results)
+                if results.metadata().any(|tool| tool.tool_name == "write" && tool.outcome == zevria_foundation::ToolCallOutcome::Denied)
         )));
     }
     let requests = provider.requests.lock().unwrap();
@@ -893,8 +893,8 @@ fn actual_worker_routes_models_questions_and_proof_and_recovers_without_mutating
     assert!(records.iter().any(|item| matches!(item.plan_record(), Some(zevria_workflow::PlanRecord::Ready { artifact }) if artifact.markdown == MARKDOWN)));
     for tool in ["command", "question", "create_plan", "submit_plan"] {
         assert!(records.iter().any(|item| matches!(item,
-            transcript::TranscriptItem::ToolResults { metadata, .. }
-                if metadata.iter().any(|result| result.tool_name == tool && result.outcome == zevria_foundation::ToolCallOutcome::Success)
+            transcript::TranscriptItem::ToolResults(results)
+                if results.metadata().any(|result| result.tool_name == tool && result.outcome == zevria_foundation::ToolCallOutcome::Success)
         )), "{tool} must actually complete successfully");
     }
     assert!(!transcript::plans_dir(workspace.path()).exists());

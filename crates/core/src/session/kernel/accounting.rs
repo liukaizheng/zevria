@@ -117,12 +117,13 @@ impl TurnInputCountState {
 
 /// Only the last checkpoint or completed work matters. No such record in an
 /// appended batch means *preserve* the current (possibly role-specific) state.
-fn compaction_arming_change(items: &[TranscriptItem]) -> Option<bool> {
+fn compaction_arming_change<'h>(items: impl Into<zevria_transcript::Items<'h>>) -> Option<bool> {
+    let items = items.into();
     items.iter().rev().find_map(|item| match item {
         TranscriptItem::Compaction(_) => Some(false),
         TranscriptItem::Message(Message::Assistant(_))
         | TranscriptItem::ProviderMessage(_)
-        | TranscriptItem::ToolResults { .. } => Some(true),
+        | TranscriptItem::ToolResults(_) => Some(true),
         // Bare histories can carry tool results without typed sidecars.
         TranscriptItem::Message(Message::User { content }) => content
             .iter()
@@ -152,7 +153,10 @@ fn compaction_arming_change(items: &[TranscriptItem]) -> Option<bool> {
     })
 }
 
-pub(in crate::session) fn compaction_armed_after_history(items: &[TranscriptItem]) -> bool {
+pub(in crate::session) fn compaction_armed_after_history<'h>(
+    items: impl Into<zevria_transcript::Items<'h>>,
+) -> bool {
+    let items = items.into();
     compaction_arming_change(items).unwrap_or(true)
 }
 
@@ -175,7 +179,11 @@ impl Default for ContextAccounting {
     }
 }
 impl ContextAccounting {
-    pub(in crate::session) fn advance_arming(&mut self, items: &[TranscriptItem]) {
+    pub(in crate::session) fn advance_arming<'h>(
+        &mut self,
+        items: impl Into<zevria_transcript::Items<'h>>,
+    ) {
+        let items = items.into();
         if let Some(armed) = compaction_arming_change(items) {
             self.automatic_compaction_armed.fill(armed);
         }
@@ -183,7 +191,11 @@ impl ContextAccounting {
     pub(in crate::session) fn arm(&mut self, role: ModelRole) {
         self.automatic_compaction_armed[role.index()] = true;
     }
-    pub(in crate::session) fn recompute_arming(&mut self, items: &[TranscriptItem]) {
+    pub(in crate::session) fn recompute_arming<'h>(
+        &mut self,
+        items: impl Into<zevria_transcript::Items<'h>>,
+    ) {
+        let items = items.into();
         self.automatic_compaction_armed
             .fill(compaction_armed_after_history(items));
     }
@@ -428,11 +440,12 @@ impl ContextAccounting {
     }
 
     /// Account borrowed committed items, never detached transcript copies.
-    pub(in crate::session) fn on_committed(
+    pub(in crate::session) fn on_committed<'h>(
         &mut self,
-        items: &[TranscriptItem],
+        items: impl Into<zevria_transcript::Items<'h>>,
         tool_append_preserves_prefix: impl Fn(&ModelProfileRef) -> bool,
     ) -> bool {
+        let items = items.into();
         self.advance_arming(items);
         let changed = items.iter().any(|item| {
             matches!(

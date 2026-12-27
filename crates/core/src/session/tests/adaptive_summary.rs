@@ -674,7 +674,7 @@ async fn mid_turn_partial_checkpoint_preserves_a_complete_batch_even_if_dispatch
     assert_eq!(checkpoint.trigger, CompactionTrigger::AutomaticMidTurn);
     assert!(matches!(
         &loaded[checkpoint_index - 1],
-        TranscriptItem::ToolResults { .. }
+        TranscriptItem::ToolResults(_)
     ));
     let full = snapshot_model_input(zevria_transcript::transcript::model_input(
         &loaded[..checkpoint_index],

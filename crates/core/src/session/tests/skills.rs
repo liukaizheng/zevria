@@ -364,7 +364,7 @@ async fn removed_first_use_snapshot_survives_resume_and_edit_but_a_new_name_reso
         .await
         .unwrap();
     let anchor = engine.conversation.prompt_position(0).unwrap();
-    let retained_prefix = conversation_records(&engine.conversation.items()[..anchor]);
+    let retained_prefix = conversation_records(engine.conversation.items().range(..anchor));
     drop(engine);
     std::fs::remove_file(&manifest).unwrap();
     let saved = zevria_transcript::transcript::load(&path).unwrap();
@@ -759,11 +759,11 @@ async fn skill_blocked_history_does_not_repair_plan_projections_on_startup() {
     let directory = tempfile::tempdir().expect("directory");
     let path = directory.path().join("blocked.jsonl");
     let (_, items) = ready_plan_fixture();
-    let mut original = items
-        .iter()
-        .map(|item| serde_json::to_string(item).expect("record"))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let mut original = format!(
+        "{}\n{}",
+        zevria_transcript::fixture_header("blocked"),
+        zevria_transcript::fixture_commit(&items)
+    );
     original.push_str("\n{\"zevria_skill_activation_v999\":{}}\n");
     std::fs::write(&path, &original).expect("blocked fixture");
     assert!(zevria_transcript::transcript::load_report(&path).is_err());

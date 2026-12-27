@@ -358,7 +358,7 @@ async fn request_preparation_shares_one_instruction_render_across_round_consumer
             &committed.tools,
             &engine.request_tools(HistoryView::Committed, &policy)
         ));
-        let prospective = engine.request_plan_for(HistoryView::Prospective(&[]), &policy);
+        let prospective = engine.request_plan_for(HistoryView::Prospective((&[]).into()), &policy);
         assert!(Arc::ptr_eq(
             &committed.instructions,
             &prospective.instructions

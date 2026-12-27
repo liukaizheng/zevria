@@ -133,7 +133,7 @@ async fn recalled_new_submission_and_intentional_edit_prepare_only_the_new_suffi
     let accepted = zevria_content::UserPrompt::from_message(&request.prompt).unwrap();
     assert!(accepted.images().next().unwrap().encoded_len() < 1024);
     assert_eq!(
-        &engine.conversation.items()[..items.len()],
+        engine.conversation.items().range(..items.len()),
         items.as_slice()
     );
     engine
@@ -149,7 +149,7 @@ async fn recalled_new_submission_and_intentional_edit_prepare_only_the_new_suffi
         zevria_content::UserPrompt::from_message(&requests[1].prompt).unwrap(),
         accepted
     );
-    assert_eq!(&engine.conversation.items()[..2], &items[..2]);
+    assert_eq!(engine.conversation.items().range(..2), &items[..2]);
 }
 
 #[tokio::test]
@@ -226,7 +226,7 @@ async fn ready_message_revision_commits_before_feedback_and_runs_only_in_plan_mo
             )
             .await
             .unwrap();
-        let tail = &engine.conversation.items()[items.len()..];
+        let tail = engine.conversation.items().range(items.len()..);
         assert!(
             matches!(tail[0].plan_record(), Some(PlanRecord::RevisionRequested { artifact: revised }) if revised == &artifact)
         );

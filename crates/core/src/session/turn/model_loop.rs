@@ -508,19 +508,16 @@ impl<P: ModelProvider> SessionEngine<P> {
                 first.target.id,
                 derived_title(&first.markdown).expect("validated draft"),
             );
-            for (metadata, call) in batch.metadata.iter_mut().zip(&plan.calls) {
+            for (entry, call) in batch.results.entries_mut().iter_mut().zip(&plan.calls) {
                 if call.tool.authors_draft()
-                    && let Some(ToolResultDetail::PlanDraft(detail)) = &mut metadata.detail
+                    && let Some(ToolResultDetail::PlanDraft(detail)) = &mut entry.metadata.detail
                 {
                     detail.projection = path.clone();
                 }
             }
         }
-        let mut records = vec![TranscriptItem::ToolResults {
-            message: batch.message.clone(),
-            metadata: batch.metadata.clone(),
-            skill_applications: batch.skill_applications.clone(),
-        }];
+        let mut records = vec![TranscriptItem::ToolResults(batch.results.clone())];
+        let force_exact_recheck = batch.results.skills().next().is_some();
         // An opening from Published is durable only together with the result
         // that justified it (including a submit with no saved draft).
         records.extend(
@@ -536,7 +533,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                 .cloned()
                 .map(|draft| TranscriptItem::Plan(Box::new(PlanRecord::DraftSaved { draft }))),
         );
-        if !batch.skill_applications.is_empty() {
+        if force_exact_recheck {
             let staged = self.instruction_replay()?.clone().apply_suffix(&records)?;
             records.extend(self.instruction_updates_from_state(
                 staged.directives(),
@@ -546,14 +543,13 @@ impl<P: ModelProvider> SessionEngine<P> {
         }
         self.record_job_results(records, std::mem::take(&mut batch.job_reads))?;
         gate.observe(&plan.calls, &batch);
-        let force_exact_recheck = !batch.skill_applications.is_empty();
         submission_gate.apply_batch(&batch);
         let _ = progress
             .events()
             .send(SessionEvent::Turn(TurnEvent::ToolResults {
                 turn_id: progress.turn().id,
-                message: batch.message,
-                metadata: batch.metadata,
+                message: batch.results.message().clone(),
+                metadata: batch.results.display_metadata(),
             }))
             .await;
         self.emit_plan_state_if_changed(previous_plan, progress.events())

@@ -455,8 +455,8 @@ impl SessionViews {
                 }
                 _ => {}
             }
-            if let TranscriptItem::ToolResults { metadata, .. } = item {
-                for entry in metadata.iter().flat_map(|metadata| metadata.subtasks()) {
+            if let TranscriptItem::ToolResults(results) = item {
+                for entry in results.metadata().flat_map(|metadata| metadata.subtasks()) {
                     if let Some(subtask) = &entry.launch {
                         self.seed_subtask_ordinal(&subtask.id);
                     }

@@ -101,17 +101,17 @@ fn viewer_snapshots_replay_in_terminal_after_source_removal() {
     let request = RequestMetadata::new(RequestBehavior::Standard);
     let mut writer = TranscriptWriter::create(dir.path()).unwrap();
     writer
-        .append(&TranscriptItem::RequestPrompt {
-            references: ReferencedPrompt::with_files(&message, vec![], None, files.clone())
-                .unwrap(),
-            message,
-            request: request.clone(),
-        })
-        .unwrap();
-    writer
-        .append(&TranscriptItem::RequestDirective(Box::new(
-            zevria_instructions::RequestDirective::boundary(request),
-        )))
+        .rewrite(&[
+            TranscriptItem::RequestPrompt {
+                references: ReferencedPrompt::with_files(&message, vec![], None, files.clone())
+                    .unwrap(),
+                message,
+                request: request.clone(),
+            },
+            TranscriptItem::RequestDirective(Box::new(
+                zevria_instructions::RequestDirective::boundary(request),
+            )),
+        ])
         .unwrap();
     std::fs::remove_file(path).unwrap();
     let mut app = App::new();

@@ -214,9 +214,7 @@ async fn ordinary_commit_discloses_metadata_then_pins_before_action_and_reapplie
         restored
             .iter()
             .filter_map(|item| match item {
-                TranscriptItem::ToolResults {
-                    skill_applications, ..
-                } => Some(skill_applications),
+                TranscriptItem::ToolResults(results) => Some(results.skills()),
                 _ => None,
             })
             .flatten()
@@ -243,12 +241,9 @@ async fn ordinary_commit_discloses_metadata_then_pins_before_action_and_reapplie
     let live = engine.conversation().items();
     let activation = live
         .iter()
-        .position(|item| matches!(item, TranscriptItem::ToolResults { skill_applications, .. } if !skill_applications.is_empty()))
+        .position(|item| matches!(item, TranscriptItem::ToolResults(results) if results.skills().next().is_some()))
         .unwrap();
-    assert!(matches!(
-        &live[activation],
-        TranscriptItem::ToolResults { .. }
-    ));
+    assert!(matches!(&live[activation], TranscriptItem::ToolResults(_)));
     assert!(
         matches!(&live[activation + 1], TranscriptItem::Directive(d) if matches!(d.payload, DirectivePayload::SkillBody { .. }))
     );

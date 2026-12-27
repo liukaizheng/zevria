@@ -54,8 +54,8 @@ fn activity_round_trip_is_model_and_capacity_inert() {
     let mut attempt = attempt();
     attempt.close(Outcome::Interrupted);
     let record = recovery(&attempt);
-    let json = serde_json::to_string(&record).unwrap();
-    let restored: TranscriptItem = serde_json::from_str(&json).unwrap();
+    let json = zevria_transcript::fixture_event::to_string(&record).unwrap();
+    let restored: TranscriptItem = zevria_transcript::fixture_event::from_str(&json).unwrap();
     assert_eq!(restored, record);
     assert!(restored.message().is_none());
     assert!(restored.model_request_item().is_none());
@@ -88,7 +88,7 @@ fn activity_round_trip_is_model_and_capacity_inert() {
     assert_eq!(value["attempt"]["version"], 1);
     for version in [2, 99] {
         value["attempt"]["version"] = json!(version);
-        assert!(serde_json::from_value::<TranscriptItem>(value.clone()).is_err());
+        assert!(zevria_transcript::fixture_event::from_value(value.clone()).is_err());
     }
 }
 
@@ -1205,7 +1205,11 @@ async fn success_is_finalized_from_the_record_and_live_only_activity_is_not_pers
         live.hosted_activity.is_empty(),
         "live-only search is dropped, not merged"
     );
-    assert!(!serde_json::to_string(record).unwrap().contains(&live.id));
+    assert!(
+        !zevria_transcript::fixture_event::to_string(record)
+            .unwrap()
+            .contains(&live.id)
+    );
     let attempt = updates.iter().position(|event| matches!(event, SessionEvent::Turn(TurnEvent::ResponseAttemptUpdated { attempt, .. }) if attempt.id == live.id)).unwrap();
     let usage = updates
         .iter()

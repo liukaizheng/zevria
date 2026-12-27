@@ -2,7 +2,7 @@
 use anyhow::Context as _;
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -38,6 +38,7 @@ pub struct RestoredSideChat {
 #[derive(Clone)]
 pub(crate) struct SideChatServices {
     pub workspace: PathBuf,
+    pub lease: Arc<crate::session_lease::RootSessionLease>,
     pub profiles: Vec<ResolvedModelProfile>,
     pub models: SessionModels,
     pub command: crate::config::CommandConfig,
@@ -48,10 +49,10 @@ pub(crate) struct SideChatServices {
 
 #[derive(Clone)]
 enum History {
-    Fork(Arc<Vec<TranscriptItem>>),
+    Fork(Arc<zevria_transcript::ValidatedFork>),
     Restored(Arc<TranscriptLoadOutcome>),
     /// Load the new durable suffix when a previously open engine is reopened.
-    Reopen(Option<Arc<Vec<TranscriptItem>>>),
+    Reopen(Arc<zevria_transcript::ValidatedFork>),
 }
 
 struct Thread {
@@ -70,17 +71,10 @@ struct Live {
 
 pub(crate) type Restore = (RestoredSideChat, Arc<TranscriptLoadOutcome>);
 
-pub(crate) fn read_restored(path: &Path, root_id: &str, file_id: &str) -> anyhow::Result<Restore> {
-    let report = transcript::load_report(path)?;
-    report.ensure_resumable()?;
+pub(crate) fn restored(report: TranscriptLoadOutcome) -> anyhow::Result<Restore> {
     let Some(TranscriptItem::SideChatOrigin(fork)) = report.items().first() else {
-        anyhow::bail!("missing Side Chat origin in {}", path.display());
+        anyhow::bail!("missing Side Chat origin")
     };
-    anyhow::ensure!(
-        fork.origin.parent_session_id == root_id && fork.origin.id.to_string() == file_id,
-        "Side Chat transcript identity does not match {}",
-        path.display()
-    );
     let after = report
         .items()
         .iter()
@@ -122,7 +116,7 @@ async fn fork_thread(
     excerpt: Option<String>,
 ) -> anyhow::Result<Thread> {
     let mut retries = 0;
-    let (meta, mut items) = loop {
+    let meta = loop {
         let current = parent
             .borrow_and_update()
             .clone()
@@ -131,13 +125,8 @@ async fn fork_thread(
             !current.persistence_degraded,
             "repair main session persistence before forking"
         );
-        let snapshot = current.clone();
-        let loaded = tokio::task::spawn_blocking(move || {
-            transcript::load_prefix_items(&snapshot.transcript_path, snapshot.safe_len)
-        })
-        .await?;
         if current.still_current() {
-            break (current, loaded?);
+            break current;
         }
         anyhow::ensure!(
             retries == 0,
@@ -146,10 +135,6 @@ async fn fork_thread(
         retries += 1;
         tokio::time::timeout(Duration::from_secs(5), parent.changed()).await??;
     };
-    anyhow::ensure!(
-        !matches!(items.first(), Some(TranscriptItem::SideChatOrigin(_))),
-        "cannot fork another Side Chat"
-    );
     let selection = meta
         .model
         .as_ref()
@@ -187,24 +172,20 @@ async fn fork_thread(
         initial_tools: (*meta.initial_tools).clone(),
         skills_enabled: meta.skills_enabled,
     };
-    items.insert(0, TranscriptItem::SideChatOrigin(Box::new(fork.clone())));
-    if meta.safe_len == 0 {
-        items.push(TranscriptItem::SessionModels(Box::new(
-            meta.session_models.clone().unwrap_or(models),
-        )));
-        items.push(TranscriptItem::SessionMode(meta.mode));
-    }
-    items.push(TranscriptItem::SideChatForkBoundary);
-    let items = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-        let input = transcript::model_input(&items);
-        anyhow::ensure!(
-            zevria_model::compaction::replay::replay_safe_prefixes(&input)?.last() == Some(&true),
-            "the parent prefix has unpaired provider tool calls"
-        );
-        zevria_transcript::validate_session_replay(&items)?;
-        Ok(items)
+    let binding = fork.clone();
+    let snapshot = meta.clone();
+    let items = tokio::task::spawn_blocking(move || {
+        snapshot
+            .prefix
+            .as_ref()
+            .context("main history is not safe to fork")?
+            .bind(&binding, snapshot.session_models.clone().or(Some(models)))
     })
     .await??;
+    anyhow::ensure!(
+        meta.still_current(),
+        "main history changed during the fork; try again"
+    );
     Ok(Thread {
         fork,
         history: History::Fork(Arc::new(items)),
@@ -256,12 +237,18 @@ pub(crate) async fn run(
                 let Some(thread) = threads.get_mut(&id) else { continue; };
                 // Dropping Live also drops the actor's last permit on unwind.
                 let retry = thread.live.take().and_then(|live| live.reopen_prompt);
-                let fallback = match &thread.history {
-                    History::Fork(items) => Some(items.clone()),
-                    History::Reopen(items) => items.clone(),
-                    History::Restored(_) => None,
+                // Drop restored local records on close. Keep only the exact
+                // validated generation/cut shared by the root and siblings.
+                thread.history=match &thread.history {
+                    History::Restored(report)=>History::Reopen(report.side_seed().expect("restored Side Chat")),
+                    History::Reopen(seed)=>History::Reopen(seed.clone()),
+                    History::Fork(seed)=>{
+                        let path=transcript::side_chats_dir(&services.workspace,&thread.fork.origin.parent_session_id).join(format!("{id}.jsonl"));
+                        if tokio::task::spawn_blocking(move ||matches!(path.try_exists(),Ok(false))).await.unwrap_or(false) {
+                            History::Fork(seed.clone())
+                        }else{History::Reopen(seed.clone())}
+                    }
                 };
-                thread.history = History::Reopen(fallback);
                 if let Some(error) = error {
                     tracing::warn!(%id, %error, "Side Chat actor stopped unexpectedly");
                     let _ = emit(&events, &stop, SideChatEvent::Failed { id, error: "The Side Chat stopped unexpectedly. Submit again to reopen it.".into() }).await;
@@ -479,6 +466,7 @@ async fn run_engine(
         .as_ref()
         .map(|meta| meta.skill_catalog.clone())
         .unwrap_or_default();
+    let _lease = services.lease.clone();
     let opening =
         tokio::task::spawn_blocking(move || build_engine(fork, history, services, catalog)).await;
     match opening {
@@ -626,13 +614,6 @@ fn build_engine(
             .mcp
             .map(|mcp| mcp as Arc<dyn zevria_session_api::mcp::McpSessionService>),
     };
-    let history = match history {
-        History::Reopen(_) if path.is_file() => {
-            History::Restored(Arc::new(transcript::load_report(&path)?))
-        }
-        History::Reopen(Some(items)) => History::Fork(items),
-        history => history,
-    };
     let builder = match history {
         History::Restored(report) => SessionEngine::builder_from_loaded(
             provider,
@@ -640,17 +621,27 @@ fn build_engine(
             policies,
             TranscriptWriter::append_loaded(&report)?,
             catalog,
-            Arc::unwrap_or_clone(report),
+            (*report).clone(),
         )?,
-        History::Fork(items) | History::Reopen(Some(items)) => SessionEngine::builder(
+        History::Fork(items) => SessionEngine::builder(
             provider,
             tools,
             policies,
             TranscriptWriter::allocate_with_id(&directory, &id)?,
             catalog,
         )?
-        .with_transcript_items(Arc::unwrap_or_clone(items))?,
-        History::Reopen(None) => anyhow::bail!("Side Chat transcript is missing"),
+        .with_fork(&items)?,
+        History::Reopen(seed) => {
+            let report = seed.reopen(&path)?;
+            SessionEngine::builder_from_loaded(
+                provider,
+                tools,
+                policies,
+                TranscriptWriter::append_loaded(&report)?,
+                catalog,
+                report,
+            )?
+        }
     };
     Ok(builder
         .with_read_only_side_chat(config)

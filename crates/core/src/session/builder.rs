@@ -25,8 +25,11 @@ impl<P: ModelProvider> SessionEngineBuilder<P> {
     }
 
     pub fn with_history(self, history: Vec<Message>) -> Result<Self, SessionReplayError> {
-        let mut items = self.engine.conversation.items()
-            [..self.engine.conversation.leading_metadata_len()]
+        let mut items = self
+            .engine
+            .conversation
+            .items()
+            .range(..self.engine.conversation.leading_metadata_len())
             .to_vec();
         items.extend(history.into_iter().map(TranscriptItem::Message));
         self.with_transcript_items(items)
@@ -37,8 +40,13 @@ impl<P: ModelProvider> SessionEngineBuilder<P> {
         items: Vec<TranscriptItem>,
     ) -> Result<Self, SessionReplayError> {
         self.engine.ensure_replay_valid()?;
-        let replay = zevria_transcript::validate_session_replay(&items)?;
-        self.engine.conversation.adopt_validated(items, replay);
+        self.engine.conversation.adopt_items(items)?;
+        self.recompute_arming = true;
+        Ok(self)
+    }
+
+    pub fn with_fork(mut self, fork: &zevria_transcript::ValidatedFork) -> anyhow::Result<Self> {
+        self.engine.conversation.install_fork(fork)?;
         self.recompute_arming = true;
         Ok(self)
     }

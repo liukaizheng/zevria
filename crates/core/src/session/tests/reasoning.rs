@@ -276,18 +276,30 @@ async fn nonempty_over_limit_settings_updates_preserve_native_history_and_identi
                 .commit(TranscriptItem::provider_message(replay).unwrap())
                 .unwrap();
             engine
-                .commit(TranscriptItem::Message(Message::User {
-                    content: vec![zevria_foundation::message::UserContent::ToolResult(
-                        zevria_foundation::message::ToolResult {
-                            call: call.id,
-                            name: call.function.name,
-                            is_error: false,
-                            content: vec![zevria_foundation::message::ToolResultContent::text(
-                                "saved tool output",
-                            )],
-                        },
-                    )],
-                }))
+                .commit(TranscriptItem::fixture_results(
+                    Message::User {
+                        content: vec![zevria_foundation::message::UserContent::ToolResult(
+                            zevria_foundation::message::ToolResult {
+                                call: call.id.clone(),
+                                name: call.function.name.clone(),
+                                is_error: false,
+                                content: vec![zevria_foundation::message::ToolResultContent::text(
+                                    "saved tool output",
+                                )],
+                            }
+                            .into(),
+                        )],
+                    },
+                    vec![zevria_foundation::ToolResultMetadata {
+                        id: call.id.to_string(),
+                        call_id: call.id.provider().map(|id| id.as_str().to_owned()),
+                        tool_name: call.function.name.to_string(),
+                        outcome: zevria_foundation::ToolCallOutcome::Success,
+                        detail: None,
+                        diagnostic: None,
+                    }],
+                    vec![],
+                ))
                 .unwrap();
             let before = std::fs::read(engine.conversation.path()).unwrap();
             let identity = engine.conversation.input_identity().cloned();

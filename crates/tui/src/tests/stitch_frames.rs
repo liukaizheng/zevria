@@ -980,15 +980,18 @@ fn trace_workspace() -> SessionViews {
         TurnEvent::ToolResults {
             turn_id: second,
             message: Message::User {
-                content: vec![UserContent::ToolResult(ToolResult {
-                    call: CallId::from_wire("read-a"),
-                    name: zevria_foundation::message::ToolName::new("read_image").unwrap(),
-                    content: vec![
-                        ToolResultContent::text("image: capture.png"),
-                        image.to_tool_result_content(),
-                    ],
-                    is_error: false,
-                })],
+                content: vec![UserContent::ToolResult(
+                    ToolResult {
+                        call: CallId::from_wire("read-a"),
+                        name: zevria_foundation::message::ToolName::new("read_image").unwrap(),
+                        content: vec![
+                            ToolResultContent::text("image: capture.png"),
+                            image.to_tool_result_content(),
+                        ],
+                        is_error: false,
+                    }
+                    .into(),
+                )],
             },
             metadata: succeeded("read-a", "read_image"),
         },

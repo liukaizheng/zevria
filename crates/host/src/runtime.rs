@@ -647,9 +647,13 @@ mod tests {
             let path = worker.restored.transcript_path.clone();
             assert!(!path.exists());
             let bytes = if models_only {
-                let mut bytes = serde_json::to_vec(&worker.restored.transcript_items[0]).unwrap();
-                bytes.push(b'\n');
-                bytes
+                let mut other = transcript::TranscriptWriter::create_with_id(
+                    path.parent().unwrap(),
+                    path.file_stem().unwrap().to_str().unwrap(),
+                )
+                .unwrap();
+                other.append(&worker.restored.transcript_items[0]).unwrap();
+                std::fs::read(&path).unwrap()
             } else {
                 Vec::new()
             };
@@ -741,7 +745,8 @@ mod tests {
     async fn shutdown_signals_engine_before_awaiting_supervisor_and_removes_empty_transcript() {
         let directory = tempfile::tempdir().expect("session directory");
         let transcript_path = directory.path().join("empty.jsonl");
-        std::fs::File::create(&transcript_path).expect("empty transcript");
+        transcript::TranscriptWriter::create_with_id(directory.path(), "empty")
+            .expect("empty ZT3 transcript");
         let lease =
             Arc::new(crate::session_lease::RootSessionLease::acquire(&transcript_path).unwrap());
         let sidecar = transcript_path.with_extension("jsonl.lock");

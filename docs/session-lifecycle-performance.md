@@ -25,12 +25,11 @@ Real-session Phase 1 latency/cache/continuation acceptance remains pending.
   `records`, and `elapsed_us` under `zevria_core::lifecycle`. A single application
   guidance sentence asks for independent inspection calls in the same response.
   Timing, identities, retries, and cache bookkeeping never enter model input.
-- **Append persistence:** multiple records share one versioned
-  `{"zevria_batch":{"version":1,"records":[...]}}` physical JSONL line and one
-  successful `sync_data`. Loading flattens the batch while retaining each item's
-  original physical source line. Old individual records remain readable.
-  Unknown versions, nested batches, invalid completed children, and batched
-  session headers are rejected rather than repaired away.
+- **Append persistence:** every ZT3 commit, including a singleton, is one
+  `{"type":"commit","events":[...]}` line and one successful `sync_data`.
+  The first `session` header and staged commits are published together. Physical
+  line and within-commit position are diagnostics, not model input. Legacy
+  formats, empty or nested commits and invalid completed events are rejected.
 - **Failure boundaries:** required append failures discard prospective memory;
   completed external work remains in memory and degrades persistence until
   repair. Failed writes/syncs attempt a truncation rollback. If storage also
@@ -157,8 +156,9 @@ rtk proxy python3 -m unittest discover -s tools -p 'test_lifecycle_stats.py'
   the tool never attributes them to a nearby session. Anthropic terminal logs
   identify profiles, not sessions. Absent timings/call telemetry remain unknown.
 - Transcript discovery accepts `.zevria`, `sessions/` (also finding sibling
-  `subsessions/*/`), or a supplied transcript directory. Version-1 batches are
-  flattened once; nested batches, batched headers and unsupported versions are
+  `subsessions/*/`, `ensemble-sessions/` and `side-chats/*/`), or a supplied
+  transcript directory. ZT3 commits are flattened once; snapshots are excluded.
+  Nested commits, embedded headers and unsupported versions are
   rejected. A malformed/torn batch contributes no children. Only top-level native
   replay items count as responses, and only immediate `function_call`/`tool_use`
   items count as calls. Compaction replacements, argument lookalikes, hosted

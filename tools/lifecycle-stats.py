@@ -318,21 +318,28 @@ def analyze_log(path, start=None, end=None, max_gap_seconds=300):
 
 def transcript_paths(directory):
     """Accept .zevria, its sessions/ directory, or a supplied transcript directory."""
-    if (directory / "sessions").is_dir():
-        return sorted(set((directory / "sessions").glob("*.jsonl")) | set((directory / "subsessions").glob("*/*.jsonl")))
-    paths = set(directory.glob("*.jsonl"))
     if directory.name == "sessions":
-        paths.update((directory.parent / "subsessions").glob("*/*.jsonl"))
-    else:
-        paths.update(directory.glob("*/*.jsonl"))
-    return sorted(paths)
+        directory = directory.parent
+    if (directory / "sessions").is_dir():
+        # Count each local suffix once, never inherited snapshots or ACP journals.
+        return sorted(path for pattern in ("sessions/*.jsonl", "subsessions/*/*.jsonl",
+                                           "ensemble-sessions/*.jsonl", "side-chats/*/*.jsonl")
+                      for path in directory.glob(pattern))
+    return sorted(set(directory.glob("*.jsonl")) | {p for p in directory.glob("*/*.jsonl") if p.parent.name != "snapshots"})
 
 
 TRANSCRIPT_ITEM_TYPES = {
-    "session_models", "session_mode", "message", "request_prompt", "provider_message",
-    "tool_results", "skill_invocation", "directive", "request_directive", "tool_declarations",
-    "command_job_notice", "plan", "ensemble", "compaction", "incomplete_response", "error",
+    "session.models", "session.mode", "prompt.user", "prompt.skill", "assistant.plain", "assistant.native",
+    "tool.results", "instruction.update", "request.boundary", "request.correction", "tools.declarations",
+    "job.notice", "plan.record", "ensemble.record", "context.checkpoint", "attempt.incomplete", "turn.error", "compaction.error",
 }
+
+
+def unique_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate field")
+    return obj
 
 
 def tagged_record(record):
@@ -342,13 +349,9 @@ def tagged_record(record):
 def flatten(record):
     if not tagged_record(record):
         raise ValueError("record must start with type")
-    if record["type"] != "batch":
-        if record["type"] not in TRANSCRIPT_ITEM_TYPES:
-            raise ValueError("unsupported record type")
-        return [record]
-    if set(record) != {"type", "version", "records"} or record["version"] != 2:
-        raise ValueError("unsupported batch")
-    items = record["records"]
+    if record["type"] != "commit" or set(record) != {"type", "events"}:
+        raise ValueError("expected ZT3 commit")
+    items = record["events"]
     if not isinstance(items, list) or not items or any(
         not tagged_record(item) or item["type"] not in TRANSCRIPT_ITEM_TYPES for item in items
     ):
@@ -367,20 +370,27 @@ def analyze_transcripts(directory):
         with path.open("rb") as source:
             size = path.stat().st_size
             totals["bytes"] += size
+            header = True
             while source.tell() < size:
                 line = source.readline(size - source.tell())
                 totals["physical_lines"] += 1
                 final_without_newline = not line.endswith(b"\n")
                 try:
-                    record = json.loads(line)
+                    record = json.loads(line, object_pairs_hook=unique_object)
+                    if header:
+                        if (not tagged_record(record) or record["type"] != "session" or record.get("format") != 3
+                                or record.get("sid") != path.stem or record.get("scope") not in {"root", "child", "worker", "side_chat"}):
+                            warnings["unsupported_header"] += 1
+                            break
+                        header = False
+                        continue
                     items = flatten(record)
                     if final_without_newline:
                         warnings["missing_final_newline"] += 1
-                    if record["type"] == "batch":
-                        totals["batch_envelopes"] += 1
+                    totals["commits"] += 1
                     totals["logical_records"] += len(items)
                     for item in items:
-                        if item["type"] != "provider_message":
+                        if item["type"] != "assistant.native":
                             continue
                         replay = item.get("replay")
                         if not isinstance(replay, dict) or replay.get("version") != 1 or not isinstance(replay.get("items"), list):
@@ -401,6 +411,8 @@ def analyze_transcripts(directory):
                             multi_call_names[protocol][tuple(sorted({name if isinstance(name, str) else "<invalid>" for name in names}))] += 1
                 except (UnicodeError, ValueError, TypeError, AttributeError, RecursionError):
                     warnings["incomplete_final_line" if final_without_newline else "malformed_record"] += 1
+                    if header:
+                        break
     protocols = defaultdict(Counter)
     for (protocol, _, _), values in counts.items():
         protocols[protocol].update(values)

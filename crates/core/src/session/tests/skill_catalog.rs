@@ -468,8 +468,11 @@ async fn skill_catalog_prospective_capacity_uses_identical_full_instruction_stat
         )]),
     ));
     let batch = execute_tool_calls(&scope, &calls, ActiveSkills::default(), &gate).await;
-    assert!(batch.skill_applications.is_empty());
-    assert_eq!(batch.metadata[0].outcome, ToolCallOutcome::Error);
+    assert!(batch.results.skills().next().is_none());
+    assert_eq!(
+        batch.results.entries()[0].metadata.outcome,
+        ToolCallOutcome::Error
+    );
 }
 
 #[test]
@@ -687,9 +690,9 @@ async fn mixed_skill_batches_dispatch_nothing_even_concurrent_subtasks_or_plan_t
                     }
                     let batch =
                         execute_tool_calls(&scope, &calls, ActiveSkills::default(), &gate).await;
-                    assert!(batch.skill_applications.is_empty() && batch.candidate.is_none());
-                    assert_eq!(batch.metadata.len(), 2);
-                    for (metadata, call) in batch.metadata.iter().zip(&calls) {
+                    assert!(batch.results.skills().next().is_none() && batch.candidate.is_none());
+                    assert_eq!(batch.results.entries().len(), 2);
+                    for (metadata, call) in batch.results.metadata().zip(&calls) {
                         assert_eq!(metadata.id, call.id.wire().as_ref());
                         assert_eq!(
                             metadata.outcome,
@@ -702,7 +705,7 @@ async fn mixed_skill_batches_dispatch_nothing_even_concurrent_subtasks_or_plan_t
                     }
                     if !cancelled {
                         assert!(
-                            serde_json::to_string(&batch.message)
+                            serde_json::to_string(&batch.results.message())
                                 .unwrap()
                                 .contains("skill-only response")
                         );

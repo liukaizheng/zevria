@@ -253,7 +253,8 @@ async fn replay_message_drives_tools_events_history_and_persistence() {
         .expect("transcript should be readable")
         .lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("valid JSONL"))
-        .filter(|record| record["type"] != "tool_declarations")
+        .flat_map(|record| record["events"].as_array().cloned().unwrap_or_default())
+        .filter(|record| record["type"] != "tools.declarations")
         .collect::<Vec<_>>();
     for index in [1, 3] {
         let record = lines[index]

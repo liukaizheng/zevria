@@ -82,12 +82,14 @@ pub fn run() {
             });
             measure(&format!("{label}/encode"), || {
                 for item in &f.items {
-                    std::hint::black_box(serde_json::to_vec(item).unwrap());
+                    std::hint::black_box(zevria_transcript::fixture_commit(std::slice::from_ref(
+                        item,
+                    )));
                 }
             });
             measure(&format!("{label}/decode"), || {
                 for line in &f.lines {
-                    std::hint::black_box(serde_json::from_slice::<TranscriptItem>(line).unwrap());
+                    std::hint::black_box(zevria_transcript::decode_fixture_commit(line));
                 }
             });
             measure(&format!("{label}/validate"), || {

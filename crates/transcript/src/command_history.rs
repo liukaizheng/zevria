@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 use zevria_foundation::message::{
-    AssistantContent, Message, ToolCall, ToolResult, ToolResultContent, UserContent,
+    AssistantContent, Message, ToolCall, ToolResult, ToolResultContent,
 };
 use zevria_foundation::{
     COMMAND_JOB_MODEL_STREAM_BYTES, COMMAND_STATUS_TOOL_NAME, COMMAND_TERMINATE_TOOL_NAME,
@@ -30,40 +30,30 @@ pub enum JobEvidence<'a> {
     Notice(&'a CommandJobNotice),
 }
 
-pub fn command_history(items: &[TranscriptItem]) -> CommandHistory {
+pub fn command_history<'a>(items: impl Into<crate::Items<'a>>) -> CommandHistory {
+    let items = items.into();
     let mut pending = Vec::new();
     let mut evidence = Vec::new();
     let mut ids = HashSet::new();
     for item in items {
         match item {
             TranscriptItem::CommandJobNotice(notice) => evidence.push(JobEvidence::Notice(notice)),
-            TranscriptItem::ToolResults {
-                message: Message::User { content },
-                metadata,
-                ..
-            } => {
-                ids.extend(
-                    metadata
-                        .iter()
-                        .filter_map(|m| m.command_job().map(|job| job.id.clone())),
-                );
-                let mut available = (0..metadata.len()).collect::<Vec<_>>();
-                for part in content {
-                    let UserContent::ToolResult(result) = part else {
-                        continue;
-                    };
+            TranscriptItem::ToolResults(results) => {
+                for entry in results.entries() {
+                    let result = &entry.result;
+                    if let Some(job) = entry.metadata.command_job() {
+                        ids.insert(job.id.clone());
+                    }
                     let Some(index) = pending.iter().position(|call: &&ToolCall| {
                         call.id == result.call && call.function.name == result.name
                     }) else {
                         continue;
                     };
-                    let call = pending.remove(index);
-                    let Some(meta) =
-                        crate::transcript::take_matching_metadata(metadata, &mut available, result)
-                    else {
-                        continue;
-                    };
-                    evidence.push(JobEvidence::Result(call, result, meta));
+                    evidence.push(JobEvidence::Result(
+                        pending.remove(index),
+                        result,
+                        &entry.metadata,
+                    ));
                 }
             }
             _ => match item.message() {

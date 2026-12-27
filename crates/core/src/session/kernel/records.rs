@@ -30,19 +30,15 @@ impl TurnAnchor {
 
 pub(in crate::session) struct CompletedItems {
     items: Vec<TranscriptItem>,
-    batch: bool,
 }
 impl From<Vec<TranscriptItem>> for CompletedItems {
     fn from(items: Vec<TranscriptItem>) -> Self {
-        Self { items, batch: true }
+        Self { items }
     }
 }
 impl From<TranscriptItem> for CompletedItems {
     fn from(item: TranscriptItem) -> Self {
-        Self {
-            items: vec![item],
-            batch: false,
-        }
+        Self { items: vec![item] }
     }
 }
 
@@ -176,16 +172,15 @@ impl<P: ModelProvider> SessionEngine<P> {
                 reestimate: false,
             });
         }
-        self.conversation
-            .commit_anchored(
-                change.anchor.replacement_index(),
-                change.items,
-                persist_mode,
-            )
-            .map_err(|error| {
-                self.publish_fork();
-                self.record_error(error)
-            })?;
+        let result = self.conversation.commit_anchored(
+            change.anchor.replacement_index(),
+            change.items,
+            persist_mode,
+        );
+        result.map_err(|error| {
+            self.publish_fork();
+            self.record_error(error)
+        })?;
         let committed = Committed {
             range: if history_replaced { 0 } else { start }..self.conversation.items().len(),
             history_replaced,
@@ -220,15 +215,10 @@ impl<P: ModelProvider> SessionEngine<P> {
         items: impl Into<CompletedItems>,
     ) -> Result<Committed, RecordError> {
         self.conversation.replay()?;
-        let CompletedItems { items, batch } = items.into();
+        let CompletedItems { items } = items.into();
         let _timing = LifecycleTiming::new("record_completed", items.len());
         let start = self.conversation.items().len();
-        let result = if batch {
-            self.conversation.push_completed_batch(items)
-        } else {
-            self.conversation
-                .push_completed(items.into_iter().next().expect("one item"))
-        };
+        let result = self.conversation.push_completed_batch(items);
         let committed = Committed {
             range: start..self.conversation.items().len(),
             history_replaced: false,
@@ -264,7 +254,7 @@ impl<P: ModelProvider> SessionEngine<P> {
         } else if committed.reestimate {
             // A mode change invalidates estimates but still only appends records.
             self.context
-                .advance_arming(&self.conversation.items()[committed.range.clone()]);
+                .advance_arming(self.conversation.items().range(committed.range.clone()));
         }
         if committed.reestimate {
             tracing::debug!(

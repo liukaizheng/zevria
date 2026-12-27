@@ -2153,11 +2153,12 @@ fn message_scope_yank_copies_every_visible_block_but_never_tool_output() {
             tool_call("tool", None, "command", args.clone()),
             AssistantContent::text("answer"),
         ])),
-        TranscriptItem::ToolResults {
-            message: tool_result_message("tool", None, "command", "SECRET tool output"),
-            metadata: vec![],
-            skill_applications: vec![],
-        },
+        TranscriptItem::Message(tool_result_message(
+            "tool",
+            None,
+            "command",
+            "SECRET tool output",
+        )),
     ]);
     let Some(HistoryEntry::Conversation(entry)) = app.conversation_projection_mut().entry_mut(0)
     else {
@@ -2401,11 +2402,7 @@ fn folding_does_not_expose_normally_hidden_tool_output() {
             "command",
             json!({"command":"first\nsecond"}),
         )])),
-        TranscriptItem::ToolResults {
-            message: tool_result_message("command", None, "command", secret),
-            metadata: vec![],
-            skill_applications: vec![],
-        },
+        TranscriptItem::Message(tool_result_message("command", None, "command", secret)),
     ]);
     let (mut acp, mut reducer) = acp_transcript_app();
     apply_agent_event(
@@ -2447,17 +2444,17 @@ fn long_multiline_command_expands_on_enter_zo_za_unfold_all_and_collapses_with_z
             "command",
             json!({"command": script}),
         )])),
-        TranscriptItem::ToolResults {
-            message: tool_result_message("long-cmd", None, "command", "ok"),
-            metadata: vec![file_metadata(
+        TranscriptItem::fixture_results(
+            tool_result_message("long-cmd", None, "command", "ok"),
+            vec![file_metadata(
                 "long-cmd",
                 None,
                 "command",
                 ToolCallOutcome::Success,
                 Vec::new(),
             )],
-            skill_applications: vec![],
-        },
+            vec![],
+        ),
     ]);
 
     let initial = rendered_text(&mut app, 80, 24);
@@ -2607,9 +2604,9 @@ fn file_tools_default_collapse_diffs_and_expand_with_enter_zo_za_zc_and_z_r() {
                 tool_name,
                 args,
             )])),
-            TranscriptItem::ToolResults {
-                message: tool_result_message("file-fold", None, tool_name, "ok"),
-                metadata: vec![file_metadata(
+            TranscriptItem::fixture_results(
+                tool_result_message("file-fold", None, tool_name, "ok"),
+                vec![file_metadata(
                     "file-fold",
                     None,
                     tool_name,
@@ -2619,8 +2616,8 @@ fn file_tools_default_collapse_diffs_and_expand_with_enter_zo_za_zc_and_z_r() {
                         change,
                     }],
                 )],
-                skill_applications: vec![],
-            },
+                vec![],
+            ),
         ]);
 
         let initial = rendered_text(&mut app, 100, 20);
@@ -2701,9 +2698,9 @@ fn large_write_overwrite_and_large_add_delete_stay_bounded_and_readable_when_ope
             "write",
             json!({"file_path": "src/big.rs", "content": updated}),
         )])),
-        TranscriptItem::ToolResults {
-            message: tool_result_message("big-overwrite", None, "write", "wrote big.rs"),
-            metadata: vec![file_metadata(
+        TranscriptItem::fixture_results(
+            tool_result_message("big-overwrite", None, "write", "wrote big.rs"),
+            vec![file_metadata(
                 "big-overwrite",
                 None,
                 "write",
@@ -2716,8 +2713,8 @@ fn large_write_overwrite_and_large_add_delete_stay_bounded_and_readable_when_ope
                     },
                 }],
             )],
-            skill_applications: vec![],
-        },
+            vec![],
+        ),
     ]);
 
     let _ = rendered_text(&mut overwrite_app, 100, 24);
@@ -2762,9 +2759,9 @@ fn large_write_overwrite_and_large_add_delete_stay_bounded_and_readable_when_ope
                 tool_name,
                 args,
             )])),
-            TranscriptItem::ToolResults {
-                message: tool_result_message("huge-file", None, tool_name, "ok"),
-                metadata: vec![file_metadata(
+            TranscriptItem::fixture_results(
+                tool_result_message("huge-file", None, tool_name, "ok"),
+                vec![file_metadata(
                     "huge-file",
                     None,
                     tool_name,
@@ -2774,8 +2771,8 @@ fn large_write_overwrite_and_large_add_delete_stay_bounded_and_readable_when_ope
                         change,
                     }],
                 )],
-                skill_applications: vec![],
-            },
+                vec![],
+            ),
         ]);
         let _ = rendered_text(&mut app, 100, 20);
         assert_eq!(app.view_cache().entries()[0].height, 2);
@@ -2802,9 +2799,9 @@ fn partial_failed_edit_keeps_diagnostic_visible_while_diff_is_collapsible() {
             "edit",
             json!({"file_path": "src/partial.rs", "replacements": [], "move_to": null}),
         )])),
-        TranscriptItem::ToolResults {
-            message: tool_result_message("partial-edit", None, "edit", "partial failure"),
-            metadata: vec![
+        TranscriptItem::fixture_results(
+            tool_result_message("partial-edit", None, "edit", "partial failure"),
+            vec![
                 file_metadata(
                     "partial-edit",
                     None,
@@ -2821,8 +2818,8 @@ fn partial_failed_edit_keeps_diagnostic_visible_while_diff_is_collapsible() {
                 )
                 .with_diagnostic("second hunk failed\nline 2 diagnostic"),
             ],
-            skill_applications: vec![],
-        },
+            vec![],
+        ),
     ]);
 
     let initial = rendered_text(&mut app, 100, 20);
@@ -2916,9 +2913,9 @@ fn non_expandable_file_changes_omit_disclosure_and_enter_text_selection_directly
                 tool_name,
                 args,
             )])),
-            TranscriptItem::ToolResults {
-                message: tool_result_message("non-expandable", None, tool_name, "ok"),
-                metadata: vec![file_metadata(
+            TranscriptItem::fixture_results(
+                tool_result_message("non-expandable", None, tool_name, "ok"),
+                vec![file_metadata(
                     "non-expandable",
                     None,
                     tool_name,
@@ -2928,8 +2925,8 @@ fn non_expandable_file_changes_omit_disclosure_and_enter_text_selection_directly
                         change,
                     }],
                 )],
-                skill_applications: vec![],
-            },
+                vec![],
+            ),
         ]);
         app.select_for_test(cursor(0, 0));
         let rendered = rendered_text(&mut app, 100, 20);

@@ -184,11 +184,7 @@ fn restore_normalizes_unfinished_launch_results_in_both_panes() {
         vec![
             TranscriptItem::Message(Message::user("Launch children")),
             TranscriptItem::Message(call),
-            TranscriptItem::ToolResults {
-                message,
-                metadata,
-                skill_applications: vec![],
-            },
+            TranscriptItem::fixture_results(message, metadata, vec![]),
         ],
         vec![],
     );

@@ -460,12 +460,15 @@ async fn durable_root_command_transcript_resumes_without_redispatch() {
         .next()
         .expect("durable command call");
     let durable_result = Message::User {
-        content: vec![UserContent::ToolResult(ToolResult {
-            call: command.id.clone(),
-            is_error: false,
-            name: command.function.name.clone(),
-            content: vec![ToolResultContent::text("durable repository evidence")],
-        })],
+        content: vec![UserContent::ToolResult(
+            ToolResult {
+                call: command.id.clone(),
+                is_error: false,
+                name: command.function.name.clone(),
+                content: vec![ToolResultContent::text("durable repository evidence")],
+            }
+            .into(),
+        )],
     };
     let items = vec![
         TranscriptItem::Ensemble(Box::new(EnsembleRecord::Started {
@@ -487,10 +490,9 @@ async fn durable_root_command_transcript_resumes_without_redispatch() {
             }],
         })),
         TranscriptItem::Message(durable_command.clone()),
-        TranscriptItem::ToolResults {
-            skill_applications: Vec::new(),
-            message: durable_result.clone(),
-            metadata: vec![ToolResultMetadata {
+        TranscriptItem::fixture_results(
+            durable_result.clone(),
+            vec![ToolResultMetadata {
                 diagnostic: None,
                 id: command.id.to_string(),
                 call_id: None,
@@ -498,7 +500,8 @@ async fn durable_root_command_transcript_resumes_without_redispatch() {
                 outcome: ToolCallOutcome::Success,
                 detail: None,
             }],
-        },
+            Vec::new(),
+        ),
     ];
     let recovery =
         latest_ensemble_recovery(items.iter().filter_map(TranscriptItem::ensemble_record))
@@ -828,7 +831,7 @@ async fn question_answer_and_note_resume_the_same_turn_and_persist_as_one_tool_r
     let persisted_results: Vec<_> = persisted
         .iter()
         .filter_map(|item| match item {
-            TranscriptItem::ToolResults { message, .. } => Some(message),
+            TranscriptItem::ToolResults(results) => Some(results.message()),
             _ => None,
         })
         .collect();
@@ -1250,17 +1253,17 @@ async fn structured_failures_have_typed_outcomes_without_file_changes() {
     let batch = execute_tool_calls(&scope, &calls, ActiveSkills::default(), &submission_gate).await;
     assert!(
         batch
-            .metadata
-            .iter()
+            .results
+            .metadata()
             .all(|metadata| metadata.outcome == ToolCallOutcome::Error)
     );
     assert!(
         batch
-            .metadata
-            .iter()
+            .results
+            .metadata()
             .all(|metadata| metadata.detail.is_none())
     );
-    let serialized = serde_json::to_string(&batch.message).expect("message");
+    let serialized = serde_json::to_string(&batch.results.message()).expect("message");
     assert_eq!(serialized.matches("status: error").count(), 2);
 }
 

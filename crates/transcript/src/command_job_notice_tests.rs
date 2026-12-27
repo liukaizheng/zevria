@@ -33,9 +33,9 @@ fn notice(kind: CommandJobNoticeKind) -> TranscriptItem {
 #[test]
 fn notice_roundtrip_preserves_exact_text_and_is_conversation_not_prompt() {
     let item = notice(CommandJobNoticeKind::Update);
-    let json = serde_json::to_string(&item).unwrap();
+    let json = crate::fixture_event::to_string(&item).unwrap();
     assert!(!json.contains("model_message"));
-    let loaded: TranscriptItem = serde_json::from_str(&json).unwrap();
+    let loaded: TranscriptItem = crate::fixture_event::from_str(&json).unwrap();
     assert_eq!(loaded, item);
     assert_eq!(loaded.message(), item.message());
     assert_eq!(loaded.display_message().as_ref(), item.message());
@@ -56,7 +56,7 @@ fn notice_roundtrip_preserves_exact_text_and_is_conversation_not_prompt() {
 
 #[test]
 fn notice_envelope_rejects_nonstandalone_duplicate_and_invalid_fields() {
-    let json = serde_json::to_value(notice(CommandJobNoticeKind::Update)).unwrap();
+    let json = crate::fixture_event::to_value(notice(CommandJobNoticeKind::Update)).unwrap();
     let envelope = &json["zevria_command_job_notice"];
     for record in [
         format!(
@@ -72,20 +72,17 @@ fn notice_envelope_rejects_nonstandalone_duplicate_and_invalid_fields() {
                 .replacen("\"version\":1", "\"version\":1,\"version\":1", 1)
         ),
     ] {
-        assert!(
-            serde_json::from_str::<TranscriptItem>(&record).is_err(),
-            "{record}"
-        );
+        assert!(crate::fixture_event::from_str(&record).is_err(), "{record}");
     }
     // The tool-result decoder runs before the notice decoder. A reserved
     // notice must not be swallowed as an ignored message field there.
-    let mut combined = serde_json::to_value(TranscriptItem::ToolResults {
-        message: Message::tool_result(
+    let mut combined = crate::fixture_event::to_value(TranscriptItem::fixture_results(
+        Message::tool_result(
             CallId::from_wire("call"),
             ToolName::new("command").unwrap(),
             "done",
         ),
-        metadata: vec![zevria_foundation::ToolResultMetadata {
+        vec![zevria_foundation::ToolResultMetadata {
             id: "call".into(),
             call_id: Some("call".into()),
             tool_name: "command".into(),
@@ -93,11 +90,11 @@ fn notice_envelope_rejects_nonstandalone_duplicate_and_invalid_fields() {
             diagnostic: None,
             detail: None,
         }],
-        skill_applications: vec![],
-    })
+        vec![],
+    ))
     .unwrap();
     combined["zevria_command_job_notice"] = envelope.clone();
-    assert!(serde_json::from_value::<TranscriptItem>(combined).is_err());
+    assert!(crate::fixture_event::from_value(combined).is_err());
     for (field, value) in [
         ("version", serde_json::json!(2)),
         ("jobs", serde_json::json!([])),
@@ -105,7 +102,7 @@ fn notice_envelope_rejects_nonstandalone_duplicate_and_invalid_fields() {
     ] {
         let mut invalid = json.clone();
         invalid["zevria_command_job_notice"][field] = value;
-        assert!(serde_json::from_value::<TranscriptItem>(invalid).is_err());
+        assert!(crate::fixture_event::from_value(invalid).is_err());
     }
 }
 
@@ -154,15 +151,11 @@ fn notices_cannot_split_batches_and_survive_checkpoint_suffix_projection() {
         InstructionReplayState::replay(&[call.clone(), notice(CommandJobNoticeKind::Update)])
             .is_err()
     );
-    let result = TranscriptItem::ToolResults {
-        message: Message::tool_result(
-            CallId::from_wire("call"),
-            ToolName::new("command").unwrap(),
-            "started",
-        ),
-        metadata: vec![],
-        skill_applications: vec![],
-    };
+    let result = TranscriptItem::Message(Message::tool_result(
+        CallId::from_wire("call"),
+        ToolName::new("command").unwrap(),
+        "started",
+    ));
     let checkpoint = TranscriptItem::Compaction(Box::new(
         CompactionCheckpoint::new(
             CompactionTrigger::AutomaticMidTurn,

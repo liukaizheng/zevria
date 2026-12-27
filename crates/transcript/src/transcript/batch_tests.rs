@@ -32,8 +32,8 @@ fn batches_append_one_line_without_changing_the_durable_prefix() {
             1
         );
         let loaded = load_report(conversation.path()).unwrap();
-        assert_eq!(loaded.items, conversation.items());
-        assert_eq!(loaded.source_lines, [1, 2, 2]);
+        assert_eq!(loaded.items(), conversation.items());
+        assert_eq!(loaded.source_lines, [2, 3, 3]);
     }
 }
 
@@ -48,10 +48,9 @@ fn torn_batch_line_restores_neither_half_and_repairs_before_appending() {
     let prefix = std::fs::read(&path).unwrap();
     conversation.push_required_batch(messages()).unwrap();
     let bytes = std::fs::read(&path).unwrap();
-    // Exercise every torn position after the envelope's identity is complete,
-    // including complete first children and interrupted strings/delimiters.
-    let start = prefix.len() + b"{\"type\":\"batch\"".len();
-    for end in start..bytes.len() - 2 {
+    // Exercise every torn byte, including the commit tag and array delimiters.
+    let start = prefix.len() + 1;
+    for end in start..bytes.len() - 1 {
         std::fs::write(&path, &bytes[..end]).unwrap();
         let loaded = load_report(&path).unwrap_or_else(|error| panic!("cut {end}: {error:#}"));
         assert_eq!(loaded.items.len(), 1, "cut {end}");
@@ -73,7 +72,7 @@ fn repairing_a_torn_tail_preserves_complete_batch_envelopes_and_prefix_bytes() {
     conversation.push_required_batch(messages()).unwrap();
     let original = std::fs::read(conversation.path()).unwrap();
     let mut damaged = original.clone();
-    damaged.extend_from_slice(b"{\"type\":\"message\",\"role\":\"user\",\"cont");
+    damaged.extend_from_slice(b"{\"type\":\"commit\",\"events\":[");
     std::fs::write(conversation.path(), damaged).unwrap();
     let loaded = load_report(conversation.path()).unwrap();
     assert_eq!(loaded.recoverable_lines, 1);
@@ -237,7 +236,7 @@ fn ensemble_load_error_is_not_attributed_to_an_unrelated_invalid_skill_line() {
     ));
     assert_eq!(
         error.downcast_ref::<UnsupportedHistory>().unwrap().line,
-        None
+        Some(3)
     );
 }
 
@@ -257,4 +256,52 @@ fn required_batch_append_failure_keeps_memory_and_disk_unchanged() {
     conversation.ensure_durable().unwrap();
     conversation.push_required_batch(messages()).unwrap();
     assert_eq!(load(conversation.path()).unwrap(), conversation.items());
+}
+
+#[test]
+fn zt3_contract_and_marker_are_one_transaction() {
+    use serde_json::json;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("sample.jsonl");
+    let header = crate::fixture_header("sample");
+    let prompt = json!({"type":"prompt.user","content":[{"type":"text","text":"list"}],"contract":{"id":"30210edf-66a0-4fe9-b24b-3bda7712a31d","behavior":"standard","template":1}});
+    let marker = json!({"type":"request.boundary"});
+    let commit = json!({"type":"commit","events":[prompt,marker]});
+    std::fs::write(&path, format!("{header}\n{commit}")).unwrap();
+    let loaded = load_report(&path).unwrap();
+    assert_eq!(loaded.items().len(), 2);
+    assert_eq!(loaded.items().source_location(1).unwrap().event, 2);
+    let mut conversation =
+        Conversation::from_loaded(TranscriptWriter::append_loaded(&loaded).unwrap(), loaded)
+            .unwrap();
+    conversation
+        .commit_anchored(
+            None,
+            vec![TranscriptItem::Message(Message::assistant("ok"))],
+            None,
+        )
+        .unwrap();
+    assert_eq!(load(&path).unwrap(), conversation.items());
+    let correct = std::fs::read_to_string(&path).unwrap();
+    assert!(correct.starts_with(&format!("{header}\n{commit}\n")));
+    for invalid in [
+        json!({"type":"commit","events":[]}),
+        json!({"type":"commit","events":[commit]}),
+        json!({"type":"commit","events":[prompt]}),
+        json!({"type":"commit","events":[marker,prompt]}),
+        json!({"type":"commit","events":[prompt,marker,marker]}),
+        json!({"type":"commit","events":[prompt,{"type":"turn.error","error":"later"},marker]}),
+        json!({"type":"commit","events":[prompt,{"type":"request.boundary","id":"duplicate"}]}),
+        json!({"type":"commit","events":[prompt,marker],"seq":34}),
+        json!({"type":"commit","events":[{"type":"assistant.plain","role":"system","content":"arbitrary"}]}),
+        json!({"type":"commit","events":[{"type":"future"}]}),
+    ] {
+        let record = invalid.to_string();
+        for tail in [&record[..], &record[..record.len() - 1]] {
+            let raw = format!("{header}\n{tail}");
+            std::fs::write(&path, &raw).unwrap();
+            assert!(TranscriptWriter::append_to(path.clone()).is_err(), "{raw}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+        }
+    }
 }

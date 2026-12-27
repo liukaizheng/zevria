@@ -32,14 +32,28 @@ pub(crate) struct EnsembleReviewReplay {
     synthesis_run: Option<EnsembleRunId>,
 }
 
-pub fn validate_ensemble_review_history(items: &[TranscriptItem]) -> Result<(), String> {
+pub fn validate_ensemble_review_history<'a>(
+    items: impl Into<crate::Items<'a>>,
+) -> Result<(), String> {
+    let items = items.into();
     EnsembleReviewReplay::default()
         .apply_suffix(items)
         .map(|_| ())
 }
 
 impl EnsembleReviewReplay {
-    pub(crate) fn apply_suffix(mut self, items: &[TranscriptItem]) -> Result<Self, String> {
+    pub(crate) fn apply_suffix<'a>(
+        self,
+        items: impl Into<crate::Items<'a>>,
+    ) -> Result<Self, String> {
+        self.apply_located(items.into(), &mut None)
+    }
+
+    pub(crate) fn apply_located(
+        mut self,
+        items: crate::Items<'_>,
+        at: &mut Option<usize>,
+    ) -> Result<Self, String> {
         if !items.iter().any(|item| {
             matches!(item, TranscriptItem::Ensemble(_))
                 || matches!(item.plan_record(), Some(PlanRecord::Published { .. }))
@@ -51,7 +65,8 @@ impl EnsembleReviewReplay {
             synthesis_run,
         } = &mut self;
         let runs = Arc::make_mut(runs);
-        for item in items {
+        for (index, item) in items.iter().enumerate() {
+            *at = Some(index);
             if let Some(PlanRecord::Published {
                 artifact,
                 provenance,

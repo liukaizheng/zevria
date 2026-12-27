@@ -282,15 +282,26 @@ mod tests {
     fn inherited_history_does_not_publish_a_metadata_only_fork() {
         use crate::{Conversation, TranscriptWriter};
         let dir = tempfile::tempdir().unwrap();
-        let writer = TranscriptWriter::allocate(dir.path()).unwrap();
+        let mut root = Conversation::new(
+            TranscriptWriter::allocate_with_id(&crate::sessions_dir(dir.path()), "main").unwrap(),
+        );
+        root.commit_anchored(
+            None,
+            vec![TranscriptItem::Message(Message::user("inherited"))],
+            None,
+        )
+        .unwrap();
+        let TranscriptItem::SideChatOrigin(fork) = fork() else {
+            unreachable!()
+        };
+        let draft = root.parent_prefix().unwrap().bind(&fork, None).unwrap();
+        let writer = TranscriptWriter::allocate_with_id(
+            &crate::side_chats_dir(dir.path(), "main"),
+            &fork.origin.id.to_string(),
+        )
+        .unwrap();
         let mut conversation = Conversation::new(writer);
-        let items = vec![
-            fork(),
-            TranscriptItem::Message(Message::user("inherited")),
-            TranscriptItem::SideChatForkBoundary,
-        ];
-        let replay = validate_session_replay(&items).unwrap();
-        conversation.adopt_validated(items, replay);
+        conversation.install_fork(&draft).unwrap();
         conversation
             .push_completed(TranscriptItem::Error {
                 error: "notice".into(),
@@ -320,18 +331,18 @@ mod tests {
                 request: RequestMetadata::new(RequestBehavior::Standard),
             };
             let before = image_decodes();
-            let bytes = serde_json::to_vec(&item).unwrap();
+            let bytes = crate::fixture_event::to_vec(&item).unwrap();
             assert_eq!(image_decodes(), before);
-            let decoded: TranscriptItem = serde_json::from_slice(&bytes).unwrap();
+            let decoded: TranscriptItem = crate::fixture_event::from_slice(&bytes).unwrap();
             assert_eq!(decoded, item);
             assert_eq!(image_decodes(), before + 2);
-            assert_eq!(serde_json::to_vec(&decoded).unwrap(), bytes);
+            assert_eq!(crate::fixture_event::to_vec(&decoded).unwrap(), bytes);
             assert_eq!(image_decodes(), before + 2);
 
             let mut invalid: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             invalid["content"][0]["data"]["value"] = "YWJj".into();
             assert!(
-                serde_json::from_value::<TranscriptItem>(invalid).is_err(),
+                crate::fixture_event::from_value(invalid).is_err(),
                 "invalid raster must be rejected on read"
             );
             let TranscriptItem::RequestPrompt {
@@ -345,7 +356,7 @@ mod tests {
                 unreachable!()
             };
             image.data = DocumentSourceKind::Url("https://example.test/unsupported".into());
-            assert!(serde_json::to_vec(&item).is_err());
+            assert!(crate::fixture_event::to_vec(&item).is_err());
         }
     }
 
@@ -366,8 +377,8 @@ mod tests {
             message: message.clone(),
             request: RequestMetadata::new(RequestBehavior::Standard),
         };
-        let bytes = serde_json::to_vec(&item).unwrap();
-        let decoded = serde_json::from_slice::<TranscriptItem>(&bytes).unwrap();
+        let bytes = crate::fixture_event::to_vec(&item).unwrap();
+        let decoded = crate::fixture_event::from_slice(&bytes).unwrap();
         assert_eq!(decoded.display_message().as_ref(), Some(&message));
         let model = decoded.model_request_item().unwrap().message_ref().unwrap();
         let text = UserPrompt::from_message(model).unwrap().text_projection();
@@ -378,9 +389,9 @@ mod tests {
             unreachable!()
         };
         *message = Message::user("changed body");
-        assert!(serde_json::to_vec(&mismatched).is_err());
+        assert!(crate::fixture_event::to_vec(&mismatched).is_err());
         let mut json = serde_json::from_slice::<serde_json::Value>(&bytes).unwrap();
         json["references"][0]["excerpt"] = serde_json::Value::String("x".repeat(17 * 1024));
-        assert!(serde_json::from_value::<TranscriptItem>(json).is_err());
+        assert!(crate::fixture_event::from_value(json).is_err());
     }
 }

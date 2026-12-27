@@ -2,7 +2,6 @@
 use crate::session::SessionEngine;
 use crate::session::turn::execution::{AcceptedTurn, Rejection};
 use crate::session::turn::tools::{EngineCall, EngineTool, ToolResultBatch};
-use zevria_foundation::message::{Message, UserContent};
 use zevria_foundation::policy::{SessionMode, TurnPolicy};
 use zevria_foundation::subtask::LAUNCH_SUBTASKS_TOOL_NAME;
 use zevria_session_api::provider::ModelProvider;
@@ -42,20 +41,23 @@ impl OrchestrationGate {
         if self.request.is_none() {
             return;
         }
-        let Message::User { content } = &batch.message else {
-            return;
-        };
-        self.qualified |= batch.metadata.iter().any(|metadata| {
-            EngineTool::resolve(&metadata.tool_name) == EngineTool::LaunchSubtasks
-                && calls.iter().any(|call| call.tool == EngineTool::LaunchSubtasks
-                    && call.id.wire().as_ref() == metadata.id
-                    && call.id.provider().map(|provider| provider.as_str()) == metadata.call_id.as_deref())
-                && content.iter().any(|block| matches!(block, UserContent::ToolResult(result)
-                    if result.call.wire().as_ref() == metadata.id && EngineTool::resolve(result.name.as_str()) == EngineTool::LaunchSubtasks
-                        && result.call.provider().map(|provider| provider.as_str()) == metadata.call_id.as_deref()))
-                && metadata.subtasks().iter().filter_map(|entry| entry.launch.as_ref().map(|launch| &launch.id))
-                    .collect::<std::collections::HashSet<_>>().len() >= 2
-        });
+        self.qualified |= calls
+            .iter()
+            .zip(batch.results.entries())
+            .any(|(call, entry)| {
+                let metadata = &entry.metadata;
+                call.tool == EngineTool::LaunchSubtasks
+                    && call.id == entry.result.call
+                    && EngineTool::resolve(entry.result.name.as_str()) == EngineTool::LaunchSubtasks
+                    && call.id.provider().map(|p| p.as_str()) == metadata.call_id.as_deref()
+                    && metadata
+                        .subtasks()
+                        .iter()
+                        .filter_map(|entry| entry.launch.as_ref().map(|launch| &launch.id))
+                        .collect::<std::collections::HashSet<_>>()
+                        .len()
+                        >= 2
+            });
     }
 
     pub(in crate::session) fn correction(&mut self) -> Option<TranscriptItem> {

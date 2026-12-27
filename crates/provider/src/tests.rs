@@ -2575,7 +2575,8 @@ async fn foreign_replay_uses_portable_text_and_correlated_tool_projection() {
                 content: vec![zevria_foundation::message::ToolResultContent::text(
                     "tool output",
                 )],
-            },
+            }
+            .into(),
         )],
     };
     let trusted = zevria_model::ReplayMessage::new(replay.clone()).unwrap();
@@ -7503,7 +7504,7 @@ async fn http_only_responses_gateway_supports_arbitrary_models_tools_and_replay(
     assert!(
         loaded
             .iter()
-            .any(|item| matches!(item, TranscriptItem::ToolResults { .. }))
+            .any(|item| matches!(item, TranscriptItem::ToolResults(_)))
     );
     let raw = std::fs::read_to_string(transcript_path).expect("gateway transcript bytes");
     assert!(raw.contains(r#""provider":"openai.responses""#));

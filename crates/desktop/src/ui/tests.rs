@@ -2237,11 +2237,11 @@ fn restored_image_is_decoded_only_on_disclosure_and_stays_inside_its_step(cx: &m
                 T::Message(Message::Assistant(AssistantMessage::new(vec![
                     AssistantContent::ToolCall(call),
                 ]))),
-                T::ToolResults {
-                    message: Message::User {
-                        content: vec![UserContent::ToolResult(result)],
+                T::fixture_results(
+                    Message::User {
+                        content: vec![UserContent::ToolResult(result.into())],
                     },
-                    metadata: vec![ToolResultMetadata {
+                    vec![ToolResultMetadata {
                         id: "capture".into(),
                         call_id: None,
                         tool_name: "read_image".into(),
@@ -2249,8 +2249,8 @@ fn restored_image_is_decoded_only_on_disclosure_and_stays_inside_its_step(cx: &m
                         diagnostic: None,
                         detail: None,
                     }],
-                    skill_applications: vec![],
-                },
+                    vec![],
+                ),
                 T::Message(Message::assistant("The capture is legible.")),
             ]);
         cx.notify();

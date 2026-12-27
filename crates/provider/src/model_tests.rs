@@ -77,7 +77,8 @@ fn tool_result(replay: &ProviderReplay) -> Message {
                 content: vec![zevria_foundation::message::ToolResultContent::text(
                     "completed output",
                 )],
-            },
+            }
+            .into(),
         )],
     }
 }
@@ -251,7 +252,8 @@ fn omitted_unsupported_calls_are_not_confused_with_missing_function_results() {
                 content: vec![zevria_foundation::message::ToolResultContent::text(
                     "omitted output",
                 )],
-            },
+            }
+            .into(),
         )],
     };
     let message = zevria_model::ReplayMessage::new(replay).unwrap();
@@ -632,7 +634,7 @@ async fn session_only_switches_are_role_local_noops_do_not_write_and_global_can_
                 );
             }
             assert_eq!(
-                &engine.conversation().items()[1..1 + history.len()],
+                engine.conversation().items().range(1..1 + history.len()),
                 history
             );
         }
@@ -775,11 +777,15 @@ async fn confirmed_conversion_is_source_only_and_checkpoint_survives_failed_defa
         )
         .unwrap(),
     )));
-    original.push(TranscriptItem::Message(Message::user("latest task")));
+    let request =
+        zevria_foundation::RequestMetadata::new(zevria_foundation::RequestBehavior::Standard);
+    original.push(TranscriptItem::RequestPrompt {
+        message: Message::user("latest task"),
+        request: request.clone(),
+        references: None,
+    });
     original.push(TranscriptItem::RequestDirective(Box::new(
-        zevria_instructions::RequestDirective::boundary(zevria_foundation::RequestMetadata::new(
-            zevria_foundation::RequestBehavior::Standard,
-        )),
+        zevria_instructions::RequestDirective::boundary(request),
     )));
     original.push(TranscriptItem::ToolDeclarations(Box::new(
         zevria_transcript::ToolDeclarationRecord::new(
@@ -843,7 +849,7 @@ async fn confirmed_conversion_is_source_only_and_checkpoint_survives_failed_defa
         }
     ));
     assert_eq!(
-        &engine.conversation().items()[1..original.len() + 1],
+        engine.conversation().items().range(1..original.len() + 1),
         original.as_slice()
     );
     let restored = transcript::load_report(engine.conversation().path()).unwrap();
@@ -1100,7 +1106,7 @@ async fn stale_confirmation_and_cancel_do_not_mutate_or_call_models() {
             manage(&mut engine, Request::Confirm { preview }).await,
             Result::Rejected { .. }
         ));
-        assert_eq!(&engine.conversation().items()[1..], original);
+        assert_eq!(engine.conversation().items().range(1..), original);
         assert_eq!(engine.provider().initialized_profile_count(), 0);
         assert_eq!(settings.save_calls.load(Ordering::Relaxed), 0);
     }

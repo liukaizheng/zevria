@@ -417,11 +417,11 @@ fn restore_merges_all_results_before_settling_and_keeps_root_launch_order() {
         entries[0].status = status;
         entries[1].status = SubtaskStatus::Starting;
         items.push(TranscriptItem::Message(assistant()));
-        items.push(TranscriptItem::ToolResults {
-            message: result(),
-            metadata: vec![snapshot],
-            skill_applications: vec![],
-        });
+        items.push(TranscriptItem::fixture_results(
+            result(),
+            vec![snapshot],
+            vec![],
+        ));
     }
     let (mut views, desktop) = restore_both(items, || {
         [1, 0]
@@ -554,14 +554,11 @@ fn plural_terminal_fallback_and_restore_create_both_rows_and_panes_without_launc
     let items = vec![
         TranscriptItem::Message(Message::user("launch both")),
         TranscriptItem::Message(assistant()),
-        TranscriptItem::ToolResults {
-            message: result(),
-            metadata: vec![metadata()],
-            skill_applications: vec![],
-        },
+        TranscriptItem::fixture_results(result(), vec![metadata()], vec![]),
     ];
-    let items: Vec<TranscriptItem> =
-        serde_json::from_str(&serde_json::to_string(&items).unwrap()).unwrap();
+    let items: Vec<TranscriptItem> = zevria_transcript::decode_fixture_commit(
+        zevria_transcript::fixture_commit(&items).as_bytes(),
+    );
     for restored in [false, true] {
         let views = if restored {
             SessionViews::new_restored(

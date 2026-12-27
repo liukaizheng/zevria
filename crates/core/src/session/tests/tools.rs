@@ -71,8 +71,8 @@ async fn web_search_batch_bounds_concurrency_and_keeps_assistant_call_order() {
     let batch = execute_tool_calls(&scope, &calls, ActiveSkills::default(), &gate).await;
     assert_eq!(probe.peak.load(std::sync::atomic::Ordering::SeqCst), 6);
     assert_ne!(*probe.completed.lock().unwrap(), (0..8).collect::<Vec<_>>());
-    assert_eq!(batch.metadata.len(), calls.len());
-    for (slot, call) in batch.metadata.iter().zip(&calls) {
+    assert_eq!(batch.results.entries().len(), calls.len());
+    for (slot, call) in batch.results.metadata().zip(&calls) {
         assert_eq!(slot.id, call.id.to_string());
         assert!(slot.outcome.is_success());
     }
@@ -170,8 +170,8 @@ async fn side_chat_denies_inherited_privileged_tools_and_background_commands() {
         })
         .collect::<Vec<_>>();
     let batch = execute_tool_calls(&scope, &tool_calls, ActiveSkills::default(), &gate).await;
-    assert_eq!(batch.metadata.len(), attempts.len());
-    for (result, (name, _, expected)) in batch.metadata.iter().zip(attempts) {
+    assert_eq!(batch.results.entries().len(), attempts.len());
+    for (result, (name, _, expected)) in batch.results.metadata().zip(attempts) {
         assert_eq!(result.outcome, expected, "{name}: {:?}", result.diagnostic);
     }
     assert_eq!(
@@ -279,7 +279,7 @@ async fn image_tool_results_persist_reload_and_reach_the_next_provider_request()
     assert_eq!(&requests[1].prompt, message);
     let items = zevria_transcript::transcript::load(&transcript_path).unwrap();
     assert!(items.iter().any(|item| matches!(
-        item, TranscriptItem::ToolResults { message: persisted, .. } if persisted == message
+        item, TranscriptItem::ToolResults(results) if results.message() == message
     )));
     // Rebuilding conversation state must also recognize persisted tool images.
     drop(engine);
@@ -299,9 +299,7 @@ async fn multimodal_dispatch_preserves_order_and_renders_only_json_blocks_as_tex
         "mixed",
     )
     .await;
-    let UserContent::ToolResult(result) = slot.result else {
-        panic!("tool result")
-    };
+    let result = slot.result;
     content[1] = ToolResultContent::text("{\"key\":[1,2]}");
     assert_eq!(result.content, content);
     assert!(!result.is_error);
@@ -323,9 +321,7 @@ async fn non_image_outputs_keep_their_exact_historical_rendering() {
     ] {
         let expected = output.render();
         let slot = dispatch_rich_output(output, "text").await;
-        let UserContent::ToolResult(result) = slot.result else {
-            panic!("tool result")
-        };
+        let result = slot.result;
         assert_eq!(result.content, vec![ToolResultContent::text(expected)]);
         assert!(!result.is_error);
         assert!(slot.metadata.diagnostic.is_none());
@@ -347,9 +343,7 @@ async fn unsupported_image_blocks_become_error_results_without_payloads() {
     ] {
         let slot =
             dispatch_rich_output(zevria_tool_runtime::ToolOutput::one(image), "unsupported").await;
-        let UserContent::ToolResult(result) = slot.result else {
-            panic!("tool result")
-        };
+        let result = slot.result;
         assert!(result.is_error);
         assert_eq!(
             result.content,
@@ -398,8 +392,8 @@ async fn image_batch_admits_eight_images_then_errors_the_ninth_slot_in_call_orde
         .await,
     );
     let batch = assemble_tool_result_batch(slots, None);
-    assert_eq!(batch.message.images().count(), 8);
-    let Message::User { content } = batch.message else {
+    assert_eq!(batch.results.message().images().count(), 8);
+    let Message::User { content } = batch.results.message() else {
         panic!("user results")
     };
     for (index, block) in content.iter().enumerate() {
@@ -415,10 +409,10 @@ async fn image_batch_admits_eight_images_then_errors_the_ninth_slot_in_call_orde
             }
         );
         if index == 8 {
-            assert_image_budget_error(result, &batch.metadata[index]);
+            assert_image_budget_error(result, &batch.results.entries()[index].metadata);
         } else {
             assert!(!result.is_error);
-            assert!(batch.metadata[index].diagnostic.is_none());
+            assert!(batch.results.entries()[index].metadata.diagnostic.is_none());
         }
     }
 }
@@ -455,8 +449,8 @@ async fn image_batch_limits_decoded_bytes_and_does_not_charge_rejected_slots() {
         );
     }
     let batch = assemble_tool_result_batch(slots, None);
-    assert_eq!(batch.message.images().count(), 5);
-    let Message::User { content } = batch.message else {
+    assert_eq!(batch.results.message().images().count(), 5);
+    let Message::User { content } = batch.results.message() else {
         panic!("user results")
     };
     for (index, block) in content.iter().enumerate() {
@@ -464,7 +458,7 @@ async fn image_batch_limits_decoded_bytes_and_does_not_charge_rejected_slots() {
             panic!("tool result")
         };
         if index == 4 {
-            assert_image_budget_error(result, &batch.metadata[index]);
+            assert_image_budget_error(result, &batch.results.entries()[index].metadata);
         } else {
             assert!(!result.is_error);
         }
@@ -504,14 +498,14 @@ async fn image_batch_rejects_whole_multimodal_slots_instead_of_truncating_them()
         .await,
     );
     let batch = assemble_tool_result_batch(slots, None);
-    assert_eq!(batch.message.images().count(), 8);
-    let Message::User { content } = batch.message else {
+    assert_eq!(batch.results.message().images().count(), 8);
+    let Message::User { content } = batch.results.message() else {
         panic!("user results")
     };
     let UserContent::ToolResult(result) = &content[7] else {
         panic!("tool result")
     };
-    assert_image_budget_error(result, &batch.metadata[7]);
+    assert_image_budget_error(result, &batch.results.entries()[7].metadata);
     let UserContent::ToolResult(result) = &content[8] else {
         panic!("tool result")
     };
@@ -569,7 +563,10 @@ async fn ensemble_plan_gate_denies_out_of_order_calls_and_keeps_progress_recover
         let scope = ToolExecutionScope::new(&engine, SessionMode::Plan, &policy, &turn, &gate);
         execute_tool_calls(&scope, &premature_submit, ActiveSkills::default(), &gate).await
     };
-    assert_eq!(batch.metadata[0].outcome, ToolCallOutcome::Denied);
+    assert_eq!(
+        batch.results.entries()[0].metadata.outcome,
+        ToolCallOutcome::Denied
+    );
     assert!(batch.candidate.is_none());
     gate.apply_batch(&batch);
 
@@ -587,7 +584,10 @@ async fn ensemble_plan_gate_denies_out_of_order_calls_and_keeps_progress_recover
         )
         .await
     };
-    assert_eq!(batch.metadata[0].outcome, ToolCallOutcome::Denied);
+    assert_eq!(
+        batch.results.entries()[0].metadata.outcome,
+        ToolCallOutcome::Denied
+    );
     gate.apply_batch(&batch);
 
     let inspection = call_batch(command_call("gate-inspection", "rtk rg -n gate src"));
@@ -615,7 +615,10 @@ async fn ensemble_plan_gate_denies_out_of_order_calls_and_keeps_progress_recover
         )
         .await
     };
-    assert_eq!(batch.metadata[0].outcome, ToolCallOutcome::Denied);
+    assert_eq!(
+        batch.results.entries()[0].metadata.outcome,
+        ToolCallOutcome::Denied
+    );
 
     let reconciliation = call_batch(reconciliation_call(
         "gate-reconciliation",
@@ -625,7 +628,10 @@ async fn ensemble_plan_gate_denies_out_of_order_calls_and_keeps_progress_recover
         let scope = ToolExecutionScope::new(&engine, SessionMode::Plan, &policy, &turn, &gate);
         execute_tool_calls(&scope, &reconciliation, ActiveSkills::default(), &gate).await
     };
-    assert_eq!(batch.metadata[0].outcome, ToolCallOutcome::Success);
+    assert_eq!(
+        batch.results.entries()[0].metadata.outcome,
+        ToolCallOutcome::Success
+    );
     gate.apply_batch(&batch);
     assert!(!gate.ensemble.as_ref().expect("gate").requires_question());
 
@@ -646,14 +652,20 @@ async fn ensemble_plan_gate_denies_out_of_order_calls_and_keeps_progress_recover
         )
         .await
     };
-    assert_eq!(batch.metadata[0].outcome, ToolCallOutcome::Denied);
+    assert_eq!(
+        batch.results.entries()[0].metadata.outcome,
+        ToolCallOutcome::Denied
+    );
 
     let valid_submit = call_batch(submit_plan_call());
     let batch = {
         let scope = ToolExecutionScope::new(&engine, SessionMode::Plan, &policy, &turn, &gate);
         execute_tool_calls(&scope, &valid_submit, ActiveSkills::default(), &gate).await
     };
-    assert_eq!(batch.metadata[0].outcome, ToolCallOutcome::Success);
+    assert_eq!(
+        batch.results.entries()[0].metadata.outcome,
+        ToolCallOutcome::Success
+    );
     gate.apply_batch(&batch);
     assert!(gate.candidate_accepted());
 }
@@ -734,8 +746,8 @@ async fn ensemble_plan_question_gate_rejects_same_batch_and_malformed_attempts()
     };
     assert!(
         batch
-            .metadata
-            .iter()
+            .results
+            .metadata()
             .all(|metadata| metadata.outcome == ToolCallOutcome::Denied)
     );
     gate.apply_batch(&batch);
@@ -758,8 +770,11 @@ async fn ensemble_plan_question_gate_rejects_same_batch_and_malformed_attempts()
         let scope = ToolExecutionScope::new(&engine, SessionMode::Plan, &policy, &turn, &gate);
         execute_tool_calls(&scope, &malformed, ActiveSkills::default(), &gate).await
     };
-    assert_eq!(batch.metadata[0].outcome, ToolCallOutcome::Error);
-    assert!(batch.metadata[0].detail.is_none());
+    assert_eq!(
+        batch.results.entries()[0].metadata.outcome,
+        ToolCallOutcome::Error
+    );
+    assert!(batch.results.entries()[0].metadata.detail.is_none());
     assert!(batch.question_disposition.is_none());
     gate.apply_batch(&batch);
     assert!(!gate.ensemble.as_ref().expect("gate").can_submit());
@@ -824,15 +839,14 @@ fn post_reports_tail_reconstructs_reconciliation_and_terminal_question() {
                 json!({}),
             )]),
         )),
-        TranscriptItem::ToolResults {
-            skill_applications: Vec::new(),
-            message: Message::tool_result(
+        TranscriptItem::fixture_results(
+            Message::tool_result(
                 zevria_foundation::message::CallId::from_wire("tail-question"),
                 zevria_foundation::message::ToolName::new(QUESTION_TOOL_NAME)
                     .expect("nonempty tool name"),
                 r#"{"status":"dismissed"}"#,
             ),
-            metadata: vec![ToolResultMetadata {
+            vec![ToolResultMetadata {
                 diagnostic: None,
                 id: "tail-question".to_string(),
                 call_id: None,
@@ -842,7 +856,8 @@ fn post_reports_tail_reconstructs_reconciliation_and_terminal_question() {
                     QuestionTerminalDisposition::Dismissed,
                 )),
             }],
-        },
+            Vec::new(),
+        ),
     ];
 
     for (disposition, outcome) in [
@@ -867,29 +882,24 @@ fn post_reports_tail_reconstructs_reconciliation_and_terminal_question() {
     ] {
         for correlated in [false, true] {
             let mut items = items.clone();
-            let Some(TranscriptItem::ToolResults {
-                message: Message::User { content },
-                metadata,
-                ..
-            }) = items.last_mut()
-            else {
+            let Some(TranscriptItem::ToolResults(results)) = items.last_mut() else {
                 unreachable!()
             };
-            let UserContent::ToolResult(result) = &mut content[0] else {
-                unreachable!()
-            };
-            result.is_error = !outcome.is_success();
-            metadata[0].detail = disposition.map(ToolResultDetail::QuestionDisposition);
-            metadata[0].outcome = outcome;
+            let entry = &mut results.entries_mut()[0];
+            std::sync::Arc::make_mut(&mut entry.result).is_error = !outcome.is_success();
+            entry.metadata.detail = disposition.map(ToolResultDetail::QuestionDisposition);
+            entry.metadata.outcome = outcome;
             if !correlated {
-                metadata[0].id = "unrelated-question".into();
+                entry.metadata.id = "unrelated-question".into();
             }
             let items: Vec<TranscriptItem> = if correlated {
-                serde_json::from_value(serde_json::to_value(items).unwrap()).unwrap()
+                zevria_transcript::decode_fixture_commit(
+                    zevria_transcript::fixture_commit(&items).as_bytes(),
+                )
             } else {
                 // A mismatched pair can no longer be persisted. Still check
                 // the gate against an untrusted, in-memory candidate.
-                assert!(serde_json::to_value(&items).is_err());
+                assert!(zevria_transcript::commit_fits(&items).is_err());
                 items
             };
             let gate = plan_submission_gate_after_reports(&items, &run_id)
@@ -1066,8 +1076,8 @@ async fn mixed_batches_return_ordinary_and_subtask_results_together() {
     let items = zevria_transcript::transcript::load(&transcript_path).expect("reload transcript");
     assert!(items.iter().any(|item| matches!(
         item,
-        TranscriptItem::ToolResults { metadata, .. }
-            if metadata.len() == 2
+        TranscriptItem::ToolResults(results)
+            if results.metadata().len() == 2
     )));
 }
 

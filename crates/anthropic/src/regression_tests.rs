@@ -397,7 +397,7 @@ fn tool_results_precede_text_and_directives_and_images_documents_errors_map() {
                 media_type: Some(DocumentMediaType::PDF),
                 ..Default::default()
             }),
-            UserContent::ToolResult(result),
+            UserContent::ToolResult(result.into()),
         ],
     };
     let directive = DirectiveContent::new(zevria_instructions::DirectivePayload::SkillRevocation {

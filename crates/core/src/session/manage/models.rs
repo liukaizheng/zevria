@@ -382,7 +382,7 @@ impl<P: ModelProvider> SessionEngine<P> {
             }
         }
         let items = if fresh_window {
-            &[][..]
+            (&[]).into()
         } else {
             self.conversation.items()
         };

@@ -43,6 +43,57 @@ fn request_metadata_roundtrips_one_ordinal_and_is_not_a_skill_pin() {
 }
 
 #[test]
+fn plain_user_messages_cannot_acquire_a_contract_on_disk() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut conversation = Conversation::new(TranscriptWriter::create(directory.path()).unwrap());
+    let path = conversation.path().to_owned();
+    let before = std::fs::read(&path).unwrap();
+    let mut invalid = request(RequestBehavior::Standard);
+    invalid[0] = TranscriptItem::Message(Message::user("/example"));
+    assert!(validate_session_replay(&invalid).is_err());
+    assert!(commit_fits(&invalid).is_err());
+    assert!(conversation.adopt_items(invalid.clone()).is_err());
+    assert!(
+        conversation
+            .commit_anchored(None, invalid.clone(), None)
+            .is_err()
+    );
+    assert!(conversation.push_completed_batch(invalid.clone()).is_err());
+    assert!(conversation.items().is_empty());
+    assert!(conversation.persistence_error().is_none());
+    drop(conversation);
+    let mut writer = TranscriptWriter::append_to(path.clone()).unwrap();
+    assert!(writer.rewrite(&invalid).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn standard_and_plain_user_prompts_preserve_display_and_model_text_on_resume() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut conversation = Conversation::new(TranscriptWriter::create(directory.path()).unwrap());
+    for text in ["/example", "$example"] {
+        let mut items = request(RequestBehavior::Standard);
+        let TranscriptItem::RequestPrompt { message, .. } = &mut items[0] else {
+            unreachable!()
+        };
+        *message = Message::user(text);
+        items.push(TranscriptItem::Message(Message::user(text)));
+        conversation.commit_anchored(None, items, None).unwrap();
+    }
+    let restored = load(conversation.path()).unwrap();
+    assert_eq!(conversation.items(), restored);
+    for (items, text) in restored.chunks_exact(3).zip(["/example", "$example"]) {
+        assert_eq!(
+            items[0].display_message(),
+            Some(Message::user(format!(" {text}")))
+        );
+        assert_eq!(items[2].display_message(), Some(Message::user(text)));
+        assert_eq!(items[0].message(), items[2].message());
+        assert!(crate::request_replay::effective_request_directives(items.iter()).is_empty());
+    }
+}
+
+#[test]
 fn request_ownership_placement_and_single_correction_are_validated() {
     let mut valid = request(RequestBehavior::Orchestrate);
     let TranscriptItem::RequestPrompt { request, .. } = &valid[0] else {
@@ -91,11 +142,7 @@ fn scope_survives_resume_without_updating_legacy_request_bytes() {
         boundary.render(),
         "Request directive:\nStandard request. Any earlier orchestration authorization and delegation obligation have ended. Use only this workflow's ordinary permissions; Builder delegation is not authorized."
     );
-    assert!(
-        !serde_json::to_string(&legacy[1])
-            .unwrap()
-            .contains("file_mutation_scope")
-    );
+    assert!(!crate::fixture_commit(&legacy).contains("file_mutation_scope"));
     old.push_required_batch(legacy.clone()).unwrap();
     let path = old.path().to_path_buf();
     let original_records = std::fs::read(&path).unwrap();
@@ -116,11 +163,14 @@ fn scope_survives_resume_without_updating_legacy_request_bytes() {
             ),
         )),
     ];
-    let mut writer = TranscriptWriter::append_to(path.clone()).unwrap();
-    for item in &scoped {
-        writer.append(item).unwrap();
-    }
-    drop(writer);
+    let loaded = load_report(&path).unwrap();
+    let mut conversation =
+        Conversation::from_loaded(TranscriptWriter::append_loaded(&loaded).unwrap(), loaded)
+            .unwrap();
+    conversation
+        .commit_anchored(None, scoped.clone(), None)
+        .unwrap();
+    drop(conversation);
     let restored = load(&path).unwrap();
     assert_eq!(&restored[..legacy.len()], legacy);
     assert_eq!(&restored[legacy.len()..], scoped);
@@ -218,8 +268,10 @@ fn assert_review_replay(kind: Option<ImplementationReviewKind>) {
     let directive = RequestDirective::review_boundary(request.clone(), kind);
     let expected = directive.render();
     let boundary = TranscriptItem::RequestDirective(Box::new(directive));
-    let serialized = serde_json::to_string(&boundary).unwrap();
-    let decoded: TranscriptItem = serde_json::from_str(&serialized).unwrap();
+    let serialized = crate::fixture_commit(&[start.clone(), boundary.clone()]);
+    let decoded = crate::decode_fixture_commit(serialized.as_bytes())
+        .pop()
+        .unwrap();
     assert_eq!(decoded, boundary);
     let addition = TranscriptItem::ToolDeclarations(Box::new(
         ToolDeclarationRecord::new(
@@ -327,7 +379,7 @@ let x = 1;
 #[test]
 fn malformed_request_fields_and_unknown_mode_are_rejected_without_rewriting() {
     let items = request(RequestBehavior::Orchestrate);
-    let encoded = serde_json::to_value(&items[0]).unwrap();
+    let encoded = crate::fixture_event::to_value(&items[0]).unwrap();
     for mutated in [
         {
             let mut v = encoded.clone();
@@ -336,17 +388,17 @@ fn malformed_request_fields_and_unknown_mode_are_rejected_without_rewriting() {
         },
         {
             let mut v = encoded.clone();
-            v["request"]["version"] = 2.into();
+            v["contract"]["template"] = 99.into();
             v
         },
         {
             let mut v = encoded.clone();
-            v["request"]["extra"] = true.into();
+            v["contract"]["extra"] = true.into();
             v
         },
         {
             let mut v = encoded.clone();
-            v["request"]["id"] = "invalid".into();
+            v["contract"]["id"] = "invalid".into();
             v
         },
         {
@@ -355,11 +407,16 @@ fn malformed_request_fields_and_unknown_mode_are_rejected_without_rewriting() {
             v
         },
     ] {
-        assert!(serde_json::from_value::<TranscriptItem>(mutated).is_err());
+        assert!(crate::fixture_event::from_value(mutated).is_err());
     }
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("unknown-mode.jsonl");
-    let bytes = b"{\"type\":\"session_mode\",\"selected\":\"unknown\"}\n";
+    let raw = format!(
+        "{}\n{}\n",
+        crate::fixture_header("unknown-mode"),
+        r#"{"type":"commit","events":[{"type":"session.mode","selected":"unknown"}]}"#
+    );
+    let bytes = raw.as_bytes();
     std::fs::write(&path, bytes).unwrap();
     let error = load_report(&path).unwrap_err().to_string();
     assert!(

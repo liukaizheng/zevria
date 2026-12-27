@@ -89,7 +89,11 @@ fn recovery(items: &[TranscriptItem]) -> EnsembleRecovery {
     latest_ensemble_recovery(items.iter().filter_map(TranscriptItem::ensemble_record)).unwrap()
 }
 
-fn assert_one_publication(items: &[TranscriptItem], markdown: &str) -> PlanArtifact {
+fn assert_one_publication<'a>(
+    items: impl Into<zevria_transcript::Items<'a>>,
+    markdown: &str,
+) -> PlanArtifact {
+    let items = items.into();
     zevria_transcript::validate_session_replay(items).unwrap();
     let publications = items
         .iter()
@@ -131,7 +135,7 @@ fn assert_one_publication(items: &[TranscriptItem], markdown: &str) -> PlanArtif
         Some(PlanRecord::Ready { .. } | PlanRecord::Handoff { .. })
     ) || matches!(
         item,
-        TranscriptItem::ProviderMessage(_) | TranscriptItem::ToolResults { .. }
+        TranscriptItem::ProviderMessage(_) | TranscriptItem::ToolResults(_)
     )));
     artifact.clone()
 }
@@ -220,7 +224,7 @@ async fn direct_plan_review_reads_the_published_bytes_then_restart_and_revise() 
     );
     let reads = appended
         .iter()
-        .filter(|item| matches!(item, TranscriptItem::ToolResults { .. }))
+        .filter(|item| matches!(item, TranscriptItem::ToolResults(_)))
         .collect::<Vec<_>>();
     {
         let requests = requests.lock().unwrap();
@@ -276,8 +280,8 @@ async fn direct_plan_review_reads_the_published_bytes_then_restart_and_revise() 
     let rejected = validated_durable_items(&engine);
     let tail = rejected.strip_prefix(&durable[..]).unwrap();
     assert!(!tail.iter().any(|item| item.plan_record().is_some()));
-    assert!(tail.iter().any(|item| matches!(item, TranscriptItem::ToolResults { metadata, .. }
-        if metadata[0].tool_name == SUBMIT_PLAN_TOOL_NAME && metadata[0].outcome == ToolCallOutcome::Error)));
+    assert!(tail.iter().any(|item| matches!(item, TranscriptItem::ToolResults(results)
+        if results.entries()[0].metadata.tool_name == SUBMIT_PLAN_TOOL_NAME && results.entries()[0].metadata.outcome == ToolCallOutcome::Error)));
     assert_eq!(
         engine.plan_state().unwrap(),
         &PlanWorkflowState::Published {
@@ -314,7 +318,7 @@ async fn direct_plan_review_reads_the_published_bytes_then_restart_and_revise() 
         .unwrap();
     assert!(matches!(
         editing[opening - 1],
-        TranscriptItem::ToolResults { .. }
+        TranscriptItem::ToolResults(_)
     ));
     assert_eq!(
         editing[opening].plan_record(),

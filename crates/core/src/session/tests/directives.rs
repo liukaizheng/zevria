@@ -14,7 +14,10 @@ fn engine(responses: usize) -> (tempfile::TempDir, SessionEngine<ScriptedProvide
     .unwrap();
     (directory, engine)
 }
-fn directives(items: &[TranscriptItem]) -> Vec<&zevria_instructions::DirectiveContent> {
+fn directives<'a>(
+    items: impl Into<zevria_transcript::Items<'a>>,
+) -> Vec<&'a zevria_instructions::DirectiveContent> {
+    let items = items.into();
     items
         .iter()
         .filter_map(|item| match item {
@@ -105,7 +108,7 @@ async fn guidance_opening_snapshot_orders_deduplicates_and_ignores_later_files()
     assert!(engine.refresh_application_guidance().unwrap().is_empty());
     submit(&mut engine, "second", SessionMode::Build).await;
     submit(&mut engine, "plan", SessionMode::Plan).await;
-    assert_eq!(&engine.conversation.items()[..first.len()], &first);
+    assert_eq!(engine.conversation.items().range(..first.len()), &first);
     assert!(directives(engine.conversation.items()).is_empty());
     assert!(
         engine.guidance_snapshot().unwrap().components()[0]
@@ -362,7 +365,7 @@ async fn first_direct_application_owns_pin_and_is_deduplicated_and_append_only()
         matches!(&first[1], TranscriptItem::Directive(directive) if matches!(directive.payload, zevria_instructions::DirectivePayload::SkillBody { .. }))
     );
     invoke(&mut engine).await;
-    assert_eq!(&engine.conversation.items()[..first.len()], &first);
+    assert_eq!(engine.conversation.items().range(..first.len()), &first);
     assert_eq!(
         &snapshot_model_input(engine.model_input()).unwrap()[..first_input.len()],
         &first_input
@@ -452,7 +455,7 @@ async fn restoration_retains_ordered_directives_at_their_recorded_positions() {
     engine.application_prompt.clear();
     engine.refresh_application_guidance().unwrap();
     engine.refresh_application_guidance().unwrap();
-    assert_eq!(&engine.conversation.items()[..old.len()], &old);
+    assert_eq!(engine.conversation.items().range(..old.len()), &old);
     assert_eq!(engine.conversation.items().len(), old.len());
     assert!(
         !engine
@@ -527,11 +530,12 @@ async fn multiple_tool_activations_share_the_complete_durable_batch() {
     let items = engine.conversation.items();
     let batch = items
         .iter()
-        .position(|item| matches!(item, TranscriptItem::ToolResults { .. }))
+        .position(|item| matches!(item, TranscriptItem::ToolResults(_)))
         .unwrap();
     assert_eq!(recorded_skill_applications(&items[batch]).len(), 2);
     assert!(
-        items[batch + 1..batch + 3]
+        items
+            .range(batch + 1..batch + 3)
             .iter()
             .all(|item| matches!(item, TranscriptItem::Directive(_)))
     );
@@ -685,11 +689,7 @@ async fn failed_completed_activation_persistence_keeps_truthful_result_pin_and_b
         engine.active_skills().unwrap().is_empty(),
         "preparation is not commitment"
     );
-    let mut records = vec![TranscriptItem::ToolResults {
-        message: batch.message,
-        metadata: batch.metadata,
-        skill_applications: batch.skill_applications,
-    }];
+    let mut records = vec![TranscriptItem::ToolResults(batch.results)];
     let mut source = engine.conversation.items().to_vec();
     source.extend(records.clone());
     let active = replay_active_skills(&source).unwrap();
@@ -725,7 +725,7 @@ async fn failed_completed_activation_persistence_keeps_truthful_result_pin_and_b
     let items = engine.conversation.items();
     let result = items
         .iter()
-        .position(|item| matches!(item, TranscriptItem::ToolResults { .. }))
+        .position(|item| matches!(item, TranscriptItem::ToolResults(_)))
         .unwrap();
     assert_eq!(recorded_skill_applications(&items[result]).len(), 1);
     assert!(

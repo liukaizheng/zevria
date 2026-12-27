@@ -154,8 +154,8 @@ fn history(workers: usize, abandon_second: bool) -> Vec<TranscriptItem> {
 fn direct_publication_replays_exact_frozen_markdown_as_published() {
     let mut items = history(1, false);
     validate_session_replay(&items).unwrap();
-    let serialized = serde_json::to_string(&items).unwrap();
-    let restored: Vec<TranscriptItem> = serde_json::from_str(&serialized).unwrap();
+    let serialized = crate::fixture_commit(&items);
+    let restored: Vec<TranscriptItem> = crate::decode_fixture_commit(serialized.as_bytes());
     assert_eq!(restored, items);
     validate_session_replay(&restored).unwrap();
     let run_id = match items[0].ensemble_record() {

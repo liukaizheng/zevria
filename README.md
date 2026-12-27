@@ -623,7 +623,12 @@ to copy it. You can also copy text using your terminal and choose `p` in the
 Side Chat list (`/side --clip`). Inside a Side Chat, `m` quotes into the main
 draft and `Ctrl+O` returns to the main pane.
 
-Each thread saves its own inherited history and model settings. The first
+Each saved thread stores its frozen settings, a reference to the safe parent
+prefix, and its own messages. **Back up `.zevria/sessions/<id>.jsonl` and the
+whole `.zevria/side-chats/<id>/` directory together**, including `snapshots/`.
+Editing the main session can preserve the original prefix in a shared snapshot;
+it does not erase that data. Stop all writers before copying or cleaning state.
+ZT3 does not migrate previous transcript formats. The first
 request can reuse the parent's cacheable prompt prefix; the provider decides
 whether to serve it from cache. `command` runs in the shell with private,
 foreground-only jobs and time and output limits. The runtime rejects

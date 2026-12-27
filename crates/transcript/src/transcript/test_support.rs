@@ -49,17 +49,17 @@ pub(super) fn sample_metadata() -> Vec<ToolResultMetadata> {
 }
 
 pub(super) fn compound_tool_results() -> TranscriptItem {
-    TranscriptItem::ToolResults {
-        skill_applications: Vec::new(),
-        message: Message::User {
+    TranscriptItem::fixture_results(
+        Message::User {
             content: vec![UserContent::tool_result(
                 zevria_foundation::message::CallId::from_wire("provider_call_1"),
                 zevria_foundation::message::ToolName::new("write").expect("nonempty tool name"),
                 vec![ToolResultContent::text("wrote 13 bytes to src/new.rs")],
             )],
         },
-        metadata: sample_metadata(),
-    }
+        sample_metadata(),
+        Vec::new(),
+    )
 }
 
 pub(super) fn task_call(id: &str, step: &str) -> TranscriptItem {
@@ -80,9 +80,8 @@ pub(super) fn task_call(id: &str, step: &str) -> TranscriptItem {
 }
 
 pub(super) fn task_result(id: &str, outcome: ToolCallOutcome) -> TranscriptItem {
-    TranscriptItem::ToolResults {
-        skill_applications: Vec::new(),
-        message: Message::tool_result_with_outcome(
+    TranscriptItem::fixture_results(
+        Message::tool_result_with_outcome(
             CallId::from_wire(id),
             zevria_foundation::message::ToolName::new(TASK_TOOL_NAME).unwrap(),
             if outcome.is_success() {
@@ -92,7 +91,7 @@ pub(super) fn task_result(id: &str, outcome: ToolCallOutcome) -> TranscriptItem 
             },
             outcome,
         ),
-        metadata: vec![ToolResultMetadata {
+        vec![ToolResultMetadata {
             diagnostic: None,
             id: id.to_string(),
             call_id: None,
@@ -100,15 +99,12 @@ pub(super) fn task_result(id: &str, outcome: ToolCallOutcome) -> TranscriptItem 
             outcome,
             detail: None,
         }],
-    }
+        Vec::new(),
+    )
 }
 
 pub(super) fn mode_item() -> TranscriptItem {
     TranscriptItem::SessionMode(crate::SessionMode::Build)
-}
-
-pub(super) fn mode_json() -> String {
-    serde_json::to_string(&mode_item()).expect("mode JSON")
 }
 
 pub(super) fn sample_items() -> Vec<TranscriptItem> {
@@ -139,11 +135,23 @@ pub(super) fn sample_items() -> Vec<TranscriptItem> {
             ]),
         )),
         compound_tool_results(),
-        TranscriptItem::Message(Message::tool_result(
-            zevria_foundation::message::CallId::from_wire("legacy_call"),
-            zevria_foundation::message::ToolName::new("legacy_tool").expect("nonempty tool name"),
-            "legacy result",
-        )),
+        TranscriptItem::fixture_results(
+            Message::tool_result(
+                zevria_foundation::message::CallId::from_wire("legacy_call"),
+                zevria_foundation::message::ToolName::new("legacy_tool")
+                    .expect("nonempty tool name"),
+                "legacy result",
+            ),
+            vec![ToolResultMetadata {
+                id: "legacy_call".into(),
+                call_id: Some("legacy_call".into()),
+                tool_name: "legacy_tool".into(),
+                outcome: ToolCallOutcome::Success,
+                diagnostic: None,
+                detail: None,
+            }],
+            vec![],
+        ),
         TranscriptItem::Error {
             error: "network down".to_string(),
         },

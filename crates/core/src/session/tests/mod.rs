@@ -1169,25 +1169,18 @@ fn command_call(id: &str, command: &str) -> Message {
 }
 
 fn assert_read_plan_results(item: &TranscriptItem, expected: &[&str]) {
-    let TranscriptItem::ToolResults {
-        message: Message::User { content },
-        metadata,
-        ..
-    } = item
-    else {
-        panic!("expected tool results, got {item:?}");
+    let TranscriptItem::ToolResults(results) = item else {
+        panic!("expected tool results, got {item:?}")
     };
-    assert_eq!(metadata.len(), content.len());
-    let reads = metadata
+    let reads = results
+        .entries()
         .iter()
-        .zip(content)
-        .filter(|(meta, _)| meta.tool_name == READ_PLAN_TOOL_NAME)
+        .filter(|entry| entry.metadata.tool_name == READ_PLAN_TOOL_NAME)
         .collect::<Vec<_>>();
     assert_eq!(reads.len(), expected.len());
-    for ((meta, content), expected) in reads.into_iter().zip(expected) {
-        let UserContent::ToolResult(result) = content else {
-            panic!("missing read_plan result")
-        };
+    for (entry, expected) in reads.into_iter().zip(expected) {
+        let meta = &entry.metadata;
+        let result = &entry.result;
         assert_eq!(meta.outcome, ToolCallOutcome::Success);
         assert_eq!(result.content, vec![ToolResultContent::text(*expected)]);
         assert!(!result.is_error);
@@ -1202,16 +1195,15 @@ fn validated_durable_items<P: ModelProvider>(engine: &SessionEngine<P>) -> Vec<T
 }
 
 fn successful_tool_result(id: &str, tool_name: &str, output: &str) -> TranscriptItem {
-    TranscriptItem::ToolResults {
-        skill_applications: Vec::new(),
-        message: Message::User {
+    TranscriptItem::fixture_results(
+        Message::User {
             content: vec![UserContent::tool_result(
                 zevria_foundation::message::CallId::from_wire(id),
                 zevria_foundation::message::ToolName::new(tool_name).expect("nonempty tool name"),
                 vec![ToolResultContent::text(output)],
             )],
         },
-        metadata: vec![ToolResultMetadata {
+        vec![ToolResultMetadata {
             diagnostic: None,
             id: id.to_string(),
             call_id: None,
@@ -1219,7 +1211,8 @@ fn successful_tool_result(id: &str, tool_name: &str, output: &str) -> Transcript
             outcome: ToolCallOutcome::Success,
             detail: None,
         }],
-    }
+        Vec::new(),
+    )
 }
 
 fn reconciliation_call(id: &str, declaration: ReportReconciliation) -> Message {
@@ -1412,7 +1405,8 @@ fn saved_checkpoint() -> TranscriptItem {
     ))
 }
 
-fn conversation_records(items: &[TranscriptItem]) -> Vec<TranscriptItem> {
+fn conversation_records<'a>(items: impl Into<zevria_transcript::Items<'a>>) -> Vec<TranscriptItem> {
+    let items = items.into();
     items
         .iter()
         .filter(|item| !matches!(item, TranscriptItem::ToolDeclarations(_)))
@@ -1470,10 +1464,8 @@ fn persist_fixture(writer: &mut TranscriptWriter, items: &[TranscriptItem]) {
 fn recorded_skill_applications(item: &TranscriptItem) -> Vec<&SkillApplication> {
     match item {
         TranscriptItem::SkillInvocation(invocation) => vec![invocation.application()],
-        TranscriptItem::ToolResults {
-            skill_applications, ..
-        } => skill_applications
-            .iter()
+        TranscriptItem::ToolResults(results) => results
+            .skills()
             .map(|accepted| &accepted.application)
             .collect(),
         _ => Vec::new(),

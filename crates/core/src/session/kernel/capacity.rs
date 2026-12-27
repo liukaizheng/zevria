@@ -238,7 +238,7 @@ impl<P: ModelProvider> SessionEngine<P> {
         let provider = &self.provider;
         if self
             .context
-            .on_committed(&self.conversation.items()[range], |profile| {
+            .on_committed(self.conversation.items().range(range), |profile| {
                 provider.tool_append_preserves_prefix(profile)
             })
         {

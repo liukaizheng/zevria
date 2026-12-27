@@ -7,7 +7,6 @@ use crate::ensemble::EnsembleRecord;
 use crate::plan::PlanRecord;
 use crate::task::TASK_TOOL_NAME;
 use crate::task::TaskList;
-use crate::tool_result::ToolResultMetadata;
 use zevria_foundation::message::AssistantContent;
 use zevria_foundation::message::Message;
 use zevria_foundation::message::ProviderCallId;
@@ -45,7 +44,7 @@ pub fn is_conversation_item(item: &TranscriptItem) -> bool {
         TranscriptItem::Message(_)
             | TranscriptItem::RequestPrompt { .. }
             | TranscriptItem::ProviderMessage(_)
-            | TranscriptItem::ToolResults { .. }
+            | TranscriptItem::ToolResults(_)
             | TranscriptItem::IncompleteResponse(_)
             | TranscriptItem::CommandJobNotice(_)
             | TranscriptItem::SkillInvocation(_)
@@ -55,7 +54,8 @@ pub fn is_conversation_item(item: &TranscriptItem) -> bool {
 }
 
 /// Inherited conversation is replay input, not work done by the draft fork.
-pub(super) fn has_post_fork_conversation_item(items: &[TranscriptItem]) -> bool {
+pub(super) fn has_post_fork_conversation_item<'a>(items: impl Into<crate::Items<'a>>) -> bool {
+    let items = items.into();
     items
         .iter()
         .rev()
@@ -89,7 +89,8 @@ fn is_workflow_prompt(item: &TranscriptItem) -> bool {
 ///
 /// Compound tool-result metadata is intentionally inaccessible through this
 /// path, preserving the structural model/UI boundary.
-pub fn model_history(items: &[TranscriptItem]) -> Vec<Message> {
+pub fn model_history<'a>(items: impl Into<crate::Items<'a>>) -> Vec<Message> {
+    let items = items.into();
     model_input(items)
         .into_iter()
         .filter_map(ModelRequestItem::message_ref)
@@ -98,25 +99,28 @@ pub fn model_history(items: &[TranscriptItem]) -> Vec<Message> {
 }
 
 /// Exact checkpoint-aware model projection for a raw transcript slice.
-pub fn model_input(items: &[TranscriptItem]) -> Vec<ModelRequestItem<'_>> {
+pub fn model_input<'a>(items: impl Into<crate::Items<'a>>) -> Vec<ModelRequestItem<'a>> {
+    let items = items.into();
     model_input_from_records(items.iter())
 }
 
-pub(super) fn model_input_at(
-    items: &[TranscriptItem],
+pub(super) fn model_input_at<'a>(
+    items: impl Into<crate::Items<'a>>,
     latest: Option<usize>,
-) -> Vec<ModelRequestItem<'_>> {
+) -> Vec<ModelRequestItem<'a>> {
+    let items = items.into();
     let (mut input, start) = latest.map_or((Vec::new(), 0), |index| {
-        let TranscriptItem::Compaction(checkpoint) = &items[index] else {
+        let TranscriptItem::Compaction(checkpoint) = items.get(index).unwrap() else {
             unreachable!()
         };
         (
-            model_input_with_checkpoint(items[..index].iter(), checkpoint),
+            model_input_with_checkpoint(items.range(..index).iter(), checkpoint),
             index + 1,
         )
     });
     input.extend(
-        items[start..]
+        items
+            .range(start..)
             .iter()
             .filter_map(TranscriptItem::model_request_item),
     );
@@ -192,7 +196,8 @@ struct PendingTaskCall {
 /// Replay the task-call/result lifecycle and return only the latest snapshot
 /// confirmed by a correlated successful result. Invalid, failed, denied, and
 /// interrupted calls cannot replace the previously installed checklist.
-pub fn latest_successful_task_snapshot(items: &[TranscriptItem]) -> Option<TaskList> {
+pub fn latest_successful_task_snapshot<'a>(items: impl Into<crate::Items<'a>>) -> Option<TaskList> {
+    let items = items.into();
     let mut pending = Vec::new();
     let mut latest = None;
 
@@ -226,12 +231,7 @@ pub fn latest_successful_task_snapshot(items: &[TranscriptItem]) -> Option<TaskL
                 }
             }
             Message::User { content } => {
-                let metadata = match item {
-                    TranscriptItem::ToolResults { metadata, .. } => metadata.as_slice(),
-                    _ => &[],
-                };
-                let mut available_metadata = (0..metadata.len()).collect::<Vec<_>>();
-                for content in content {
+                for (index, content) in content.iter().enumerate() {
                     let UserContent::ToolResult(result) = content else {
                         continue;
                     };
@@ -242,10 +242,9 @@ pub fn latest_successful_task_snapshot(items: &[TranscriptItem]) -> Option<TaskL
                         continue;
                     };
                     let completed = pending.remove(pending_index);
-                    let successful =
-                        take_matching_metadata(metadata, &mut available_metadata, result)
-                            .is_some_and(|metadata| metadata.outcome.is_success());
-                    if successful {
+                    if let TranscriptItem::ToolResults(results) = item
+                        && results.entries()[index].metadata.outcome.is_success()
+                    {
                         latest = Some(completed.snapshot);
                     }
                 }
@@ -272,23 +271,6 @@ fn select_pending_task_call(pending: &[PendingTaskCall], result: &ToolResult) ->
     })
 }
 
-pub(crate) fn take_matching_metadata<'metadata>(
-    metadata: &'metadata [ToolResultMetadata],
-    available: &mut Vec<usize>,
-    result: &ToolResult,
-) -> Option<&'metadata ToolResultMetadata> {
-    let result_call_id = provider_call_id(result.call.provider());
-    [true, false].into_iter().find_map(|exact_call_id| {
-        let position = available.iter().position(|&index| {
-            let metadata = &metadata[index];
-            metadata.id == result.call.wire().as_ref()
-                && metadata.tool_name == result.name
-                && call_ids_match(metadata.call_id.as_deref(), result_call_id, exact_call_id)
-        })?;
-        Some(&metadata[available.remove(position)])
-    })
-}
-
 fn call_ids_match(left: Option<&str>, right: Option<&str>, exact_call_id: bool) -> bool {
     let exact = left == right;
     if exact_call_id {
@@ -306,7 +288,8 @@ fn provider_call_id(provider: Option<&ProviderCallId>) -> Option<&str> {
 /// bounded retention in a checkpoint over this transcript slice. Carry forward
 /// only the latest checkpoint's retained text, not the full original prompts.
 /// Edit preparation uses a retained prefix rather than the discarded tail.
-pub fn retained_user_candidates(items: &[TranscriptItem]) -> Vec<String> {
+pub fn retained_user_candidates<'a>(items: impl Into<crate::Items<'a>>) -> Vec<String> {
+    let items = items.into();
     let (mut candidates, start) = items
         .iter()
         .enumerate()
@@ -321,7 +304,7 @@ pub fn retained_user_candidates(items: &[TranscriptItem]) -> Vec<String> {
                 index.saturating_add(1),
             )
         });
-    candidates.extend(items[start..].iter().filter_map(prompt_text));
+    candidates.extend(items.range(start..).iter().filter_map(prompt_text));
     candidates
 }
 

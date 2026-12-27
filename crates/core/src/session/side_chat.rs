@@ -21,6 +21,7 @@ pub type ParentForkHandle = watch::Receiver<Option<Arc<ParentForkMeta>>>;
 pub struct ParentForkMeta {
     pub session_id: String,
     pub transcript_path: PathBuf,
+    pub prefix: Option<zevria_transcript::ParentPrefix>,
     pub safe_len: usize,
     pub inherited_turn_count: usize,
     pub mode: SessionMode,
@@ -97,6 +98,7 @@ impl<P: ModelProvider> SessionEngine<P> {
         publisher.watch.send_replace(Some(Arc::new(ParentForkMeta {
             session_id: self.conversation.session_id().into(),
             transcript_path: self.conversation.path().into(),
+            prefix: self.conversation.parent_prefix(),
             safe_len,
             inherited_turn_count,
             mode,

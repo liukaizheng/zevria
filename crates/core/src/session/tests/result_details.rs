@@ -224,7 +224,10 @@ async fn live_ensemble_question_gate_accepts_terminal_details_even_on_frontend_e
         ));
         let scope = ToolExecutionScope::new(&engine, SessionMode::Plan, &policy, &turn, &gate);
         let batch = execute_tool_calls(&scope, &calls, ActiveSkills::default(), &gate).await;
-        assert_eq!(batch.metadata[0].question_disposition(), Some(disposition));
+        assert_eq!(
+            batch.results.entries()[0].metadata.question_disposition(),
+            Some(disposition)
+        );
         assert_eq!(batch.question_disposition, Some(disposition));
         let expected_outcome = if matches!(
             disposition,
@@ -235,13 +238,19 @@ async fn live_ensemble_question_gate_accepts_terminal_details_even_on_frontend_e
         } else {
             ToolCallOutcome::Success
         };
-        assert_eq!(batch.metadata[0].outcome, expected_outcome);
+        assert_eq!(
+            batch.results.entries()[0].metadata.outcome,
+            expected_outcome
+        );
         gate.apply_batch(&batch);
         assert!(gate.ensemble.as_ref().unwrap().can_submit());
         let scope = ToolExecutionScope::new(&engine, SessionMode::Plan, &policy, &turn, &gate);
         let repeated = execute_tool_calls(&scope, &calls, ActiveSkills::default(), &gate).await;
-        assert_eq!(repeated.metadata[0].outcome, ToolCallOutcome::Denied);
-        assert!(repeated.metadata[0].detail.is_none());
+        assert_eq!(
+            repeated.results.entries()[0].metadata.outcome,
+            ToolCallOutcome::Denied
+        );
+        assert!(repeated.results.entries()[0].metadata.detail.is_none());
     }
 }
 

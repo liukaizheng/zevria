@@ -488,12 +488,12 @@ async fn review_of_failed_build_routes_exact_prompt_and_repeatable_verbatim_fix(
         SessionEvent::Plan(PlanEvent::ImplementationFixRequested { .. })
     )));
     assert_eq!(plan.plan_state().unwrap(), &state);
-    let records = &plan.conversation.items()[before..];
+    let records = plan.conversation.items().range(before..);
     assert!(records.iter().all(|item| !matches!(item, TranscriptItem::ToolDeclarations(_) | TranscriptItem::Plan(_) if !matches!(item.plan_record(), Some(PlanRecord::ImplementationReviewStarted { .. } | PlanRecord::ImplementationReviewCompleted { .. })))));
     let outcomes = records
         .iter()
         .find_map(|item| match item {
-            TranscriptItem::ToolResults { metadata, .. } => Some(metadata),
+            TranscriptItem::ToolResults(results) => Some(results.metadata().collect::<Vec<_>>()),
             _ => None,
         })
         .unwrap();
@@ -635,11 +635,14 @@ async fn review_of_failed_build_routes_exact_prompt_and_repeatable_verbatim_fix(
         }
     }
     assert_eq!(
-        &build.conversation.items()[..build_prefix.len()],
+        build.conversation.items().range(..build_prefix.len()),
         &build_prefix
     );
     assert!(
-        !build.conversation.items()[build_prefix.len()..]
+        !build
+            .conversation
+            .items()
+            .range(build_prefix.len()..)
             .iter()
             .any(|item| matches!(item, TranscriptItem::ToolDeclarations(_)))
     );
@@ -796,7 +799,8 @@ async fn check_review(
     assert!(events.iter().any(|event| matches!(event,
         SessionEvent::Plan(PlanEvent::ImplementationReviewStarted { prompt, .. }) if prompt == expected
     )), "{events:?}");
-    let (prompt, directive) = plan.conversation.items()[before..]
+    let records = plan.conversation.items().range(before..).to_vec();
+    let (prompt, directive) = records
         .windows(2)
         .find_map(|pair| match pair {
             [start, TranscriptItem::RequestDirective(directive)] => match start.plan_record() {
@@ -881,7 +885,7 @@ async fn review_preserves_the_window_and_checks_live_definitions_after_catalog_d
     let events = check_review(plan, request, IMPLEMENTATION_REVIEW_PROMPT, None).await;
     assert_eq!(completed_review(events).reply, "Reviewed");
     assert_eq!(mcp.connections.load(Ordering::SeqCst), 1);
-    let tail = &plan.conversation.items()[before..];
+    let tail = plan.conversation.items().range(before..);
     assert!(tail.iter().all(|record| !matches!(
         record,
         TranscriptItem::ToolDeclarations(_) | TranscriptItem::Directive(_)
@@ -889,7 +893,7 @@ async fn review_preserves_the_window_and_checks_live_definitions_after_catalog_d
     let results = tail
         .iter()
         .find_map(|record| match record {
-            TranscriptItem::ToolResults { metadata, .. } => Some(metadata),
+            TranscriptItem::ToolResults(results) => Some(results.metadata().collect::<Vec<_>>()),
             _ => None,
         })
         .unwrap();
@@ -926,7 +930,7 @@ async fn review_preserves_the_window_and_checks_live_definitions_after_catalog_d
         },
     )
     .await;
-    assert!(plan.conversation.items()[after_review..].iter().any(|record| matches!(record,
+    assert!(plan.conversation.items().range(after_review..).iter().any(|record| matches!(record,
         TranscriptItem::ToolDeclarations(record) if record.placement == ToolDeclarationPlacement::Additional
             && record.tools.iter().any(|tool| tool.name == MCP_INSPECT)
     )));
@@ -1957,7 +1961,7 @@ async fn resumed_fix_keeps_historical_prefix_and_delivers_job_notices_after_its_
     assert_eq!(notices.len(), 1);
     assert!(matches!(
         items[notices[0].0 - 1],
-        TranscriptItem::ToolResults { .. }
+        TranscriptItem::ToolResults(_)
     ));
     assert_eq!(
         items

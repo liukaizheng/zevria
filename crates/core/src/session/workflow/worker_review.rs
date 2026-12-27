@@ -443,7 +443,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                             let outcomes = proposed.iter().copied().map(WorkerReviewState::outcome).collect::<Vec<_>>();
                             match zevria_workflow::ensemble::build_synthesis_prompt_with_feedback(start.workflow, &start.prompt, &outcomes, proposed.iter().copied(), launcher.max_synthesis_bytes_per_agent()) {
                                 Ok(message) if start.publishes_confirmed_worker_plan() || zevria_content::prompt::message_has_images(&message) => self.preflight_synthesis_message(start, &message, &outcomes, turn).await,
-                                Ok(_) => Ok(()),
+                                Ok(message) => self.synthesis_commit(start,message,&outcomes).map(drop),
                                 Err(error) => Err(error),
                             }
                         } else {

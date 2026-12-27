@@ -104,6 +104,7 @@ unicode-width = "0.2.2"
 url = "2.5"
 uuid = { version = "1.24.0", features = ["v4", "serde"] }
 which = "8.0.5"
+windows-sys = "0.101.0"
 
 # An exact replacement keeps the fork on desktop without an unused-patch warning
 # when `cargo install --path crates/zevria --locked` resolves only the CLI.

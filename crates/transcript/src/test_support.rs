@@ -49,7 +49,7 @@ impl TranscriptRewriteBlocker {
                     path.display()
                 )
             })?;
-        let backup_path = backup_directory.path().join("transcript.jsonl");
+        let backup_path = backup_directory.path().join(path.file_name().unwrap());
         std::fs::rename(&path, &backup_path).with_context(|| {
             format!(
                 "failed to save transcript {} at {}",

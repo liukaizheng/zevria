@@ -148,14 +148,14 @@ pub(in crate::session) struct PreparedPrompt {
 impl PreparedPrompt {
     fn project<'a>(
         &'a self,
-        committed: &'a [TranscriptItem],
+        committed: zevria_transcript::Items<'a>,
         checkpoint: Option<&'a CompactionCheckpoint>,
     ) -> Vec<ModelRequestItem<'a>> {
         #[cfg(feature = "test-support")]
         crate::session::pipeline_probe::record(|counts| counts.projections += 1);
         let retained = match self.anchor {
             TurnAnchor::Append => committed,
-            TurnAnchor::ReplaceFrom(index) => &committed[..index],
+            TurnAnchor::ReplaceFrom(index) => committed.range(..index),
         };
         if let Some(checkpoint) = checkpoint {
             let mut input = zevria_transcript::transcript::model_input_with_checkpoint(
@@ -215,9 +215,11 @@ impl<P: ModelProvider> SessionEngine<P> {
                 replaced_invocation: None,
             }),
             TurnAnchor::ReplaceFrom(index) => {
-                let source = self.conversation.items().get(..index).ok_or_else(|| {
-                    Rejection::Rejected("replacement index is outside the transcript".into())
-                })?;
+                let source = (index <= self.conversation.items().len())
+                    .then(|| self.conversation.items().range(..index))
+                    .ok_or_else(|| {
+                        Rejection::Rejected("replacement index is outside the transcript".into())
+                    })?;
                 let instructions = InstructionReplayState::replay(source).map_err(|error| {
                     format!(
                         "cannot edit a transcript with an invalid instruction lifecycle: {error:#}"
@@ -522,7 +524,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                 .cloned()
                 .map_err(|error| error.to_string()),
             TurnAnchor::ReplaceFrom(index) => {
-                replay_active_skills(&self.conversation.items()[..index])
+                replay_active_skills(self.conversation.items().range(..index))
                     .map_err(|error| format!("{invalid_prefix_context}: {error:#}"))
             }
         }
@@ -539,7 +541,9 @@ impl<P: ModelProvider> SessionEngine<P> {
                 .cloned()
                 .map_err(|error| error.to_string()),
             TurnAnchor::ReplaceFrom(index) => replay_plan_state(
-                self.conversation.items()[..index]
+                self.conversation
+                    .items()
+                    .range(..index)
                     .iter()
                     .filter_map(TranscriptItem::plan_record),
             )
@@ -627,12 +631,12 @@ impl<P: ModelProvider> SessionEngine<P> {
         // model items, shared by estimation, active-image detection, and counting.
         let mut input = prepared.project(self.conversation.items(), folded);
         let history = if checkpoint.is_some() {
-            HistoryView::Prospective(&[])
+            HistoryView::Prospective((&[]).into())
         } else {
             match prepared.anchor {
                 TurnAnchor::Append => HistoryView::Committed,
                 TurnAnchor::ReplaceFrom(index) => {
-                    HistoryView::Prospective(&self.conversation.items()[..index])
+                    HistoryView::Prospective(self.conversation.items().range(..index))
                 }
             }
         };
@@ -818,7 +822,10 @@ impl<P: ModelProvider> SessionEngine<P> {
         };
         let available = match prepared.anchor {
             TurnAnchor::Append => self.conversation.has_compaction_prompt(),
-            TurnAnchor::ReplaceFrom(index) => self.conversation.items()[..index]
+            TurnAnchor::ReplaceFrom(index) => self
+                .conversation
+                .items()
+                .range(..index)
                 .iter()
                 .any(zevria_transcript::transcript::is_compaction_prompt_item),
         };
@@ -888,7 +895,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                 TurnAnchor::Append => self.context.is_armed(role),
                 // A discarded tail can neither authorize nor block this edit.
                 TurnAnchor::ReplaceFrom(index) => {
-                    compaction_armed_after_history(&self.conversation.items()[..index])
+                    compaction_armed_after_history(self.conversation.items().range(..index))
                 }
             };
         // At most one checkpoint attempt. An unavailable checkpoint does not

@@ -1322,9 +1322,14 @@ async fn fatal_active_replay_bypasses_control_backpressure_and_discards_queued_w
     assert!(!bytes.contains("turn cancelled"));
     let lines = bytes
         .lines()
-        .filter(|line| {
-            serde_json::from_str::<serde_json::Value>(line).unwrap()["type"] != "tool_declarations"
+        .skip(1)
+        .flat_map(|line| {
+            serde_json::from_str::<serde_json::Value>(line).unwrap()["events"]
+                .as_array()
+                .unwrap()
+                .clone()
         })
+        .filter(|e| e["type"] != "tools.declarations")
         .collect::<Vec<_>>();
     assert_eq!(
         lines.len(),

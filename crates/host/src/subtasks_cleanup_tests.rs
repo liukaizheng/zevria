@@ -379,7 +379,7 @@ async fn build_tools_execute_with_inherited_guidance_and_persist_artifacts_and_b
         .snapshot();
     assert!(state.directives.is_empty());
     assert!(!format!("{items:?}").contains("PARENT_SNAPSHOT"));
-    assert!(items.iter().any(|item| matches!(item, zevria_transcript::transcript::TranscriptItem::ToolResults { metadata, .. } if metadata.iter().any(|m| !m.file_changes().is_empty()))));
+    assert!(items.iter().any(|item| matches!(item, zevria_transcript::transcript::TranscriptItem::ToolResults(results) if results.metadata().any(|m| !m.file_changes().is_empty()))));
     assert_eq!(
         std::fs::read_to_string(root.path().join("input.txt")).unwrap(),
         "startup input"

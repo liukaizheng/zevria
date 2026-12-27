@@ -97,11 +97,7 @@ fn draft_rows_restore_exactly_copy_markdown_and_never_show_successful_read_outpu
         let mut restored = App::new();
         restored.restore(vec![
             TranscriptItem::Message(call),
-            TranscriptItem::ToolResults {
-                message: result,
-                metadata: vec![meta],
-                skill_applications: Vec::new(),
-            },
+            TranscriptItem::fixture_results(result, vec![meta], Vec::new()),
         ]);
         restored.set_view_for_test(0, false);
         rendered_text(&mut restored, 160, 80);

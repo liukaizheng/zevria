@@ -153,10 +153,9 @@ async fn target_counting_uses_portable_input_and_exact_or_conservative_admission
             let history = vec![
                 TranscriptItem::Message(Message::user("input ".repeat(400))),
                 TranscriptItem::provider_message(replay).unwrap(),
-                TranscriptItem::ToolResults {
-                    skill_applications: Vec::new(),
-                    message: result,
-                    metadata: vec![zevria_foundation::ToolResultMetadata {
+                TranscriptItem::fixture_results(
+                    result,
+                    vec![zevria_foundation::ToolResultMetadata {
                         id: "count-call".into(),
                         call_id: Some("count-call".into()),
                         tool_name: "command".into(),
@@ -164,7 +163,8 @@ async fn target_counting_uses_portable_input_and_exact_or_conservative_admission
                         diagnostic: None,
                         detail: None,
                     }],
-                },
+                    Vec::new(),
+                ),
             ];
             let settings = Arc::new(Settings::default());
             let (_directory, mut engine) = engine(a, b.clone(), history.clone(), settings.clone());
@@ -184,7 +184,7 @@ async fn target_counting_uses_portable_input_and_exact_or_conservative_admission
                 assert!(matches!(result, Result::ConfirmationRequired(_)));
             }
             assert_eq!(
-                &engine.conversation().items()[1..1 + history.len()],
+                engine.conversation().items().range(1..1 + history.len()),
                 history
             );
             assert_eq!(engine.provider().initialized_profile_count(), 1);
@@ -265,7 +265,7 @@ async fn unavailable_or_multiple_opaque_sources_fail_without_inference() {
                 }
             ));
             assert_eq!(
-                &engine.conversation().items()[1..1 + history.len()],
+                engine.conversation().items().range(1..1 + history.len()),
                 history
             );
             assert_eq!(engine.provider().initialized_profile_count(), 0);
@@ -378,7 +378,7 @@ async fn session_only_revalidates_configuration_after_async_counting_and_convers
         );
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         assert_eq!(
-            &engine.conversation().items()[1..1 + history.len()],
+            engine.conversation().items().range(1..1 + history.len()),
             history
         );
         assert_eq!(

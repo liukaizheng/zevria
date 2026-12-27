@@ -1100,10 +1100,13 @@ fn read_image_renders_compact_facts_and_preserves_raw_copy() {
             SessionEvent::Turn(TurnEvent::ToolResults {
                 turn_id: TEST_TURN_ID,
                 message: Message::User {
-                    content: vec![UserContent::ToolResult(call.result(vec![
-                        ToolResultContent::text(&summary),
-                        image.to_tool_result_content(),
-                    ]))],
+                    content: vec![UserContent::ToolResult(
+                        call.result(vec![
+                            ToolResultContent::text(&summary),
+                            image.to_tool_result_content(),
+                        ])
+                        .into(),
+                    )],
                 },
                 metadata: vec![file_metadata(
                     "fc_image_read",
@@ -1748,15 +1751,14 @@ fn restored_compound_file_results_keep_summaries_metadata_and_legacy_fallback() 
     ]);
     let records = vec![
         TranscriptItem::Message(assistant),
-        TranscriptItem::ToolResults {
-            skill_applications: Vec::new(),
-            message: tool_result_message(
+        TranscriptItem::fixture_results(
+            tool_result_message(
                 "compound",
                 Some("call"),
                 "write",
                 "wrote 13 bytes to new.rs",
             ),
-            metadata: vec![file_metadata(
+            vec![file_metadata(
                 "compound",
                 Some("call"),
                 "write",
@@ -1768,16 +1770,11 @@ fn restored_compound_file_results_keep_summaries_metadata_and_legacy_fallback() 
                     },
                 }],
             )],
-        },
-        TranscriptItem::ToolResults {
-            skill_applications: Vec::new(),
-            message: tool_result_message(
-                "deletion",
-                None,
-                "delete",
-                "deleted obsolete.rs (28 bytes)",
-            ),
-            metadata: vec![file_metadata(
+            Vec::new(),
+        ),
+        TranscriptItem::fixture_results(
+            tool_result_message("deletion", None, "delete", "deleted obsolete.rs (28 bytes)"),
+            vec![file_metadata(
                 "deletion",
                 None,
                 "delete",
@@ -1789,7 +1786,8 @@ fn restored_compound_file_results_keep_summaries_metadata_and_legacy_fallback() 
                     },
                 }],
             )],
-        },
+            Vec::new(),
+        ),
         TranscriptItem::Message(tool_result_message(
             "legacy",
             None,
@@ -1797,9 +1795,10 @@ fn restored_compound_file_results_keep_summaries_metadata_and_legacy_fallback() 
             "legacy plain output",
         )),
     ];
-    let serialized = serde_json::to_string(&records).expect("serialize compound history");
-    let restored: Vec<TranscriptItem> =
-        serde_json::from_str(&serialized).expect("restore compound history");
+    // The final untyped legacy result is presentation-only, not a ZT3 event.
+    let serialized = zevria_transcript::fixture_commit(&records[..records.len() - 1]);
+    let mut restored = zevria_transcript::decode_fixture_commit(serialized.as_bytes());
+    restored.push(records.last().unwrap().clone());
     assert_eq!(
         restored, records,
         "all content and metadata must survive serialization"
@@ -1906,15 +1905,17 @@ fn restored_write_overwrite_and_delete_keep_complete_metadata_but_constant_heigh
                     change,
                 }],
             );
-            let result = TranscriptItem::ToolResults {
-                skill_applications: Vec::new(),
-                message: tool_result_message("restored-file", None, tool_name, &output),
-                metadata: vec![metadata.clone()],
-            };
-            let serialized = serde_json::to_string(&result).expect("serialize transcript record");
+            let result = TranscriptItem::fixture_results(
+                tool_result_message("restored-file", None, tool_name, &output),
+                vec![metadata.clone()],
+                Vec::new(),
+            );
+            let serialized = zevria_transcript::fixture_event::to_string(&result)
+                .expect("serialize transcript record");
             assert!(serialized.contains(final_marker));
             let restored_result: TranscriptItem =
-                serde_json::from_str(&serialized).expect("restore transcript record");
+                zevria_transcript::fixture_event::from_str(&serialized)
+                    .expect("restore transcript record");
             assert_eq!(
                 restored_result, result,
                 "stored file changes must remain complete"
@@ -2102,11 +2103,11 @@ fn missing_empty_or_mismatched_metadata_keeps_plain_write_and_delete_results() {
                         if scenario == "missing" {
                             TranscriptItem::Message(result.clone())
                         } else {
-                            TranscriptItem::ToolResults {
-                                skill_applications: Vec::new(),
-                                message: result.clone(),
-                                metadata: metadata.clone(),
-                            }
+                            TranscriptItem::fixture_results(
+                                result.clone(),
+                                metadata.clone(),
+                                Vec::new(),
+                            )
                         },
                     ]);
                 } else {
@@ -3191,11 +3192,7 @@ fn question_history_renders_and_restores_compact_answer_summaries() {
     let mut restored = App::new();
     restored.restore(vec![
         TranscriptItem::Message(assistant),
-        TranscriptItem::ToolResults {
-            skill_applications: Vec::new(),
-            message: result,
-            metadata: vec![metadata],
-        },
+        TranscriptItem::fixture_results(result, vec![metadata], Vec::new()),
     ]);
     let restored_rows = rendered_rows(&mut restored, 80, 32);
     if std::env::var_os("ZEVRIA_FRAME_CAPTURE").is_some() {
@@ -3371,11 +3368,7 @@ fn task_history_renders_and_restores_a_compact_checklist() {
     let mut restored = App::new();
     restored.restore(vec![
         TranscriptItem::Message(assistant),
-        TranscriptItem::ToolResults {
-            skill_applications: Vec::new(),
-            message: result,
-            metadata: vec![metadata],
-        },
+        TranscriptItem::fixture_results(result, vec![metadata], Vec::new()),
     ]);
     let restored_text = rendered_text(&mut restored, 80, 20);
     for expected in [
@@ -3966,29 +3959,34 @@ fn restored_diagnostics_require_typed_evidence_and_never_parse_result_envelopes(
                 "SECRET synthetic prompt",
             )),
             if with_metadata {
-                TranscriptItem::ToolResults {
-                    skill_applications: Vec::new(),
-                    message: result,
-                    metadata: vec![
+                TranscriptItem::fixture_results(
+                    result,
+                    vec![
                         unlaunched_metadata("call-historical", ToolCallOutcome::Error)
                             .with_diagnostic(&reason),
                     ],
-                }
+                    Vec::new(),
+                )
             } else {
                 TranscriptItem::Message(result)
             },
         ];
-        let directory = tempfile::tempdir().expect("temporary transcript");
-        let mut writer = zevria_transcript::transcript::TranscriptWriter::create(directory.path())
-            .expect("writer");
-        for item in &items {
-            writer.append(item).expect("persist synthetic item");
-        }
         let mut app = App::new();
-        app.restore(
-            zevria_transcript::transcript::load(writer.path())
-                .expect("reload synthetic transcript"),
-        );
+        if with_metadata {
+            let directory = tempfile::tempdir().expect("temporary transcript");
+            let mut writer =
+                zevria_transcript::transcript::TranscriptWriter::create(directory.path())
+                    .expect("writer");
+            writer.rewrite(&items).expect("persist typed results");
+            app.restore(
+                zevria_transcript::transcript::load(writer.path())
+                    .expect("reload synthetic transcript"),
+            );
+        } else {
+            // Unattributed messages are a presentation-only case; ZT3 always
+            // stores an outcome for a tool result and never parses its text.
+            app.restore(items.into());
+        }
         let rendered = rendered_text(&mut app, 120, 16);
         assert!(
             rendered.contains(if with_metadata {
@@ -4496,21 +4494,21 @@ fn restored_launch_rows_attach_from_metadata_and_open_their_child() {
             "map config loading",
             "prompt text quick",
         )),
-        TranscriptItem::ToolResults {
-            skill_applications: Vec::new(),
-            message: tool_result_message(
+        TranscriptItem::fixture_results(
+            tool_result_message(
                 "fc-call-launch",
                 Some("call-launch"),
                 "launch_subtasks",
                 "status: launched\nid: child-1",
             ),
-            metadata: vec![launch_metadata(
+            vec![launch_metadata(
                 "call-launch",
                 "child-1",
                 "map config loading",
                 ToolCallOutcome::Success,
             )],
-        },
+            Vec::new(),
+        ),
     ]);
 
     assert_eq!(
@@ -4553,16 +4551,16 @@ fn launch_result_metadata_reconciles_restore_outcomes_and_preserves_terminal_eve
         app.restore(vec![
             TranscriptItem::Message(Message::user("restore launch")),
             TranscriptItem::Message(launch_assistant(&call_id, &title, "private prompt")),
-            TranscriptItem::ToolResults {
-                skill_applications: Vec::new(),
-                message: tool_result_message(
+            TranscriptItem::fixture_results(
+                tool_result_message(
                     &format!("fc-{call_id}"),
                     Some(&call_id),
                     "launch_subtasks",
                     "private result body",
                 ),
-                metadata: vec![launch_metadata(&call_id, &child_id, &title, outcome)],
-            },
+                vec![launch_metadata(&call_id, &child_id, &title, outcome)],
+                Vec::new(),
+            ),
         ]);
 
         assert_eq!(
@@ -5840,22 +5838,17 @@ fn reconcile_reports_copy_and_restore_keep_full_artifact_access() {
         let mut restored = App::new();
         restored.restore(vec![
             TranscriptItem::Message(assistant),
-            TranscriptItem::ToolResults {
-                skill_applications: Vec::new(),
-                message: tool_result_message(
-                    restored_id,
-                    None,
-                    RECONCILE_REPORTS_TOOL_NAME,
-                    output,
-                ),
-                metadata: vec![file_metadata(
+            TranscriptItem::fixture_results(
+                tool_result_message(restored_id, None, RECONCILE_REPORTS_TOOL_NAME, output),
+                vec![file_metadata(
                     restored_id,
                     None,
                     RECONCILE_REPORTS_TOOL_NAME,
                     ToolCallOutcome::Success,
                     Vec::new(),
                 )],
-            },
+                Vec::new(),
+            ),
         ]);
         restored.set_view_for_test(0, false);
         let restored_rendered = rendered_text(&mut restored, 160, 80);
@@ -6015,7 +6008,7 @@ fn submit_plan_failure_surfaces_error_without_rendering_markdown() {
     let result = match tool_result_message("submit-plan-error", None, SUBMIT_PLAN_TOOL_NAME, error)
     {
         Message::User { content } => match content.into_iter().next() {
-            Some(UserContent::ToolResult(result)) => result,
+            Some(UserContent::ToolResult(result)) => std::sync::Arc::unwrap_or_clone(result),
             _ => panic!("expected a tool result"),
         },
         _ => panic!("expected a user tool-result message"),
@@ -6287,22 +6280,17 @@ fn successful_submit_plan_body_renders_once_live_and_after_restore() {
     let mut restored = App::new();
     restored.restore(vec![
         TranscriptItem::Message(assistant),
-        TranscriptItem::ToolResults {
-            skill_applications: Vec::new(),
-            message: tool_result_message(
-                "submit-plan-restored",
-                None,
-                SUBMIT_PLAN_TOOL_NAME,
-                output,
-            ),
-            metadata: vec![file_metadata(
+        TranscriptItem::fixture_results(
+            tool_result_message("submit-plan-restored", None, SUBMIT_PLAN_TOOL_NAME, output),
+            vec![file_metadata(
                 "submit-plan-restored",
                 None,
                 SUBMIT_PLAN_TOOL_NAME,
                 ToolCallOutcome::Success,
                 Vec::new(),
             )],
-        },
+            Vec::new(),
+        ),
         TranscriptItem::Plan(Box::new(PlanRecord::Ready {
             artifact: artifact.clone(),
         })),

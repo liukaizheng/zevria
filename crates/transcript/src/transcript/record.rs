@@ -37,15 +37,14 @@ mod tests {
         assert_eq!(completed.provider_replay(), Some(&native));
         assert_eq!(snapshot.message_ref(), completed.message());
         assert!(
-            !serde_json::to_string(&completed)
+            !crate::fixture_event::to_string(&completed)
                 .unwrap()
                 .contains("attempt-1")
         );
 
-        let bytes = serde_json::to_vec(&completed).unwrap();
-        let (loaded, derivations) = count_canonical_derivations(|| {
-            serde_json::from_slice::<TranscriptItem>(&bytes).unwrap()
-        });
+        let bytes = crate::fixture_event::to_vec(&completed).unwrap();
+        let (loaded, derivations) =
+            count_canonical_derivations(|| crate::fixture_event::from_slice(&bytes).unwrap());
         assert_eq!(derivations, 1);
         assert_eq!(loaded, completed);
         let (_, derivations) = count_canonical_derivations(|| {

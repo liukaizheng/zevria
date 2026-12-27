@@ -22,9 +22,9 @@ fn pair(
                 ToolFunction::new(name.clone(), args),
             )),
         ]))),
-        TranscriptItem::ToolResults {
-            message: Message::tool_result(call, name, body),
-            metadata: vec![ToolResultMetadata {
+        TranscriptItem::fixture_results(
+            Message::tool_result(call, name, body),
+            vec![ToolResultMetadata {
                 id: "c".into(),
                 call_id: None,
                 tool_name: tool.into(),
@@ -32,8 +32,8 @@ fn pair(
                 diagnostic: None,
                 detail: detail.map(ToolResultDetail::CommandJob),
             }],
-            skill_applications: vec![],
-        },
+            vec![],
+        ),
     ]
 }
 

@@ -6,7 +6,10 @@ use std::{collections::VecDeque, fmt, sync::Arc};
 use zevria_foundation::message::{AssistantContent, Message, UserContent};
 
 /// Pin-only validation. Deliberately independent of directive/header validity.
-pub fn replay_active_skills(items: &[TranscriptItem]) -> anyhow::Result<ActiveSkills> {
+pub fn replay_active_skills<'a>(
+    items: impl Into<crate::Items<'a>>,
+) -> anyhow::Result<ActiveSkills> {
+    let items = items.into();
     #[cfg(feature = "test-support")]
     crate::replay_probe::record(|counts| {
         counts.pin_replays += 1;
@@ -34,11 +37,12 @@ fn apply_skill_record(
                 );
                 active.apply(invocation.application())?;
             }
-            TranscriptItem::ToolResults {
-                message,
-                metadata,
-                skill_applications,
-            } => apply_tool_applications(active, message, metadata, skill_applications)?,
+            TranscriptItem::ToolResults(results) => {
+                results.validate()?;
+                for accepted in results.skills() {
+                    active.apply(&accepted.application)?;
+                }
+            }
             TranscriptItem::Compaction(checkpoint) => checkpoint.validate()?,
             _ => {}
         }
@@ -70,6 +74,7 @@ pub struct InstructionReplayState {
             zevria_foundation::message::ToolName,
         )>,
     >,
+    attempts: Arc<std::collections::HashSet<String>>,
     tool_initial: bool,
     metadata: Arc<SessionMetadataState>,
     next_record_index: usize,
@@ -83,17 +88,23 @@ pub struct InstructionReplayState {
 }
 
 impl InstructionReplayState {
-    pub fn replay(items: &[TranscriptItem]) -> anyhow::Result<Self> {
-        Self::replay_with(items, false)
+    pub fn replay<'a>(items: impl Into<crate::Items<'a>>) -> anyhow::Result<Self> {
+        let items = items.into();
+        Self::replay_with(items, false, &mut None)
     }
 
-    pub(crate) fn replay_with(items: &[TranscriptItem], decoded: bool) -> anyhow::Result<Self> {
+    pub(crate) fn replay_with<'a>(
+        items: impl Into<crate::Items<'a>>,
+        decoded: bool,
+        at: &mut Option<usize>,
+    ) -> anyhow::Result<Self> {
+        let items = items.into();
         #[cfg(feature = "test-support")]
         crate::replay_probe::record(|counts| {
             counts.full_replays += 1;
             counts.full_records += items.len();
         });
-        Self::default().apply_records(items, decoded)
+        Self::default().apply_located(items, decoded, at)
     }
 
     pub fn skills(&self) -> &ActiveSkills {
@@ -141,6 +152,27 @@ impl InstructionReplayState {
         self.fork_prompt_count
     }
 
+    pub(crate) fn enter_fork(&mut self, fork: &crate::SideChatFork) -> anyhow::Result<()> {
+        fork.validate()?;
+        self.ensure_metadata_boundary()?;
+        anyhow::ensure!(
+            !self.fork_origin && self.turn_count == fork.origin.inherited_turn_count,
+            "nested Side Chat or incorrect inherited turn count"
+        );
+        // The synthetic origin and boundary are both inert for model input.
+        self.fork_origin = true;
+        self.fork_boundary = true;
+        self.fork_quote = fork.origin.quoted_excerpt.as_deref().map(Arc::from);
+        self.next_record_index += 2;
+        Arc::make_mut(&mut self.requests).end_inheritance();
+        self.advance_cursor();
+        Ok(())
+    }
+
+    pub(crate) fn has_attempt(&self, id: &str) -> bool {
+        self.attempts.contains(id)
+    }
+
     fn advance_cursor(&mut self) {
         if self.pending.is_empty() && self.requests.is_complete() {
             self.safe_len = self.next_record_index;
@@ -155,7 +187,8 @@ impl InstructionReplayState {
 
     /// Consume the staging state so a partially failed reduction cannot escape.
     /// Validate a complete suffix batch, including pin/body causality.
-    pub fn apply_suffix(self, items: &[TranscriptItem]) -> anyhow::Result<Self> {
+    pub fn apply_suffix<'a>(self, items: impl Into<crate::Items<'a>>) -> anyhow::Result<Self> {
+        let items = items.into();
         #[cfg(feature = "test-support")]
         crate::replay_probe::record(|counts| {
             counts.suffix_applications += 1;
@@ -164,8 +197,22 @@ impl InstructionReplayState {
         self.apply_records(items, false)
     }
 
-    fn apply_records(mut self, items: &[TranscriptItem], decoded: bool) -> anyhow::Result<Self> {
+    pub(crate) fn apply_records<'a>(
+        self,
+        items: impl Into<crate::Items<'a>>,
+        decoded: bool,
+    ) -> anyhow::Result<Self> {
+        self.apply_located(items.into(), decoded, &mut None)
+    }
+
+    fn apply_located(
+        mut self,
+        items: crate::Items<'_>,
+        decoded: bool,
+        at: &mut Option<usize>,
+    ) -> anyhow::Result<Self> {
         for item in items {
+            *at = Some(self.next_record_index);
             self.apply_record(item, decoded)?;
             self.next_record_index += 1;
             self.turn_count += usize::from(crate::is_prompt_item(item));
@@ -180,6 +227,12 @@ impl InstructionReplayState {
     }
 
     fn apply_record(&mut self, item: &TranscriptItem, decoded: bool) -> anyhow::Result<()> {
+        if let TranscriptItem::IncompleteResponse(record) = item {
+            anyhow::ensure!(
+                Arc::make_mut(&mut self.attempts).insert(record.attempt_id.clone()),
+                "duplicate incomplete response attempt_id"
+            );
+        }
         if self.fork_boundary {
             let allowed = match item {
                 TranscriptItem::RequestPrompt { .. }
@@ -190,9 +243,7 @@ impl InstructionReplayState {
                 TranscriptItem::RequestDirective(directive) => {
                     directive.request.behavior == zevria_foundation::RequestBehavior::SideChat
                 }
-                TranscriptItem::ToolResults {
-                    skill_applications, ..
-                } => skill_applications.is_empty(),
+                TranscriptItem::ToolResults(results) => results.skills().next().is_none(),
                 TranscriptItem::ToolDeclarations(record) => {
                     record.placement == crate::ToolDeclarationPlacement::Initial
                 }
@@ -222,6 +273,7 @@ impl InstructionReplayState {
                     "unexpected Side Chat fork boundary"
                 );
                 self.fork_boundary = true;
+                Arc::make_mut(&mut self.requests).end_inheritance();
             }
             TranscriptItem::RequestPrompt {
                 request,
@@ -267,13 +319,11 @@ impl InstructionReplayState {
         }
         Arc::make_mut(&mut self.requests).apply(item, self.pending.is_empty(), decoded)?;
         match item {
-            TranscriptItem::ToolResults {
-                skill_applications, ..
-            } if skill_applications.is_empty() => {
+            TranscriptItem::ToolResults(results) if results.skills().next().is_none() => {
                 // Still check result/metadata correlation; there is no pin to mutate.
                 apply_skill_record(&mut ActiveSkills::default(), self.next_record_index, item)?;
             }
-            TranscriptItem::SkillInvocation(_) | TranscriptItem::ToolResults { .. } => {
+            TranscriptItem::SkillInvocation(_) | TranscriptItem::ToolResults(_) => {
                 apply_skill_record(
                     Arc::make_mut(&mut self.skills),
                     self.next_record_index,
@@ -387,7 +437,8 @@ impl InstructionReplayState {
 }
 
 /// Project directives from the same causally validated instruction reduction.
-pub fn replay_directives(items: &[TranscriptItem]) -> anyhow::Result<DirectiveState> {
+pub fn replay_directives<'a>(items: impl Into<crate::Items<'a>>) -> anyhow::Result<DirectiveState> {
+    let items = items.into();
     Ok(Arc::unwrap_or_clone(
         InstructionReplayState::replay(items)?.directives,
     ))
@@ -395,7 +446,10 @@ pub fn replay_directives(items: &[TranscriptItem]) -> anyhow::Result<DirectiveSt
 
 /// Fold ordered skill directives identically for live and loaded histories,
 /// including directives preceding a compaction checkpoint.
-pub fn effective_directives(items: &[TranscriptItem]) -> Vec<&crate::DirectiveContent> {
+pub fn effective_directives<'a>(
+    items: impl Into<crate::Items<'a>>,
+) -> Vec<&'a crate::DirectiveContent> {
+    let items = items.into();
     zevria_instructions::directive::effective_directives(items.iter().filter_map(
         |item| match item {
             TranscriptItem::Directive(directive) => Some(directive.as_ref()),

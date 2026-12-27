@@ -189,8 +189,11 @@ impl<P: ModelProvider> SessionEngine<P> {
 
     /// Seed the conversation from bare messages, which mirror as plain items.
     pub fn with_history(self, history: Vec<Message>) -> Result<Self, SessionReplayError> {
-        let mut items =
-            self.conversation.items()[..self.conversation.leading_metadata_len()].to_vec();
+        let mut items = self
+            .conversation
+            .items()
+            .range(..self.conversation.leading_metadata_len())
+            .to_vec();
         items.extend(history.into_iter().map(TranscriptItem::Message));
         self.with_transcript_items(items)
     }
@@ -202,8 +205,7 @@ impl<P: ModelProvider> SessionEngine<P> {
         items: Vec<TranscriptItem>,
     ) -> Result<Self, SessionReplayError> {
         self.ensure_replay_valid()?;
-        let replay = zevria_transcript::validate_session_replay(&items)?;
-        self.conversation.adopt_validated(items, replay);
+        self.conversation.adopt_items(items)?;
         self.replay_changed()?;
         self.invalidate_request_plans();
         self.invalidate_model_preview();

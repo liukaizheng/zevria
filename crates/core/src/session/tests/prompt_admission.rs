@@ -23,7 +23,8 @@ fn skill(name: &str) -> PromptTurnInput {
     }
 }
 
-fn owned_input(items: &[TranscriptItem]) -> Vec<OwnedModelRequestItem> {
+fn owned_input<'a>(items: impl Into<zevria_transcript::Items<'a>>) -> Vec<OwnedModelRequestItem> {
+    let items = items.into();
     zevria_transcript::model_input(items)
         .into_iter()
         .map(|item| item.to_owned_item().unwrap())
@@ -47,7 +48,7 @@ fn assert_equivalent(
     let admitted = engine.prepare_test_prompt(anchor, input(), mode).unwrap();
     let source = match anchor {
         TurnAnchor::Append => engine.conversation.items(),
-        TurnAnchor::ReplaceFrom(index) => &engine.conversation.items()[..index],
+        TurnAnchor::ReplaceFrom(index) => engine.conversation.items().range(..index),
     };
     let pins = replay_active_skills(source).unwrap();
     let policy = engine.policies.policy(mode);
@@ -203,7 +204,8 @@ async fn edits_reuse_only_the_replaced_first_use_not_discarded_future_pins() {
             || skill(name),
             None,
         );
-        let prefix = InstructionReplayState::replay(&engine.conversation.items()[..index]).unwrap();
+        let prefix =
+            InstructionReplayState::replay(engine.conversation.items().range(..index)).unwrap();
         assert!(prefix.skills().is_empty());
         let prospective = prefix.apply_suffix(&admitted.records).unwrap();
         assert_eq!(prospective.skills().len(), 1);
@@ -423,26 +425,22 @@ async fn second_prompt_after_metadata_bearing_results_keeps_the_committed_prefix
                 &gate,
             )
             .await;
-            assert_eq!(batch.metadata.len(), 1);
+            assert_eq!(batch.results.entries().len(), 1);
             assert_eq!(
-                batch.skill_applications.len(),
+                batch.results.skills().count(),
                 1,
                 "metadata and skill applications can coexist"
             );
-            TranscriptItem::ToolResults {
-                message: batch.message,
-                metadata: batch.metadata,
-                skill_applications: batch.skill_applications,
-            }
+            TranscriptItem::ToolResults(batch.results)
         } else {
-            TranscriptItem::ToolResults {
-                message: Message::tool_result(
+            TranscriptItem::fixture_results(
+                Message::tool_result(
                     zevria_foundation::message::CallId::from_wire("correlated"),
                     zevria_foundation::message::ToolName::new("command")
                         .expect("nonempty tool name"),
                     "stable model result",
                 ),
-                metadata: vec![ToolResultMetadata {
+                vec![ToolResultMetadata {
                     diagnostic: None,
                     id: "correlated".into(),
                     call_id: None,
@@ -450,8 +448,8 @@ async fn second_prompt_after_metadata_bearing_results_keeps_the_committed_prefix
                     outcome: ToolCallOutcome::Success,
                     detail: None,
                 }],
-                skill_applications: vec![],
-            }
+                vec![],
+            )
         };
         engine
             .commit(vec![TranscriptItem::Message(assistant), result])
@@ -459,8 +457,8 @@ async fn second_prompt_after_metadata_bearing_results_keeps_the_committed_prefix
         let before_directives = owned_input(engine.conversation.items());
         let mut without_metadata = engine.conversation.items().to_vec();
         for item in &mut without_metadata {
-            if let TranscriptItem::ToolResults { metadata, .. } = item {
-                metadata.clear();
+            if let TranscriptItem::ToolResults(results) = item {
+                *item = TranscriptItem::Message(results.message().clone());
             }
         }
         assert_eq!(

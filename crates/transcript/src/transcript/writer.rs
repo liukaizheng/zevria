@@ -1,7 +1,9 @@
 //! Transcript writer responsibilities.
+use super::disk::{self, Header, Scope};
 use super::header::is_leading_metadata;
+use super::history::History;
+use super::item::MAX_ROOT_RECORD_BYTES;
 use super::item::TranscriptItem;
-use super::item::{BatchRef, MAX_ROOT_RECORD_BYTES};
 use super::load::TranscriptLoadOutcome;
 use super::load::load_report;
 use super::projection::has_post_fork_conversation_item;
@@ -11,6 +13,7 @@ use anyhow::Context as _;
 use std::io::{BufWriter, Seek as _, SeekFrom, Write as _};
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 use zevria_foundation::sync_directory;
 
 #[cfg(test)]
@@ -20,6 +23,10 @@ use super::test_prelude::*;
 /// Storage for a session's intended `{id}.jsonl` path. Newly allocated logs
 /// remain pending until Conversation commits substantive conversational input.
 pub struct TranscriptWriter {
+    pub(super) header: Arc<Header>,
+    pub(super) durable_bytes: u64,
+    pub(super) durable_facts: usize,
+    pub(super) inherited_bytes: u64,
     session_id: String,
     pub(super) file: TranscriptFile,
     path: PathBuf,
@@ -113,6 +120,14 @@ impl TranscriptWriter {
     }
 
     fn try_allocate_with_id(sessions_dir: &Path, session_id: &str) -> anyhow::Result<Option<Self>> {
+        disk::check_id(session_id)?;
+        if sessions_dir
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|p| p == "side-chats")
+        {
+            super::archive::check_side_directory(sessions_dir)?;
+        }
         std::fs::create_dir_all(sessions_dir).with_context(|| {
             format!(
                 "failed to create the sessions directory at {}",
@@ -123,6 +138,10 @@ impl TranscriptWriter {
         match std::fs::symlink_metadata(&path) {
             Ok(_) => Ok(None),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Some(Self {
+                header: Arc::new(Header::new(sessions_dir, session_id)),
+                durable_bytes: 0,
+                durable_facts: 0,
+                inherited_bytes: 0,
                 session_id: session_id.to_string(),
                 file: TranscriptFile::Pending,
                 path,
@@ -167,33 +186,12 @@ impl TranscriptWriter {
 
     /// `Ok(None)` means a file for this id already exists.
     fn try_create_with_id(sessions_dir: &Path, session_id: &str) -> anyhow::Result<Option<Self>> {
-        std::fs::create_dir_all(sessions_dir).with_context(|| {
-            format!(
-                "failed to create the sessions directory at {}",
-                sessions_dir.display()
-            )
-        })?;
-
-        let path = sessions_dir.join(format!("{session_id}.jsonl"));
-        match std::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&path)
-        {
-            Ok(file) => Ok(Some(Self {
-                session_id: session_id.to_string(),
-                file: TranscriptFile::Writable(file),
-                path,
-                recovered_malformed_lines: 0,
-                needs_newline: false,
-                line: Vec::new(),
-            })),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(None),
-            Err(error) => Err(anyhow::Error::from(error).context(format!(
-                "failed to create the session file at {}",
-                path.display()
-            ))),
-        }
+        disk::check_id(session_id)?;
+        let Some(mut writer) = Self::try_allocate_with_id(sessions_dir, session_id)? else {
+            return Ok(None);
+        };
+        publication_io(|| writer.publish_records(&History::default()))?;
+        Ok(Some(writer))
     }
 
     /// Reopen an existing session file to keep appending to it.
@@ -208,6 +206,11 @@ impl TranscriptWriter {
     pub fn append_loaded(outcome: &TranscriptLoadOutcome) -> anyhow::Result<Self> {
         outcome.ensure_resumable()?;
         let mut writer = Self::open_existing(outcome.path.clone(), false, outcome.needs_newline)?;
+        anyhow::ensure!(
+            writer.header == outcome.header && writer.header.scope != Scope::Snapshot,
+            "transcript changed or is immutable"
+        );
+        writer.durable_facts = outcome.items().len();
         if outcome.recoverable_lines > 0 {
             let offset = outcome
                 .recoverable_tail_offset
@@ -222,6 +225,7 @@ impl TranscriptWriter {
             file.set_len(offset)
                 .and_then(|()| file.sync_data())
                 .context("failed to durably truncate the incomplete transcript tail")?;
+            writer.durable_bytes = offset;
             writer.needs_newline = false;
             writer.recovered_malformed_lines = outcome.recoverable_lines;
         }
@@ -250,6 +254,10 @@ impl TranscriptWriter {
             .open(&path)
             .with_context(|| format!("failed to open the session file at {}", path.display()))?;
         Ok(Self {
+            header: Arc::new(disk::read(&path)?),
+            durable_bytes: file.metadata()?.len(),
+            durable_facts: 0,
+            inherited_bytes: 0,
             session_id,
             file: if read_only {
                 TranscriptFile::ReadOnly(file)
@@ -292,29 +300,33 @@ impl TranscriptWriter {
                 .instructions
                 .ensure_metadata_boundary()?;
         }
-        self.append_record(item)
+        // This low-level handle API may still be used after a failed rename.
+        self.write_commit(std::slice::from_ref(item))
     }
 
-    // Only public checked append and the private validated transaction call this.
+    // The live conversation always checks the named transaction destination.
     pub(super) fn append_record(&mut self, item: &TranscriptItem) -> anyhow::Result<()> {
-        self.append_records(std::slice::from_ref(item), false)
+        self.append_records(std::slice::from_ref(item))
     }
 
-    pub(super) fn append_records(
-        &mut self,
-        items: &[TranscriptItem],
-        batch: bool,
-    ) -> anyhow::Result<()> {
+    pub(super) fn append_records(&mut self, items: &[TranscriptItem]) -> anyhow::Result<()> {
         self.ensure_writable()?;
         if items.is_empty() {
             return Ok(());
         }
-        if batch {
+        // A portable checkpoint and the subsequent model selection are
+        // independently acknowledged. Preserve the checkpoint on the leased
+        // handle even if the later selection cannot update the canonical path.
+        if !matches!(items, [TranscriptItem::Compaction(_)]) {
             anyhow::ensure!(
-                std::fs::metadata(&self.path).is_ok_and(|metadata| metadata.is_file()),
+                std::fs::symlink_metadata(&self.path).is_ok_and(|metadata| metadata.is_file()),
                 "the canonical session transcript is missing or is not a regular file"
             );
         }
+        self.write_commit(items)
+    }
+
+    fn write_commit(&mut self, items: &[TranscriptItem]) -> anyhow::Result<()> {
         let TranscriptFile::Writable(file) = &mut self.file else {
             anyhow::bail!("appending requires a materialized writable transcript");
         };
@@ -331,7 +343,10 @@ impl TranscriptWriter {
                     "failed to append to the session file at {}",
                     self.path.display()
                 )
-            })
+            })?;
+            self.durable_bytes = original_len + line.len() as u64;
+            self.durable_facts += items.len();
+            anyhow::Ok(())
         })?;
         self.needs_newline = false;
         Ok(())
@@ -350,39 +365,39 @@ impl TranscriptWriter {
             !self.is_pending(),
             "pending transcripts must be mutated through Conversation"
         );
-        self.rewrite_records(items, items.len())
+        anyhow::ensure!(
+            self.header.scope != Scope::SideChat,
+            "Side Chat rewrites require the validated fork"
+        );
+        publication_io(|| self.rewrite_records(items.into()))
     }
 
-    pub(super) fn persist_unprepared(&mut self, items: &[TranscriptItem]) -> anyhow::Result<()> {
+    pub(super) fn persist_unprepared(&mut self, items: &History) -> anyhow::Result<()> {
         if self.is_pending() {
             crate::validate_session_replay(items)?;
         }
         self.persist_records(items)
     }
 
-    pub(super) fn persist_records(&mut self, items: &[TranscriptItem]) -> anyhow::Result<()> {
-        self.persist_edit(items, items.len())
+    pub(super) fn persist_records(&mut self, items: &History) -> anyhow::Result<()> {
+        self.persist_edit(items)
     }
 
     /// For a revision, keep the carried metadata and new records together in
     /// one physical commit, even though publication itself is atomic as well.
-    pub(super) fn persist_edit(
-        &mut self,
-        items: &[TranscriptItem],
-        suffix: usize,
-    ) -> anyhow::Result<()> {
+    pub(super) fn persist_edit(&mut self, items: &History) -> anyhow::Result<()> {
         self.ensure_writable()?;
         if self.is_pending() {
             if has_post_fork_conversation_item(items) {
-                self.publish_records(items, suffix)
+                publication_io(|| self.publish_records(items))
             } else {
-                for item in items {
-                    self.validate_record(item)?;
+                for commit in items.view().range(self.header.local_start()..).commits() {
+                    with_record_buffer(&mut self.line, |line| serialize_line(line, false, commit))?;
                 }
                 Ok(())
             }
         } else {
-            self.rewrite_records(items, suffix)
+            publication_io(|| self.rewrite_records(items.view()))
         }
     }
 
@@ -392,7 +407,7 @@ impl TranscriptWriter {
         })
     }
 
-    fn publish_records(&mut self, items: &[TranscriptItem], suffix: usize) -> anyhow::Result<()> {
+    fn publish_records(&mut self, items: &History) -> anyhow::Result<()> {
         let parent = self
             .path
             .parent()
@@ -407,8 +422,8 @@ impl TranscriptWriter {
             staged.as_file_mut(),
             &self.path,
             &mut self.line,
-            items,
-            suffix,
+            items.view(),
+            &self.header,
         )?;
         staged.as_file().sync_all().with_context(|| {
             format!(
@@ -419,15 +434,26 @@ impl TranscriptWriter {
         // No-clobber publication returns the already-open staged handle. An
         // allocation/publication race cannot replace a different history, and
         // there is no fallible reopen after the canonical file becomes visible.
-        let file = staged
-            .persist_noclobber(&self.path)
-            .map_err(|error| error.error)
-            .with_context(|| {
-                format!(
-                    "failed to publish the initial session file at {}",
-                    self.path.display()
-                )
-            })?;
+        let durable_bytes = staged.as_file().metadata()?.len();
+        let file = super::archive::publish_side(
+            &self.path,
+            &self.header,
+            items.view(),
+            self.inherited_bytes,
+            || {
+                staged
+                    .persist_noclobber(&self.path)
+                    .map_err(|error| error.error)
+                    .with_context(|| {
+                        format!(
+                            "failed to publish the initial session file at {}",
+                            self.path.display()
+                        )
+                    })
+            },
+        )?;
+        self.durable_facts = items.len();
+        self.durable_bytes = durable_bytes;
         self.file = TranscriptFile::Writable(file);
         self.needs_newline = false;
         if let Err(error) = sync_directory(parent) {
@@ -439,7 +465,7 @@ impl TranscriptWriter {
         Ok(())
     }
 
-    fn rewrite_records(&mut self, items: &[TranscriptItem], suffix: usize) -> anyhow::Result<()> {
+    fn rewrite_records(&mut self, items: super::Items<'_>) -> anyhow::Result<()> {
         let parent = self.path.parent().with_context(|| {
             format!(
                 "session file {} has no parent directory",
@@ -460,12 +486,16 @@ impl TranscriptWriter {
                     format!("failed to preserve permissions for {}", self.path.display())
                 })?;
         }
+        let mut header = self.header.clone();
+        if header.scope == Scope::Root {
+            Arc::make_mut(&mut header).generation = Some(uuid::Uuid::new_v4());
+        }
         write_items(
             staged.as_file_mut(),
             &self.path,
             &mut self.line,
             items,
-            suffix,
+            &header,
         )?;
         staged.as_file().sync_all().with_context(|| {
             format!(
@@ -477,26 +507,36 @@ impl TranscriptWriter {
         // Keep the staged handle open through the rename. Once the rename
         // succeeds this very handle names the replacement file, so there is
         // no fallible reopen step after the on-disk commit point.
-        let (staged_file, staged_path) =
+        let durable_bytes = staged.as_file().metadata()?.len();
+        let staged_file = super::archive::replace(&self.path, &self.header, || {
             staged
-                .keep()
-                .map_err(|error| error.error)
+                .persist(&self.path)
+                .map_err(|e| e.error)
                 .with_context(|| {
                     format!(
-                        "failed to retain the staged session file for {}",
+                        "failed to replace the session file at {}",
                         self.path.display()
                     )
-                })?;
-        if let Err(error) = std::fs::rename(&staged_path, &self.path) {
-            let _ = std::fs::remove_file(&staged_path);
-            return Err(anyhow::Error::from(error).context(format!(
+                })
+        })
+        .with_context(|| {
+            format!(
                 "failed to replace the session file at {}",
                 self.path.display()
-            )));
-        }
+            )
+        })?;
+        self.durable_facts = items.len();
+        self.durable_bytes = durable_bytes;
+        self.header = header;
         self.file = TranscriptFile::Writable(staged_file);
         self.needs_newline = false;
-        if let Err(error) = sync_directory(parent) {
+        #[cfg(test)]
+        let directory_sync = super::archive::fail("root_directory")
+            .map_err(anyhow::Error::from)
+            .and_then(|_| Ok(sync_directory(parent)?));
+        #[cfg(not(test))]
+        let directory_sync = sync_directory(parent);
+        if let Err(error) = directory_sync {
             // The replacement and writer handle already agree. Directory
             // fsync strengthens crash durability, but its failure cannot be
             // reported as an uncommitted rewrite without lying to callers.
@@ -523,6 +563,30 @@ impl TranscriptWriter {
     }
 }
 
+/// All staged publications enter here, including implicit repairs triggered
+/// by a completed append, pre-effect gate or shutdown. Do not detach work:
+/// the writer borrow, lease and commit acknowledgement stay synchronous.
+fn publication_io<T>(work: impl FnOnce() -> T) -> T {
+    if tokio::runtime::Handle::try_current()
+        .is_ok_and(|rt| rt.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
+    {
+        tokio::task::block_in_place(work)
+    } else {
+        // Outside Tokio or on a current-thread executor there is no worker
+        // to hand off. block_in_place would panic on the latter.
+        work()
+    }
+}
+
+/// Measure exactly the physical commit, including the final LF. The optional
+/// separator after a preceding line without LF belongs to the previous line.
+pub fn commit_fits(items: &[TranscriptItem]) -> anyhow::Result<bool> {
+    Ok(zevria_foundation::BoundedCountingWriter::json_fits(
+        &disk::v3::Commit(items),
+        MAX_ROOT_RECORD_BYTES - 1,
+    )?)
+}
+
 fn serialize_line(
     line: &mut Vec<u8>,
     needs_newline: bool,
@@ -532,11 +596,8 @@ fn serialize_line(
     if needs_newline {
         line.push(b'\n');
     }
-    match items {
-        [item] => serde_json::to_writer(&mut *line, item),
-        _ => serde_json::to_writer(&mut *line, &BatchRef::new(items)),
-    }
-    .context("failed to serialize a transcript record")?;
+    serde_json::to_writer(&mut *line, &disk::v3::Commit(items))
+        .context("failed to serialize a transcript record")?;
     anyhow::ensure!(
         line.len() - usize::from(needs_newline) < MAX_ROOT_RECORD_BYTES,
         "root transcript record exceeds the 64 MiB limit"
@@ -546,15 +607,28 @@ fn serialize_line(
 }
 
 /// Write to the stage only; flush explicitly before syncing and publishing.
-fn write_items(
+pub(super) fn write_items(
     file: &mut std::fs::File,
     destination: &Path,
     line: &mut Vec<u8>,
-    items: &[TranscriptItem],
-    suffix: usize,
+    items: super::Items<'_>,
+    header: &Header,
 ) -> anyhow::Result<()> {
     with_record_buffer(line, |line| {
+        header.check(destination)?;
         let mut writer = BufWriter::new(file);
+        line.clear();
+        serde_json::to_writer(&mut *line, header)?;
+        anyhow::ensure!(
+            line.len() < MAX_ROOT_RECORD_BYTES,
+            "transcript header exceeds the 64 MiB limit"
+        );
+        line.push(b'\n');
+        writer.write_all(line)?;
+        anyhow::ensure!(
+            items.len() >= header.local_start(),
+            "missing inherited prefix"
+        );
         let mut write_line = |items: &[TranscriptItem]| -> anyhow::Result<()> {
             serialize_line(line, false, items)?;
             writer.write_all(line).with_context(|| {
@@ -564,11 +638,8 @@ fn write_items(
                 )
             })
         };
-        for item in &items[..suffix] {
-            write_line(std::slice::from_ref(item))?;
-        }
-        if suffix < items.len() {
-            write_line(&items[suffix..])?;
+        for commit in items.range(header.local_start()..).commits() {
+            write_line(commit)?;
         }
         writer.flush().with_context(|| {
             format!(

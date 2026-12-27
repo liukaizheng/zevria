@@ -174,11 +174,17 @@ async fn ensemble_drafting_is_allowed_before_inspection_without_changing_gate_or
             .contains("Early revision.")
     );
     assert_eq!(
-        result.metadata.last().unwrap().outcome,
+        result.results.metadata().last().unwrap().outcome,
         ToolCallOutcome::Denied
     );
     assert_eq!(
-        result.metadata.last().unwrap().diagnostic.as_deref(),
+        result
+            .results
+            .metadata()
+            .last()
+            .unwrap()
+            .diagnostic
+            .as_deref(),
         Some("complete at least one terminal `command` inspection attempt before submit_plan")
     );
     let invalid = assistant_tool_calls(&batch(vec![
@@ -186,9 +192,12 @@ async fn ensemble_drafting_is_allowed_before_inspection_without_changing_gate_or
         submit_plan_call(),
     ]));
     let result = execute_tool_calls(&scope, &invalid, ActiveSkills::default(), &gate).await;
-    assert_eq!(result.metadata[0].outcome, ToolCallOutcome::Error);
     assert_eq!(
-        result.metadata[1].diagnostic.as_deref(),
+        result.results.entries()[0].metadata.outcome,
+        ToolCallOutcome::Error
+    );
+    assert_eq!(
+        result.results.entries()[1].metadata.diagnostic.as_deref(),
         Some("complete at least one terminal `command` inspection attempt before submit_plan")
     );
 }

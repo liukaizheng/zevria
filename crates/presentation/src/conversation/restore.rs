@@ -214,9 +214,9 @@ impl ConversationState {
                         }
                     }
                 }
-                TranscriptItem::ToolResults {
-                    message, metadata, ..
-                } => {
+                TranscriptItem::ToolResults(results) => {
+                    let message = results.message().clone();
+                    let metadata = results.display_metadata();
                     let _ = self.finish_tool_results(&message, &metadata);
                     self.push_message(message, ToolCallStatus::Executing);
                 }

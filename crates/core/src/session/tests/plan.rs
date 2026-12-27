@@ -110,9 +110,8 @@ async fn plan_recovery_materializes_an_accepted_candidate_after_a_durable_final_
         ),
         TranscriptItem::Message(create_and_submit_plan_call(title, &markdown)),
         successful_tool_result("create-plan", CREATE_PLAN_TOOL_NAME, "Plan draft saved."),
-        TranscriptItem::ToolResults {
-            skill_applications: Vec::new(),
-            message: Message::User {
+        TranscriptItem::fixture_results(
+            Message::User {
                 content: vec![UserContent::tool_result(
                     zevria_foundation::message::CallId::from_wire("submit-plan"),
                     zevria_foundation::message::ToolName::new(SUBMIT_PLAN_TOOL_NAME)
@@ -120,7 +119,7 @@ async fn plan_recovery_materializes_an_accepted_candidate_after_a_durable_final_
                     vec![ToolResultContent::text("Plan artifact accepted.")],
                 )],
             },
-            metadata: vec![ToolResultMetadata {
+            vec![ToolResultMetadata {
                 diagnostic: None,
                 id: "submit-plan".to_string(),
                 call_id: None,
@@ -128,7 +127,8 @@ async fn plan_recovery_materializes_an_accepted_candidate_after_a_durable_final_
                 outcome: ToolCallOutcome::Success,
                 detail: None,
             }],
-        },
+            Vec::new(),
+        ),
         saved_plan_record(plan_id, &markdown),
         TranscriptItem::Message(final_message.clone()),
     ];
@@ -252,9 +252,8 @@ async fn plan_recovery_with_a_published_artifact_only_adds_the_completion_marker
         ),
         TranscriptItem::Message(create_and_submit_plan_call(title, &markdown)),
         successful_tool_result("create-plan", CREATE_PLAN_TOOL_NAME, "Plan draft saved."),
-        TranscriptItem::ToolResults {
-            skill_applications: Vec::new(),
-            message: Message::User {
+        TranscriptItem::fixture_results(
+            Message::User {
                 content: vec![UserContent::tool_result(
                     zevria_foundation::message::CallId::from_wire("submit-plan"),
                     zevria_foundation::message::ToolName::new(SUBMIT_PLAN_TOOL_NAME)
@@ -262,7 +261,7 @@ async fn plan_recovery_with_a_published_artifact_only_adds_the_completion_marker
                     vec![ToolResultContent::text("Plan artifact accepted.")],
                 )],
             },
-            metadata: vec![ToolResultMetadata {
+            vec![ToolResultMetadata {
                 diagnostic: None,
                 id: "submit-plan".to_string(),
                 call_id: None,
@@ -270,7 +269,8 @@ async fn plan_recovery_with_a_published_artifact_only_adds_the_completion_marker
                 outcome: ToolCallOutcome::Success,
                 detail: None,
             }],
-        },
+            Vec::new(),
+        ),
         // Even without the optional final prose, the Published artifact is
         // authoritative and must never trigger another provider synthesis.
         TranscriptItem::Plan(Box::new(PlanRecord::Published {

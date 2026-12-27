@@ -1,5 +1,6 @@
 //! Transcript session discovery.
-use super::item::{MAX_ROOT_RECORD_BYTES, RecordType, read_batch_version, read_record_type};
+use super::disk::v3::{RecordType, read_record_type};
+use super::item::MAX_ROOT_RECORD_BYTES;
 use anyhow::Context as _;
 use serde::{
     Deserialize, Deserializer,
@@ -159,9 +160,11 @@ pub fn list_sessions(sessions_dir: &Path) -> anyhow::Result<Vec<SessionSummary>>
 pub(super) fn read_record_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<bool> {
     line.clear();
     let bytes = reader
-        .take(MAX_ROOT_RECORD_BYTES as u64 + 1)
+        .take(MAX_ROOT_RECORD_BYTES as u64)
         .read_until(b'\n', line)?;
-    if bytes > MAX_ROOT_RECORD_BYTES {
+    // At the limit the last byte must already be LF. Otherwise even a
+    // complete JSON value would overflow when the next append adds it.
+    if bytes == MAX_ROOT_RECORD_BYTES && !line.ends_with(b"\n") {
         return Err(io::Error::other("root record exceeds the 64 MiB limit"));
     }
     Ok(bytes != 0)
@@ -202,18 +205,17 @@ impl<'de, const ALLOW_BATCH: bool> Visitor<'de> for PickerLine<ALLOW_BATCH> {
         let fields = MapAccessDeserializer::new(map);
         self.0.substantive = true;
         self.0.preview = match record_type {
-            RecordType::Batch if ALLOW_BATCH => {
+            RecordType::Commit if ALLOW_BATCH => {
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
                 struct Batch {
-                    #[serde(rename = "version", deserialize_with = "read_batch_version")]
-                    _version: u32,
-                    records: PickerBatch,
+                    events: PickerBatch,
                 }
-                self.0 = Batch::deserialize(fields)?.records.0;
+                self.0 = Batch::deserialize(fields)?.events.0;
                 return Ok(self);
             }
-            RecordType::Batch => return Err(serde::de::Error::custom("nested transcript batch")),
+            RecordType::Commit => return Err(serde::de::Error::custom("nested transcript batch")),
+            _ if ALLOW_BATCH => return Err(serde::de::Error::custom("expected commit")),
             RecordType::SessionModels => {
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
@@ -225,17 +227,14 @@ impl<'de, const ALLOW_BATCH: bool> Visitor<'de> for PickerLine<ALLOW_BATCH> {
                 self.0.substantive = false;
                 None
             }
-            RecordType::Message | RecordType::RequestPrompt => {
+            RecordType::RequestPrompt => {
                 #[derive(Deserialize)]
-                struct PromptMessage<'a> {
-                    #[serde(borrow)]
-                    role: Cow<'a, str>,
+                struct PromptMessage {
                     #[serde(default)]
                     content: PreviewBlocks,
                 }
                 let prompt = PromptMessage::deserialize(fields)?;
-                (prompt.role == "user" && !prompt.content.0.is_empty())
-                    .then(|| preview_line(&prompt.content.0))
+                (!prompt.content.0.is_empty()).then(|| preview_line(&prompt.content.0))
             }
             RecordType::SkillInvocation => {
                 #[derive(Deserialize)]
@@ -401,6 +400,13 @@ fn scan_root(path: &Path, want_preview: bool) -> (bool, Option<String>) {
             Ok(true) => {}
         }
         lines += 1;
+        if lines == 1 {
+            if super::disk::parse(path, &buffer).is_err() {
+                return (false, None);
+            }
+            models_only = true;
+            continue;
+        }
         if !buffer.iter().all(u8::is_ascii_whitespace) {
             let Ok(PickerLine(found)) = serde_json::from_slice::<PickerLine<true>>(&buffer) else {
                 return (false, None);

@@ -194,14 +194,11 @@ fn duplicate_children_have_distinct_lifecycles_and_parent_finishes_only_at_batch
     }
     let items = [
         TranscriptItem::Message(call),
-        TranscriptItem::ToolResults {
-            message: result,
-            metadata: vec![metadata],
-            skill_applications: vec![],
-        },
+        TranscriptItem::fixture_results(result, vec![metadata], vec![]),
     ];
-    let items: Vec<TranscriptItem> =
-        serde_json::from_str(&serde_json::to_string(&items).unwrap()).unwrap();
+    let items: Vec<TranscriptItem> = zevria_transcript::decode_fixture_commit(
+        zevria_transcript::fixture_commit(&items).as_bytes(),
+    );
     let replay = crate::replay::replay_transcript(&items, workspace);
     assert_eq!(
         display(&replay),

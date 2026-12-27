@@ -1743,13 +1743,11 @@ async fn assert_ensemble_plan_question_round_trip(start_delay: std::time::Durati
         })
     }));
     let persisted_response = persisted.iter().find_map(|item| {
-        let TranscriptItem::ToolResults {
-            message, metadata, ..
-        } = item
-        else {
+        let TranscriptItem::ToolResults(results) = item else {
             return None;
         };
-        if !metadata.iter().any(|result| {
+        let message = results.message();
+        if !results.metadata().any(|result| {
             result.tool_name == QUESTION_TOOL_NAME
                 && result.outcome.is_success()
                 && result.question_disposition() == Some(QuestionTerminalDisposition::Answered)
@@ -2194,9 +2192,8 @@ async fn ensemble_plan_recovery_restores_an_accepted_submit_plan_candidate() {
         ),
         TranscriptItem::Message(create_and_submit_plan_call(title, &markdown)),
         successful_tool_result("create-plan", CREATE_PLAN_TOOL_NAME, "Plan draft created."),
-        TranscriptItem::ToolResults {
-            skill_applications: Vec::new(),
-            message: Message::User {
+        TranscriptItem::fixture_results(
+            Message::User {
                 content: vec![UserContent::tool_result(
                     zevria_foundation::message::CallId::from_wire("submit-plan"),
                     zevria_foundation::message::ToolName::new(SUBMIT_PLAN_TOOL_NAME)
@@ -2204,7 +2201,7 @@ async fn ensemble_plan_recovery_restores_an_accepted_submit_plan_candidate() {
                     vec![ToolResultContent::text("Plan artifact accepted.")],
                 )],
             },
-            metadata: vec![ToolResultMetadata {
+            vec![ToolResultMetadata {
                 diagnostic: None,
                 id: "submit-plan".to_string(),
                 call_id: None,
@@ -2212,7 +2209,8 @@ async fn ensemble_plan_recovery_restores_an_accepted_submit_plan_candidate() {
                 outcome: ToolCallOutcome::Success,
                 detail: None,
             }],
-        },
+            Vec::new(),
+        ),
         saved_plan_record(plan_id, &markdown),
     ];
     let items = with_explicit_fixture_confirmations(items);

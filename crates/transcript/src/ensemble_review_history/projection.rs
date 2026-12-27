@@ -10,9 +10,10 @@ use crate::transcript::TranscriptItem;
 
 /// Root-authoritative display restoration. Sidecar audit messages never select
 /// a baseline. Callers validate the transcript before exposing live controls.
-pub fn project_worker_reviews(
-    items: &[TranscriptItem],
+pub fn project_worker_reviews<'a>(
+    items: impl Into<crate::Items<'a>>,
 ) -> Result<HashMap<EnsembleRunId, Vec<WorkerReviewState>>, String> {
+    let items = items.into();
     let mut runs: HashMap<EnsembleRunId, Vec<WorkerReviewState>> = HashMap::new();
     for item in items {
         let TranscriptItem::Ensemble(record) = item else {

@@ -275,7 +275,8 @@ impl InputProjection {
                     let call = self.result(&[Some(&result.call.wire())])?;
                     if let Some(output) = &call.output {
                         let mut result = result.clone();
-                        result.call = CallId::from_wire(output.clone());
+                        std::sync::Arc::make_mut(&mut result).call =
+                            CallId::from_wire(output.clone());
                         portable.push(UserContent::ToolResult(result));
                     }
                 }

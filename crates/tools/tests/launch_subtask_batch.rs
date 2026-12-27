@@ -340,13 +340,19 @@ async fn exercise_batch(
     let restored_batches = restored
         .iter()
         .filter_map(|item| match item {
-            TranscriptItem::ToolResults {
-                message, metadata, ..
-            } => Some((message, metadata)),
+            TranscriptItem::ToolResults(results) => {
+                Some((results.message(), results.display_metadata()))
+            }
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(restored_batches, batches);
+    assert_eq!(
+        restored_batches
+            .iter()
+            .map(|(m, d)| (*m, d))
+            .collect::<Vec<_>>(),
+        batches
+    );
 }
 
 #[tokio::test]

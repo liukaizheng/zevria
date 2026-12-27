@@ -953,9 +953,8 @@ async fn compaction_reinjects_the_latest_successful_task_snapshot() {
         )))
         .expect("task call persists");
     engine
-        .record_completed(TranscriptItem::ToolResults {
-            skill_applications: Vec::new(),
-            message: Message::User {
+        .record_completed(TranscriptItem::fixture_results(
+            Message::User {
                 content: vec![UserContent::tool_result(
                     zevria_foundation::message::CallId::from_wire("task-one"),
                     zevria_foundation::message::ToolName::new(zevria_foundation::TASK_TOOL_NAME)
@@ -963,7 +962,7 @@ async fn compaction_reinjects_the_latest_successful_task_snapshot() {
                     vec![ToolResultContent::text(snapshot.update_summary())],
                 )],
             },
-            metadata: vec![ToolResultMetadata {
+            vec![ToolResultMetadata {
                 diagnostic: None,
                 id: "task-one".to_string(),
                 call_id: None,
@@ -971,7 +970,8 @@ async fn compaction_reinjects_the_latest_successful_task_snapshot() {
                 outcome: ToolCallOutcome::Success,
                 detail: None,
             }],
-        })
+            Vec::new(),
+        ))
         .expect("task result persists");
 
     engine
@@ -1911,9 +1911,8 @@ async fn resumed_plan_handoff_history_compacts_manually_or_before_a_new_prompt()
                         &evidence,
                     )]),
                 )),
-                TranscriptItem::ToolResults {
-                    skill_applications: Vec::new(),
-                    message: Message::User {
+                TranscriptItem::fixture_results(
+                    Message::User {
                         content: vec![UserContent::tool_result(
                             zevria_foundation::message::CallId::from_wire("prior-tool"),
                             zevria_foundation::message::ToolName::new("echo")
@@ -1921,7 +1920,7 @@ async fn resumed_plan_handoff_history_compacts_manually_or_before_a_new_prompt()
                             vec![ToolResultContent::text(evidence)],
                         )],
                     },
-                    metadata: vec![ToolResultMetadata {
+                    vec![ToolResultMetadata {
                         diagnostic: None,
                         id: "prior-tool".to_string(),
                         call_id: None,
@@ -1929,7 +1928,8 @@ async fn resumed_plan_handoff_history_compacts_manually_or_before_a_new_prompt()
                         outcome: ToolCallOutcome::Success,
                         detail: None,
                     }],
-                },
+                    Vec::new(),
+                ),
             ]);
         }
         let (_directory, mut transcript) = test_transcript();
@@ -2131,10 +2131,10 @@ async fn plan_handoff_mid_turn_compaction_obeys_usage_threshold_and_complete_too
         assert_eq!(engine.conversation().prompt_position(0), None);
         assert!(matches!(
             &loaded[2],
-            TranscriptItem::ToolResults { message, metadata, .. }
-                if message == &tool_results
-                    && metadata.len() == 2
-                    && metadata.iter().all(|result| result.outcome.is_success())
+            TranscriptItem::ToolResults(results)
+                if results.message() == &tool_results
+                    && results.entries().len() == 2
+                    && results.metadata().all(|result| result.outcome.is_success())
         ));
         assert_eq!(
             loaded
@@ -2309,7 +2309,7 @@ async fn mid_turn_compaction_waits_for_the_complete_tool_result_batch() {
     let items = engine.conversation().items();
     let tool_result_index = items
         .iter()
-        .position(|item| matches!(item, TranscriptItem::ToolResults { .. }))
+        .position(|item| matches!(item, TranscriptItem::ToolResults(_)))
         .expect("tool results");
     let checkpoint_index = items
         .iter()

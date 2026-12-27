@@ -107,10 +107,11 @@ pub(in crate::session) enum PendingPlanGateCall {
 /// typed declarations; Plan records retain working copies, and correlated result metadata proves which calls
 /// Zevria accepted and records terminal question semantics without rereading
 /// child logs or parsing worker prose.
-pub(in crate::session) fn plan_submission_gate_after_reports(
-    items: &[TranscriptItem],
+pub(in crate::session) fn plan_submission_gate_after_reports<'h>(
+    items: impl Into<zevria_transcript::Items<'h>>,
     run_id: &EnsembleRunId,
 ) -> Result<Option<PlanSubmissionGate>, zevria_workflow::ReportReconciliationError> {
+    let items = items.into();
     let Some((reports_index, catalog)) =
         items
             .iter()
@@ -133,7 +134,7 @@ pub(in crate::session) fn plan_submission_gate_after_reports(
     let mut pending = HashMap::<String, PendingPlanGateCall>::new();
     let mut submit_accepted = false;
 
-    for item in &items[reports_index.saturating_add(1)..] {
+    for item in items.range(reports_index.saturating_add(1)..) {
         if let Some(message) = item.message() {
             let calls = assistant_tool_calls(message);
             let calls = calls.iter().map(EngineCall::new).collect::<Vec<_>>();
@@ -176,10 +177,10 @@ pub(in crate::session) fn plan_submission_gate_after_reports(
             }
         }
 
-        let TranscriptItem::ToolResults { metadata, .. } = item else {
+        let TranscriptItem::ToolResults(results) = item else {
             continue;
         };
-        for result in metadata {
+        for result in results.metadata() {
             let Some(pending_call) = pending.remove(&result.id) else {
                 continue;
             };

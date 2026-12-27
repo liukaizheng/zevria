@@ -6262,9 +6262,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "piper"
@@ -11135,7 +11135,7 @@ dependencies = [
  "tracing-appender",
  "ttf-parser",
  "url",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "zevria-content",
  "zevria-foundation",
  "zevria-host",
@@ -11163,7 +11163,7 @@ dependencies = [
  "toml 1.1.4+spec-1.1.0",
  "tracing",
  "which",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "zevria-acp",
  "zevria-content",
  "zevria-foundation",
@@ -11191,7 +11191,7 @@ dependencies = [
  "tracing-subscriber",
  "unicode-normalization",
  "uuid",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -11210,7 +11210,7 @@ dependencies = [
  "toml 1.1.4+spec-1.1.0",
  "toml_edit 0.25.12+spec-1.1.0",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "zevria-acp",
  "zevria-content",
  "zevria-core",
@@ -11436,6 +11436,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
  "toml 1.1.4+spec-1.1.0",
  "tracing",
  "uuid",

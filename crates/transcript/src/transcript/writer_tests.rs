@@ -315,3 +315,81 @@ fn failed_staging_creation_leaves_the_original_file_and_handle_untouched() {
     assert_eq!(load(&original_path).unwrap().len(), 4);
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
 }
+
+#[test]
+fn unterminated_final_record_must_leave_room_for_the_append_separator() {
+    use std::io::{Read as _, Write as _};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("limit.jsonl");
+    let mut file = std::fs::File::create(&path).unwrap();
+    writeln!(file, "{}", crate::fixture_header("limit")).unwrap();
+    let record = crate::fixture_commit(&[mode_item()]);
+    file.write_all(record.as_bytes()).unwrap();
+    // JSON trailing whitespace exercises the actual physical limit without
+    // allocating a similarly sized logical message.
+    let padding = MAX_ROOT_RECORD_BYTES - record.len();
+    std::io::copy(&mut std::io::repeat(b' ').take(padding as u64), &mut file).unwrap();
+    let len = file.metadata().unwrap().len();
+    let error = load_report(&path).unwrap_err();
+    assert!(error.to_string().contains("64 MiB"));
+    assert!(TranscriptWriter::append_to(path.clone()).is_err());
+    assert_eq!(file.metadata().unwrap().len(), len);
+
+    file.set_len(len - 1).unwrap();
+    drop(file);
+    let mut writer = TranscriptWriter::append_to(path.clone()).unwrap();
+    assert_eq!(writer.recovered_malformed_lines(), 0);
+    let next = TranscriptItem::Message(Message::user("after the largest legal line"));
+    writer.append(&next).unwrap();
+    drop(writer);
+    assert_eq!(load(&path).unwrap(), [mode_item(), next]);
+}
+
+#[test]
+fn final_physical_capacity_counts_contract_boundary_and_lf() {
+    use zevria_foundation::{RequestBehavior, RequestMetadata};
+    let request = RequestMetadata::new(RequestBehavior::Standard);
+    let mut records = vec![
+        TranscriptItem::RequestPrompt {
+            message: Message::user("x"),
+            request: request.clone(),
+            references: None,
+        },
+        TranscriptItem::RequestDirective(Box::new(
+            zevria_instructions::RequestDirective::boundary(request),
+        )),
+    ];
+    let mut line = Vec::new();
+    serialize_line(&mut line, false, &records).unwrap();
+    let overhead = line.len() - 1;
+    for physical in [
+        MAX_ROOT_RECORD_BYTES - 1,
+        MAX_ROOT_RECORD_BYTES,
+        MAX_ROOT_RECORD_BYTES + 1,
+    ] {
+        let TranscriptItem::RequestPrompt { message, .. } = &mut records[0] else {
+            unreachable!()
+        };
+        *message = Message::user("x".repeat(physical - overhead));
+        assert_eq!(
+            commit_fits(&records).unwrap(),
+            physical <= MAX_ROOT_RECORD_BYTES
+        );
+        let written = serialize_line(&mut line, false, &records);
+        assert_eq!(written.is_ok(), physical <= MAX_ROOT_RECORD_BYTES);
+        if written.is_ok() {
+            assert_eq!(line.len(), physical);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn publication_can_yield_the_only_runtime_worker_without_detaching() {
+    tokio::spawn(async {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tokio::spawn(async move { tx.send(()).unwrap() });
+        publication_io(|| rx.recv_timeout(std::time::Duration::from_secs(3))).unwrap();
+    })
+    .await
+    .unwrap();
+}

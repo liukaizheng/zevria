@@ -10,6 +10,9 @@ stats = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(stats)
 
 
+HEADER = '{"type":"session","format":3,"sid":"session","scope":"root","generation":"a5003298-3730-401e-bbfc-0d923f518755"}\n'
+
+
 class LifecycleStatsTests(unittest.TestCase):
     def test_debug_fields_and_escapes(self):
         self.assertEqual(stats.fields(r'key=Some("sha256:abc") id=None count=Some(2) flag=true name="a \"b\" c"'),
@@ -88,23 +91,24 @@ class LifecycleStatsTests(unittest.TestCase):
 
     def test_native_replays_flatten_once_and_never_scan_tool_arguments(self):
         def replay(protocol, items):
-            return {"type": "provider_message", "replay": {"version": 1, "provider": protocol,
+            return {"type": "assistant.native", "replay": {"version": 1, "provider": protocol,
                     "source_profile": {"provider": "synthetic", "model": "fixed"}, "items": items}}
         records = [
             replay("openai.responses", [{"type": "message"}]),
-            {"type": "batch", "version": 2, "records": [
+            {"type": "commit", "events": [
                 replay("openai.responses", [{"type": "function_call", "arguments": {"type": "function_call"}}, {"type": "function_call"}]),
                 replay("anthropic.messages", [{"type": "tool_use"}]),
             ]},
-            {"type": "compaction", "checkpoint": {"replacement": replay("openai.responses", [{"type": "function_call"}])}},
+            {"type": "context.checkpoint", "checkpoint": {"replacement": replay("openai.responses", [{"type": "function_call"}])}},
         ]
-        text = "".join(json.dumps(record) + "\n" for record in records)
+        records = [record if record["type"] == "commit" else {"type": "commit", "events": [record]} for record in records]
+        text = HEADER + "".join(json.dumps(record) + "\n" for record in records)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "session.jsonl"
             path.write_text(text)
             result = stats.analyze_transcripts(Path(directory))
             self.assertEqual(result["totals"]["logical_records"], 4)
-            self.assertEqual(result["totals"]["batch_envelopes"], 1)
+            self.assertEqual(result["totals"]["commits"], 3)
             openai = result["by_protocol"]["openai.responses"]
             self.assertEqual(openai["responses"], 2)
             self.assertEqual(openai["calls"], 2)
@@ -113,10 +117,10 @@ class LifecycleStatsTests(unittest.TestCase):
             self.assertEqual(path.read_text(), text)
 
     def test_torn_and_nested_batches_contribute_no_children(self):
-        nested = {"type": "batch", "version": 2, "records": [{"type": "error", "error": "x"}, {"type": "batch", "version": 2, "records": []}]}
+        nested = {"type": "commit", "events": [{"type": "turn.error", "error": "x"}, {"type": "commit", "events": []}]}
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "session.jsonl"
-            text = json.dumps(nested) + '\n{"type":"batch","version":2,"records":[{"type":"error","error":"x"}'
+            text = HEADER + json.dumps(nested) + '\n{"type":"commit","events":[{"type":"turn.error","error":"x"}'
             path.write_text(text)
             result = stats.analyze_transcripts(Path(directory))
             self.assertEqual(result["totals"].get("logical_records", 0), 0)
@@ -126,16 +130,16 @@ class LifecycleStatsTests(unittest.TestCase):
     def test_valid_final_record_without_newline_is_counted(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "session.jsonl"
-            path.write_text('{"type":"error","error":"test"}')
+            path.write_text(HEADER + '{"type":"commit","events":[{"type":"turn.error","error":"test"}]}')
             result = stats.analyze_transcripts(Path(directory))
             self.assertEqual(result["totals"]["logical_records"], 1)
             self.assertEqual(result["warnings"], {"missing_final_newline": 1})
 
     def test_batch_allows_metadata_and_rejects_unknown_versions_or_children(self):
-        mode = {"type": "session_mode", "selected": "plan"}
-        edit = {"type": "batch", "version": 2, "records": [mode]}
+        mode = {"type": "session.mode", "selected": "plan"}
+        edit = {"type": "commit", "events": [mode]}
         self.assertEqual(stats.flatten(edit), [mode])
-        for updates in ({"version": 1}, {"records": []}, {"records": [{"type": "future"}]}):
+        for updates in ({"version": 1}, {"events": []}, {"events": [{"type": "future"}]}):
             with self.assertRaises(ValueError):
                 stats.flatten(edit | updates)
 

@@ -115,9 +115,9 @@ fn tool_pair(index: usize, text: &str, success: bool) -> [TranscriptItem; 2] {
     };
     [
         TranscriptItem::Message(message),
-        TranscriptItem::ToolResults {
-            message: Message::from(result),
-            metadata: vec![ToolResultMetadata {
+        TranscriptItem::fixture_results(
+            Message::from(result),
+            vec![ToolResultMetadata {
                 diagnostic: None,
                 id: call,
                 call_id: None,
@@ -134,8 +134,8 @@ fn tool_pair(index: usize, text: &str, success: bool) -> [TranscriptItem; 2] {
                     },
                 }])),
             }],
-            skill_applications: applications,
-        },
+            applications,
+        ),
     ]
 }
 
@@ -285,9 +285,9 @@ pub fn fixture(workload: Workload, minimum_records: usize, payload_bytes: usize)
     SessionReplayError::validate(&items).expect("valid synthetic lifecycle");
     let lines: Vec<_> = items
         .iter()
-        .map(|item| serde_json::to_vec(item).unwrap())
+        .map(|item| transcript::fixture_commit(std::slice::from_ref(item)).into_bytes())
         .collect();
-    let mut jsonl = Vec::new();
+    let mut jsonl = format!("{}\n", transcript::fixture_header(workload.name())).into_bytes();
     for line in &lines {
         jsonl.extend(line);
         jsonl.push(b'\n');
@@ -353,7 +353,7 @@ mod tests {
                     let decoded: Vec<TranscriptItem> = fixture
                         .lines
                         .iter()
-                        .map(|line| serde_json::from_slice(line).unwrap())
+                        .flat_map(|line| transcript::decode_fixture_commit(line))
                         .collect();
                     assert_eq!(fixture.items, decoded);
                     SessionReplayError::validate(&decoded).unwrap();
@@ -444,7 +444,7 @@ mod tests {
                 workload.name()
             );
             let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("fixture.jsonl");
+            let path = dir.path().join(format!("{}.jsonl", workload.name()));
             std::fs::write(&path, expected).unwrap();
             assert_eq!(transcript::load(&path).unwrap(), f.items);
             let sessions = transcript::list_sessions(dir.path()).unwrap();

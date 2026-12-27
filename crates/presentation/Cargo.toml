@@ -23,4 +23,5 @@ tracing = { workspace = true }
 ignore = { workspace = true }
 
 [dev-dependencies]
+zevria-transcript = { workspace = true, features = ["test-support"] }
 tempfile = { workspace = true }

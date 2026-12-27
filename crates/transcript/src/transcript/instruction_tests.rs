@@ -48,10 +48,14 @@ fn directive_append_inserts_newline_and_preserves_read_only_guards() {
         "",
         crate::SkillApplication::Activate(pin.clone()),
     )));
-    let original = serde_json::to_string(&invocation).unwrap();
+    let original = format!(
+        "{}\n{}",
+        crate::fixture_header("newline"),
+        crate::fixture_commit(std::slice::from_ref(&invocation))
+    );
     std::fs::write(&path, &original).unwrap();
     let item = TranscriptItem::Directive(Box::new(DirectiveContent::skill(&pin)));
-    let record = serde_json::to_string(&item).unwrap();
+    let record = crate::fixture_commit(std::slice::from_ref(&item));
     let owned = item.model_request_item().unwrap().to_owned_item().unwrap();
     assert!(serde_json::to_value(owned).is_ok());
     let mut writer = TranscriptWriter::append_to(path.clone()).unwrap();
@@ -231,7 +235,7 @@ fn borrowed_checkpoint_fold_matches_effective_state_through_replacements_and_rev
         after.model_request_item()
     );
     let restored: Vec<TranscriptItem> =
-        serde_json::from_slice(&serde_json::to_vec(&items).unwrap()).unwrap();
+        crate::decode_fixture_commit(crate::fixture_commit(&items).as_bytes());
     assert_eq!(restored, items);
     assert_eq!(model_input(&restored), model_input(&items));
     assert_eq!(
@@ -244,7 +248,11 @@ fn borrowed_checkpoint_fold_matches_effective_state_through_replacements_and_rev
 fn abandoned_roots_are_only_empty_or_valid_models_only() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("root.jsonl");
-    let header = serde_json::to_string(&TranscriptItem::SessionModels(Box::new(models()))).unwrap();
+    let header = format!(
+        "{}\n{}",
+        crate::fixture_header("root"),
+        crate::fixture_commit(&[TranscriptItem::SessionModels(Box::new(models()))])
+    );
     for (bytes, abandoned) in [
         (String::new(), true),
         (format!("{header}\n"), true),

@@ -161,8 +161,7 @@ impl RunningSession {
         let cleanup = self.cleanup_abandoned_history;
         let lease = self._lease.take();
         if let Err(error) = tokio::task::spawn_blocking(move || {
-            if cleanup && transcript::is_abandoned_root(&path)
-                && let Err(error) = std::fs::remove_file(&path)
+            if cleanup && let Err(error) = transcript::remove_abandoned_root(&path)
             {
                 tracing::warn!(target: "zevria::runtime", path = %path.display(), %error, "failed to remove the empty session file");
             }

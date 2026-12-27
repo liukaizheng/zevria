@@ -85,7 +85,7 @@ fn current_snapshots_and_checkpoints_restore_full_historical_pins() {
 #[test]
 fn unsupported_records_fail_every_position_without_partial_projection_or_backups() {
     let pair = pinned_invocation();
-    let invocation = serde_json::to_value(&pair[0]).unwrap();
+    let invocation = crate::fixture_event::to_value(&pair[0]).unwrap();
     let mut rejected = vec![
         json!({"zevria_skill_activation_v2":{}}),
         json!({"zevria_skill_activation_v3":{}}),
@@ -120,16 +120,19 @@ fn unsupported_records_fail_every_position_without_partial_projection_or_backups
     }
     for version in [0, 2, 3, 4, 5, 6, 7, 99] {
         let mut value =
-            serde_json::to_value(TranscriptItem::Compaction(Box::new(checkpoint(&[])))).unwrap();
+            crate::fixture_event::to_value(TranscriptItem::Compaction(Box::new(checkpoint(&[]))))
+                .unwrap();
         value["checkpoint"]["version"] = json!(version);
         rejected.push(value);
     }
     let mut value =
-        serde_json::to_value(TranscriptItem::Compaction(Box::new(checkpoint(&pair)))).unwrap();
+        crate::fixture_event::to_value(TranscriptItem::Compaction(Box::new(checkpoint(&pair))))
+            .unwrap();
     value["checkpoint"]["active_skill_identities"] = json!([]);
     rejected.push(value);
     let mut value =
-        serde_json::to_value(TranscriptItem::Compaction(Box::new(checkpoint(&pair)))).unwrap();
+        crate::fixture_event::to_value(TranscriptItem::Compaction(Box::new(checkpoint(&pair))))
+            .unwrap();
     value["checkpoint"]["instruction_snapshot"] = json!({"text":"PRIVATE INSTRUCTIONS"});
     rejected.push(value);
     let directive = crate::DirectiveContent::skill(
@@ -142,18 +145,25 @@ fn unsupported_records_fail_every_position_without_partial_projection_or_backups
         json!([{"type":"message", "message":{"role":"system", "content":"PRIVATE INSTRUCTIONS"}}]),
     ] {
         let mut value =
-            serde_json::to_value(TranscriptItem::Compaction(Box::new(checkpoint(&pair)))).unwrap();
+            crate::fixture_event::to_value(TranscriptItem::Compaction(Box::new(checkpoint(&pair))))
+                .unwrap();
         value["checkpoint"]["replacement_history"] = history;
         rejected.push(value);
     }
     for value in rejected {
-        assert!(serde_json::from_value::<TranscriptItem>(value.clone()).is_err());
+        assert!(crate::fixture_event::from_value(value.clone()).is_err());
         // A complete unsupported inner payload is not made recoverable by
         // interrupting the final outer object delimiter.
         let mut truncated = value.to_string();
         assert_eq!(truncated.pop(), Some('}'));
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("truncated.jsonl");
+        let truncated = format!(
+            "{}\n{}{}",
+            crate::fixture_header("truncated"),
+            r#"{"type":"commit","events":["#,
+            truncated
+        );
         std::fs::write(&path, &truncated).unwrap();
         assert!(
             TranscriptWriter::append_to(path.clone()).is_err(),
@@ -168,12 +178,26 @@ fn unsupported_records_fail_every_position_without_partial_projection_or_backups
             ] {
                 let directory = tempfile::tempdir().unwrap();
                 let path = directory.path().join("unsupported.jsonl");
-                let original = format!("{prefix}{value}{suffix}");
+                let before = if prefix.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "{}\n",
+                        crate::fixture_commit(&[TranscriptItem::Error {
+                            error: "before".into()
+                        }])
+                    )
+                };
+                let original = format!(
+                    "{}\n{before}{}{suffix}",
+                    crate::fixture_header("unsupported"),
+                    json!({"type":"commit","events":[value]})
+                );
                 std::fs::write(&path, &original).unwrap();
                 let error = load_report(&path).unwrap_err();
                 let format = error.downcast_ref::<UnsupportedHistory>().unwrap();
                 assert_eq!(format.path, path);
-                assert_eq!(format.line, Some(if prefix.is_empty() { 1 } else { 2 }));
+                assert_eq!(format.line, Some(if prefix.is_empty() { 2 } else { 3 }));
                 assert!(!error.to_string().contains("PRIVATE INSTRUCTIONS"));
                 assert!(TranscriptWriter::append_to(path.clone()).is_err());
                 assert!(TranscriptWriter::read_only(path.clone()).is_err());
@@ -217,10 +241,17 @@ fn truncated_reserved_boundaries_are_not_crash_debris() {
     let ordinary = TranscriptItem::Message(Message::user(
         r#"{"zevria_subtask_results":[],"zevria_directive":{},"zevria_instruction_prefix":{},"instruction_snapshot":{}}"#,
     ));
-    let original = serde_json::to_string(&ordinary).unwrap();
+    let original = format!(
+        "{}\n{}",
+        crate::fixture_header("tail"),
+        crate::fixture_commit(std::slice::from_ref(&ordinary))
+    );
     std::fs::write(
         &path,
-        format!("{original}\n{{\"type\":\"message\",\"role\":\"user\",\"content\":["),
+        format!(
+            "{original}\n{}",
+            r#"{"type":"commit","events":[{"type":"prompt.user","content":["#
+        ),
     )
     .unwrap();
     assert_eq!(load(&path).unwrap(), vec![ordinary.clone()]);
@@ -241,13 +272,9 @@ fn tool_result_sidecars_cannot_turn_ordinary_messages_into_lifecycle_records() {
     ] {
         let mut value = serde_json::to_value(&message).unwrap();
         value["zevria_tool_result_metadata"] = json!([]);
-        assert!(serde_json::from_value::<TranscriptItem>(value).is_err());
-        let record = TranscriptItem::ToolResults {
-            message,
-            metadata: vec![],
-            skill_applications: vec![],
-        };
-        assert!(serde_json::to_value(&record).is_err());
+        assert!(crate::fixture_event::from_value(value).is_err());
+        let record = TranscriptItem::ToolResults(crate::ToolResults::new(Vec::new()));
+        assert!(crate::fixture_event::to_value(&record).is_err());
         assert!(crate::replay_active_skills(&[record]).is_err());
     }
 }
@@ -272,21 +299,18 @@ fn marker_shaped_tool_arguments_are_data_but_checkpoint_sidecars_are_not() {
         )),
     ]));
     let ordinary = TranscriptItem::Message(message.clone());
-    let value = serde_json::to_value(&ordinary).unwrap();
-    assert_eq!(
-        serde_json::from_value::<TranscriptItem>(value).unwrap(),
-        ordinary
-    );
+    let value = crate::fixture_event::to_value(&ordinary).unwrap();
+    assert_eq!(crate::fixture_event::from_value(value).unwrap(), ordinary);
     let mut checkpoint = checkpoint(&[]);
     checkpoint.replacement_history = vec![OwnedModelRequestItem::message(message)];
     let item = TranscriptItem::Compaction(Box::new(checkpoint));
-    let mut value = serde_json::to_value(&item).unwrap();
+    let mut value = crate::fixture_event::to_value(&item).unwrap();
     assert_eq!(
-        serde_json::from_value::<TranscriptItem>(value.clone()).unwrap(),
+        crate::fixture_event::from_value(value.clone()).unwrap(),
         item
     );
     value["checkpoint"]["replacement_history"][0]["message"]["zevria_subtask_results"] = json!([]);
-    assert!(serde_json::from_value::<TranscriptItem>(value).is_err());
+    assert!(crate::fixture_event::from_value(value).is_err());
 }
 
 fn worker_header() -> AgentRunTranscriptHeader {
@@ -322,19 +346,24 @@ fn review_and_worker_contracts_emit_v1_and_reject_other_versions_without_repair(
         run_id: header.ensemble_run_id.clone(),
         version: zevria_workflow::ENSEMBLE_REVIEW_VERSION,
     }));
-    let review_json = serde_json::to_value(&review).unwrap();
+    let review_json = crate::fixture_event::to_value(&review).unwrap();
     let worker_json = serde_json::to_value(AgentRunTranscriptRecord::Header { header }).unwrap();
     assert_eq!(review_json["ensemble"]["version"], 1);
     assert_eq!(worker_json["header"]["version"], 1);
-    let start = serde_json::to_string(&start).unwrap();
-    std::fs::write(&root_path, format!("{start}\n{review_json}\n")).unwrap();
+    let start = format!(
+        "{}\n{}",
+        crate::fixture_header("root"),
+        crate::fixture_commit(&[start])
+    );
+    let first_review = crate::fixture_commit(&[review]);
+    std::fs::write(&root_path, format!("{start}\n{first_review}\n")).unwrap();
     assert_eq!(load(&root_path).unwrap().len(), 2);
     std::fs::write(&worker_path, format!("{worker_json}\n")).unwrap();
     assert_eq!(crate::load_agent_run(&worker_path).unwrap().len(), 1);
     for version in [0, 2, 3, 99] {
         let mut review = review_json.clone();
         review["ensemble"]["version"] = json!(version);
-        let review = review.to_string();
+        let review = json!({"type":"commit","events":[review]}).to_string();
         for tail in [
             format!("{review}\n"),
             review.clone(),
@@ -342,7 +371,7 @@ fn review_and_worker_contracts_emit_v1_and_reject_other_versions_without_repair(
         ] {
             // Even a valid surviving review lifecycle cannot make an invalid
             // final version disposable crash debris.
-            let root = format!("{start}\n{review_json}\n{tail}");
+            let root = format!("{start}\n{first_review}\n{tail}");
             std::fs::write(&root_path, &root).unwrap();
             assert!(load(&root_path).is_err());
             assert!(TranscriptWriter::append_to(root_path.clone()).is_err());
@@ -387,7 +416,7 @@ fn duplicate_owned_versions_cannot_hide_unsupported_records_or_tails() {
             version: 1,
         })),
     ] {
-        let value = serde_json::to_value(item).unwrap();
+        let value = crate::fixture_event::to_value(item).unwrap();
         let (key, payload) = value.as_object().unwrap().iter().next().unwrap();
         let payload = payload.to_string();
         for duplicate in [1, 2, 99] {
@@ -401,10 +430,7 @@ fn duplicate_owned_versions_cannot_hide_unsupported_records_or_tails() {
                     &payload[1..payload.len() - 1]
                 ),
             ] {
-                assert!(
-                    serde_json::from_str::<TranscriptItem>(&record).is_err(),
-                    "{record}"
-                );
+                assert!(crate::fixture_event::from_str(&record).is_err(), "{record}");
                 for bytes in [
                     format!("{record}\n"),
                     record.clone(),

@@ -98,7 +98,7 @@ fn selections_append_without_changing_provider_prefix_and_survive_edit_of_first_
             .lines()
             .last()
             .unwrap()
-            .starts_with(r#"{"type":"batch","version":2,"records":[{"type":"session_models""#)
+            .starts_with(r#"{"type":"commit","events":[{"type":"session.models""#)
     );
     let outcome = load_report(conversation.path()).unwrap();
     assert_eq!(outcome.items(), conversation.items());
@@ -137,7 +137,7 @@ fn metadata_cannot_split_a_typed_prompt_and_its_boundary() {
         assert!(crate::InstructionReplayState::replay(&items).is_err());
         let mut bytes = Vec::new();
         for item in items {
-            serde_json::to_writer(&mut bytes, &item).unwrap();
+            bytes.extend(crate::fixture_event::to_vec(&item).unwrap());
             bytes.push(b'\n');
         }
         std::fs::write(&path, &bytes).unwrap();

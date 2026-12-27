@@ -66,12 +66,12 @@ pub(crate) fn replay_transcript(
                     updates.extend(projected);
                 }
             }
-            TranscriptItem::ToolResults {
-                message, metadata, ..
-            } => {
-                updates.extend(subtasks.results(metadata));
+            TranscriptItem::ToolResults(results) => {
+                let metadata = results.display_metadata();
+                let message = results.message();
+                updates.extend(subtasks.results(&metadata));
                 updates.extend(complete_tool_results(
-                    message, metadata, workspace, &mut tools,
+                    message, &metadata, workspace, &mut tools,
                 ));
             }
             TranscriptItem::CommandJobNotice(notice) => {
@@ -155,15 +155,14 @@ mod tests {
                     )),
                 ]),
             )),
-            TranscriptItem::ToolResults {
-                skill_applications: Vec::new(),
-                message: Message::tool_result(
+            TranscriptItem::fixture_results(
+                Message::tool_result(
                     zevria_foundation::message::CallId::from_wire("durable-call"),
                     zevria_foundation::message::ToolName::new("command")
                         .expect("nonempty tool name"),
                     "found",
                 ),
-                metadata: vec![ToolResultMetadata {
+                vec![ToolResultMetadata {
                     diagnostic: None,
                     id: "durable-call".into(),
                     call_id: None,
@@ -171,12 +170,18 @@ mod tests {
                     outcome: ToolCallOutcome::Success,
                     detail: None,
                 }],
-            },
+                Vec::new(),
+            ),
         ];
         // Round-trip the durable representation before projecting the loaded session.
         let items = items
             .iter()
-            .map(|item| serde_json::from_str(&serde_json::to_string(item).unwrap()).unwrap())
+            .map(|item| {
+                zevria_transcript::fixture_event::from_slice(
+                    &zevria_transcript::fixture_event::to_vec(item).unwrap(),
+                )
+                .unwrap()
+            })
             .collect::<Vec<_>>();
         let updates = replay_transcript(&items, Path::new("."));
         assert_eq!(updates.len(), 2);

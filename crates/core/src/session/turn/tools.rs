@@ -8,7 +8,7 @@ use std::fmt;
 use std::sync::Arc;
 use zevria_foundation::message::{
     AssistantContent, DocumentSourceKind, ImageMediaType, Message, ToolCall, ToolResult,
-    ToolResultContent, UserContent,
+    ToolResultContent,
 };
 use zevria_foundation::policy::{SessionMode, TurnPolicy};
 use zevria_foundation::question::{QUESTION_TOOL_NAME, QuestionTerminalDisposition};
@@ -165,8 +165,7 @@ pub(in crate::session) fn tool_arguments_for_dispatch(
 #[derive(Debug)]
 pub(in crate::session) struct ToolResultBatch {
     pub(in crate::session) job_reads: Vec<zevria_session_api::DeliveryReceipt>,
-    pub(in crate::session) message: Message,
-    pub(in crate::session) metadata: Vec<ToolResultMetadata>,
+    pub(in crate::session) results: zevria_transcript::ToolResults,
     pub(in crate::session) candidate: Option<PlanCandidate>,
     /// Opens a plan from Published, justified by an accepted draft or candidate in this batch.
     pub(in crate::session) plan_opening: Option<PlanRecord>,
@@ -174,13 +173,11 @@ pub(in crate::session) struct ToolResultBatch {
     pub(in crate::session) reconciliation: Option<ValidatedReportReconciliation>,
     pub(in crate::session) question_disposition: Option<QuestionTerminalDisposition>,
     pub(in crate::session) inspection_attempted: bool,
-    pub(in crate::session) skill_applications:
-        Vec<zevria_instructions::skill::SkillToolApplication>,
 }
 
 /// One executed (or denied) call's correlated result and display metadata.
 pub(in crate::session) struct ToolCallSlot {
-    pub(in crate::session) result: UserContent,
+    pub(in crate::session) result: ToolResult,
     pub(in crate::session) metadata: ToolResultMetadata,
     pub(in crate::session) tool: EngineTool,
     pub(in crate::session) effect: ToolEffect,
@@ -407,12 +404,12 @@ pub(in crate::session) async fn dispatch_tool_call(
         .as_ref()
         .and_then(ToolResultDetail::question_disposition);
     ToolCallSlot {
-        result: UserContent::ToolResult(ToolResult::for_outcome(
+        result: ToolResult::for_outcome(
             call.id.clone(),
             call.function.name.clone(),
             content,
             outcome,
-        )),
+        ),
         metadata: ToolResultMetadata {
             diagnostic,
             id: call.id.to_string(),
@@ -1013,11 +1010,9 @@ pub(in crate::session) fn assemble_tool_result_batch(
         slot.enforce_image_budget(&mut image_count, &mut image_bytes);
     }
     let mut results = Vec::with_capacity(slots.len());
-    let mut metadata = Vec::with_capacity(slots.len());
     let mut reconciliation = None;
     let mut question_disposition = None;
     let mut inspection_attempted = false;
-    let mut skill_applications = Vec::new();
     let mut drafts = Vec::new();
     let mut job_reads = Vec::new();
     for slot in slots {
@@ -1029,6 +1024,7 @@ pub(in crate::session) fn assemble_tool_result_batch(
         if let Some(disposition) = slot.effect.question_disposition() {
             question_disposition = Some(disposition);
         }
+        let mut skill = None;
         match slot.effect {
             ToolEffect::Candidate(value, _) => {
                 if candidate.is_none() {
@@ -1038,33 +1034,32 @@ pub(in crate::session) fn assemble_tool_result_batch(
             ToolEffect::JobReads(reads) => job_reads.extend(reads),
             ToolEffect::Draft(value, _) => drafts.push(*value),
             ToolEffect::Reconciliation(value, _) => reconciliation = Some(*value),
-            ToolEffect::Skill(value) => skill_applications.push(*value),
+            ToolEffect::Skill(value) => skill = Some(*value),
             ToolEffect::Question(_) | ToolEffect::None => {}
         }
-        results.push(slot.result);
-        metadata.push(slot.metadata);
+        results.push(zevria_transcript::ToolResultEntry {
+            result: slot.result.into(),
+            metadata: slot.metadata,
+            skill,
+        });
     }
 
     ToolResultBatch {
         job_reads,
-        message: Message::User { content: results },
-        metadata,
+        results: zevria_transcript::ToolResults::new(results),
         candidate,
         plan_opening: None,
         drafts,
         reconciliation,
         question_disposition,
         inspection_attempted,
-        skill_applications,
     }
 }
 
 impl ToolCallSlot {
     /// Admit whole image results in assistant-call order, never truncate a slot.
     fn enforce_image_budget(&mut self, count: &mut usize, bytes: &mut usize) {
-        let UserContent::ToolResult(result) = &mut self.result else {
-            return;
-        };
+        let result = &mut self.result;
         let mut added_count = 0usize;
         let mut added_bytes = 0usize;
         for block in &result.content {
@@ -1117,12 +1112,12 @@ impl ToolCallSlot {
 
     fn local(call: &EngineCall<'_>, outcome: ToolCallOutcome, output: String) -> Self {
         Self {
-            result: UserContent::ToolResult(ToolResult::for_outcome(
+            result: ToolResult::for_outcome(
                 call.id.clone(),
                 call.function.name.clone(),
                 vec![ToolResultContent::text(output)],
                 outcome,
-            )),
+            ),
             metadata: ToolResultMetadata {
                 diagnostic: None,
                 id: call.id.to_string(),

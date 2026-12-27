@@ -73,10 +73,11 @@ pub fn restored_launches(items: &[TranscriptItem]) -> Vec<(SubtaskLaunchMetadata
     items
         .iter()
         .filter_map(|item| match item {
-            TranscriptItem::ToolResults { metadata, .. } => Some(metadata),
+            TranscriptItem::ToolResults(results) => Some(results),
             _ => None,
         })
-        .flat_map(|metadata| launches(metadata))
+        .flat_map(|results| results.metadata())
+        .flat_map(|metadata| launches(std::slice::from_ref(metadata)))
         .map(|(launch, status)| (launch.clone(), status))
         .collect()
 }

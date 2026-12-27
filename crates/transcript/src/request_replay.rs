@@ -22,9 +22,13 @@ enum ExpectedBoundary {
     Review,
 }
 
+/// Shared by replay and the commit codec. A plain user message ends the
+/// previous request but cannot own a contract: that requires RequestPrompt.
 pub(crate) fn is_request_owner(item: &TranscriptItem) -> bool {
-    crate::is_prompt_item(item)
-        || matches!(item, TranscriptItem::CommandJobNotice(notice) if notice.kind() == zevria_foundation::CommandJobNoticeKind::Continuation)
+    matches!(
+        item,
+        TranscriptItem::RequestPrompt { .. } | TranscriptItem::SkillInvocation(_)
+    ) || matches!(item, TranscriptItem::CommandJobNotice(notice) if notice.kind() == zevria_foundation::CommandJobNoticeKind::Continuation)
         || matches!(
             item.plan_record(),
             Some(
@@ -40,17 +44,25 @@ pub(crate) fn is_request_owner(item: &TranscriptItem) -> bool {
 }
 
 fn ends_request(item: &TranscriptItem) -> bool {
-    matches!(item, TranscriptItem::Error { .. })
-        || matches!(
-            item.plan_record(),
-            Some(
-                PlanRecord::ImplementationReviewCompleted { .. }
-                    | PlanRecord::ImplementationFixCompleted { .. }
-            )
+    matches!(
+        item,
+        TranscriptItem::Error { .. } | TranscriptItem::Message(Message::User { .. })
+    ) || matches!(
+        item.plan_record(),
+        Some(
+            PlanRecord::ImplementationReviewCompleted { .. }
+                | PlanRecord::ImplementationFixCompleted { .. }
         )
+    )
 }
 
 impl RequestReplayState {
+    pub(crate) fn end_inheritance(&mut self) {
+        self.current = None;
+        self.boundary_allowed = false;
+        self.final_response = false;
+        self.corrected = false;
+    }
     pub(crate) fn has_boundaries(&self) -> bool {
         !self.seen.is_empty()
     }

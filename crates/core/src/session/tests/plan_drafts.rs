@@ -73,10 +73,7 @@ async fn drafts_survive_turns_restart_and_submit_only_at_finalization() {
         .iter()
         .position(|item| matches!(item.plan_record(), Some(PlanRecord::DraftSaved { .. })))
         .unwrap();
-    assert!(matches!(
-        items[saved - 1],
-        TranscriptItem::ToolResults { .. }
-    ));
+    assert!(matches!(items[saved - 1], TranscriptItem::ToolResults(_)));
     let lifecycle = collect_events(&mut receiver).await;
     let results = lifecycle
         .iter()

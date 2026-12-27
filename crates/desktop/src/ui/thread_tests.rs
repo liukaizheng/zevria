@@ -582,15 +582,11 @@ fn restored_task_list_with_an_in_progress_item_stays_static_when_open(cx: &mut T
                         ),
                     ),
                 )])),
-                TranscriptItem::ToolResults {
-                    message: Message::tool_result(
-                        CallId::from_wire("tasks"),
-                        name,
-                        "Task list updated",
-                    ),
-                    metadata: vec![],
-                    skill_applications: vec![],
-                },
+                TranscriptItem::Message(Message::tool_result(
+                    CallId::from_wire("tasks"),
+                    name,
+                    "Task list updated",
+                )),
             ]);
         cx.notify();
     });

@@ -130,6 +130,10 @@ async fn edit_references_survive_acceptance_and_replay_and_invalidate_the_old_fo
         .unwrap();
     let committed = parent.borrow().clone().unwrap();
     assert_eq!(committed.inherited_turn_count, 1);
+    assert!(
+        committed.prefix.is_some(),
+        "a safe view accompanies the published cursor"
+    );
     assert_eq!(committed.safe_len, engine.conversation.items().len());
     assert!(committed.safe_len > empty.safe_len && empty.still_current());
 
@@ -197,6 +201,13 @@ async fn edit_references_survive_acceptance_and_replay_and_invalidate_the_old_fo
     );
     let rewritten = parent.borrow().clone().unwrap();
     assert!(rewritten.still_current());
+    assert!(rewritten.prefix.is_some());
+    assert!(
+        !zevria_transcript::side_chats_dir(_directory.path(), engine.conversation.session_id())
+            .join("snapshots")
+            .exists(),
+        "unreferenced edits do not archive"
+    );
     assert_eq!(rewritten.inherited_turn_count, 1);
     assert_eq!(rewritten.safe_len, engine.conversation.items().len());
     let events = collect_events(&mut receiver).await;

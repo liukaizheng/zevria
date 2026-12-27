@@ -1,8 +1,11 @@
 use super::*;
 use tokio::sync::{mpsc, oneshot};
 use zevria_foundation::{RequestBehavior, ServiceTier, SideChatId, ToolCallOutcome};
-use zevria_session_api::{ControlCommand, SideChatCommand, SideChatEvent};
-use zevria_transcript::transcript::{self, TranscriptItem, TranscriptWriter};
+use zevria_session_api::{
+    ControlCommand, SideChatCommand, SideChatEvent, TranscriptEdit, TranscriptEditReplacement,
+    TranscriptEditTarget,
+};
+use zevria_transcript::transcript::{self, TranscriptItem};
 
 struct Request {
     body: Value,
@@ -305,7 +308,27 @@ async fn side_chat_busy_fork_keeps_the_responses_prefix_and_restores_without_the
     root.running.shutdown().await.unwrap();
 
     let side_path = transcript::side_chats_dir(&workspace, &root_id).join(format!("{id}.jsonl"));
+    let raw = std::fs::read_to_string(&side_path).unwrap();
+    let header: Value = serde_json::from_str(raw.lines().next().unwrap()).unwrap();
+    assert_eq!(header["format"], 3);
+    assert_eq!(header["base"]["type"], "parent_prefix");
+    let snapshots = side_path.parent().unwrap().join("snapshots");
+    assert!(!snapshots.exists());
     let saved = transcript::load(&side_path).unwrap();
+    let local_count = raw
+        .lines()
+        .skip(1)
+        .map(|line| {
+            serde_json::from_str::<Value>(line).unwrap()["events"]
+                .as_array()
+                .unwrap()
+                .len()
+        })
+        .sum::<usize>();
+    assert_eq!(
+        saved.len(),
+        header["base"]["prefix_len"].as_u64().unwrap() as usize + 2 + local_count
+    );
     assert!(matches!(
         saved.first(),
         Some(TranscriptItem::SideChatOrigin(fork)) if fork.origin.forked_service_tier == Some(ServiceTier::Priority)
@@ -315,17 +338,49 @@ async fn side_chat_busy_fork_keeps_the_responses_prefix_and_restores_without_the
             .iter()
             .any(|item| matches!(item, TranscriptItem::SideChatForkBoundary))
     );
-    let mut parent_items = transcript::load(&root_path).unwrap();
-    parent_items.truncate(
-        parent_items
-            .iter()
-            .take_while(|item| transcript::is_leading_metadata(item))
-            .count(),
-    );
-    TranscriptWriter::append_to(root_path.clone())
-        .unwrap()
-        .rewrite(&parent_items)
+    // Resume through an equivalent spelling and edit away the entire inherited turn.
+    let extra = root_path.parent().unwrap().join("existing-dir");
+    std::fs::create_dir(&extra).unwrap();
+    let alias = extra.join("..").join(root_path.file_name().unwrap());
+    let mut editor = start_session(&config, &workspace, SessionStart::Resume(alias))
+        .await
         .unwrap();
+    assert_eq!(editor.restored.transcript_path, root_path);
+    assert_eq!(editor.restored.side_chats[0].descriptor.id, id);
+    std::fs::remove_dir(extra).unwrap();
+    assert!(crate::session_lease::RootSessionLease::is_active(&root_path).unwrap());
+    let mut events = editor.running.take_event_receiver().unwrap();
+    editor
+        .running
+        .command_sender()
+        .send(SessionCommand::Turn(TurnCommand::EditTranscript(
+            TranscriptEdit {
+                target: TranscriptEditTarget::PromptOrdinal(0),
+                replacement: TranscriptEditReplacement::Message {
+                    text: "Replace the parent history".into(),
+                    mode: SessionMode::Build,
+                    behavior: RequestBehavior::Standard,
+                    references: Vec::new(),
+                },
+            },
+        )))
+        .unwrap();
+    next_request(&mut requests)
+        .await
+        .reply
+        .send(vec![answer("msg_edit", "New parent answer.")])
+        .unwrap();
+    completed(&mut events).await;
+    drop(events);
+    editor.running.shutdown().await.unwrap();
+    assert!(
+        !std::fs::read_to_string(&root_path)
+            .unwrap()
+            .contains("PRIVATE_ENCRYPTED_SEED")
+    );
+    assert_eq!(std::fs::read_dir(&snapshots).unwrap().count(), 1);
+    assert_eq!(transcript::load(&side_path).unwrap(), saved);
+    assert_eq!(std::fs::read_to_string(&side_path).unwrap(), raw);
 
     let mut resumed = start_session(&config, &workspace, SessionStart::Resume(root_path))
         .await

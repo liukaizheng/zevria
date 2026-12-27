@@ -1180,7 +1180,9 @@ async fn restoration_failures_reject_the_whole_session_without_model_calls() {
         ),
     )
     .unwrap();
-    let header = serde_json::to_string(&TranscriptItem::SessionModels(Box::new(good))).unwrap();
+    let header =
+        serde_json::json!({"type":"commit", "events":[{"type":"session.models","models":good}]})
+            .to_string();
     let missing = header.replace("\"old\"", "\"Unavailable/Exact\"");
     let config_before = std::fs::read(&fixture.models_path).unwrap();
     for (index, original, expected) in [
@@ -1191,7 +1193,7 @@ async fn restoration_failures_reject_the_whole_session_without_model_calls() {
         ),
         (
             1,
-            format!("{missing}\n{{\"type\":\"message\",\"role\":"),
+            format!("{missing}\n{{\"type\":\"commit\",\"events\":["),
             "Unavailable/Exact",
         ),
         (
@@ -1213,6 +1215,11 @@ async fn restoration_failures_reject_the_whole_session_without_model_calls() {
         .unwrap();
         let path = writer.path().to_path_buf();
         drop(writer);
+        let original = if matches!(index, 1 | 3 | 4) {
+            std::fs::read_to_string(&path).unwrap() + &original
+        } else {
+            original
+        };
         std::fs::write(&path, &original).unwrap();
         let error = match runtime::start_session(
             &fixture.config,
@@ -1236,7 +1243,10 @@ async fn restoration_failures_reject_the_whole_session_without_model_calls() {
     .unwrap();
     let path = writer.path().to_path_buf();
     drop(writer);
-    let original = format!("{header}\n{{\"zevria_skill_activation_v999\":{{}}}}\n");
+    let original = format!(
+        "{}{header}\n{{\"zevria_skill_activation_v999\":{{}}}}\n",
+        std::fs::read_to_string(&path).unwrap()
+    );
     std::fs::write(&path, &original).unwrap();
     assert!(
         runtime::start_session(

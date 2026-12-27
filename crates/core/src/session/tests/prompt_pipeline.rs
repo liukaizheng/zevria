@@ -85,7 +85,7 @@ async fn acceptance_prepares_once_validates_once_and_reuses_the_exact_counted_re
                     TurnAnchor::Append
                 };
                 let prefix = snapshot_model_input(if edit {
-                    zevria_transcript::model_input(&engine.conversation.items()[..end])
+                    zevria_transcript::model_input(engine.conversation.items().range(..end))
                 } else {
                     engine.conversation.model_input()
                 })

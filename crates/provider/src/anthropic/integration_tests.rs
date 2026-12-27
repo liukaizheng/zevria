@@ -488,7 +488,7 @@ async fn engine_tool_loop_effort_selection_preserves_signed_thinking_and_reopene
     }
     assert!(saw_tool, "{updates:#?}");
     assert_eq!(executions.load(Ordering::SeqCst), 1);
-    let records = engine.conversation().items()[1..].to_vec();
+    let records = engine.conversation().items().range(1..).to_vec();
     let identity = engine.conversation().input_identity().cloned();
     engine
         .handle_command(
@@ -517,7 +517,7 @@ async fn engine_tool_loop_effort_selection_preserves_signed_thinking_and_reopene
      if matches!(result.as_ref(), zevria_model::models::ModelManagementResult::Changed { snapshot: None, .. })));
     assert!(receiver.try_recv().is_err());
     assert_eq!(
-        &engine.conversation().items()[1..1 + records.len()],
+        engine.conversation().items().range(1..1 + records.len()),
         records
     );
     assert_eq!(engine.conversation().input_identity(), identity.as_ref());
@@ -703,7 +703,7 @@ async fn side_chat_wire_preserves_signed_anthropic_prefix() {
         bodies
     });
     let effort = zevria_foundation::ReasoningLevel::High;
-    let root = TranscriptWriter::allocate(root_dir.path()).unwrap();
+    let root = TranscriptWriter::allocate(&transcript::sessions_dir(root_dir.path())).unwrap();
     let root_id = root.session_id().to_owned();
     let router = |id: &str| {
         ProviderRouter::from_routes(
@@ -779,8 +779,6 @@ async fn side_chat_wire_preserves_signed_anthropic_prefix() {
     )
     .await;
     let meta = handle.borrow().clone().unwrap();
-    let inherited =
-        zevria_transcript::load_prefix_items(&meta.transcript_path, meta.safe_len).unwrap();
     submit(
         &mut root,
         "The main conversation continues",
@@ -807,19 +805,25 @@ async fn side_chat_wire_preserves_signed_anthropic_prefix() {
         initial_tools: (*meta.initial_tools).clone(),
         skills_enabled: meta.skills_enabled,
     };
-    let mut items = vec![TranscriptItem::SideChatOrigin(Box::new(fork))];
-    items.extend(inherited);
-    items.push(TranscriptItem::SideChatForkBoundary);
+
     for files in [Default::default(), crate::tests::wire_file_quote()] {
+        let mut fork = fork.clone();
+        let id = SideChatId::random();
+        fork.origin.id = id;
+        let validated = meta.prefix.as_ref().unwrap().bind(&fork, None).unwrap();
         let mut side = SessionEngine::builder(
             router(&id.to_string()).with_prompt_cache_session_id(&root_id),
             RegistryBuilder::new().build(),
             test_policies(),
-            TranscriptWriter::allocate(root_dir.path()).unwrap(),
+            TranscriptWriter::allocate_with_id(
+                &transcript::side_chats_dir(root_dir.path(), &root_id),
+                &id.to_string(),
+            )
+            .unwrap(),
             skills.clone(),
         )
         .unwrap()
-        .with_transcript_items(items.clone())
+        .with_fork(&validated)
         .unwrap()
         .with_read_only_side_chat(zevria_core::SideChatReadOnlyConfig {
             quoted_excerpt: None,

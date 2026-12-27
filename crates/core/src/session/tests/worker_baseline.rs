@@ -308,8 +308,9 @@ async fn transfer_unmark_resume_and_final_baseline_are_one_durable_seal() {
                     | WorkerReviewEvent::BaselineCleared { .. }
             )
         {
-            zevria_transcript::validate_ensemble_review_history(&items[..=index]).unwrap();
-            let projection = zevria_transcript::project_worker_reviews(&items[..=index]).unwrap();
+            zevria_transcript::validate_ensemble_review_history(items.range(..=index)).unwrap();
+            let projection =
+                zevria_transcript::project_worker_reviews(items.range(..=index)).unwrap();
             assert!(
                 projection[&saved_start.run_id]
                     .iter()

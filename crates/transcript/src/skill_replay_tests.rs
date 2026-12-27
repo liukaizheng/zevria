@@ -75,11 +75,7 @@ fn batch(applications: Vec<SkillApplication>) -> Vec<TranscriptItem> {
         TranscriptItem::Message(Message::Assistant(
             zevria_foundation::message::AssistantMessage::new(calls),
         )),
-        TranscriptItem::ToolResults {
-            message,
-            metadata,
-            skill_applications,
-        },
+        TranscriptItem::fixture_results(message, metadata, skill_applications),
     ]
 }
 
@@ -92,9 +88,9 @@ fn skill_replay_acknowledgement_wording_is_not_lifecycle_evidence() {
     ]);
     let pins = replay_active_skills(&items).unwrap();
     assert_eq!(pins.snapshots().collect::<Vec<_>>(), [&snapshot]);
-    let encoded = serde_json::to_string(&items).unwrap();
+    let encoded = crate::fixture_commit(&items);
     assert!(encoded.contains("PRIVATE PINNED BODY"));
-    let restored: Vec<TranscriptItem> = serde_json::from_str(&encoded).unwrap();
+    let restored: Vec<TranscriptItem> = crate::decode_fixture_commit(encoded.as_bytes());
     assert_eq!(replay_active_skills(&restored).unwrap(), pins);
     assert!(
         !serde_json::to_string(&model_history(&restored))
@@ -102,28 +98,20 @@ fn skill_replay_acknowledgement_wording_is_not_lifecycle_evidence() {
             .contains("PRIVATE PINNED BODY")
     );
     let mut changed = items.clone();
-    let TranscriptItem::ToolResults { message, .. } = &mut changed[1] else {
+    let TranscriptItem::ToolResults(results) = &mut changed[1] else {
         panic!()
     };
-    let Message::User { content } = message else {
-        panic!()
-    };
-    for block in content {
-        let UserContent::ToolResult(result) = block else {
-            panic!()
-        };
-        result.content = vec![zevria_foundation::message::ToolResultContent::text(
-            "Different prose; no status parser can authorize this.",
-        )];
+    for entry in results.entries_mut() {
+        std::sync::Arc::make_mut(&mut entry.result).content =
+            vec![zevria_foundation::message::ToolResultContent::text(
+                "Different prose; no status parser can authorize this.",
+            )];
     }
     assert_eq!(replay_active_skills(&changed).unwrap(), pins);
-    let TranscriptItem::ToolResults {
-        skill_applications, ..
-    } = &mut changed[1]
-    else {
+    let TranscriptItem::ToolResults(results) = &mut changed[1] else {
         panic!()
     };
-    skill_applications.clear();
+    results.entries_mut()[0].skill = None;
     assert!(
         replay_active_skills(&changed).is_err(),
         "prose alone supplies no authority"
@@ -135,40 +123,32 @@ fn skill_replay_requires_one_to_one_correlated_accepted_applications() {
     let valid = batch(vec![SkillApplication::Activate(snapshot("Original"))]);
     for mutation in 0..10 {
         let mut items = valid.clone();
-        let TranscriptItem::ToolResults {
-            metadata,
-            skill_applications,
-            message,
-        } = &mut items[1]
-        else {
+        let TranscriptItem::ToolResults(results) = &mut items[1] else {
             panic!()
         };
+        let mut entry = results.entries()[0].clone();
+        let mut duplicate = false;
         match mutation {
-            0 => skill_applications.clear(),
-            1 => skill_applications.push(skill_applications[0].clone()),
-            2 => skill_applications[0].call_id = "forged-call".into(),
-            3 => metadata[0].tool_name = "other".into(),
-            4 => metadata[0].id = "unmatched-metadata".into(),
-            5 => metadata[0].outcome = ToolCallOutcome::Denied,
-            6 => metadata[0].outcome = ToolCallOutcome::Error,
-            7 => metadata.push(metadata[0].clone()),
-            8 => {
-                let Message::User { content } = message else {
-                    panic!()
-                };
-                content.push(content[0].clone());
-            }
+            0 => entry.skill = None,
+            1 => duplicate = true,
+            2 => entry.skill.as_mut().unwrap().call_id = "forged-call".into(),
+            3 => entry.metadata.tool_name = "other".into(),
+            4 => entry.metadata.id = "unmatched-metadata".into(),
+            5 => entry.metadata.outcome = ToolCallOutcome::Denied,
+            6 => entry.metadata.outcome = ToolCallOutcome::Error,
+            7 => entry.metadata.call_id = Some("wrong-alias".into()),
+            8 => std::sync::Arc::make_mut(&mut entry.result).content.clear(),
             9 => {
-                let Message::User { content } = message else {
-                    panic!()
-                };
-                let UserContent::ToolResult(result) = &mut content[0] else {
-                    panic!()
-                };
-                result.name = zevria_foundation::message::ToolName::new("other").unwrap();
+                std::sync::Arc::make_mut(&mut entry.result).name =
+                    zevria_foundation::message::ToolName::new("other").unwrap()
             }
             _ => unreachable!(),
         }
+        *results = crate::ToolResults::new(if duplicate {
+            vec![entry.clone(), entry]
+        } else {
+            vec![entry]
+        });
         let pin_error = replay_active_skills(&items).unwrap_err();
         let combined_error = crate::InstructionReplayState::replay(&items).unwrap_err();
         assert_eq!(
@@ -190,23 +170,11 @@ fn skill_replay_requires_one_to_one_correlated_accepted_applications() {
         SkillApplication::Activate(pin.clone()),
         SkillApplication::Reapply(pin.name().clone()),
     ]);
-    if let TranscriptItem::ToolResults {
-        skill_applications,
-        metadata,
-        ..
-    } = &mut ordered[1]
-    {
-        skill_applications.reverse();
-        metadata.reverse();
-    }
     assert_eq!(replay_active_skills(&ordered).unwrap().len(), 1);
-    if let TranscriptItem::ToolResults {
-        message: Message::User { content },
-        ..
-    } = &mut ordered[1]
-    {
-        content.reverse();
-    }
+    let TranscriptItem::ToolResults(results) = &mut ordered[1] else {
+        unreachable!()
+    };
+    results.entries_mut().reverse();
     assert!(replay_active_skills(&ordered).is_err());
 }
 
@@ -244,7 +212,7 @@ fn skill_replay_reapplication_requires_pin_and_checkpoints_preserve_all_history(
         Some(&original)
     );
     assert!(
-        serde_json::to_value(items.last().unwrap()).unwrap()["zevria_compaction"]
+        crate::fixture_event::to_value(items.last().unwrap()).unwrap()["zevria_compaction"]
             .get("active_skill_identities")
             .is_none()
     );
@@ -258,14 +226,15 @@ fn skill_owning_records_reject_snapshot_and_invocation_tampering() {
         "inspect",
         SkillApplication::Activate(snapshot.clone()),
     )));
-    let mut value = serde_json::to_value(&direct).unwrap();
+    let mut value = crate::fixture_event::to_value(&direct).unwrap();
     value["invocation"]["application"]["activate"]["body"] = json!("corrupt");
-    assert!(serde_json::from_value::<TranscriptItem>(value).is_err());
-    let mut value = serde_json::to_value(direct).unwrap();
+    assert!(crate::fixture_event::from_value(value).is_err());
+    let mut value = crate::fixture_event::to_value(direct).unwrap();
     value["invocation"]["name"] = json!("other");
-    assert!(serde_json::from_value::<TranscriptItem>(value).is_err());
+    assert!(crate::fixture_event::from_value(value).is_err());
     let mut value =
-        serde_json::to_value(&batch(vec![SkillApplication::Activate(snapshot)])[1]).unwrap();
+        crate::fixture_event::to_value(&batch(vec![SkillApplication::Activate(snapshot)])[1])
+            .unwrap();
     value["results"][0]["skill"]["activate"]["metadata"]["description"] = json!("corrupt metadata");
-    assert!(serde_json::from_value::<TranscriptItem>(value).is_err());
+    assert!(crate::fixture_event::from_value(value).is_err());
 }

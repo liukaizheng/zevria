@@ -42,6 +42,7 @@ pub fn message_to_openai_input(message: Message) -> anyhow::Result<Vec<serde_jso
                     _ => anyhow::bail!("unsupported Responses document source"),
                 }),
                 UserContent::ToolResult(result) => {
+                    let result=std::sync::Arc::unwrap_or_clone(result);
                     let mut parts = result.content.into_iter().map(|part| match part {
                         ToolResultContent::Text(text) => Ok(json!({"type":"input_text", "text":text.text})),
                         ToolResultContent::Json { value } => Ok(json!({"type":"input_text", "text":value.to_string()})),

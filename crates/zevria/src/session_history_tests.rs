@@ -108,7 +108,7 @@ async fn unsupported_child_prevents_terminal_root_repair_but_acp_skips_the_child
         )],
     );
     let mut original = std::fs::read(&root).unwrap();
-    original.extend_from_slice(b"{\"type\":\"message\",\"role\":");
+    original.extend_from_slice(br#"{"type":"commit","events":["#);
     std::fs::write(&root, &original).unwrap();
     let children = transcript::subsessions_dir(fixture.directory.path(), "children");
     let mut child = TranscriptWriter::create_with_id(&children, "valid-child").unwrap();

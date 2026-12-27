@@ -14,10 +14,13 @@ use zevria_transcript::transcript::{Conversation, TranscriptItem};
 #[derive(Clone, Copy)]
 pub(in crate::session) enum HistoryView<'a> {
     Committed,
-    Prospective(&'a [TranscriptItem]),
+    Prospective(zevria_transcript::Items<'a>),
 }
 impl<'a> HistoryView<'a> {
-    pub(in crate::session) fn items(self, conversation: &'a Conversation) -> &'a [TranscriptItem] {
+    pub(in crate::session) fn items(
+        self,
+        conversation: &'a Conversation,
+    ) -> zevria_transcript::Items<'a> {
         match self {
             Self::Committed => conversation.items(),
             Self::Prospective(items) => items,
@@ -67,7 +70,10 @@ impl RequestPlan {
 /// rendered allow-list. Recover that session policy from the durable records,
 /// including declarations before checkpoints. Only the tool window rotates;
 /// do not put the historical name back in `TurnPolicy` or the registry.
-fn legacy_policy_tail(policy: &TurnPolicy, items: &[TranscriptItem]) -> Option<&'static str> {
+fn legacy_policy_tail(
+    policy: &TurnPolicy,
+    items: zevria_transcript::Items<'_>,
+) -> Option<&'static str> {
     if policy.scope != policy.model_role.name() {
         return None;
     }

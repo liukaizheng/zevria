@@ -38,9 +38,7 @@ fn local_display_diagnostics_leave_model_result_bytes_unchanged() {
     ] {
         assert_eq!(slot.metadata.outcome, outcome);
         assert_eq!(slot.metadata.diagnostic.as_deref(), Some(diagnostic));
-        let UserContent::ToolResult(result) = slot.result else {
-            panic!("tool result");
-        };
+        let result = slot.result;
         assert_eq!(result.content, vec![ToolResultContent::text(original)]);
         let wire = serde_json::to_value(result).unwrap();
         assert!(wire.get("diagnostic").is_none());

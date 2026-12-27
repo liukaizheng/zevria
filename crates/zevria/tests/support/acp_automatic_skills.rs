@@ -202,12 +202,11 @@ fn actual_builtin_lifecycle_preserves_prefix_and_pins_across_override_disable_an
     assert_eq!(enables, [&DirectiveContent::skill(pin)]);
     let applications = committed
         .iter()
-        .flat_map(|item| match item {
-            TranscriptItem::ToolResults {
-                skill_applications, ..
-            } => skill_applications.as_slice(),
-            _ => &[],
+        .filter_map(|item| match item {
+            TranscriptItem::ToolResults(results) => Some(results.skills()),
+            _ => None,
         })
+        .flatten()
         .map(|call| &call.application)
         .collect::<Vec<_>>();
     assert_eq!(
@@ -530,12 +529,9 @@ fn actual_mcp_setup_is_pinned_by_model_and_explicit_invocations_in_separate_sess
                 TranscriptItem::SkillInvocation(invocation) if session == &explicit => {
                     vec![invocation.application()]
                 }
-                TranscriptItem::ToolResults {
-                    skill_applications, ..
-                } if session == &scripted => skill_applications
-                    .iter()
-                    .map(|call| &call.application)
-                    .collect(),
+                TranscriptItem::ToolResults(results) if session == &scripted => {
+                    results.skills().map(|call| &call.application).collect()
+                }
                 _ => Vec::new(),
             })
             .collect::<Vec<_>>();

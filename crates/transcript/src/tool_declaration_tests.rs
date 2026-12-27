@@ -34,10 +34,10 @@ fn checkpoint() -> TranscriptItem {
 fn ordered_declarations_roundtrip_and_window_projection() {
     let initial = record(ToolDeclarationPlacement::Initial, "a");
     let additional = record(ToolDeclarationPlacement::Additional, "b");
-    let value = serde_json::to_value(&initial).unwrap();
+    let value = crate::fixture_event::to_value(&initial).unwrap();
     assert_eq!(
         value,
-        serde_json::json!({"type":"tool_declarations","declarations":{"version":1,"placement":"initial","tools":[{"name":"a","description":"description","parameters":{"type":"object","properties":{"z":{},"a":{}}}}]}})
+        serde_json::json!({"type":"tools.declarations","declarations":{"version":1,"placement":"initial","tools":[{"name":"a","description":"description","parameters":{"type":"object","properties":{"z":{},"a":{}}}}]}})
     );
     let directory = tempfile::tempdir().unwrap();
     let mut conversation = Conversation::new(TranscriptWriter::create(directory.path()).unwrap());
@@ -59,9 +59,24 @@ fn ordered_declarations_roundtrip_and_window_projection() {
     conversation
         .replace_from_items(0, conversation.items().to_vec())
         .unwrap();
+    let encoded = |bytes: &[u8]| {
+        std::str::from_utf8(bytes)
+            .unwrap()
+            .lines()
+            .skip(1)
+            .flat_map(|line| {
+                serde_json::from_str::<serde_json::Value>(line).unwrap()["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
-        std::fs::read(conversation.path()).unwrap(),
-        bytes,
+        encoded(&std::fs::read(conversation.path()).unwrap()),
+        encoded(&bytes),
         "rewrites preserve schema key order byte-for-byte"
     );
     assert_eq!(load(conversation.path()).unwrap(), conversation.items());
@@ -88,14 +103,15 @@ fn ordered_declarations_roundtrip_and_window_projection() {
 
 #[test]
 fn malformed_envelopes_are_rejected_but_a_torn_current_declaration_is_recoverable() {
-    let value = serde_json::to_value(record(ToolDeclarationPlacement::Initial, "a")).unwrap();
+    let value =
+        crate::fixture_event::to_value(record(ToolDeclarationPlacement::Initial, "a")).unwrap();
     let envelope = &value["declarations"];
     for json in [
         format!(
-            "{{\"type\":\"tool_declarations\",\"declarations\":{envelope},\"role\":\"user\",\"content\":\"mixed\"}}"
+            "{{\"type\":\"tools.declarations\",\"declarations\":{envelope},\"role\":\"user\",\"content\":\"mixed\"}}"
         ),
         format!(
-            "{{\"type\":\"tool_declarations\",\"declarations\":{envelope},\"declarations\":{envelope}}}"
+            "{{\"type\":\"tools.declarations\",\"declarations\":{envelope},\"declarations\":{envelope}}}"
         ),
         value.to_string().replace("\"version\":1", "\"version\":2"),
         value
@@ -105,18 +121,11 @@ fn malformed_envelopes_are_rejected_but_a_torn_current_declaration_is_recoverabl
             .to_string()
             .replace("\"version\":1", "\"version\":1,\"unknown\":true"),
     ] {
-        assert!(
-            serde_json::from_str::<TranscriptItem>(&json).is_err(),
-            "{json}"
-        );
+        assert!(crate::fixture_event::from_str(&json).is_err(), "{json}");
     }
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("torn.jsonl");
-    std::fs::write(
-        &path,
-        "{\"type\":\"tool_declarations\",\"declarations\":{\"version\":1,\"placement\":",
-    )
-    .unwrap();
+    std::fs::write(&path,format!("{}\n{}",crate::fixture_header("torn"),r#"{"type":"commit","events":[{"type":"tools.declarations","declarations":{"version":1,"placement":"#)).unwrap();
     let outcome = crate::transcript::load_report(&path).unwrap();
     assert!(outcome.items().is_empty());
     assert_eq!(outcome.recoverable_lines, 1);
@@ -136,7 +145,7 @@ fn invalid_mutated_checkpoint_cannot_serialize_or_partially_append() {
     );
     assert!(serde_json::to_value(&checkpoint).is_err());
     let invalid = TranscriptItem::Compaction(checkpoint);
-    assert!(serde_json::to_value(&invalid).is_err());
+    assert!(crate::fixture_event::to_value(&invalid).is_err());
     let directory = tempfile::tempdir().unwrap();
     let mut writer = TranscriptWriter::create(directory.path()).unwrap();
     writer

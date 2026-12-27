@@ -151,16 +151,16 @@ fn build_restore_and_all_terminal_outcomes_keep_workspace_correlation() {
         let mut input = restoration(vec![
             TranscriptItem::Message(Message::user("launch")),
             TranscriptItem::Message(build_assistant()),
-            TranscriptItem::ToolResults {
-                skill_applications: Vec::new(),
-                message: tool_result_message(
+            TranscriptItem::fixture_results(
+                tool_result_message(
                     "fc-build",
                     Some("build"),
                     "launch_subtasks",
                     "PRIVATE REPORT",
                 ),
-                metadata: vec![metadata],
-            },
+                vec![metadata],
+                Vec::new(),
+            ),
         ]);
         input.model_profiles.push((
             ModelRole::Builder,
@@ -228,9 +228,8 @@ fn descriptorless_failed_build_rows_use_argument_kind_without_inventing_a_child(
     app.restore(vec![
         TranscriptItem::Message(Message::user("launch")),
         TranscriptItem::Message(build_assistant()),
-        TranscriptItem::ToolResults {
-            skill_applications: Vec::new(),
-            message: tool_result_message(
+        TranscriptItem::fixture_results(
+            tool_result_message(
                 "fc-build",
                 Some("build"),
                 "launch_subtasks",
@@ -239,13 +238,14 @@ fn descriptorless_failed_build_rows_use_argument_kind_without_inventing_a_child(
                     "x".repeat(500)
                 ),
             ),
-            metadata: vec![
+            vec![
                 unlaunched_metadata("build", ToolCallOutcome::Error).with_diagnostic(format!(
                     "workspace overlaps reserved directory {}",
                     "x".repeat(500)
                 )),
             ],
-        },
+            Vec::new(),
+        ),
     ]);
     let rendered = rendered_text(&mut app, 100, 20);
     assert!(rendered.contains("subtask launch ✗ · workspace overlaps reserved"));

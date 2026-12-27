@@ -394,18 +394,21 @@ pub enum UserContent {
     Text(Text),
     Image(Image),
     Document(Document),
-    ToolResult(ToolResult),
+    ToolResult(std::sync::Arc<ToolResult>),
     Audio(Value),
     Video(Value),
 }
 impl UserContent {
     pub fn tool_result(call: CallId, name: ToolName, content: Vec<ToolResultContent>) -> Self {
-        Self::ToolResult(ToolResult {
-            call,
-            name,
-            content,
-            is_error: false,
-        })
+        Self::ToolResult(
+            ToolResult {
+                call,
+                name,
+                content,
+                is_error: false,
+            }
+            .into(),
+        )
     }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -514,7 +517,10 @@ impl Message {
     }
     pub fn tool_results(results: Vec<ToolResult>) -> Self {
         Self::User {
-            content: results.into_iter().map(UserContent::ToolResult).collect(),
+            content: results
+                .into_iter()
+                .map(|result| UserContent::ToolResult(result.into()))
+                .collect(),
         }
     }
 

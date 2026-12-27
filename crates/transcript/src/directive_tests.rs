@@ -58,15 +58,11 @@ fn call() -> TranscriptItem {
     ))
 }
 fn result() -> TranscriptItem {
-    TranscriptItem::ToolResults {
-        message: Message::tool_result(
-            zevria_foundation::message::CallId::from_wire("pending"),
-            zevria_foundation::message::ToolName::new("command").expect("nonempty tool name"),
-            "done",
-        ),
-        metadata: vec![],
-        skill_applications: vec![],
-    }
+    TranscriptItem::Message(Message::tool_result(
+        zevria_foundation::message::CallId::from_wire("pending"),
+        zevria_foundation::message::ToolName::new("command").expect("nonempty tool name"),
+        "done",
+    ))
 }
 
 #[test]
@@ -75,7 +71,7 @@ fn skill_directives_and_provider_content_round_trip_and_reject_tampering() {
     let mut writer = TranscriptWriter::create(directory.path()).unwrap();
     let mut items = vec![header(), invocation()];
     for item in [body(), revoke()] {
-        let value = serde_json::to_value(&item).unwrap();
+        let value = crate::fixture_event::to_value(&item).unwrap();
         let record = &value["directive"];
         assert_eq!(value.as_object().unwrap().len(), 2);
         assert_eq!(record.as_object().unwrap().len(), 2);
@@ -84,7 +80,7 @@ fn skill_directives_and_provider_content_round_trip_and_reject_tampering() {
             zevria_instructions::directive::INSTRUCTION_VERSION
         );
         assert!(record.get("text").is_none());
-        let restored: TranscriptItem = serde_json::from_value(value).unwrap();
+        let restored: TranscriptItem = crate::fixture_event::from_value(value).unwrap();
         assert_eq!(restored, item);
         items.push(item.clone());
         writer.rewrite(&items).unwrap();
@@ -104,7 +100,9 @@ fn skill_directives_and_provider_content_round_trip_and_reject_tampering() {
         };
         directive.text.push_str("tampered");
         assert!(directive.validate().is_err());
-        assert!(serde_json::to_value(TranscriptItem::Directive(directive.clone())).is_err());
+        assert!(
+            crate::fixture_event::to_value(TranscriptItem::Directive(directive.clone())).is_err()
+        );
         assert!(
             ModelRequestItem::DeveloperInstruction(&directive)
                 .to_owned_item()
@@ -129,10 +127,8 @@ fn skill_directives_and_provider_content_round_trip_and_reject_tampering() {
     assert!(ModelRequestItem::message(&raw).to_owned_item().is_err());
     assert!(serde_json::to_value(OwnedModelRequestItem::message(raw)).is_err());
     assert!(
-        serde_json::from_value::<TranscriptItem>(
-            serde_json::json!({"role":"system","content":"raw"})
-        )
-        .is_err()
+        crate::fixture_event::from_value(serde_json::json!({"role":"system","content":"raw"}))
+            .is_err()
     );
 }
 
@@ -150,9 +146,9 @@ fn persisted_directive_bodies_and_digests_must_match_their_full_pins() {
         ("body", serde_json::json!("Tampered canonical body")),
         ("digest", serde_json::to_value(different.digest()).unwrap()),
     ] {
-        let mut value = serde_json::to_value(body()).unwrap();
+        let mut value = crate::fixture_event::to_value(body()).unwrap();
         value["directive"]["payload"][field] = changed;
-        let directive: TranscriptItem = serde_json::from_value(value).unwrap();
+        let directive: TranscriptItem = crate::fixture_event::from_value(value).unwrap();
         let items = vec![invocation(), directive];
         let error = replay_directives(&items).unwrap_err();
         assert!(
@@ -172,11 +168,11 @@ fn persisted_directive_bodies_and_digests_must_match_their_full_pins() {
 fn unsupported_directive_envelopes_are_never_repaired_away() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("invalid-directive.jsonl");
-    let leading = serde_json::to_string(&invocation()).unwrap();
-    let valid = serde_json::to_value(body()).unwrap();
+    let leading = crate::fixture_event::to_string(&invocation()).unwrap();
+    let valid = crate::fixture_event::to_value(body()).unwrap();
     let mut old_version = valid.clone();
     old_version["directive"]["version"] = serde_json::json!(2);
-    let error = serde_json::from_value::<TranscriptItem>(old_version.clone()).unwrap_err();
+    let error = crate::fixture_event::from_value(old_version.clone()).unwrap_err();
     assert!(
         error
             .to_string()
@@ -185,7 +181,7 @@ fn unsupported_directive_envelopes_are_never_repaired_away() {
     let mut previous_version = valid.clone();
     previous_version["directive"]["version"] = serde_json::json!(4);
     assert!(
-        serde_json::from_value::<TranscriptItem>(previous_version.clone())
+        crate::fixture_event::from_value(previous_version.clone())
             .unwrap_err()
             .to_string()
             .contains("unsupported directive version; start a fresh session")
@@ -208,7 +204,7 @@ fn unsupported_directive_envelopes_are_never_repaired_away() {
         sidecar,
         retired,
     ] {
-        assert!(serde_json::from_value::<TranscriptItem>(value.clone()).is_err());
+        assert!(crate::fixture_event::from_value(value.clone()).is_err());
         let record = value.to_string();
         for tail in [record.clone(), format!("{record}\n")] {
             let original = format!("{leading}\n{tail}");
@@ -238,28 +234,32 @@ fn unsupported_directive_envelopes_are_never_repaired_away() {
 fn incomplete_trailing_skill_directives_are_recoverable_without_losing_pins() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("directive-tail.jsonl");
-    let leading = serde_json::to_string(&invocation()).unwrap();
+    let leading = format!(
+        "{}\n{}",
+        crate::fixture_header("directive-tail"),
+        crate::fixture_commit(&[invocation()])
+    );
     for item in [body(), revoke()] {
-        let record = serde_json::to_string(&item).unwrap();
+        let record = crate::fixture_event::to_string(&item).unwrap();
         for tail in [
-            r#"{"type":"directive","directive":"#,
-            r#"{"type":"directive","directive":{"version":1,"payload":"#,
+            r#"{"type":"instruction.update","directive":"#,
+            r#"{"type":"instruction.update","directive":{"version":1,"payload":"#,
             &record[..record.len() - 3],
             &record[..record.len() - 1],
         ] {
-            let original = format!("{leading}\n{tail}");
+            let original = format!("{leading}\n{}{}", r#"{"type":"commit","events":["#, tail);
             std::fs::write(&path, &original).unwrap();
             let outcome = load_report(&path).unwrap();
             outcome.ensure_resumable().unwrap();
             assert_eq!(outcome.items(), &[invocation()]);
-            assert_eq!(outcome.source_lines, vec![1]);
+            assert_eq!(outcome.source_lines, vec![2]);
             assert_eq!(outcome.recoverable_lines, 1);
             assert_eq!(outcome.diagnostics.len(), 1);
             assert_eq!(
                 outcome.diagnostics[0].kind,
                 TranscriptDamage::IncompleteTail
             );
-            assert_eq!(outcome.diagnostics[0].line, Some(2));
+            assert_eq!(outcome.diagnostics[0].line, Some(3));
             assert_eq!(replay_active_skills(outcome.items()).unwrap().len(), 1);
             assert!(
                 replay_directives(outcome.items())
@@ -433,7 +433,7 @@ fn pin_only_replay_does_not_acquire_directive_requirements() {
 fn incomplete_authority_records_never_authorize_destructive_crash_recovery() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("authority.jsonl");
-    let leading = serde_json::to_string(&header()).unwrap();
+    let leading = crate::fixture_event::to_string(&header()).unwrap();
     for tail in [
         "{\"zevria_instruction_prefix\":",
         "{\"zevria_directive\":{\"instruction\":",

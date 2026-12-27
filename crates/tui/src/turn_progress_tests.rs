@@ -1087,15 +1087,11 @@ fn restore_counts_typed_anchors_and_canonical_responses_not_metadata_or_projecti
             "command",
             json!({}),
         )])),
-        TranscriptItem::ToolResults {
-            message: Message::tool_result(
-                zevria_foundation::message::CallId::from_wire("a"),
-                zevria_foundation::message::ToolName::new("command").expect("nonempty tool name"),
-                "result",
-            ),
-            metadata: Vec::new(),
-            skill_applications: Vec::new(),
-        },
+        TranscriptItem::Message(Message::tool_result(
+            zevria_foundation::message::CallId::from_wire("a"),
+            zevria_foundation::message::ToolName::new("command").expect("nonempty tool name"),
+            "result",
+        )),
         TranscriptItem::Message(Message::tool_result(
             zevria_foundation::message::CallId::from_wire("b"),
             zevria_foundation::message::ToolName::new("command").expect("nonempty tool name"),

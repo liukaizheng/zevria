@@ -77,12 +77,15 @@ pub struct ToolWindow<'a> {
 
 /// The current window begins just after the latest checkpoint. Validation of
 /// record sequencing is performed by the instruction replay reducer on load.
-fn window_records(items: &[TranscriptItem]) -> impl Iterator<Item = &ToolDeclarationRecord> {
+fn window_records<'a>(
+    items: impl Into<crate::Items<'a>>,
+) -> impl Iterator<Item = &'a ToolDeclarationRecord> {
+    let items = items.into();
     let start = items
         .iter()
         .rposition(|item| matches!(item, TranscriptItem::Compaction(_)))
         .map_or(0, |index| index + 1);
-    items[start..].iter().filter_map(|item| match item {
+    items.range(start..).iter().filter_map(|item| match item {
         TranscriptItem::ToolDeclarations(record) => Some(record.as_ref()),
         _ => None,
     })
@@ -90,13 +93,15 @@ fn window_records(items: &[TranscriptItem]) -> impl Iterator<Item = &ToolDeclara
 
 /// Effective declarations in registration order, not sorted by tool name.
 /// An empty Initial is distinct from a window that has not been opened yet.
-pub fn folded_tool_window(items: &[TranscriptItem]) -> Option<ToolDeclarations> {
+pub fn folded_tool_window<'a>(items: impl Into<crate::Items<'a>>) -> Option<ToolDeclarations> {
+    let items = items.into();
     let mut records = window_records(items);
     let initial = &records.next()?.tools;
     Some(initial.fold(records.map(|record| &record.tools)))
 }
 
-pub fn tool_window(items: &[TranscriptItem]) -> ToolWindow<'_> {
+pub fn tool_window<'a>(items: impl Into<crate::Items<'a>>) -> ToolWindow<'a> {
+    let items = items.into();
     let mut window = ToolWindow::default();
     for record in window_records(items) {
         if record.placement == ToolDeclarationPlacement::Initial {

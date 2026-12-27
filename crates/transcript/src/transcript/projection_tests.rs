@@ -82,7 +82,7 @@ fn plan_records_round_trip_and_only_handoffs_are_model_visible_and_compactable()
             .collect::<Vec<_>>(),
         vec![handoff.prompt]
     );
-    let ready = serde_json::to_value(&loaded[2]).expect("serialize Ready");
+    let ready = crate::fixture_event::to_value(&loaded[2]).expect("serialize Ready");
     assert_eq!(ready["plan"]["artifact"]["markdown"], artifact.markdown);
     assert!(ready.get("role").is_none());
 

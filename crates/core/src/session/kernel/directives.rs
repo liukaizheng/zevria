@@ -151,9 +151,9 @@ impl<P: ModelProvider> SessionEngine<P> {
     }
 
     #[cfg(test)]
-    pub(in crate::session) fn instruction_updates(
+    pub(in crate::session) fn instruction_updates<'a>(
         &self,
-        source: &[TranscriptItem],
+        source: impl Into<zevria_transcript::Items<'a>>,
         policy: &TurnPolicy,
         active: &ActiveSkills,
     ) -> anyhow::Result<Vec<TranscriptItem>> {

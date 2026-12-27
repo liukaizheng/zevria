@@ -806,7 +806,9 @@ async fn assert_admission_after_recovery(retry_succeeded: bool, failed_prompts: 
         ))
         .unwrap()
     };
-    let path = directory.path().join("copy.jsonl");
+    let copy = directory.path().join("copy");
+    std::fs::create_dir(&copy).unwrap();
+    let path = copy.join(live.conversation.path().file_name().unwrap());
     std::fs::copy(live.conversation.path(), &path).unwrap();
     let mut resumed = recovery_engine(
         ScriptedProvider::new([]),

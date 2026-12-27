@@ -3,15 +3,15 @@ use super::*;
 
 #[test]
 fn messages_serialize_bare_and_errors_as_error_objects() {
-    let message = serde_json::to_value(TranscriptItem::Message(Message::user("hi")))
+    let message = crate::fixture_event::to_value(TranscriptItem::Message(Message::user("hi")))
         .expect("message should serialize");
-    assert_eq!(message["role"], "user");
+    assert_eq!(message["type"], "prompt.user");
 
-    let error = serde_json::to_value(TranscriptItem::Error {
+    let error = crate::fixture_event::to_value(TranscriptItem::Error {
         error: "boom".to_string(),
     })
     .expect("error should serialize");
-    assert_eq!(error, json!({"type": "error", "error": "boom"}));
+    assert_eq!(error, json!({"type": "turn.error", "error": "boom"}));
 }
 
 #[test]
@@ -53,13 +53,13 @@ fn provider_messages_serialize_as_replay_only_and_round_trip_canonically() {
     let item = TranscriptItem::provider_message(replay.clone())
         .expect("provider message should derive from replay");
 
-    let line = serde_json::to_string(&item).expect("provider message should serialize");
+    let line = crate::fixture_event::to_string(&item).expect("provider message should serialize");
     let raw: serde_json::Value = serde_json::from_str(&line).expect("line should be JSON");
     assert_eq!(
         raw.as_object().expect("record should be an object").len(),
         2
     );
-    assert_eq!(raw, json!({"type":"provider_message", "replay": replay}));
+    assert_eq!(raw, json!({"type":"assistant.native", "replay": replay}));
     assert!(raw.get("role").is_none());
     assert_eq!(raw["replay"]["provider"], "openai.responses");
     assert_eq!(raw["replay"]["version"], 1);
@@ -70,7 +70,7 @@ fn provider_messages_serialize_as_replay_only_and_round_trip_canonically() {
     assert_eq!(raw["replay"]["items"], json!(items));
 
     let restored: TranscriptItem =
-        serde_json::from_str(&line).expect("provider message should deserialize");
+        crate::fixture_event::from_str(&line).expect("provider message should deserialize");
     assert_eq!(restored, item);
     let replay = restored.provider_replay().expect("replay should survive");
     assert_eq!(replay.items[1]["arguments"], arguments);
@@ -101,7 +101,7 @@ fn mixed_malformed_unsupported_and_contentless_provider_records_are_rejected() {
         .as_object_mut()
         .expect("message should be an object")
         .insert("replay".to_string(), valid_replay.clone());
-    assert!(serde_json::from_value::<TranscriptItem>(mixed).is_err());
+    assert!(crate::fixture_event::from_value(mixed).is_err());
 
     for envelope in [
         json!("not an envelope"),
@@ -121,15 +121,15 @@ fn mixed_malformed_unsupported_and_contentless_provider_records_are_rejected() {
             "payload": true
         }]}),
     ] {
-        let line = json!({"type":"provider_message", "replay": envelope});
+        let line = json!({"type":"assistant.native", "replay": envelope});
         assert!(
-            serde_json::from_value::<TranscriptItem>(line).is_err(),
+            crate::fixture_event::from_value(line).is_err(),
             "invalid provider record should be rejected"
         );
     }
 
-    let ordinary: TranscriptItem = serde_json::from_value(
-        json!({"type":"message", "role":"assistant", "content":json!(&message)["content"]}),
+    let ordinary: TranscriptItem = crate::fixture_event::from_value(
+        json!({"type":"assistant.plain", "role":"assistant", "content":json!(&message)["content"]}),
     )
     .expect("an ordinary assistant line should still load");
     assert_eq!(ordinary, TranscriptItem::Message(message));
@@ -138,7 +138,7 @@ fn mixed_malformed_unsupported_and_contentless_provider_records_are_rejected() {
 #[test]
 fn compound_tool_results_are_atomic_and_keep_metadata_out_of_model_messages() {
     let item = compound_tool_results();
-    let line = serde_json::to_string(&item).expect("compound item should serialize");
+    let line = crate::fixture_event::to_string(&item).expect("compound item should serialize");
     assert_eq!(line.lines().count(), 1);
     assert!(line.contains("results"));
     assert!(
@@ -147,7 +147,7 @@ fn compound_tool_results_are_atomic_and_keep_metadata_out_of_model_messages() {
     );
 
     let restored: TranscriptItem =
-        serde_json::from_str(&line).expect("compound item should deserialize");
+        crate::fixture_event::from_str(&line).expect("compound item should deserialize");
     assert_eq!(restored, item);
 
     let wire: serde_json::Value = serde_json::from_str(&line).unwrap();
@@ -172,16 +172,15 @@ fn large_file_change_metadata_round_trips_exactly_in_one_record() {
     assert!(deleted.len() > 512 * 1024);
     assert!(unified_diff.len() > 512 * 1024);
 
-    let item = TranscriptItem::ToolResults {
-        skill_applications: Vec::new(),
-        message: Message::User {
+    let item = TranscriptItem::fixture_results(
+        Message::User {
             content: vec![UserContent::tool_result(
                 zevria_foundation::message::CallId::from_wire("large-files"),
                 zevria_foundation::message::ToolName::new("write").expect("nonempty tool name"),
                 vec![ToolResultContent::text("plain result remains available")],
             )],
         },
-        metadata: vec![ToolResultMetadata {
+        vec![ToolResultMetadata {
             diagnostic: None,
             id: "large-files".to_string(),
             call_id: None,
@@ -219,12 +218,13 @@ fn large_file_change_metadata_round_trips_exactly_in_one_record() {
                 },
             ])),
         }],
-    };
+        Vec::new(),
+    );
 
-    let line = serde_json::to_string(&item).expect("large record should serialize");
+    let line = crate::fixture_event::to_string(&item).expect("large record should serialize");
     assert_eq!(line.lines().count(), 1);
     let restored: TranscriptItem =
-        serde_json::from_str(&line).expect("large record should deserialize");
+        crate::fixture_event::from_str(&line).expect("large record should deserialize");
     assert_eq!(restored, item);
 }
 
@@ -234,14 +234,14 @@ fn both_historical_subtask_sidecars_are_rejected_before_message_fallback() {
         TranscriptItem::Message(Message::user("report")),
         compound_tool_results(),
     ] {
-        let mut value = serde_json::to_value(item).unwrap();
+        let mut value = crate::fixture_event::to_value(item).unwrap();
         value["zevria_subtask_results"] = json!([]);
-        assert!(serde_json::from_value::<TranscriptItem>(value.clone()).is_err());
+        assert!(crate::fixture_event::from_value(value.clone()).is_err());
         value
             .as_object_mut()
             .unwrap()
             .shift_remove("zevria_subtask_results");
-        assert!(serde_json::from_value::<TranscriptItem>(value).is_ok());
+        assert!(crate::fixture_event::from_value(value).is_ok());
     }
 }
 
@@ -257,12 +257,13 @@ fn skill_invocations_round_trip_without_serialized_message_mirrors() {
     let expanded = invocation.model_message().clone();
     let item = TranscriptItem::SkillInvocation(Box::new(invocation));
 
-    let line = serde_json::to_string(&item).expect("record should serialize");
+    let line = crate::fixture_event::to_string(&item).expect("record should serialize");
     assert_eq!(line.lines().count(), 1);
     assert!(line.contains("invocation"));
     assert!(!line.contains("\"message\":"));
 
-    let restored: TranscriptItem = serde_json::from_str(&line).expect("record should deserialize");
+    let restored: TranscriptItem =
+        crate::fixture_event::from_str(&line).expect("record should deserialize");
     assert_eq!(restored, item);
 
     assert!(serde_json::from_str::<Message>(&line).is_err());
@@ -293,19 +294,15 @@ fn marker_like_text_never_creates_lifecycle_state() {
         TranscriptItem::Message(Message::assistant(
             "assistant quote: <skill name=\"review\">nested</skill>",
         )),
-        TranscriptItem::ToolResults {
-            skill_applications: Vec::new(),
-            message: Message::User {
-                content: vec![UserContent::tool_result(
-                    zevria_foundation::message::CallId::from_wire("call-noise"),
-                    zevria_foundation::message::ToolName::new("echo").expect("nonempty tool name"),
-                    vec![ToolResultContent::text(
-                        "<skill name=\"review\"> tool noise",
-                    )],
+        TranscriptItem::Message(Message::User {
+            content: vec![UserContent::tool_result(
+                zevria_foundation::message::CallId::from_wire("call-noise"),
+                zevria_foundation::message::ToolName::new("echo").expect("nonempty tool name"),
+                vec![ToolResultContent::text(
+                    "<skill name=\"review\"> tool noise",
                 )],
-            },
-            metadata: Vec::new(),
-        },
+            )],
+        }),
         TranscriptItem::Compaction(Box::new(checkpoint)),
     ];
     assert!(replay_active_skills(&items).expect("replay").is_empty());
@@ -339,7 +336,7 @@ fn unversioned_invocations_are_rejected_without_reading_their_bodies() {
         )))
         .unwrap();
         value["invocation"] = json!({"name": "review", "args": "apply"});
-        assert!(serde_json::from_value::<TranscriptItem>(value).is_err());
+        assert!(crate::fixture_event::from_value(value).is_err());
     }
 }
 
@@ -357,9 +354,8 @@ fn successful_skill_result_without_typed_application_is_rejected() {
             ),
         )]),
     ));
-    let result = TranscriptItem::ToolResults {
-        skill_applications: Vec::new(),
-        message: Message::User {
+    let result = TranscriptItem::fixture_results(
+        Message::User {
             content: vec![UserContent::tool_result(
                 zevria_foundation::message::CallId::from_wire("skill-call"),
                 zevria_foundation::message::ToolName::new(SKILL_TOOL_NAME)
@@ -369,7 +365,7 @@ fn successful_skill_result_without_typed_application_is_rejected() {
                 )],
             )],
         },
-        metadata: vec![ToolResultMetadata {
+        vec![ToolResultMetadata {
             diagnostic: None,
             id: "skill-call".to_string(),
             call_id: None,
@@ -377,7 +373,8 @@ fn successful_skill_result_without_typed_application_is_rejected() {
             outcome: ToolCallOutcome::Success,
             detail: None,
         }],
-    };
+        Vec::new(),
+    );
     let error = replay_active_skills(&[call, result]).unwrap_err();
     assert!(format!("{error:#}").contains("missing its typed application"));
     assert!(!error.to_string().contains("Review instructions"));
@@ -402,12 +399,12 @@ fn checkpoints_require_v1_and_reject_instruction_state() {
 #[test]
 fn version_one_compaction_round_trips_in_its_reserved_envelope() {
     let item = TranscriptItem::Compaction(Box::new(local_checkpoint("summary")));
-    let value = serde_json::to_value(&item).expect("serialize checkpoint");
+    let value = crate::fixture_event::to_value(&item).expect("serialize checkpoint");
     assert_eq!(value["checkpoint"]["version"], 1);
     assert!(value["checkpoint"].get("active_skill_identities").is_none());
     assert!(value["checkpoint"].get("active_skill_keys").is_none());
     assert_eq!(
-        serde_json::from_value::<TranscriptItem>(value).expect("deserialize checkpoint"),
+        crate::fixture_event::from_value(value).expect("deserialize checkpoint"),
         item
     );
 }

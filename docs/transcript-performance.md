@@ -4,6 +4,66 @@ The current append-batch, dispatch/projection, streaming, and single-load resume
 changes are documented in [session-lifecycle-performance.md](session-lifecycle-performance.md).
 The historical measurements below are unchanged.
 
+## ZT3 measurement boundaries
+
+Hot forks share immutable commit blocks and the reducer state at the cut.
+Native safety checks, model identity, projection and per-thread runtimes still
+cost time and memory. Cold family loading decodes each referenced generation
+once and shares equal cuts. Normal root appends do not discover children; the
+first save stores frozen metadata and local commits. Rewrites can require linear
+I/O and extra temporary space for the maximum referenced prefix. This does not
+promise fewer network bytes or a better provider cache hit rate. Do not use
+historical tables as ZT3 benchmarks.
+
+### Local Side Chat comparison (macOS arm64)
+
+Each cell below is **pre-ZT3 → reviewed ZT3**, the median of three separate
+release processes per version on the same machine, alternating run order. The
+baseline used an isolated source export of `7d9adc2` with a temporary adapter
+for the same synthetic workloads. It loads the parent cut from JSONL, checks
+native safety, validates the expanded fork, clones/revalidates it for actor
+installation and persists inherited items. Old family loading reads the root
+and each self-contained child serially. This compares storage and replay, not
+concurrent host scheduling or the UI. It does not measure network latency or
+provider cache hits. Timings are totals across all threads in a cell.
+
+| Workload | Sides / cuts | Fork ms | First ms | Reopen ms | Family ms | Edit ms | Child bytes | RSS MiB |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Plain 10 | 0 | – | – | – | 0.13 → 0.26 | 7.89 → 6.82 | 0 → 0 | 3.4 → 4.1 |
+| Plain 10 | 1 | 0.09 → 0.02 | 7.83 → 7.88 | 0.09 → 0.09 | 0.09 → 0.23 | 7.73 → 18.61 | 2669 → 709 | 3.7 → 4.5 |
+| Plain 10 | 10 same | 1.05 → 0.15 | 79.32 → 74.53 | 0.79 → 1.38 | 0.62 → 1.43 | 7.53 → 20.19 | 26690 → 7090 | 4.3 → 5.0 |
+| Plain 10 | 10 distinct | 1.16 → 0.15 | 72.52 → 79.51 | 1.35 → 0.71 | 1.12 → 1.03 | 8.48 → 20.20 | 30069 → 7094 | 4.5 → 5.0 |
+| Replay 1000 | 0 | – | – | – | 6.38 → 7.38 | 9.90 → 8.80 | 0 → 0 | 84.5 → 110.4 |
+| Replay 1000 | 1 | 6.17 → 0.19 | 29.45 → 16.57 | 6.33 → 0.07 | 11.99 → 7.52 | 8.41 → 35.45 | 12549306 → 713 | 135.5 → 134.8 |
+| Replay 1000 | 10 same | 61.45 → 1.85 | 287.09 → 164.78 | 55.62 → 0.26 | 71.60 → 8.03 | 6.70 → 36.39 | 125493060 → 7130 | 596.3 → 135.5 |
+| Replay 1000 | 10 distinct | 61.08 → 2.01 | 279.53 → 169.31 | 55.28 → 0.26 | 71.51 → 10.22 | 8.92 → 39.53 | 125496435 → 7130 | 596.3 → 135.4 |
+| Images 100 | 0 | – | – | – | 0.73 → 0.78 | 8.22 → 8.20 | 0 → 0 | 5.4 → 6.6 |
+| Images 100 | 1 | 0.89 → 0.04 | 8.15 → 6.87 | 1.02 → 0.08 | 1.80 → 1.06 | 8.17 → 19.70 | 60879 → 711 | 6.5 → 6.9 |
+| Images 100 | 10 same | 11.50 → 0.38 | 77.03 → 71.33 | 12.50 → 0.57 | 10.81 → 2.69 | 8.29 → 19.17 | 608790 → 7110 | 14.9 → 7.1 |
+| Images 100 | 10 distinct | 14.20 → 0.70 | 80.25 → 73.92 | 13.27 → 0.83 | 13.51 → 3.79 | 8.16 → 20.45 | 612165 → 7110 | 15.1 → 7.2 |
+| Mixed 100 | 0 | – | – | – | 1.12 → 1.13 | 7.97 → 7.85 | 0 → 0 | 8.9 → 10.1 |
+| Mixed 100 | 1 | 1.04 → 0.02 | 8.83 → 6.86 | 0.88 → 0.08 | 1.46 → 1.12 | 7.51 → 20.86 | 617503 → 711 | 11.9 → 10.4 |
+| Mixed 100 | 10 same | 8.41 → 0.08 | 98.17 → 77.62 | 6.63 → 0.47 | 7.25 → 2.05 | 8.58 → 22.30 | 6175030 → 7110 | 38.6 → 10.5 |
+| Mixed 100 | 10 distinct | 16.32 → 0.28 | 257.05 → 77.67 | 10.57 → 1.16 | 9.96 → 3.40 | 25.50 → 22.67 | 6178405 → 7110 | 39.6 → 11.2 |
+
+Run `cargo bench -p zevria-core --features test-support --bench transcript`
+for the ZT3 matrix. Set `ZEVRIA_SIDE_MATRIX_CELL=replay/1000/10/false` to
+isolate a cell (workload / requested facts / threads / distinct cuts). Peak
+RSS was measured with `/usr/bin/time -l` on the built binary, not Cargo. It
+includes fixture creation, retained conversations and the high-water mark of
+subsequent loads and rewrites. The replay and mixed payloads use 8192 bytes;
+images use small synthetic 8×8 rasters. The OS page cache is not flushed.
+
+Fork includes obtaining and checking the cut. First includes installing the
+fork, building model identity and committing the first prompt. Reopen reloads
+local records using the held validated cut in ZT3. Family is a fresh read-only
+preflight without reuse of live actors. Child bytes are measured before edit,
+excluding the parent and any subsequent snapshot. Edit includes archiving the
+longest referenced cut. The long-replay case shows the trade-off: much smaller
+child writes and cheaper reopens, but extra time at rewrite. Small histories
+may use more memory or take longer. These samples are not confidence intervals;
+filesystem contention especially affects publication measurements.
+
 ## Current response-attempt ownership
 
 The response-attempt migration removes successful display checkpoints, links and

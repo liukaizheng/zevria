@@ -69,10 +69,10 @@ struct OpenedStorage<'a> {
     restored_side_chats: Vec<crate::side_chats::Restore>,
 }
 impl OpenedStorage<'_> {
-    fn original_items(&self) -> &[TranscriptItem] {
+    fn original_items(&self) -> transcript::Items<'_> {
         self.loaded
             .as_ref()
-            .map_or(self.initial_items.as_slice(), TranscriptLoadOutcome::items)
+            .map_or((&self.initial_items).into(), TranscriptLoadOutcome::items)
     }
 }
 
@@ -173,7 +173,6 @@ async fn resolve<'a>(
         (path, models)
     });
     let resume = start.resume_path().map(Path::to_path_buf);
-    let linked_resume = matches!(start, SessionStart::ResumeWithCommand { .. });
     let (workspace, directory, refreshed_models) =
         tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
             let workspace = if workspace_is_canonical {
@@ -183,9 +182,12 @@ async fn resolve<'a>(
             };
             let directory = sessions_dir(&workspace, profile);
             if let Some(path) = resume {
-                if profile.is_worker() || linked_resume {
+                {
+                    let parent = path.parent().context("missing transcript directory")?;
                     anyhow::ensure!(
-                        path.parent() == Some(directory.as_path()),
+                        std::fs::symlink_metadata(parent)?.is_dir()
+                            && std::fs::symlink_metadata(&directory)?.is_dir()
+                            && parent.canonicalize()? == directory.canonicalize()?,
                         if profile.is_worker() {
                             "worker transcript must be in the ensemble-sessions namespace"
                         } else {
@@ -193,12 +195,7 @@ async fn resolve<'a>(
                         }
                     );
                 }
-                let metadata = if linked_resume {
-                    std::fs::symlink_metadata(&path)
-                } else {
-                    std::fs::metadata(&path)
-                }
-                .with_context(|| {
+                let metadata = std::fs::symlink_metadata(&path).with_context(|| {
                     format!("failed to inspect session transcript at {}", path.display())
                 })?;
                 anyhow::ensure!(
@@ -230,7 +227,15 @@ async fn resolve<'a>(
                     }
                 })?
                 .to_string();
-            (id, path.to_path_buf())
+            // A caller may have supplied e.g. sessions/subdir/../id.jsonl.
+            // Use the workspace namespace, not the caller's spelling, for
+            // the lease, family preflight, writer and eventual cleanup.
+            anyhow::ensure!(
+                path.extension().is_some_and(|ext| ext == "jsonl"),
+                "expected a .jsonl session transcript"
+            );
+            let path = directory.join(format!("{id}.jsonl"));
+            (id, path)
         }
         None => {
             let id = transcript::pick_session_id();
@@ -255,19 +260,21 @@ async fn open_storage(
     include_children: bool,
 ) -> anyhow::Result<OpenedStorage<'_>> {
     let lease = prepare_session_lease(&resolved.path).await?;
-    let loaded = if resolved.start.resume_path().is_some() {
+    let (loaded, sides) = if resolved.start.resume_path().is_some() {
         let path = resolved.path.clone();
-        Some(
-            tokio::task::spawn_blocking(move || transcript::load_report(&path))
-                .await
-                .context(if resolved.profile.is_worker() {
-                    "worker transcript loader failed"
-                } else {
-                    "transcript loader failed"
-                })??,
-        )
+        let worker = resolved.profile.is_worker();
+        let (outcome, sides) = tokio::task::spawn_blocking(move || {
+            if worker {
+                Ok((transcript::load_report(&path)?, Vec::new()))
+            } else {
+                transcript::load_family(&path)
+            }
+        })
+        .await
+        .context("transcript family preflight failed")??;
+        (Some(outcome), sides)
     } else {
-        None
+        (None, Vec::new())
     };
     anyhow::ensure!(
         !loaded.as_ref().is_some_and(|outcome| matches!(
@@ -305,12 +312,11 @@ async fn open_storage(
                 Some(outcome) => {
                     let children = transcript::subsessions_dir(&resolved.workspace, &resolved.id);
                     let agents = agent_runs_dir(&resolved.workspace, &resolved.id);
-                    let (normal, sides) = tokio::join!(
-                        preflight_restoration(&children, &agents, outcome.items()),
-                        super::restore::side_chats(&resolved.workspace, &resolved.id),
-                    );
-                    restored_side_chats = sides?;
-                    normal?
+                    restored_side_chats = sides
+                        .into_iter()
+                        .map(crate::side_chats::restored)
+                        .collect::<anyhow::Result<_>>()?;
+                    preflight_restoration(&children, &agents, outcome.items()).await?
                 }
                 None => (Vec::new(), Vec::new()),
             }
@@ -518,9 +524,9 @@ fn startup_preflight(storage: &OpenedStorage<'_>, provider: &ProviderRouter) -> 
     notices
 }
 
-fn startup_assessments<'a>(
+fn startup_assessments<'a, 'h>(
     provider: &impl zevria_session_api::ModelProvider,
-    items: &[TranscriptItem],
+    items: impl Into<transcript::Items<'h>>,
     profiles: impl IntoIterator<Item = &'a zevria_foundation::ModelProfileRef>,
 ) -> std::collections::BTreeMap<
     zevria_foundation::ModelProfileRef,
@@ -541,9 +547,15 @@ fn startup_assessments<'a>(
 async fn prepare_writer(
     storage: &mut OpenedStorage<'_>,
 ) -> anyhow::Result<(TranscriptWriter, Option<TranscriptLoadOutcome>)> {
+    let lease = storage.lease.clone();
     match storage.loaded.take() {
         Some(outcome) => tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-            Ok((TranscriptWriter::append_loaded(&outcome)?, Some(outcome)))
+            let _lease = lease;
+            let writer = TranscriptWriter::append_loaded(&outcome)?;
+            if let Err(error) = outcome.reclaim_orphans(&writer) {
+                tracing::warn!(%error,"leaving orphan snapshots in place");
+            }
+            Ok((writer, Some(outcome)))
         })
         .await
         .context(if storage.resolved.profile.is_worker() {
@@ -840,6 +852,7 @@ fn spawn(storage: OpenedStorage<'_>, built: BuiltEngine) -> anyhow::Result<Start
                 rx,
                 event_tx.clone(),
                 crate::side_chats::SideChatServices {
+                    lease: lease.clone(),
                     workspace: resolved.workspace.clone(),
                     profiles: models.routing.catalog().cloned().collect(),
                     models: models.selections.clone(),

@@ -598,12 +598,15 @@ fn canonical_result(id: &str, provider: &str) -> UserContent {
     let AssistantContent::ToolCall(call) = canonical_call(id, provider) else {
         unreachable!()
     };
-    UserContent::ToolResult(ToolResult {
-        call: call.id,
-        is_error: false,
-        name: call.function.name,
-        content: vec![ToolResultContent::text("result 雪🚀".repeat(1000))],
-    })
+    UserContent::ToolResult(
+        ToolResult {
+            call: call.id,
+            is_error: false,
+            name: call.function.name,
+            content: vec![ToolResultContent::text("result 雪🚀".repeat(1000))],
+        }
+        .into(),
+    )
 }
 fn native_call(id: &str, handle: &str) -> Value {
     json!({"type":"function_call", "id":id, "call_id":handle, "name":"command", "arguments":"{}", "status":"completed", "opaque_extra":{"signature":"unaltered"}})
@@ -705,12 +708,16 @@ fn reused_handles_and_malformed_correlations_match_real_projection() {
         "outstanding reused handle is ambiguous"
     );
     let orphan = vec![OwnedModelRequestItem::message(Message::User {
-        content: vec![UserContent::ToolResult(ToolResult {
-            call: CallId::from_wire("missing"),
-            is_error: false,
-            name: zevria_foundation::message::ToolName::new("command").expect("nonempty tool name"),
-            content: vec![ToolResultContent::text("orphan")],
-        })],
+        content: vec![UserContent::ToolResult(
+            ToolResult {
+                call: CallId::from_wire("missing"),
+                is_error: false,
+                name: zevria_foundation::message::ToolName::new("command")
+                    .expect("nonempty tool name"),
+                content: vec![ToolResultContent::text("orphan")],
+            }
+            .into(),
+        )],
     })];
     let (boundary, projection) = analyze(&orphan);
     assert!(boundary.is_err() && projection.is_err());

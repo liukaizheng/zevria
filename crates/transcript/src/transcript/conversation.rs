@@ -1,5 +1,6 @@
 //! Transcript conversation responsibilities.
 use super::header::is_leading_metadata;
+use super::history::{History, Items};
 use super::item::TranscriptItem;
 use super::load::TranscriptLoadOutcome;
 use super::projection::is_compaction_prompt_item;
@@ -31,7 +32,7 @@ use super::test_prelude::*;
 /// blank lines), unless completed work is retained under degraded persistence.
 /// Required conversational changes install memory only after publication.
 pub struct Conversation {
-    items: Vec<TranscriptItem>,
+    items: History,
     pub(super) writer: TranscriptWriter,
     pub(super) persistence_error: Option<String>,
     replay: Result<crate::ValidatedSessionReplay, crate::SessionReplayError>,
@@ -41,6 +42,8 @@ pub struct Conversation {
     latest_compaction_index: Option<usize>,
     has_real_user_prompt: bool,
     has_conversation_item: bool,
+    trusted_source: bool,
+    prior_cut: Option<crate::ValidatedSessionReplay>,
     rewrite_generation: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
 }
 
@@ -51,11 +54,22 @@ pub struct AttemptCheckpointWriter<'a> {
     writer: &'a mut TranscriptWriter,
     persistence_error: &'a mut Option<String>,
     records: Vec<crate::IncompleteResponse>,
+    prefix: Option<&'a crate::InstructionReplayState>,
 }
 
 impl AttemptCheckpointWriter<'_> {
     pub fn append(&mut self, record: crate::IncompleteResponse) -> anyhow::Result<()> {
         self.writer.ensure_writable()?;
+        anyhow::ensure!(
+            !self
+                .prefix
+                .is_some_and(|s| s.has_attempt(&record.attempt_id))
+                && !self
+                    .records
+                    .iter()
+                    .any(|r| r.attempt_id == record.attempt_id),
+            "duplicate incomplete response attempt_id"
+        );
         let result = if let Some(error) = &self.persistence_error {
             Err(anyhow::anyhow!(
                 "session transcript persistence is degraded: {error}"
@@ -81,16 +95,16 @@ impl AttemptCheckpointWriter<'_> {
 /// Created and consumed synchronously inside Conversation. Neither arbitrary
 /// records nor detached replay facts can enter the validated persistence path.
 struct PreparedChange {
-    items: Vec<TranscriptItem>,
+    items: History,
     replay: crate::ValidatedSessionReplay,
-    suffix: usize,
 }
 
 impl Conversation {
     /// Begin an empty conversation logging to `writer`.
     pub fn new(writer: TranscriptWriter) -> Self {
         Self {
-            items: Vec::new(),
+            trusted_source: writer.durable_facts == 0,
+            items: History::default(),
             writer,
             persistence_error: None,
             replay: Ok(crate::ValidatedSessionReplay::default()),
@@ -101,6 +115,7 @@ impl Conversation {
             has_real_user_prompt: false,
             has_conversation_item: false,
             rewrite_generation: None,
+            prior_cut: None,
         }
     }
 
@@ -113,10 +128,11 @@ impl Conversation {
     ) -> anyhow::Result<Self> {
         outcome.ensure_resumable()?;
         anyhow::ensure!(
-            writer.path() == outcome.path,
+            writer.path() == outcome.path && writer.header == outcome.header,
             "loaded transcript does not belong to this writer"
         );
         let mut conversation = Self::new(writer);
+        conversation.trusted_source = true;
         conversation.items = outcome.items;
         conversation.replay = Ok(outcome
             .replay
@@ -125,14 +141,81 @@ impl Conversation {
         Ok(conversation)
     }
 
-    pub fn adopt_validated(
+    pub fn install_fork(&mut self, fork: &super::ValidatedFork) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.is_pending() && self.items.len() == 0,
+            "fork requires an empty writer"
+        );
+        fork.header.check(self.path())?;
+        self.writer.header = fork.header.clone();
+        self.writer.inherited_bytes = fork.durable_bytes;
+        self.items = fork.items.clone();
+        self.replay = Ok(fork.replay.clone());
+        self.rebuild_input_identity();
+        Ok(())
+    }
+
+    pub fn parent_prefix(&self) -> Option<super::ParentPrefix> {
+        if !self.trusted_source
+            || self.writer.is_read_only()
+            || (!self.is_pending() && self.writer.durable_facts != self.items.len())
+            || self.writer.header.scope != super::disk::Scope::Root
+            || self.persistence_error.is_some()
+        {
+            return None;
+        }
+        let replay = self.replay().ok()?;
+        let (len, state) = if self.is_pending() {
+            (0, Default::default())
+        } else {
+            let len = replay.instructions.fork_cursor().0;
+            let state = if len == self.items.len() {
+                replay.clone()
+            } else {
+                self.prior_cut.clone()?
+            };
+            (len, state)
+        };
+        if !self.items().safe_cut(len) {
+            return None;
+        }
+        let mut prefix =
+            super::ParentPrefix::new(self.writer.header.clone(), self.items.prefix(len), state);
+        prefix.durable_bytes = self.writer.durable_bytes;
+        Some(prefix)
+    }
+
+    // Keep the exact reducer state before an outstanding call, not the much
+    // later state of the parent while its tools are running.
+    fn remember_cut(
+        &mut self,
+        start: usize,
+        old: &crate::ValidatedSessionReplay,
+        next: &crate::ValidatedSessionReplay,
+    ) {
+        let cut = next.instructions.fork_cursor().0;
+        if cut == self.items.len() {
+            self.prior_cut = None;
+        } else if cut == start {
+            self.prior_cut = Some(old.clone());
+        } else if cut > start {
+            self.prior_cut = old
+                .clone()
+                .apply_suffix(self.items().range(start..cut))
+                .ok();
+        }
+    }
+
+    pub fn adopt_items(
         &mut self,
         items: Vec<TranscriptItem>,
-        replay: crate::ValidatedSessionReplay,
-    ) {
-        self.items = items;
+    ) -> Result<(), crate::SessionReplayError> {
+        let replay = crate::validate_session_replay(&items)?;
+        self.trusted_source = self.is_pending();
+        self.items = items.into();
         self.replay = Ok(replay);
         self.rebuild_input_identity();
+        Ok(())
     }
 
     /// Synthetic historical/invalid-evidence injection. Production startup uses
@@ -140,7 +223,7 @@ impl Conversation {
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn adopt_persisted(&mut self, items: Vec<TranscriptItem>) {
-        self.items = items;
+        self.items = items.into();
         self.replay = crate::validate_session_replay(&self.items);
         self.rebuild_input_identity();
     }
@@ -156,6 +239,12 @@ impl Conversation {
     }
 
     fn rebuild_input_identity(&mut self) {
+        self.prior_cut = self.replay().ok().and_then(|state| {
+            let cut = state.instructions.fork_cursor().0;
+            (cut < self.items.len())
+                .then(|| crate::replay::validate_replay(self.items().range(..cut), true).ok())
+                .flatten()
+        });
         self.latest_compaction_index = None;
         self.has_compaction_prompt = false;
         self.has_real_user_prompt = false;
@@ -204,7 +293,10 @@ impl Conversation {
             self.rebuild_model_identity();
             return;
         }
-        self.has_images |= self.items[start..]
+        self.has_images |= self
+            .items
+            .view()
+            .range(start..)
             .iter()
             .filter_map(TranscriptItem::model_request_item)
             .filter_map(ModelRequestItem::message_ref)
@@ -212,7 +304,9 @@ impl Conversation {
         if let Some(identity) = &mut self.input_identity
             && identity
                 .extend(
-                    self.items[start..]
+                    self.items
+                        .view()
+                        .range(start..)
                         .iter()
                         .filter_map(TranscriptItem::model_request_item),
                 )
@@ -226,14 +320,17 @@ impl Conversation {
         self.input_appended(start);
         let prefix = std::mem::replace(&mut self.replay, Ok(Default::default()));
         self.replay = prefix.and_then(|prefix| {
-            prefix
-                .apply_suffix(&self.items[start..])
-                .or_else(|_| crate::validate_session_replay(&self.items))
+            let next = prefix
+                .clone()
+                .apply_suffix(self.items.view().range(start..))
+                .or_else(|_| crate::validate_session_replay(&self.items))?;
+            self.remember_cut(start, &prefix, &next);
+            Ok(next)
         });
     }
 
-    pub fn items(&self) -> &[TranscriptItem] {
-        &self.items
+    pub fn items(&self) -> Items<'_> {
+        self.items.view()
     }
 
     pub fn session_models(&self) -> Option<&SessionModels> {
@@ -271,10 +368,7 @@ impl Conversation {
         self.replay()?.instructions.ensure_metadata_boundary()?;
         if self.writer.is_pending() {
             self.writer.validate_record(&item)?;
-        } else if let Err(error) = self
-            .writer
-            .append_records(std::slice::from_ref(&item), true)
-        {
+        } else if let Err(error) = self.writer.append_records(std::slice::from_ref(&item)) {
             // A rollback or pre-write failure leaves the selected value and
             // durable prefix unchanged. Only an ambiguous append requires repair.
             if error.is::<super::writer::IndeterminateAppend>() {
@@ -313,8 +407,12 @@ impl Conversation {
         if mode.is_some() {
             self.ensure_metadata_writable()?;
         }
+        anyhow::ensure!(
+            index.is_none() || self.writer.header.scope != super::disk::Scope::SideChat,
+            "Side Chat cannot edit inherited history"
+        );
         if index.is_none() {
-            let prefix = self.replay()?;
+            let prefix = self.replay()?.clone();
             if let Some(mode) =
                 mode.filter(|mode| Some(*mode) != prefix.instructions.persisted_mode())
             {
@@ -333,19 +431,22 @@ impl Conversation {
                 Err(_) => {
                     // Preserve independent full-replay error classification on rejection.
                     let start = self.items.len();
-                    self.items.extend(records.iter().cloned());
+                    self.items.commit(records.clone());
                     let result = crate::validate_session_replay(&self.items);
                     self.items.truncate(start);
                     result?
                 }
             };
-            let batch = records.len() > 1 || mode.is_some();
-            self.push_required_batch_impl(records, false, batch)?;
+            let old = prefix.clone();
+            let start = self.items.len();
+            self.push_required_batch_impl(records, false)?;
+            self.remember_cut(start, &old, &replay);
             self.replay = Ok(replay);
             return Ok(());
         }
 
-        let mut items = self.items[..end].to_vec();
+        let mut items = self.items.prefix(end);
+        let mut suffix = Vec::new();
         let retained_models = items.iter().rev().find_map(|item| match item {
             TranscriptItem::SessionModels(models) => Some(models.as_ref()),
             _ => None,
@@ -354,7 +455,7 @@ impl Conversation {
             .session_models()
             .filter(|models| Some(*models) != retained_models)
         {
-            items.push(TranscriptItem::SessionModels(Box::new(models.clone())));
+            suffix.push(TranscriptItem::SessionModels(Box::new(models.clone())));
         }
         let retained_mode = items.iter().rev().find_map(|item| match item {
             TranscriptItem::SessionMode(mode) => Some(*mode),
@@ -364,22 +465,22 @@ impl Conversation {
             .or(self.replay()?.instructions.persisted_mode())
             .filter(|mode| Some(*mode) != retained_mode)
         {
-            items.push(TranscriptItem::SessionMode(mode));
+            suffix.push(TranscriptItem::SessionMode(mode));
         }
-        items.extend(records);
+        suffix.extend(records);
+        items.commit(suffix);
         let replay = crate::validate_session_replay(&items)?;
-        self.persist_prepared_change(PreparedChange {
-            items,
-            replay,
-            suffix: end,
-        })
+        self.persist_prepared_change(PreparedChange { items, replay })
     }
 
     fn persist_prepared_change(&mut self, change: PreparedChange) -> anyhow::Result<()> {
         self.ensure_durable()?;
         self.invalidate_fork_generation();
-        self.writer.persist_edit(&change.items, change.suffix)?;
-        self.adopt_validated(change.items, change.replay);
+        self.writer.persist_edit(&change.items)?;
+        self.trusted_source = true;
+        self.items = change.items;
+        self.replay = Ok(change.replay);
+        self.rebuild_input_identity();
         Ok(())
     }
 
@@ -398,17 +499,17 @@ impl Conversation {
                 writer: &mut self.writer,
                 persistence_error: &mut self.persistence_error,
                 records: Vec::new(),
+                prefix: self.replay.as_ref().ok().map(|s| &s.instructions),
             },
         )
     }
 
     pub fn install_attempt_checkpoints(&mut self, records: Vec<crate::IncompleteResponse>) {
         let start = self.items.len();
-        self.items.extend(
-            records
-                .into_iter()
-                .map(|record| TranscriptItem::IncompleteResponse(Box::new(record))),
-        );
+        for record in records {
+            self.items
+                .push(TranscriptItem::IncompleteResponse(Box::new(record)));
+        }
         self.replay_appended(start);
     }
 
@@ -429,7 +530,7 @@ impl Conversation {
     #[doc(hidden)]
     pub fn latest_compaction(&self) -> Option<(usize, &CompactionCheckpoint)> {
         let index = self.latest_compaction_index?;
-        let TranscriptItem::Compaction(checkpoint) = &self.items[index] else {
+        let TranscriptItem::Compaction(checkpoint) = self.items.view().get(index).unwrap() else {
             unreachable!()
         };
         Some((index, checkpoint))
@@ -455,7 +556,7 @@ impl Conversation {
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn push_required(&mut self, item: TranscriptItem) -> anyhow::Result<()> {
-        self.push_required_batch_impl(vec![item], true, false)
+        self.push_required_batch_impl(vec![item], true)
     }
 
     /// Legacy fixture append for a group of pre-effect records. Production
@@ -464,14 +565,13 @@ impl Conversation {
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn push_required_batch(&mut self, new_items: Vec<TranscriptItem>) -> anyhow::Result<()> {
-        self.push_required_batch_impl(new_items, true, true)
+        self.push_required_batch_impl(new_items, true)
     }
 
     fn push_required_batch_impl(
         &mut self,
         new_items: Vec<TranscriptItem>,
         replay: bool,
-        batch: bool,
     ) -> anyhow::Result<()> {
         self.writer.ensure_writable()?;
         if new_items.is_empty() {
@@ -480,7 +580,7 @@ impl Conversation {
         self.ensure_durable()?;
         let start = self.items.len();
         let pending = self.writer.is_pending();
-        self.items.extend(new_items);
+        self.items.commit(new_items);
         let result = if pending {
             if replay {
                 self.writer.persist_unprepared(&self.items)
@@ -488,7 +588,8 @@ impl Conversation {
                 self.writer.persist_records(&self.items)
             }
         } else {
-            self.writer.append_records(&self.items[start..], batch)
+            self.writer
+                .append_records(self.items.view().range(start..).commits().next().unwrap())
         };
         if let Err(error) = result {
             self.items.truncate(start);
@@ -510,7 +611,7 @@ impl Conversation {
     /// truthful, mark the writer degraded, and require a full repair before
     /// any further pre-effect work starts.
     pub fn push_completed(&mut self, item: TranscriptItem) -> anyhow::Result<()> {
-        self.push_completed_batch_impl(vec![item], false)
+        self.push_completed_batch_impl(vec![item])
     }
 
     /// Atomically persist several records for work that has already completed.
@@ -519,22 +620,34 @@ impl Conversation {
     /// ensuring a successful crash boundary can expose either every record or
     /// none of them.
     pub fn push_completed_batch(&mut self, new_items: Vec<TranscriptItem>) -> anyhow::Result<()> {
-        self.push_completed_batch_impl(new_items, true)
+        self.push_completed_batch_impl(new_items)
     }
 
-    fn push_completed_batch_impl(
-        &mut self,
-        new_items: Vec<TranscriptItem>,
-        batch: bool,
-    ) -> anyhow::Result<()> {
+    fn push_completed_batch_impl(&mut self, new_items: Vec<TranscriptItem>) -> anyhow::Result<()> {
         self.writer.ensure_writable()?;
         if new_items.is_empty() {
             return Ok(());
         }
+        let pending = self.writer.is_pending();
+        // This path retains completed work even on a failed write. Reject
+        // invalid request ownership before it can become degraded history.
+        // Pending sessions already validate the whole proposal below.
+        if !pending
+            && new_items.iter().any(|item| {
+                matches!(
+                    item,
+                    TranscriptItem::RequestPrompt { .. } | TranscriptItem::RequestDirective(_)
+                )
+            })
+        {
+            self.replay()?
+                .instructions
+                .clone()
+                .apply_suffix(&new_items)?;
+        }
         let durable = self.ensure_durable();
         let start = self.items.len();
-        let pending = self.writer.is_pending();
-        self.items.extend(new_items);
+        self.items.commit(new_items);
         if pending {
             if let Err(error) = crate::validate_session_replay(&self.items) {
                 self.items.truncate(start);
@@ -553,7 +666,8 @@ impl Conversation {
             if pending {
                 self.writer.persist_records(&self.items)
             } else {
-                self.writer.append_records(&self.items[start..], batch)
+                self.writer
+                    .append_records(self.items.view().range(start..).commits().next().unwrap())
             }
         });
         self.replay_appended(start);
@@ -584,6 +698,7 @@ impl Conversation {
             self.persistence_error = Some(format!("{error:#}"));
             return Err(error);
         }
+        self.trusted_source = true;
         self.persistence_error = None;
         Ok(true)
     }
@@ -637,7 +752,7 @@ impl Conversation {
         self.ensure_durable()?;
         let index = index.max(self.leading_metadata_len());
         self.invalidate_fork_generation();
-        self.writer.persist_unprepared(&self.items[..index])?;
+        self.writer.persist_unprepared(&self.items.prefix(index))?;
         self.items.truncate(index);
         self.replay = crate::validate_session_replay(&self.items);
         self.rebuild_input_identity();
@@ -665,8 +780,8 @@ impl Conversation {
     ) -> anyhow::Result<()> {
         self.ensure_durable()?;
         let index = index.max(self.leading_metadata_len());
-        let mut replacement = self.items[..index].to_vec();
-        replacement.extend(new_items);
+        let mut replacement = self.items.prefix(index);
+        replacement.commit(new_items);
         self.invalidate_fork_generation();
         self.writer.persist_unprepared(&replacement)?;
         self.items = replacement;

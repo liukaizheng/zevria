@@ -4,9 +4,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use zevria_foundation::message::{
-    AssistantContent, AssistantMessage, Message, ToolResultContent, UserContent,
-};
+use zevria_foundation::message::{AssistantContent, AssistantMessage, Message, ToolResultContent};
 use zevria_foundation::{FileChange, SessionMode, ToolCallOutcome};
 use zevria_instructions::RequestDirectiveKind;
 use zevria_session_api::{
@@ -306,10 +304,11 @@ impl<P: ModelProvider> SessionEngine<P> {
     }
 }
 
-pub(in crate::session) fn latest_build_fix_state(
-    items: &[TranscriptItem],
+pub(in crate::session) fn latest_build_fix_state<'h>(
+    items: impl Into<zevria_transcript::Items<'h>>,
     implementation_id: PlanImplementationId,
 ) -> Option<ImplementationReviewFixState> {
+    let items = items.into();
     let (start, fix_id, review_id) =
         items
             .iter()
@@ -331,7 +330,7 @@ pub(in crate::session) fn latest_build_fix_state(
     // Fix starts under Build. Ordinary turn acceptance records its execution
     // mode before its prompt; idle selections do not themselves start a turn.
     let mut mode = SessionMode::Build;
-    for item in &items[start + 1..] {
+    for item in items.range(start + 1..) {
         if let TranscriptItem::SessionMode(selected) = item {
             mode = *selected;
             continue;
@@ -356,7 +355,7 @@ pub(in crate::session) fn latest_build_fix_state(
         let reply = match item {
             TranscriptItem::Error { .. }
             | TranscriptItem::IncompleteResponse(_)
-            | TranscriptItem::ToolResults { .. }
+            | TranscriptItem::ToolResults(_)
             | TranscriptItem::CommandJobNotice(_) => None,
             TranscriptItem::RequestDirective(d) if d.kind == RequestDirectiveKind::Correction => {
                 None
@@ -428,9 +427,10 @@ fn assistant_summary(message: &Message) -> String {
     )
 }
 
-pub(in crate::session) fn transcript_evidence(
-    items: &[TranscriptItem],
+pub(in crate::session) fn transcript_evidence<'h>(
+    items: impl Into<zevria_transcript::Items<'h>>,
 ) -> (Vec<String>, Vec<ExecutedCommandEvidence>) {
+    let items = items.into();
     let mut files = BTreeSet::new();
     let mut commands = Vec::new();
     let mut pending = HashMap::new();
@@ -450,10 +450,9 @@ pub(in crate::session) fn transcript_evidence(
             }
         }
         match item {
-            TranscriptItem::ToolResults {
-                metadata, message, ..
-            } => {
-                for result in metadata {
+            TranscriptItem::ToolResults(results) => {
+                for entry in results.entries() {
+                    let result = &entry.metadata;
                     if let Some(detail) = &result.detail {
                         for file in detail.file_changes() {
                             files.insert(file.path.to_string_lossy().into_owned());
@@ -477,31 +476,13 @@ pub(in crate::session) fn transcript_evidence(
                     {
                         continue;
                     }
-                    let output = match message {
-                        Message::User { content } => content
-                            .iter()
-                            .find_map(|block| match block {
-                                UserContent::ToolResult(tool)
-                                    if tool.call.to_string() == result.id =>
-                                {
-                                    Some(
-                                        tool.content
-                                            .iter()
-                                            .filter_map(|block| match block {
-                                                ToolResultContent::Text(text) => {
-                                                    Some(text.text.as_str())
-                                                }
-                                                _ => None,
-                                            })
-                                            .collect::<Vec<_>>()
-                                            .join("\n"),
-                                    )
-                                }
-                                _ => None,
-                            })
-                            .unwrap_or_default(),
-                        _ => String::new(),
-                    };
+                    let output = entry
+                        .result
+                        .content
+                        .iter()
+                        .filter_map(ToolResultContent::as_text)
+                        .collect::<Vec<_>>()
+                        .join("\n");
                     let job = result
                         .detail
                         .as_ref()

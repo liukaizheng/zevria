@@ -154,6 +154,54 @@ continuation installation. The feature-gated benchmarks measure these ownership
 boundaries; see [transcript-performance.md](transcript-performance.md). Owned
 request snapshots, frontend messages and continuation ledgers remain real costs.
 
+## ZT3 transcripts and Side Chat prefixes
+
+The first JSONL line is a `session` header (`format:3`, `sid`, `scope`). Each
+remaining line is one `commit` with nonempty ordered `events`. Both have a
+64 MiB physical bound. Request contracts live on owners; `request.boundary`
+is positional within that commit. There is no event address, parent pointer,
+sequence or commit chain. Profile provenance is in `assistant.native`, not the
+last `session.models` selection. ACP agent-run journals and implementation
+indexes have separate protocols. Shut down previous writers before cutover;
+there is no legacy reader or in-place migration.
+
+`TranscriptItem` is not independently serializable. `disk::v3` is the only
+persistent event codec. Capacity admission counts the same commit envelope,
+owner contract, boundary and newline that the writer emits. Each tool slot
+keeps its result, metadata and optional skill application in one entry. The
+model view shares immutable result content; display metadata is projected only
+for consumers that need it.
+
+`Conversation` owns validated state and immutable commit blocks. Borrowed ranges
+feed model projection, accounting and workflows. A checkpoint replaces only the
+model projection, not approval or execution evidence. A fork binds a safe cut,
+its reducers and frozen instructions/tools; neither a later tail nor a summary
+can confer permissions. The file stores only its suffix. `base` is `empty` with
+zero-turn metadata, or `parent_prefix` with root ID, generation and expanded
+fact count including metadata. Origin and boundary are synthesized. Only local
+items reach Side Chat presentation. Resume groups cuts by generation and checks
+all Side Chat dependencies before repair, including for ACP without child
+startup. On close, the supervisor keeps the validated generation and cut, not
+the local suffix. Reopening verifies the header and reduces the latest local
+commits. A failed incremental reduction runs independent full validation to
+preserve error precedence and report the original file, line and event.
+
+Appending does not change a root generation. Under the workspace lease, a
+per-root gate serializes first child publication and root replacement. Child
+headers are authoritative. Before replacing a referenced root, publish its
+maximum referenced prefix to `side-chats/<sid>/snapshots/<generation>.jsonl`.
+Late drafts may extend that file only after matching the shared portion. A
+missing or conflicting dependency fails closed. The files are **not** one
+atomic transaction: sync and publish the snapshot first, then rename the new
+root, keeping the open staged handle. Directory sync strengthens crash durability
+on Unix; on other platforms `sync_directory` is a no-op. A post-rename sync
+failure is a warning, not rollback. All staged publications, including implicit
+repairs and shutdown, hand off the Tokio multithreaded worker without detaching
+the writer or its lease. Ordinary edits never delete archives. Only writable
+startup, after preflight, may remove orphan generations or atomically shorten
+an oversized snapshot to the longest remaining committed reference.
+Back up the parent and its complete Side Chat directory together.
+
 ## Dependency direction
 
 The workspace has twenty-two packages, including the native desktop for macOS and x64 Windows.

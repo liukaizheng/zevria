@@ -735,7 +735,7 @@ fn tool_outputs(message: &Message) -> HashMap<String, &ToolResult> {
             let UserContent::ToolResult(result) = content else {
                 return None;
             };
-            Some((result.call.to_string(), result))
+            Some((result.call.to_string(), result.as_ref()))
         })
         .collect()
 }

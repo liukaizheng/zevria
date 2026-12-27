@@ -58,7 +58,7 @@ async fn synthesized_plan_review_reload_and_ordered_revision_keep_the_same_id() 
     assert!(!tail.iter().any(|item| item.plan_record().is_some()));
     assert_read_plan_results(
         tail.iter()
-            .find(|item| matches!(item, TranscriptItem::ToolResults { .. }))
+            .find(|item| matches!(item, TranscriptItem::ToolResults(_)))
             .unwrap(),
         &[&artifact.markdown],
     );
@@ -110,12 +110,13 @@ async fn synthesized_plan_review_reload_and_ordered_revision_keep_the_same_id() 
     let tail = editing.strip_prefix(&reviewed[..]).unwrap();
     let result = tail
         .iter()
-        .position(|item| matches!(item, TranscriptItem::ToolResults { .. }))
+        .position(|item| matches!(item, TranscriptItem::ToolResults(_)))
         .unwrap();
     assert_read_plan_results(&tail[result], &[&artifact.markdown, &first]);
-    let TranscriptItem::ToolResults { metadata, .. } = &tail[result] else {
+    let TranscriptItem::ToolResults(batch) = &tail[result] else {
         unreachable!()
     };
+    let metadata = batch.metadata().collect::<Vec<_>>();
     assert_eq!(
         metadata.iter().map(|meta| meta.outcome).collect::<Vec<_>>(),
         [
@@ -275,12 +276,12 @@ async fn read_then_create_always_starts_fresh_from_publication() {
                 .position(|item| item.plan_record() == Some(records[0]))
                 .unwrap();
             assert!(
-                matches!(&tail[start - 1], TranscriptItem::ToolResults { metadata, .. }
-                if metadata.last().is_some_and(|meta| meta.tool_name == CREATE_PLAN_TOOL_NAME && meta.outcome.is_success()))
+                matches!(&tail[start - 1], TranscriptItem::ToolResults(results)
+                if results.metadata().last().is_some_and(|meta| meta.tool_name == CREATE_PLAN_TOOL_NAME && meta.outcome.is_success()))
             );
             assert_read_plan_results(
                 tail.iter()
-                    .find(|item| matches!(item, TranscriptItem::ToolResults { .. }))
+                    .find(|item| matches!(item, TranscriptItem::ToolResults(_)))
                     .unwrap(),
                 &[&artifact.markdown],
             );
@@ -325,12 +326,13 @@ async fn unchanged_publication_submission_commits_no_draft_and_can_retry_after_f
         let items = validated_durable_items(&engine);
         let results = items[length..]
             .iter()
-            .position(|item| matches!(item, TranscriptItem::ToolResults { .. }))
+            .position(|item| matches!(item, TranscriptItem::ToolResults(_)))
             .unwrap()
             + length;
-        let TranscriptItem::ToolResults { metadata, .. } = &items[results] else {
+        let TranscriptItem::ToolResults(batch) = &items[results] else {
             unreachable!()
         };
+        let metadata = batch.metadata().collect::<Vec<_>>();
         assert_eq!(
             metadata.iter().map(|meta| meta.outcome).collect::<Vec<_>>(),
             [
@@ -422,16 +424,17 @@ async fn rejected_plan_calls_cannot_open_a_published_plan() {
     assert!(!tail.iter().any(|item| item.plan_record().is_some()));
     let results = tail
         .iter()
-        .filter(|item| matches!(item, TranscriptItem::ToolResults { .. }))
+        .filter(|item| matches!(item, TranscriptItem::ToolResults(_)))
         .collect::<Vec<_>>();
     assert_read_plan_results(results[0], &[&artifact.markdown]);
     for (result, expected) in results.into_iter().zip([
         [ToolCallOutcome::Error, ToolCallOutcome::Success],
         [ToolCallOutcome::Error, ToolCallOutcome::Denied],
     ]) {
-        let TranscriptItem::ToolResults { metadata, .. } = result else {
+        let TranscriptItem::ToolResults(batch) = result else {
             unreachable!()
         };
+        let metadata = batch.metadata().collect::<Vec<_>>();
         assert_eq!(
             metadata.iter().map(|meta| meta.outcome).collect::<Vec<_>>(),
             expected
@@ -509,7 +512,9 @@ async fn speculative_create_requires_a_valid_uncancelled_effect() {
         let metadata = tail
             .iter()
             .find_map(|item| match item {
-                TranscriptItem::ToolResults { metadata, .. } => Some(metadata),
+                TranscriptItem::ToolResults(results) => {
+                    Some(results.metadata().collect::<Vec<_>>())
+                }
                 _ => None,
             })
             .unwrap();
@@ -739,7 +744,9 @@ async fn another_synthesis_gets_a_fresh_working_copy_before_or_after_review() {
         let outcomes = tail
             .iter()
             .find_map(|item| match item {
-                TranscriptItem::ToolResults { metadata, .. } => Some(metadata),
+                TranscriptItem::ToolResults(results) => {
+                    Some(results.metadata().collect::<Vec<_>>())
+                }
                 _ => None,
             })
             .unwrap();
@@ -786,7 +793,7 @@ async fn replacing_review_or_edit_uses_only_the_retained_published_prefix() {
             let (events, mut receiver) = session_event_channel(128);
             prompt(&mut engine, &events, "replace this prompt").await;
             let index = engine.conversation.prompt_position(0).unwrap();
-            let before = engine.conversation.items()[..index].to_vec();
+            let before = engine.conversation.items().range(..index).to_vec();
             let command = match replacement {
                 "plan" => prompt_message_edit(0, "review instead", SessionMode::Plan),
                 "build" => prompt_message_edit(0, "discuss Build instead", SessionMode::Build),
@@ -837,7 +844,7 @@ async fn replacing_review_or_edit_uses_only_the_retained_published_prefix() {
                 if replacement == "plan" {
                     assert_read_plan_results(
                         tail.iter()
-                            .find(|item| matches!(item, TranscriptItem::ToolResults { .. }))
+                            .find(|item| matches!(item, TranscriptItem::ToolResults(_)))
                             .unwrap(),
                         &[&artifact.markdown],
                     );
@@ -1127,7 +1134,10 @@ async fn edited_prefix_compaction_preserves_its_working_copy_not_the_discarded_t
         .position(|item| item.message() == Some(&Message::user("editable later prompt")))
         .unwrap();
     let expected = replay_plan_state(
-        engine.conversation().items()[..index]
+        engine
+            .conversation()
+            .items()
+            .range(..index)
             .iter()
             .filter_map(TranscriptItem::plan_record),
     )
@@ -1261,7 +1271,7 @@ async fn checkpoints_preserve_ready_and_published_but_not_idle_or_resolved_plans
             assert_read_plan_results(
                 items
                     .iter()
-                    .find(|item| matches!(item, TranscriptItem::ToolResults { .. }))
+                    .find(|item| matches!(item, TranscriptItem::ToolResults(_)))
                     .unwrap(),
                 &[&markdown],
             );
@@ -1371,16 +1381,13 @@ mod failed_persistence {
         assert!(
             !durable
                 .iter()
-                .any(|item| matches!(item, TranscriptItem::ToolResults { .. }))
+                .any(|item| matches!(item, TranscriptItem::ToolResults(_)))
         );
-        let live = engine
-            .conversation
-            .items()
-            .strip_prefix(&durable[..])
-            .unwrap();
+        let all = engine.conversation.items().to_vec();
+        let live = all.strip_prefix(&durable[..]).unwrap();
         // Degradation retains the complete result batch, then records the turn failure.
         assert!(
-            matches!(live, [TranscriptItem::ToolResults { .. }, opening, saved, TranscriptItem::Error { .. }]
+            matches!(live, [TranscriptItem::ToolResults(_), opening, saved, TranscriptItem::Error { .. }]
                 if matches!((opening.plan_record(), saved.plan_record()),
                     (Some(PlanRecord::Started { id }), Some(PlanRecord::DraftSaved { draft })) if *id == draft.target.id)),
             "unexpected degraded tail: {live:?}"

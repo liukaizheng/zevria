@@ -49,8 +49,8 @@ async fn skill_batch_stages_pins_and_keeps_earlier_acceptance_when_later_capacit
     .await;
     assert_eq!(
         batch
-            .metadata
-            .iter()
+            .results
+            .metadata()
             .map(|entry| entry.outcome)
             .collect::<Vec<_>>(),
         [
@@ -61,22 +61,18 @@ async fn skill_batch_stages_pins_and_keeps_earlier_acceptance_when_later_capacit
             ToolCallOutcome::Error
         ]
     );
-    assert_eq!(batch.skill_applications.len(), 2);
+    assert_eq!(batch.results.skills().count(), 2);
     assert!(matches!(
-        batch.skill_applications[0].application,
+        batch.results.skills().next().unwrap().application,
         SkillApplication::Activate(_)
     ));
     assert!(matches!(
-        batch.skill_applications[1].application,
+        batch.results.skills().nth(1).unwrap().application,
         SkillApplication::Reapply(_)
     ));
     let mut items = engine.conversation.items().to_vec();
     items.push(TranscriptItem::Message(assistant));
-    items.push(TranscriptItem::ToolResults {
-        message: batch.message,
-        metadata: batch.metadata,
-        skill_applications: batch.skill_applications,
-    });
+    items.push(TranscriptItem::ToolResults(batch.results));
     assert_eq!(replay_active_skills(&items).unwrap(), one);
     SessionReplayError::validate(&items).unwrap();
     assert!(
@@ -120,10 +116,14 @@ async fn positional_skill_arguments_cannot_install_a_pin() {
     )
     .await;
     assert!(calls.lock().unwrap().is_empty());
-    assert!(batch.skill_applications.is_empty());
-    assert_eq!(batch.metadata[0].outcome, ToolCallOutcome::Error);
+    assert!(batch.results.skills().next().is_none());
+    assert_eq!(
+        batch.results.entries()[0].metadata.outcome,
+        ToolCallOutcome::Error
+    );
     assert!(
-        batch.metadata[0]
+        batch.results.entries()[0]
+            .metadata
             .diagnostic
             .as_deref()
             .unwrap()
@@ -131,11 +131,7 @@ async fn positional_skill_arguments_cannot_install_a_pin() {
     );
     let items = [
         TranscriptItem::Message(assistant),
-        TranscriptItem::ToolResults {
-            message: batch.message,
-            metadata: batch.metadata,
-            skill_applications: batch.skill_applications,
-        },
+        TranscriptItem::ToolResults(batch.results),
     ];
     assert!(replay_active_skills(&items).unwrap().is_empty());
 }
@@ -179,8 +175,11 @@ async fn skill_cancelled_before_execution_neither_submits_nor_pins() {
     )
     .await;
     assert!(calls.lock().unwrap().is_empty());
-    assert!(batch.skill_applications.is_empty());
-    assert_eq!(batch.metadata[0].outcome, ToolCallOutcome::Cancelled);
+    assert!(batch.results.skills().next().is_none());
+    assert_eq!(
+        batch.results.entries()[0].metadata.outcome,
+        ToolCallOutcome::Cancelled
+    );
 }
 
 struct CorruptSkillRequest;
@@ -237,10 +236,13 @@ async fn skill_engine_never_dispatches_or_trusts_tool_success_prose() {
             &gate,
         )
         .await;
-        assert_eq!(batch.metadata[0].outcome, ToolCallOutcome::Success);
-        assert_eq!(batch.skill_applications.len(), 1);
+        assert_eq!(
+            batch.results.entries()[0].metadata.outcome,
+            ToolCallOutcome::Success
+        );
+        assert_eq!(batch.results.skills().count(), 1);
         assert!(
-            !serde_json::to_string(&batch.message)
+            !serde_json::to_string(&batch.results.message())
                 .unwrap()
                 .contains("UNVALIDATED TOOL SUCCESS")
         );

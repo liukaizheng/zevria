@@ -178,7 +178,7 @@ resume, recovery, and troubleshooting. Common locations are:
 | --- | --- |
 | `~/.zevria/config.toml` and `~/.zevria/models.jsonc` | Settings, provider endpoints, and literal API credentials or local credential-helper commands/arguments (not generated keys). `ZEVRIA_CONFIG` selects another configuration file and its sibling `models.jsonc`. |
 | `<workspace>/.zevria/sessions/` | Root conversation history, submitted images, skill activation records, tool calls and results, model settings, and provider replay data. |
-| `<workspace>/.zevria/side-chats/` | Side Chat history, including the copied parent history, selected excerpts, submitted images, and provider replay data. |
+| `<workspace>/.zevria/side-chats/` | Frozen settings, parent-prefix references, local messages, excerpts, images, provider replay and shared snapshots of referenced parent history. |
 | `<workspace>/.zevria/subsessions/` and `<workspace>/.zevria/ensemble-sessions/` | Histories of delegated subtasks and native ensemble workers. |
 | `<workspace>/.zevria/agent-runs/` and `<workspace>/.zevria/plans/` | Ensemble evidence, worker journals and diagnostics, and generated plans. |
 | `<workspace>/.zevria/implementations/` | Plan-to-Build links, implementation reviews and fixes, file fingerprints, command evidence, and isolated fix transcripts. |
@@ -218,6 +218,20 @@ Saved conversation histories, worker artifacts, and the application log file do
 not have a general automatic age-based expiry. They may remain until you remove
 them. Summarizing model context or starting a new conversation does not erase
 previously saved history.
+
+Editing a parent can retain old messages (including tool results, images and
+provider data) in `side-chats/<root-id>/snapshots/`. Several Side Chats may
+need the same snapshot. These files are history, not disposable caches. Back up
+and restore the entire `side-chats/<root-id>/` directory together with
+`sessions/<root-id>.jsonl`; use the same access controls for both. A Side Chat
+file by itself is not a complete backup. Stop old writers before switching to
+ZT3. Older transcripts are neither read nor automatically converted.
+
+An interrupted first save of an older draft can leave extra parent history
+in a snapshot. After a successful dependency check, writable startup can
+remove unreferenced snapshots and trim unreferenced suffixes. Read-only
+inspection and failed checks do not perform this cleanup. This is not secure
+erasure and does not remove any referenced history.
 
 To delete Zevria's workspace history and generated artifacts, first stop **all
 sessions and workers using that workspace** and back up any state you want to

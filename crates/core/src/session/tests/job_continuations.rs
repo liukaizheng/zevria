@@ -209,10 +209,7 @@ async fn dispatch_boundary_delivers_once_after_complete_tool_batch_with_static_p
         .iter()
         .position(|i| matches!(i, TranscriptItem::CommandJobNotice(_)))
         .unwrap();
-    assert!(matches!(
-        items[index - 1],
-        TranscriptItem::ToolResults { .. }
-    ));
+    assert!(matches!(items[index - 1], TranscriptItem::ToolResults(_)));
     assert_eq!(
         items
             .iter()

@@ -645,7 +645,7 @@ async fn root_continues_same_socket_after_isolated_search_with_only_local_result
     let details = items
         .iter()
         .filter_map(|item| match item {
-            TranscriptItem::ToolResults { metadata, .. } => metadata[0].web_search(),
+            TranscriptItem::ToolResults(results) => results.entries()[0].metadata.web_search(),
             _ => None,
         })
         .collect::<Vec<_>>();

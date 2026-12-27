@@ -284,7 +284,7 @@ async fn empty_or_oversized_summary_installs_neither_checkpoint_nor_selection() 
                     ..
                 }
             ));
-            assert_eq!(&engine.conversation().items()[1..], original);
+            assert_eq!(engine.conversation().items().range(1..), original);
             assert!(
                 matches!(manage(&mut engine,Request::List { scope: Scope::SessionOnly,mode:SessionMode::Build}).await,Result::Catalog {current,..} if current.profile==a.profile)
             );
@@ -542,7 +542,7 @@ async fn maintenance_handles_cancellation_shutdown_and_never_queues_competing_ma
         }
         assert!(busy && cancelled);
         assert_eq!(
-            &transcript::load_report(&path).unwrap().items()[1..],
+            transcript::load_report(&path).unwrap().items().range(1..),
             original
         );
         server.abort();

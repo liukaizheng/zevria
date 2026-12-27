@@ -162,7 +162,7 @@ async fn scratch_prompt_skill_compact_quit_resume_and_submit_retains_pins_and_di
         .unwrap()
         .with_guidance_roots(old_roots);
         assert!(
-            std::fs::read(engine.conversation.path())
+            zevria_transcript::load(engine.conversation.path())
                 .unwrap()
                 .is_empty(),
             "instruction sets never create a record"
@@ -332,7 +332,7 @@ async fn resumed_session_reuses_the_pre_shutdown_prefix_after_tool_activation() 
             .unwrap();
         assert!(matches!(
             &items[directive_index - 1],
-            TranscriptItem::ToolResults { skill_applications, .. } if skill_applications.len() == 1
+            TranscriptItem::ToolResults(results) if results.skills().count() == 1
         ));
         assert_eq!(
             items
@@ -455,7 +455,7 @@ async fn resumed_session_reuses_the_pre_shutdown_prefix_after_tool_activation() 
             assert_eq!(after.instructions, before.instructions);
             assert_eq!(after.allowed_tool_names, before.allowed_tool_names);
         }
-        assert_eq!(&resumed.conversation.items()[..items.len()], items);
+        assert_eq!(resumed.conversation.items().range(..items.len()), items);
         assert_eq!(
             resumed.conversation.items()[revocation_index],
             items[revocation_index]
@@ -635,7 +635,10 @@ async fn edited_prefix_compaction_before_first_resumed_turn_uses_current_mainten
             assert_current_maintenance(&engine.provider.normal.requests.lock().unwrap()[0]);
         }
         let checkpoint = engine.conversation.latest_compaction().unwrap().0;
-        assert_eq!(&engine.conversation.items()[..checkpoint], &source[..2]);
+        assert_eq!(
+            engine.conversation.items().range(..checkpoint),
+            &source[..2]
+        );
         assert!(matches!(
             engine.conversation.items()[checkpoint + 1],
             TranscriptItem::Message(_)

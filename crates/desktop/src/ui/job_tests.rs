@@ -1652,11 +1652,7 @@ fn failed_background_request_without_snapshot_keeps_command_badges(cx: &mut Test
             TranscriptItem::Message(Message::Assistant(AssistantMessage::new(vec![
                 AssistantContent::ToolCall(call),
             ]))),
-            TranscriptItem::ToolResults {
-                message: result,
-                metadata: vec![],
-                skill_applications: vec![],
-            },
+            TranscriptItem::Message(result),
         ]);
         cx.notify();
     });
@@ -1802,11 +1798,7 @@ fn returned_background_command_ticks_settles_and_restores_static(cx: &mut TestAp
         c.active_mut().unwrap().model.root.restore_transcript(vec![
             TranscriptItem::Message(prompt),
             TranscriptItem::Message(call),
-            TranscriptItem::ToolResults {
-                message: result,
-                metadata,
-                skill_applications: vec![],
-            },
+            TranscriptItem::fixture_results(result, metadata, vec![]),
         ]);
         cx.notify();
     });

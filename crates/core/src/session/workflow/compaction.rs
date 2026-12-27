@@ -124,11 +124,12 @@ impl CompactionSource {
 }
 
 impl<P: ModelProvider> SessionEngine<P> {
-    pub(in crate::session) fn compaction_source(
+    pub(in crate::session) fn compaction_source<'h>(
         &self,
-        items: &[TranscriptItem],
+        items: impl Into<zevria_transcript::Items<'h>>,
         policy: &TurnPolicy,
     ) -> anyhow::Result<CompactionSource> {
+        let items = items.into();
         let projected = zevria_transcript::transcript::model_input(items);
         let input = snapshot_model_input(projected.clone())?;
         let (mut history, positions) = snapshot_conversation_input(&input);
@@ -136,8 +137,9 @@ impl<P: ModelProvider> SessionEngine<P> {
         // message's identity, not its text or its neighbors in model input:
         // checkpoint snapshots can precede a reprojected review directive.
         let legacy_replies = items
-            .windows(2)
-            .filter_map(|pair| legacy_post_fix_reply(&pair[0], Some(&pair[1])))
+            .iter()
+            .zip(items.iter().skip(1))
+            .filter_map(|(first, second)| legacy_post_fix_reply(first, Some(second)))
             .map(std::ptr::from_ref)
             .collect::<HashSet<_>>();
         let mut requires_local_summary = false;
@@ -192,7 +194,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                 .map(|()| Some(CheckpointPlacement::InstalledBeforeCommit)),
             TurnAnchor::Append => Ok(None),
             TurnAnchor::ReplaceFrom(index) => {
-                let prefix = &self.conversation.items()[..index];
+                let prefix = self.conversation.items().range(..index);
                 if !prefix
                     .iter()
                     .any(zevria_transcript::transcript::is_compaction_prompt_item)
@@ -386,7 +388,9 @@ impl<P: ModelProvider> SessionEngine<P> {
             && pending_prompt.map_or_else(
                 || self.conversation.has_compaction_prompt(),
                 |index| {
-                    self.conversation.items()[..index]
+                    self.conversation
+                        .items()
+                        .range(..index)
                         .iter()
                         .any(is_compaction_prompt_item)
                 },
@@ -422,7 +426,7 @@ impl<P: ModelProvider> SessionEngine<P> {
         );
         let items = self.conversation.items();
         let source =
-            self.compaction_source(&items[..pending_prompt.unwrap_or(items.len())], policy)?;
+            self.compaction_source(items.range(..pending_prompt.unwrap_or(items.len())), policy)?;
         let pending_prompt = pending_prompt
             .map(|index| {
                 let start = &items[index];

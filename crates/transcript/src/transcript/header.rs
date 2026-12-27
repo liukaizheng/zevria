@@ -21,10 +21,10 @@ impl SessionMetadataState {
 }
 
 /// Last explicitly selected mode in an already validated transcript.
-pub fn session_mode(items: &[TranscriptItem]) -> anyhow::Result<Option<SessionMode>> {
+pub fn session_mode<'a>(items: impl Into<crate::Items<'a>>) -> anyhow::Result<Option<SessionMode>> {
     #[cfg(feature = "test-support")]
     crate::replay_probe::record(|counts| counts.header_scans += 1);
-    Ok(items.iter().rev().find_map(|item| match item {
+    Ok(items.into().iter().rev().find_map(|item| match item {
         TranscriptItem::SessionMode(mode) => Some(*mode),
         _ => None,
     }))
@@ -34,7 +34,7 @@ pub fn install_session_mode(
     items: &mut Vec<TranscriptItem>,
     mode: SessionMode,
 ) -> anyhow::Result<()> {
-    if session_mode(items)? != Some(mode) {
+    if session_mode(&*items)? != Some(mode) {
         items.push(TranscriptItem::SessionMode(mode));
     }
     Ok(())

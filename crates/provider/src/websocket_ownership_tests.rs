@@ -118,7 +118,7 @@ impl Client {
         assert_eq!(
             items
                 .iter()
-                .filter(|item| matches!(item, TranscriptItem::ToolResults { .. }))
+                .filter(|item| matches!(item, TranscriptItem::ToolResults(_)))
                 .count(),
             calls
         );

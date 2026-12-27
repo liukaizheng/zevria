@@ -3,13 +3,13 @@ use crate::TranscriptItem;
 use std::collections::HashMap;
 
 /// Full durable launch correlation; restore is presentation only.
-pub fn subtask_launch_metadata(
-    items: &[TranscriptItem],
+pub fn subtask_launch_metadata<'a>(
+    items: impl Into<crate::Items<'a>>,
 ) -> HashMap<String, zevria_foundation::SubtaskLaunchMetadata> {
     let mut launches = HashMap::new();
-    for item in items {
-        if let TranscriptItem::ToolResults { metadata, .. } = item {
-            for entry in metadata {
+    for item in items.into() {
+        if let TranscriptItem::ToolResults(results) = item {
+            for entry in results.metadata() {
                 for subtask in entry
                     .subtasks()
                     .iter()
@@ -43,16 +43,15 @@ mod tests {
         ] {
             let items = vec![
                 TranscriptItem::Message(Message::user("kick off")),
-                TranscriptItem::ToolResults {
-                    skill_applications: Vec::new(),
-                    message: Message::tool_result_with_outcome(
+                TranscriptItem::fixture_results(
+                    Message::tool_result_with_outcome(
                         zevria_foundation::message::CallId::from_wire("call-1"),
                         zevria_foundation::message::ToolName::new("launch_subtasks")
                             .expect("nonempty tool name"),
                         "status: launched",
                         outcome,
                     ),
-                    metadata: vec![ToolResultMetadata {
+                    vec![ToolResultMetadata {
                         diagnostic: None,
                         id: "call-1".to_string(),
                         call_id: None,
@@ -71,11 +70,12 @@ mod tests {
                             },
                         ])),
                     }],
-                },
+                    Vec::new(),
+                ),
             ];
 
             let mut items: Vec<TranscriptItem> =
-                serde_json::from_value(serde_json::to_value(items).unwrap()).unwrap();
+                crate::decode_fixture_commit(crate::fixture_commit(&items).as_bytes());
             let launches = subtask_launch_metadata(&items);
             let metadata = launches.get("child-a").unwrap();
             assert_eq!(metadata.title, "map config loading");
@@ -83,10 +83,10 @@ mod tests {
             assert_eq!(metadata.workspace.as_deref(), Some("landing-pages/book-1"));
             assert_eq!(launches.len(), 1);
 
-            let TranscriptItem::ToolResults { metadata, .. } = &mut items[1] else {
+            let TranscriptItem::ToolResults(results) = &mut items[1] else {
                 unreachable!()
             };
-            metadata[0].detail = None;
+            results.entries_mut()[0].metadata.detail = None;
             assert!(
                 subtask_launch_metadata(&items).is_empty(),
                 "tool name alone cannot restore a child"
@@ -121,15 +121,15 @@ fn plural_mixed_terminal_metadata_restores_every_accepted_identity_in_input_orde
         }),
     })
     .collect();
-    let item = TranscriptItem::ToolResults {
-        message: zevria_foundation::message::Message::tool_result_with_outcome(
+    let item = TranscriptItem::fixture_results(
+        zevria_foundation::message::Message::tool_result_with_outcome(
             zevria_foundation::message::CallId::from_wire("outer"),
             zevria_foundation::message::ToolName::new("launch_subtasks")
                 .expect("nonempty tool name"),
             "entry 0: completed report; entry 1: failed; entry 2/3: cancelled",
             ToolCallOutcome::Cancelled,
         ),
-        metadata: vec![ToolResultMetadata {
+        vec![ToolResultMetadata {
             diagnostic: None,
             id: "outer".into(),
             call_id: Some("outer".into()),
@@ -137,21 +137,20 @@ fn plural_mixed_terminal_metadata_restores_every_accepted_identity_in_input_orde
             outcome: ToolCallOutcome::Cancelled,
             detail: Some(ToolResultDetail::Subtasks(entries.clone())),
         }],
-        skill_applications: vec![],
-    };
+        vec![],
+    );
     let restored: TranscriptItem =
-        serde_json::from_str(&serde_json::to_string(&item).unwrap()).unwrap();
+        crate::fixture_event::from_str(&crate::fixture_event::to_string(&item).unwrap()).unwrap();
     let launches = subtask_launch_metadata(std::slice::from_ref(&restored));
     assert_eq!(launches.len(), 3);
     for index in 0..3 {
         assert!(launches.contains_key(&format!("child-{index}")));
     }
-    let TranscriptItem::ToolResults {
-        metadata, message, ..
-    } = restored
-    else {
+    let TranscriptItem::ToolResults(results) = restored else {
         unreachable!()
     };
+    let metadata = results.display_metadata();
+    let message = results.message();
     assert_eq!(metadata.len(), 1);
     assert_eq!(metadata[0].subtasks(), entries);
     let zevria_foundation::message::Message::User { content } = message else {

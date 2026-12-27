@@ -104,11 +104,12 @@ pub(in crate::session) fn invalid_plan_summaries(summaries: &[AgentRunSummary]) 
         .collect()
 }
 
-pub(in crate::session) fn recovered_ensemble_synthesis(
-    items: &[TranscriptItem],
+pub(in crate::session) fn recovered_ensemble_synthesis<'h>(
+    items: impl Into<zevria_transcript::Items<'h>>,
     run_id: &EnsembleRunId,
     workflow: EnsembleWorkflow,
 ) -> Result<Option<RecoveredEnsembleSynthesis>, zevria_workflow::ReportReconciliationError> {
+    let items = items.into();
     let gate = if workflow == EnsembleWorkflow::Plan {
         plan_submission_gate_after_reports(items, run_id)?
     } else {
@@ -125,7 +126,7 @@ pub(in crate::session) fn recovered_ensemble_synthesis(
     }) else {
         return Ok(None);
     };
-    let tail = &items[reports_index.saturating_add(1)..];
+    let tail = items.range(reports_index.saturating_add(1)..);
     if workflow == EnsembleWorkflow::Plan
         && let Some(artifact) = tail.iter().rev().find_map(|item| match item.plan_record() {
             Some(PlanRecord::Published { artifact, .. }) => Some(artifact.clone()),
@@ -221,6 +222,29 @@ impl<P: ModelProvider> SessionEngine<P> {
             .await
     }
 
+    /// One construction path for the pre-seal check and the actual append.
+    /// The request identity is fresh, but its canonical UUID width is fixed.
+    pub(in crate::session) fn synthesis_commit(
+        &self,
+        start: &EnsembleStart,
+        message: Message,
+        outcomes: &[AgentRunOutcome],
+    ) -> anyhow::Result<Vec<TranscriptItem>> {
+        let mut records = vec![TranscriptItem::Ensemble(Box::new(
+            EnsembleRecord::ReportsReady {
+                run_id: start.run_id.clone(),
+                synthesis_input: message,
+                agents: outcomes.iter().map(AgentRunOutcome::summary).collect(),
+            },
+        ))];
+        records.extend(self.standard_request_boundary(&self.ensemble_policy(start.workflow)));
+        anyhow::ensure!(
+            zevria_transcript::commit_fits(&records)?,
+            "synthesis record exceeds the 64 MiB record limit; input was not accepted"
+        );
+        Ok(records)
+    }
+
     pub(in crate::session) async fn preflight_synthesis_message(
         &mut self,
         start: &EnsembleStart,
@@ -228,18 +252,7 @@ impl<P: ModelProvider> SessionEngine<P> {
         outcomes: &[AgentRunOutcome],
         turn: &TurnContext,
     ) -> anyhow::Result<()> {
-        let record = TranscriptItem::Ensemble(Box::new(EnsembleRecord::ReportsReady {
-            run_id: start.run_id.clone(),
-            synthesis_input: message.clone(),
-            agents: outcomes.iter().map(AgentRunOutcome::summary).collect(),
-        }));
-        anyhow::ensure!(
-            zevria_foundation::BoundedCountingWriter::json_fits(
-                &record,
-                zevria_transcript::transcript::MAX_ROOT_RECORD_BYTES - 1,
-            )?,
-            "synthesis record exceeds the 64 MiB record limit; input was not accepted"
-        );
+        let records = self.synthesis_commit(start, message.clone(), outcomes)?;
         // Reports and images remain bounded durable evidence, but a direct
         // publication never needs provider-specific root admission or counting.
         if start.publishes_confirmed_worker_plan() {
@@ -256,12 +269,7 @@ impl<P: ModelProvider> SessionEngine<P> {
         )?;
         let mut input = self.conversation.model_input();
         input.push(ModelRequestItem::Message(message));
-        let boundary = self.standard_request_boundary(&policy);
-        input.extend(
-            boundary
-                .as_ref()
-                .and_then(TranscriptItem::model_request_item),
-        );
+        input.extend(records.get(1).and_then(TranscriptItem::model_request_item));
         let tool_update = self.tool_declaration_update(HistoryView::Committed, &policy);
         input.extend(
             tool_update
@@ -665,14 +673,7 @@ impl<P: ModelProvider> SessionEngine<P> {
             .iter()
             .map(AgentRunOutcome::summary)
             .collect::<Vec<_>>();
-        let mut records = vec![TranscriptItem::Ensemble(Box::new(
-            EnsembleRecord::ReportsReady {
-                run_id: start.run_id.clone(),
-                synthesis_input: synthesis,
-                agents: summaries.clone(),
-            },
-        ))];
-        records.extend(self.standard_request_boundary(&self.ensemble_policy(start.workflow)));
+        let records = self.synthesis_commit(&start, synthesis, &outcomes)?;
         if let Err(error) = self.commit(records) {
             self.persistence_failed(&error, events).await?;
             return Err(error.context("failed to persist ensemble reports").into());

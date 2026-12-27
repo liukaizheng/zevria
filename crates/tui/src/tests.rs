@@ -900,7 +900,7 @@ fn test_reconciliation() -> ReportReconciliation {
 fn test_tool_result(id: &str, name: &str, output: &str) -> ToolResult {
     match tool_result_message(id, None, name, output) {
         Message::User { content } => match content.into_iter().next() {
-            Some(UserContent::ToolResult(result)) => result,
+            Some(UserContent::ToolResult(result)) => std::sync::Arc::unwrap_or_clone(result),
             _ => panic!("expected a tool result"),
         },
         _ => panic!("expected a user tool-result message"),
@@ -1195,10 +1195,13 @@ fn navigation_ensemble_start(
 }
 
 fn historical_subtask_launch(id: &str) -> TranscriptItem {
-    TranscriptItem::ToolResults {
-        skill_applications: Vec::new(),
-        message: Message::user("subtask launched"),
-        metadata: vec![ToolResultMetadata {
+    TranscriptItem::fixture_results(
+        Message::tool_result(
+            zevria_foundation::message::CallId::from_wire(format!("call-{id}")),
+            zevria_foundation::message::ToolName::new("launch_subtasks").unwrap(),
+            "subtask launched",
+        ),
+        vec![ToolResultMetadata {
             diagnostic: None,
             id: format!("call-{id}"),
             call_id: Some(format!("call-{id}")),
@@ -1217,7 +1220,8 @@ fn historical_subtask_launch(id: &str) -> TranscriptItem {
                 },
             ])),
         }],
-    }
+        Vec::new(),
+    )
 }
 
 fn historical_agent_records(

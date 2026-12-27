@@ -741,7 +741,7 @@ async fn explore_and_builder_forward_search_progress_without_hosted_child_replay
         let items =
             zevria_transcript::transcript::load(&subsessions.join(format!("{}.jsonl", launch.id)))
                 .unwrap();
-        assert!(items.iter().any(|item| matches!(item, zevria_transcript::transcript::TranscriptItem::ToolResults { metadata, .. } if metadata[0].web_search().is_some())));
+        assert!(items.iter().any(|item| matches!(item, zevria_transcript::transcript::TranscriptItem::ToolResults(results) if results.entries()[0].metadata.web_search().is_some())));
     }
     supervisor.abort();
     server.abort();
