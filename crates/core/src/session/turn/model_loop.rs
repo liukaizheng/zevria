@@ -3,6 +3,7 @@
 use crate::session::SessionEngine;
 use crate::session::kernel::capacity::CapacityCompactionState;
 use crate::session::kernel::records::recoverable;
+use crate::session::kernel::request_plan::ToolDeclarationPolicy;
 use crate::session::kernel::timing::LifecycleTiming;
 use crate::session::turn::execution::{AcceptedKind, AcceptedTurn, Failure, TurnCompletion};
 use crate::session::turn::tools::{
@@ -87,7 +88,6 @@ struct ToolBatchRound<'a> {
     turn: &'a TurnContext,
     submission_gate: &'a mut PlanSubmissionGate,
     gate: &'a mut crate::session::turn::orchestration::OrchestrationGate,
-    implementation_review_mode: bool,
 }
 
 /// Legacy/gateway output can contain hosted search evidence. Its reported
@@ -131,18 +131,13 @@ impl<P: ModelProvider> SessionEngine<P> {
         policy: &TurnPolicy,
         progress: &ProgressReporter,
         state: &mut DispatchState,
-        preserve_tool_declarations: bool,
     ) -> Result<(), Failure> {
         let _timing = LifecycleTiming::new("prepare_dispatch", self.conversation.items().len());
         loop {
             if progress.turn().is_cancelled() {
                 return Err(anyhow::anyhow!("turn cancelled").into());
             }
-            if preserve_tool_declarations {
-                self.reconcile_preserving_tool_declarations(policy)?;
-            } else {
-                self.reconcile_before_dispatch(policy)?;
-            }
+            self.reconcile_before_dispatch(policy)?;
             let snapshot = self
                 .assess_current_request(policy, progress, true, state.force_exact_recheck)
                 .await
@@ -490,7 +485,6 @@ impl<P: ModelProvider> SessionEngine<P> {
             turn,
             submission_gate,
             gate,
-            implementation_review_mode,
         } = round;
         // Every call in the batch — subtask runs included — finishes
         // inside `execute_tool_calls`, so one continuation prompt always
@@ -504,9 +498,8 @@ impl<P: ModelProvider> SessionEngine<P> {
         } else {
             Default::default()
         };
-        let mut scope = ToolExecutionScope::new(self, mode, policy, turn, submission_gate)
+        let scope = ToolExecutionScope::new(self, mode, policy, turn, submission_gate)
             .with_events(progress.events());
-        scope.implementation_review_mode = implementation_review_mode;
         let mut batch = execute_planned_tool_calls(&scope, &plan, active, submission_gate).await;
         timings.advance(crate::session::kernel::timing::RoundPhase::CommitResults);
         let previous_plan = self.plan_state()?.clone();
@@ -582,12 +575,17 @@ impl<P: ModelProvider> SessionEngine<P> {
         mut submission_gate: PlanSubmissionGate,
         final_persistence: FinalResponsePersistence,
     ) -> Result<ModelTurnOutput, Failure> {
-        let implementation_review_mode =
-            matches!(accepted.kind, AcceptedKind::ImplementationReview);
         let implementation_fix = matches!(accepted.kind, AcceptedKind::ImplementationFix);
+        let implementation_review = matches!(accepted.kind, AcceptedKind::ImplementationReview);
+        if implementation_review {
+            let snapshot = self.review_snapshot(policy);
+            self.set_declaration_policy(ToolDeclarationPolicy::ReviewSnapshot(snapshot));
+        } else if implementation_fix {
+            self.set_declaration_policy(ToolDeclarationPolicy::PreserveExisting);
+        }
         let mut state = DispatchState {
             compaction_attempted: accepted.compaction_attempted_for_first_dispatch,
-            protected_prompt: (implementation_review_mode || implementation_fix).then(|| {
+            protected_prompt: (implementation_review || implementation_fix).then(|| {
                 self.conversation
                     .items()
                     .iter()
@@ -640,11 +638,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                     .await?;
             }
             let response = loop {
-                if implementation_review_mode {
-                    self.ensure_review_declarations_unchanged()?;
-                }
-                self.prepare_dispatch(policy, &progress, &mut state, implementation_fix)
-                    .await?;
+                self.prepare_dispatch(policy, &progress, &mut state).await?;
                 call += 1;
                 let dispatched = self
                     .dispatch_model(policy, &progress, call, &mut timings)
@@ -784,7 +778,6 @@ impl<P: ModelProvider> SessionEngine<P> {
                         turn: &effective_turn,
                         submission_gate: &mut submission_gate,
                         gate: &mut gate,
-                        implementation_review_mode,
                     },
                     &mut timings,
                 )

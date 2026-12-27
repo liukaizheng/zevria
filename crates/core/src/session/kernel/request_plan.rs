@@ -25,6 +25,14 @@ impl<'a> HistoryView<'a> {
     }
 }
 
+/// Turn-local. Never change the rendered workflow policy to restrict a review.
+pub(in crate::session) enum ToolDeclarationPolicy {
+    Reconcile,
+    PreserveExisting,
+    /// Compatible subset of the effective window, also the next Initial after compaction.
+    ReviewSnapshot(ToolDeclarations),
+}
+
 pub(in crate::session) struct RequestPlan {
     pub(in crate::session) policy: TurnPolicy,
     pub(in crate::session) application: String,
@@ -33,6 +41,7 @@ pub(in crate::session) struct RequestPlan {
     pub(in crate::session) tools: Arc<ToolDeclarations>,
     pub(in crate::session) tool_bytes: Arc<[u8]>,
     pub(in crate::session) tool_update: Option<TranscriptItem>,
+    pub(in crate::session) review_tools: Option<ToolDeclarations>,
     pub(in crate::session) shape: RequestShapeFingerprint,
     pub(in crate::session) fixed_tokens: u64,
     pub(in crate::session) irreducible_tokens: u64,
@@ -74,6 +83,30 @@ fn legacy_policy_tail(policy: &TurnPolicy, items: &[TranscriptItem]) -> Option<&
 }
 
 impl<P: ModelProvider> SessionEngine<P> {
+    /// Leave the provider's current Initial and ordered additions untouched. Only
+    /// compatible definitions can execute or seed a fresh window after a checkpoint.
+    pub(in crate::session) fn review_snapshot(&self, policy: &TurnPolicy) -> ToolDeclarations {
+        let Some(window) = zevria_transcript::folded_tool_window(self.conversation.items()) else {
+            return self.desired_tool_declarations(policy);
+        };
+        let live = self.tools.snapshot();
+        let compatible = window.iter().filter(|tool| {
+            self.allows_tool(policy, &tool.name)
+                && live
+                    .get(&tool.name)
+                    .is_some_and(|entry| entry.declaration() == *tool)
+        });
+        ToolDeclarations::new(compatible.cloned().collect())
+            .expect("subset of validated declarations")
+    }
+
+    pub(in crate::session) fn set_declaration_policy(&mut self, policy: ToolDeclarationPolicy) {
+        self.declaration_policy = policy;
+        // Prospective declarations participate in capacity checks as well as dispatch.
+        self.invalidate_request_plans();
+        self.context.invalidate_prepared_count();
+    }
+
     pub(in crate::session) fn request_plan(&self, policy: &TurnPolicy) -> Arc<RequestPlan> {
         let mut cache = self
             .request_plans
@@ -133,6 +166,15 @@ impl<P: ModelProvider> SessionEngine<P> {
             .expect("tools serialize")
             .into();
         let tool_update = self.tool_declaration_update_from(&desired, &window);
+        let review_tools = match &self.declaration_policy {
+            ToolDeclarationPolicy::ReviewSnapshot(snapshot) => Some(snapshot.clone()),
+            _ => None,
+        };
+        let access = if review_tools.is_some() && !policy.mcp_access.is_none() {
+            zevria_foundation::McpToolAccess::ReadOnlyPlanScoped
+        } else {
+            policy.mcp_access
+        };
         Arc::new(RequestPlan {
             policy: policy.clone(),
             application: self.application_prompt.clone(),
@@ -150,6 +192,7 @@ impl<P: ModelProvider> SessionEngine<P> {
             tools,
             tool_bytes,
             tool_update,
+            review_tools,
             catalog: self.skills.catalog.clone(),
             catalog_available: available,
             bodies_enabled: available,
@@ -157,7 +200,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                 .capabilities
                 .mcp
                 .as_ref()
-                .map_or_else(Vec::new, |mcp| mcp.active_instructions(policy.mcp_access)),
+                .map_or_else(Vec::new, |mcp| mcp.active_instructions(access)),
             mcp_pending: !policy.mcp_access.is_none()
                 && self
                     .capabilities

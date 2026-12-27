@@ -83,6 +83,7 @@ pub fn restore(restored: RestoredSession) -> WorkspaceModel {
         session_id: restored.session_id,
         transcript_path: restored.transcript_path,
         session: RestorationInput {
+            opening_work: restored.opening_work,
             items: restored.transcript_items,
             workflow: restored.plan_state,
             fresh_handoff_pending: restored.fresh_handoff_pending,

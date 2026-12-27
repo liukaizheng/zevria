@@ -77,20 +77,33 @@ pub struct ToolWindow<'a> {
 
 /// The current window begins just after the latest checkpoint. Validation of
 /// record sequencing is performed by the instruction replay reducer on load.
-pub fn tool_window(items: &[TranscriptItem]) -> ToolWindow<'_> {
+fn window_records(items: &[TranscriptItem]) -> impl Iterator<Item = &ToolDeclarationRecord> {
     let start = items
         .iter()
         .rposition(|item| matches!(item, TranscriptItem::Compaction(_)))
         .map_or(0, |index| index + 1);
+    items[start..].iter().filter_map(|item| match item {
+        TranscriptItem::ToolDeclarations(record) => Some(record.as_ref()),
+        _ => None,
+    })
+}
+
+/// Effective declarations in registration order, not sorted by tool name.
+/// An empty Initial is distinct from a window that has not been opened yet.
+pub fn folded_tool_window(items: &[TranscriptItem]) -> Option<ToolDeclarations> {
+    let mut records = window_records(items);
+    let initial = &records.next()?.tools;
+    Some(initial.fold(records.map(|record| &record.tools)))
+}
+
+pub fn tool_window(items: &[TranscriptItem]) -> ToolWindow<'_> {
     let mut window = ToolWindow::default();
-    for item in &items[start..] {
-        if let TranscriptItem::ToolDeclarations(record) = item {
-            if record.placement == ToolDeclarationPlacement::Initial {
-                window.initial = Some(&record.tools);
-            }
-            for tool in record.tools.iter() {
-                window.latest.insert(&tool.name, tool);
-            }
+    for record in window_records(items) {
+        if record.placement == ToolDeclarationPlacement::Initial {
+            window.initial = Some(&record.tools);
+        }
+        for tool in record.tools.iter() {
+            window.latest.insert(&tool.name, tool);
         }
     }
     window

@@ -442,6 +442,7 @@ impl SessionController {
                         slot.running = Some(opened.running);
                         slot.workspace = opened.workspace;
                         slot.model = opened.model;
+                        slot.starts_with_work = false;
                         slot.phase = Phase::Live;
                         this.attach(id, cx);
                     }

@@ -223,28 +223,6 @@ impl SessionSlot {
     ) -> (WorkspaceReduction, bool) {
         let was_working = background && self.has_active_work();
         let mut attention = SessionAttention::None;
-        enum OpeningTerminal {
-            Error(String),
-            Settled,
-        }
-        let opening_terminal = if self.starts_with_work {
-            match &update {
-                SessionUpdate::Lifecycle(SessionEvent::Turn(
-                    TurnEvent::Rejected { error, .. } | TurnEvent::Failed { error, .. },
-                )) => Some(OpeningTerminal::Error(error.clone())),
-                SessionUpdate::Lifecycle(
-                    SessionEvent::Turn(
-                        TurnEvent::Cancelled { .. }
-                        | TurnEvent::Completed { .. }
-                        | TurnEvent::Recovered { .. },
-                    )
-                    | SessionEvent::EngineIdle,
-                ) => Some(OpeningTerminal::Settled),
-                _ => None,
-            }
-        } else {
-            None
-        };
         // A terminal runtime update must correspond to work in this slot.
         // Check before reduction, while the previously running item is known.
         let side = match &update {
@@ -303,19 +281,7 @@ impl SessionSlot {
         }
         self.model.observe_clock(Instant::now());
         let mut reduction = self.model.apply(update);
-        let mut root_settled = false;
         if let Some(root) = reduction.root.take() {
-            if matches!(
-                root.accepted,
-                Some(
-                    OperationKind::AuthoritativePlanHandoff
-                        | OperationKind::AuthoritativeImplementationReview
-                        | OperationKind::AuthoritativeImplementationFix
-                )
-            ) {
-                self.starts_with_work = false;
-            }
-            root_settled = root.settled.is_some();
             if background {
                 if root.settled.as_ref().is_some_and(|(_, settlement)| {
                     matches!(settlement, Settlement::Rejected(_) | Settlement::Failed(_))
@@ -328,15 +294,6 @@ impl SessionSlot {
                 }
             }
             self.apply_reduction(root);
-        }
-        if let Some(outcome) = opening_terminal {
-            self.starts_with_work = false;
-            if !root_settled && let OpeningTerminal::Error(error) = outcome {
-                self.model.root.conversation.push_error(error);
-                if background {
-                    attention = SessionAttention::Failed;
-                }
-            }
         }
         if let Some(id) = side
             && let Some(side) = self
@@ -497,7 +454,7 @@ impl SessionSlot {
     }
 
     pub(super) fn dispatch_side_chat_queues(&mut self, background: bool) -> QueueDispatchOutcome {
-        if self.phase != Phase::Live || self.starts_with_work {
+        if self.phase != Phase::Live || self.model.root.session.pending_opening().is_some() {
             return QueueDispatchOutcome::None;
         }
         let mut dispatched = false;

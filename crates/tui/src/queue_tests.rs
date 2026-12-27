@@ -1109,6 +1109,7 @@ fn hidden_root_queue_drains_while_a_child_is_visible_and_restore_clears_it() {
     start_empty_turn(&mut app, TEST_TURN_ID, SessionMode::Build);
     enqueue(&mut app, "restore session");
     app.restore_session(crate::app::RestorationInput {
+        opening_work: None,
         fresh_handoff_pending: false,
         items: Vec::new(),
         workflow: PlanWorkflowState::default(),

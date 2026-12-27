@@ -372,6 +372,7 @@ impl DirectiveState {
     pub fn reconcile_mcp(
         &self,
         desired: &[McpServerInstruction],
+        allow_enables: bool,
     ) -> anyhow::Result<Vec<DirectiveContent>> {
         let mut changes = BTreeMap::new();
         let mut active = std::collections::BTreeSet::new();
@@ -381,6 +382,14 @@ impl DirectiveState {
             body,
         } in desired
         {
+            // A review may revoke obsolete instructions, but never introduce a
+            // new server or replace the instructions in its inherited window.
+            if !allow_enables
+                && !matches!(self.0.get(&format!("mcp:{server}")).map(|d| &d.payload),
+                Some(DirectivePayload::McpInstructions { digest: old, .. }) if old == digest)
+            {
+                continue;
+            }
             anyhow::ensure!(
                 active.insert(server),
                 "duplicate MCP instructions for {server}"

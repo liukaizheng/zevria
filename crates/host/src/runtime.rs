@@ -189,6 +189,8 @@ pub struct SessionIdentity {
 /// One-time, host-loaded frontend restoration payload. Frontends never reopen
 /// transcript files; the runtime retains paths and lease metadata for shutdown.
 pub struct RestoredSession {
+    /// A host-queued task, not a replay of prior activity.
+    pub opening_work: Option<zevria_session_api::OpeningWork>,
     pub side_chats: Vec<crate::RestoredSideChat>,
     pub model_contexts: [zevria_foundation::ModelContextPolicy; ModelRole::COUNT],
     pub reasoning_levels: [zevria_foundation::ReasoningLevel; ModelRole::COUNT],

@@ -11,6 +11,7 @@ use zevria_workflow::{PlanDecision, PlanRecord, PlanWorkflowState};
 fn tui_models(restoration: &runtime::RestoredSession) -> SessionModels {
     let mut root = App::new();
     root.restore_session(RestorationInput {
+        opening_work: restoration.opening_work,
         fresh_handoff_pending: false,
         items: restoration.transcript_items.clone(),
         workflow: restoration.plan_state.clone(),
@@ -632,6 +633,10 @@ async fn fresh_implementation_uses_saved_build_route_and_keeps_source_in_plan() 
             .unwrap(),
         )
         .await;
+    assert_eq!(
+        running.restored.opening_work,
+        Some(zevria_session_api::OpeningWork::PlanHandoff)
+    );
     assert_ne!(running.restored.session_id, "source-plan");
     assert_ne!(running.restored.transcript_path, source_path);
     assert_eq!(
@@ -692,6 +697,101 @@ async fn fresh_implementation_uses_saved_build_route_and_keeps_source_in_plan() 
     assert_eq!(std::fs::read(&fixture.path).unwrap(), config_before);
     assert_eq!(std::fs::read(&fixture.models_path).unwrap(), catalog_before);
     assert!(server.requests.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn linked_review_reopens_an_older_tool_window_without_an_extra_plan_turn() {
+    use zevria_session_api::OpeningWork;
+    use zevria_transcript::{ToolDeclarationPlacement, ToolDeclarationRecord};
+    let mut server = Server::new().await;
+    let fixture = Fixture::new(&server.url);
+    let original = fixture
+        .start(runtime::SessionStart::New {
+            inherited_models: None,
+        })
+        .await;
+    let models = tui_models(&original.restored);
+    let directory = original.restored.sessions_dir;
+    original.running.shutdown().await.unwrap();
+    let mut writer = TranscriptWriter::create_with_id(&directory, "review-source").unwrap();
+    let handoff = plan_handoff("review-source");
+    let id = handoff.artifact.version.id;
+    let implementation_id = handoff.implementation_id;
+    // An explicit empty Initial must not be mistaken for an unopened window.
+    let declaration =
+        ToolDeclarationRecord::new(ToolDeclarationPlacement::Initial, Default::default()).unwrap();
+    writer
+        .rewrite(&[
+            TranscriptItem::SessionModels(Box::new(models)),
+            TranscriptItem::SessionMode(SessionMode::Plan),
+            TranscriptItem::Message(zevria_foundation::message::Message::user("Plan the work")),
+            TranscriptItem::ToolDeclarations(Box::new(declaration)),
+            TranscriptItem::Plan(Box::new(PlanRecord::Started { id })),
+            TranscriptItem::Plan(Box::new(PlanRecord::Ready {
+                artifact: handoff.artifact.clone(),
+            })),
+            TranscriptItem::Plan(Box::new(PlanRecord::Resolved {
+                id,
+                artifact: Some(handoff.artifact),
+                resolution: zevria_workflow::PlanResolution::Implemented { implementation_id },
+            })),
+        ])
+        .unwrap();
+    let path = writer.path().to_owned();
+    drop(writer);
+    let mut target = fixture
+        .start(runtime::SessionStart::ResumeWithCommand {
+            path: path.clone(),
+            command: TurnCommand::ReviewImplementation {
+                implementation_id,
+                build_session_id: "original-build".into(),
+                latest_fix: None,
+            },
+        })
+        .await;
+    assert_eq!(
+        target.restored.opening_work,
+        Some(OpeningWork::ImplementationReview)
+    );
+    let mut events = target.running.take_event_receiver().unwrap();
+    let mut starts = 0;
+    loop {
+        match event(&mut events).await {
+            SessionEvent::Plan(PlanEvent::ImplementationReviewStarted { .. }) => starts += 1,
+            SessionEvent::Turn(
+                TurnEvent::Rejected { error, .. } | TurnEvent::Failed { error, .. },
+            ) => panic!("{error}"),
+            SessionEvent::EngineIdle => break,
+            _ => {}
+        }
+    }
+    assert_eq!(starts, 1);
+    let request = server.expect("p", "new/with:separators").await;
+    assert!(
+        request["input"]
+            .to_string()
+            .contains(zevria_workflow::IMPLEMENTATION_REVIEW_PROMPT)
+    );
+    assert!(server.requests.try_recv().is_err());
+    target.running.shutdown().await.unwrap();
+    let items = transcript::load(&path).unwrap();
+    assert_eq!(
+        items
+            .iter()
+            .filter(|item| matches!(item, TranscriptItem::ToolDeclarations(_)))
+            .count(),
+        1
+    );
+    assert!(items.iter().any(|item| matches!(item.plan_record(),
+        Some(PlanRecord::ImplementationReviewCompleted { review }) if review.reply == "done"
+    )));
+    let restored = fixture.start(runtime::SessionStart::Resume(path)).await;
+    assert_eq!(restored.restored.opening_work, None);
+    assert!(matches!(
+        restored.restored.plan_state,
+        PlanWorkflowState::Resolved { .. }
+    ));
+    restored.running.shutdown().await.unwrap();
 }
 
 #[tokio::test]

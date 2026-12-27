@@ -350,6 +350,7 @@ Plan 审阅默认选中 **Revise（修改）**。使用方向键、数字键或 
 Build 和 Plan 各自独立保存提供商、模型、推理级别和可选档位；切换模式、执行 `/new` 或
 `/implement`（包括审批对话框中的等效操作）都会保留这两组选项。
 在空闲的关联 Build 会话中运行 `/review-implementation`；即使上次 Build 失败、取消，或只有手动修改，也可以发起审查。每个实施版本首次审查时，原 Plan 会话收到 `Review the current implementation against your plan`，并根据对话中已有的计划进行只读审查，不会自动启动修复。
+工具目录有变化时，无需额外发送 Plan 消息。审查沿用已声明的工具，执行时仍检查当前只读权限。若目标会话已打开但任务未能启动，TUI 和 Desktop 会在目标会话显示原因。
 
 在原 Plan 会话运行 `/fix-implementation`，即可把最近一次完成的审查回复原样发回对应的 Build 会话，作为普通 Build 请求执行。两个命令都不接受参数；只要目标 Build 会话空闲，就可以再次修复。
 

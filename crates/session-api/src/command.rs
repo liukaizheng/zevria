@@ -143,7 +143,34 @@ pub enum TurnCommand {
     StartFromPlan { handoff: Box<PlanHandoff> },
 }
 
+/// A task already queued by the host when restoring a native root. Carries
+/// no prompt or authority to resubmit the command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpeningWork {
+    PlanHandoff,
+    ImplementationReview,
+    ImplementationFix,
+}
+
+impl OpeningWork {
+    pub const fn mode(self) -> SessionMode {
+        match self {
+            Self::ImplementationReview => SessionMode::Plan,
+            Self::PlanHandoff | Self::ImplementationFix => SessionMode::Build,
+        }
+    }
+}
+
 impl TurnCommand {
+    pub const fn opening_work(&self) -> Option<OpeningWork> {
+        match self {
+            Self::StartFromPlan { .. } => Some(OpeningWork::PlanHandoff),
+            Self::ReviewImplementation { .. } => Some(OpeningWork::ImplementationReview),
+            Self::ExecuteImplementationFix { .. } => Some(OpeningWork::ImplementationFix),
+            _ => None,
+        }
+    }
+
     pub const fn mode(&self) -> SessionMode {
         match self {
             Self::Submit { mode, .. }

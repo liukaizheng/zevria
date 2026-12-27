@@ -3679,6 +3679,17 @@ replies in prose or Markdown, and a non-blank successful final reply is saved
 verbatim in the Plan transcript as the latest completed review. There is no
 automatic fix.
 
+Review does not require an ordinary Plan turn to reconcile a changed tool
+catalog. The engine folds the current window's Initial and ordered Additional
+declarations, retaining only definitions still present and permitted in Plan.
+That snapshot limits execution and seeds the next Initial if the review crosses
+a checkpoint. With no window yet, the ordinary initial Plan definitions seed the
+snapshot. Existing provider input and tool order are not rewritten. Capacity
+checks and dispatch use the same projection: no Additional declarations or new
+MCP instructions enter a review. Revocations still apply. Each call checks live
+read-only permissions and invokes the very registration whose definition matched
+the snapshot. On turn exit, ordinary catalog reconciliation resumes.
+
 In the original Plan session, `/fix-implementation` takes no arguments and
 routes that latest completed reply back to its linked Build session. Build
 runs the reply verbatim as the task body with standard Build permissions and
@@ -3687,6 +3698,12 @@ routes never create a substitute session. A fix does not overwrite the
 original Build outcome. The first Fix dispatch uses the review reply as its
 only new task body. Pending background-job notices are delivered on subsequent
 rounds, as in Build.
+
+For a fresh handoff or linked Review/Fix, the host queues exactly one opening
+command and returns its kind as transient restoration metadata. TUI and Desktop
+register a pending turn before reading events. A pre-acceptance rejection or
+failure therefore appears in the target session without synthesizing a prompt.
+Ordinary resume never restores a pending operation from history.
 
 Review and Fix prompt items appear only in the session that receives the task.
 TUI and Desktop show collapsed previews by default and copy the original

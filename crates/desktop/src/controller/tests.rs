@@ -546,11 +546,18 @@ fn opening_plan_handoff_work_clears_on_terminal_events_without_duplicate_errors(
             .count()
     };
 
-    // Unhandled opening rejection in background clears starts_with_work and marks Failed.
+    let begin_handoff = |slot: &mut SessionSlot| {
+        assert!(slot.model.root.begin_operation(
+            zevria_presentation::session::OperationKind::AuthoritativePlanHandoff,
+            SessionMode::Build,
+            zevria_foundation::ModelRole::Build,
+        ));
+    };
+    // Rejection before HandoffStarted is owned by the pending root operation.
     controller.update(cx, |c, cx| {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let bg = c.fixture_add_slot("/tmp/bg-reject".into(), tx, cx);
-        c.slot_mut(bg).unwrap().starts_with_work = true;
+        begin_handoff(c.slot_mut(bg).unwrap());
         assert!(c.slot(bg).unwrap().has_active_work());
         c.fixture_event_for(
             bg,
@@ -566,28 +573,28 @@ fn opening_plan_handoff_work_clears_on_terminal_events_without_duplicate_errors(
         assert_eq!(error_count(slot), 1);
     });
 
-    // Opening cancellation or EngineIdle clears starts_with_work so it cannot stick.
-    for event in [
-        SessionEvent::Turn(TurnEvent::Cancelled {
-            turn_id: TurnId::new(2),
-        }),
-        SessionEvent::EngineIdle,
-    ] {
-        controller.update(cx, |c, cx| {
-            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-            let bg = c.fixture_add_slot("/tmp/bg-settle".into(), tx, cx);
-            c.slot_mut(bg).unwrap().starts_with_work = true;
-            c.fixture_event_for(bg, event, cx);
-            let slot = c.slot(bg).unwrap();
-            assert!(!slot.has_active_work());
-            assert_eq!(slot.attention, SessionAttention::Completed);
-            assert_eq!(error_count(slot), 0);
-        });
-    }
-
-    // A locally submitted prompt rejected while starts_with_work is still set pushes only one error.
+    // An idle barrier cannot steal the pending operation's actual terminal event.
     controller.update(cx, |c, cx| {
-        c.active_mut().unwrap().starts_with_work = true;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let bg = c.fixture_add_slot("/tmp/bg-settle".into(), tx, cx);
+        begin_handoff(c.slot_mut(bg).unwrap());
+        c.fixture_event_for(bg, SessionEvent::EngineIdle, cx);
+        assert!(c.slot(bg).unwrap().has_active_work());
+        c.fixture_event_for(
+            bg,
+            SessionEvent::Turn(TurnEvent::Cancelled {
+                turn_id: TurnId::new(2),
+            }),
+            cx,
+        );
+        let slot = c.slot(bg).unwrap();
+        assert!(!slot.has_active_work());
+        assert_eq!(slot.attention, SessionAttention::Completed);
+        assert_eq!(error_count(slot), 1);
+    });
+
+    // A locally submitted prompt still reports only one error.
+    controller.update(cx, |c, cx| {
         c.edit_draft("User prompt".into(), cx);
         c.submit(cx);
         c.fixture_event(
@@ -598,7 +605,6 @@ fn opening_plan_handoff_work_clears_on_terminal_events_without_duplicate_errors(
             cx,
         );
         let active = c.active().unwrap();
-        assert!(!active.starts_with_work);
         assert!(!active.has_active_work());
         assert_eq!(error_count(active), 1);
     });

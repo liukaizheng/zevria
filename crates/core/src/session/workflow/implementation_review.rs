@@ -6,7 +6,7 @@ use zevria_session_api::{
     ImplementationReviewFixState, ModelProvider, PlanEvent, ProgressReporter, SessionEvent,
     SessionEventSender, TurnContext,
 };
-use zevria_transcript::{SessionReplayError, ToolDeclarationPlacement, TranscriptItem};
+use zevria_transcript::{SessionReplayError, TranscriptItem};
 use zevria_workflow::{
     IMPLEMENTATION_INCOMPLETE_FIX_REVIEW_PROMPT, IMPLEMENTATION_POST_FIX_REVIEW_FALLBACK_PROMPT,
     IMPLEMENTATION_REREVIEW_PROMPT, IMPLEMENTATION_REVIEW_PROMPT, ImplementationReviewRecord,
@@ -93,16 +93,6 @@ fn follow_up_reference(
 }
 
 impl<P: ModelProvider> SessionEngine<P> {
-    pub(in crate::session) fn ensure_review_declarations_unchanged(&self) -> anyhow::Result<()> {
-        let plan = self.request_plan(self.policies.policy(SessionMode::Plan));
-        anyhow::ensure!(
-            !matches!(&plan.tool_update, Some(TranscriptItem::ToolDeclarations(record))
-            if record.placement == ToolDeclarationPlacement::Additional),
-            "the Plan tool catalog changed; run an ordinary Plan turn to refresh it before reviewing"
-        );
-        Ok(())
-    }
-
     async fn accept_implementation_review(
         &mut self,
         implementation_id: PlanImplementationId,
@@ -112,8 +102,6 @@ impl<P: ModelProvider> SessionEngine<P> {
         turn: &TurnContext,
     ) -> Result<(AcceptedTurn, PlanReviewId), Rejection> {
         self.admit_implementation_plan(events, turn).await?;
-        self.ensure_review_declarations_unchanged()
-            .map_err(|error| Rejection::Rejected(error.to_string()))?;
         let ledger = &self.conversation.replay()?.plan_ledger;
         let latest_review = ledger
             .latest_review_for(implementation_id)

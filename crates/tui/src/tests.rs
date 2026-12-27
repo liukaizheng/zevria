@@ -311,6 +311,7 @@ fn deterministic_test_workspace() -> PathBuf {
 
 fn restoration(items: Vec<TranscriptItem>) -> RestorationInput {
     RestorationInput {
+        opening_work: None,
         items,
         workflow: PlanWorkflowState::Idle,
         fresh_handoff_pending: false,

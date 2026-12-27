@@ -235,6 +235,7 @@ pub(in crate::session) fn skill_lifecycle_error_slot(
 
 #[derive(Default)]
 pub(in crate::session) struct DispatchContext<'a> {
+    review_tools: Option<&'a zevria_model::ToolDeclarations>,
     reconciliation_catalog: Option<&'a ReportReconciliationCatalog>,
     skill_context: Option<&'a zevria_instructions::skill::SkillContext>,
     plan_scope: Option<&'a PlanDraftScope>,
@@ -249,6 +250,7 @@ pub(in crate::session) async fn dispatch_tool_call(
     dispatch: DispatchContext<'_>,
 ) -> ToolCallSlot {
     let DispatchContext {
+        review_tools,
         reconciliation_catalog,
         skill_context,
         plan_scope,
@@ -283,9 +285,28 @@ pub(in crate::session) async fn dispatch_tool_call(
     if let Some(scope) = plan_scope {
         context.plan = Some(scope.clone());
     }
-    let execution = tools
-        .execute(call.function.name.as_str(), arguments, context)
-        .await;
+    let name = call.function.name.as_str();
+    let execution = if let Some(declarations) = review_tools {
+        // Check and invoke the same registration. A concurrent catalog publication
+        // must not retarget an already authorized call to a different schema.
+        let snapshot = tools.snapshot();
+        let Some(entry) = snapshot
+            .get(name)
+            .filter(|entry| declarations.contains(entry.declaration()))
+        else {
+            return ToolCallSlot::local_diagnostic(
+                call,
+                ToolCallOutcome::Denied,
+                "status: denied\nreason: ",
+                format!(
+                    "`{name}` is unavailable or its definition differs from the implementation review snapshot"
+                ),
+            );
+        };
+        entry.execute(arguments, context).await
+    } else {
+        tools.execute(name, arguments, context).await
+    };
     let mut outcome = if execution.is_success() {
         ToolCallOutcome::Success
     } else {
@@ -436,7 +457,6 @@ pub(in crate::session) struct ToolExecutionScope<'a> {
     pub(in crate::session) events: Option<&'a SessionEventSender>,
     pub(in crate::session) reconciliation_catalog: Option<&'a ReportReconciliationCatalog>,
     plan_state: Option<PlanWorkflowState>,
-    pub(in crate::session) implementation_review_mode: bool,
 }
 
 async fn execute_side_chat_call(
@@ -511,7 +531,7 @@ pub(in crate::session) async fn execute_ordinary_tool_call(
         return cancelled_slot(call);
     }
     let name = call.function.name.as_str();
-    if scope.implementation_review_mode && !review_tool_allowed(call) {
+    if scope.instructions.review_tools.is_some() && !review_tool_allowed(call) {
         return ToolCallSlot::local_diagnostic(
             call,
             ToolCallOutcome::Denied,
@@ -521,7 +541,8 @@ reason: ",
         );
     }
     // Keep the Plan declarations stable for provider caching; narrow only tool execution.
-    let access = if scope.implementation_review_mode && !scope.policy.mcp_access.is_none() {
+    let access = if scope.instructions.review_tools.is_some() && !scope.policy.mcp_access.is_none()
+    {
         McpToolAccess::ReadOnlyPlanScoped
     } else {
         scope.policy.mcp_access
@@ -555,6 +576,7 @@ reason: ",
             call,
             scope.turn,
             DispatchContext {
+                review_tools: scope.instructions.review_tools.as_ref(),
                 reconciliation_catalog: scope.reconciliation_catalog,
                 skill_context: skill_context.as_ref(),
                 plan_scope,
@@ -795,7 +817,7 @@ pub(in crate::session) async fn execute_planned_tool_calls(
         }
         return assemble_tool_result_batch(slots, None);
     }
-    if scope.implementation_review_mode {
+    if scope.instructions.review_tools.is_some() {
         let mut slots = Vec::with_capacity(calls.len());
         let mut active = active_skills;
         for call in calls {
@@ -1146,7 +1168,6 @@ impl<'a> ToolExecutionScope<'a> {
             turn,
             events: None,
             reconciliation_catalog: gate.reconciliation_catalog(),
-            implementation_review_mode: false,
             plan_state: match (mode, &engine.side_chat, engine.plan_state()) {
                 (
                     SessionMode::Plan,

@@ -88,6 +88,7 @@ pub struct SessionSlot {
     pub(super) pump: Option<Task<()>>,
     pub(super) startup: Option<Task<()>>,
     pub(super) startup_handle: Option<tokio::task::JoinHandle<()>>,
+    /// Only while Phase::Starting. Once live, the shared session owns the turn.
     pub(super) starts_with_work: bool,
     pub(super) handoff_source: Option<SlotId>,
     /// Keep a linked target provisional until its runtime is installed.
@@ -140,8 +141,7 @@ impl SessionSlot {
         match self.phase {
             Phase::Starting => self.starts_with_work,
             Phase::Live => {
-                self.starts_with_work
-                    || self.model.root.is_busy()
+                self.model.root.is_busy()
                     || self.draft_slot.has_pending()
                     || self.edit.is_awaiting_acceptance()
                     || self.queue.is_running_nonempty()
@@ -183,7 +183,6 @@ impl SessionSlot {
 
     pub fn queue_admits_dispatch(&self) -> bool {
         self.phase == Phase::Live
-            && !self.starts_with_work
             && !self.model.root.is_busy()
             && !matches!(
                 self.model.root.workflow.snapshot(),

@@ -82,7 +82,7 @@ pub(crate) struct RenderParts<'a> {
     pub(crate) conversation: &'a ConversationState,
     pub(crate) stream_snapshot: Option<zevria_presentation::session::StreamSnapshotId>,
     pub(crate) pending_prompt: Option<&'a zevria_presentation::PromptPreview>,
-    pub(crate) mcp_loading: bool,
+    pub(crate) preparing: Option<String>,
     pub(crate) accepted_prompt_paint: Option<(usize, &'a zevria_presentation::PromptPaint)>,
     #[cfg(test)]
     pub(crate) turn_starts: Vec<super::conversation::TurnStartTarget>,
@@ -389,7 +389,13 @@ impl App {
             conversation,
             stream_snapshot: session.stream_snapshot(),
             pending_prompt: model.pending_prompt(),
-            mcp_loading: pane.is_root() && session.is_mcp_loading(),
+            preparing: if pane.is_root() && session.is_mcp_loading() {
+                Some("Loading MCP servers…".into())
+            } else if let Some(task) = session.pending_opening() {
+                Some(format!("Starting {task}…"))
+            } else {
+                model.pending_prompt().map(|_| "Preparing prompt…".into())
+            },
             accepted_prompt_paint: model.accepted_prompt_paint(),
             #[cfg(test)]
             turn_starts: conversation.turn_starts(diagnostics_visible),

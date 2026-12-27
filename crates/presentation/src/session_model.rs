@@ -19,8 +19,8 @@ use zevria_foundation::{
 };
 use zevria_model::CompactionTrigger;
 use zevria_session_api::{
-    ControlCommand, ManagementCommand, ModeSelectionResult, SessionEvent, TranscriptEdit,
-    TranscriptEditReplacement, TurnCommand,
+    ControlCommand, ManagementCommand, ModeSelectionResult, OpeningWork, SessionEvent,
+    TranscriptEdit, TranscriptEditReplacement, TurnCommand,
 };
 use zevria_session_api::{
     EnsembleEvent, JobEvent, ManagementEvent, PlanEvent, QuestionEvent, SubtaskEvent, TurnEvent,
@@ -120,6 +120,7 @@ pub struct SessionModel {
     unsaved_blocks: HashSet<(ProjectionEpoch, PresentationBlockId)>,
 }
 pub struct RestorationInput {
+    pub opening_work: Option<OpeningWork>,
     pub items: Vec<TranscriptItem>,
     pub workflow: zevria_workflow::PlanWorkflowState,
     pub fresh_handoff_pending: bool,
@@ -505,6 +506,7 @@ impl SessionModel {
                 self.conversation.interrupt_executing_tool_calls();
             }
             SessionEvent::Turn(TurnEvent::Rejected { turn_id, error }) => {
+                let error = self.session.opening_error(error);
                 let compacting = self.session.is_compacting();
                 let after_checkpoint = matches!(self.session.activity(), SessionActivity::ActiveTurn(ActiveTurn { phase: ActivePhase::AwaitingStart, .. }));
                 let Some((kind, _)) = self.finish_turn(turn_id) else {
@@ -526,6 +528,7 @@ impl SessionModel {
                 }
             }
             SessionEvent::Turn(TurnEvent::Failed { turn_id, error }) => {
+                let error = self.session.opening_error(error);
                 let compacting = self.session.is_compacting();
                 let Some((kind, _)) = self.finish_turn(turn_id) else {
                     return effects;
@@ -881,6 +884,12 @@ impl SessionModel {
             .set_fresh_handoff_pending(input.fresh_handoff_pending);
         self.apply_selected_mode(input.selected_mode);
         self.session.set_persistence_error(input.persistence_error);
+        if let Some(work) = input.opening_work {
+            // The host already queued this command. Register its owner before
+            // consuming any buffered events, including pre-acceptance failures.
+            let registered = self.begin_opening_work(work);
+            debug_assert!(registered, "restoration starts with an idle root");
+        }
     }
     pub fn apply_selected_mode(&mut self, mode: SessionMode) {
         if self.scope.is_root() {
@@ -1092,16 +1101,19 @@ impl SessionModel {
         if !self.admits_work() || self.next_mode() != command.mode() {
             return false;
         }
-        let kind = match command {
-            TurnCommand::ReviewImplementation { .. } => {
-                OperationKind::AuthoritativeImplementationReview
-            }
-            TurnCommand::ExecuteImplementationFix { .. } => {
-                OperationKind::AuthoritativeImplementationFix
-            }
-            _ => return false,
+        match command.opening_work() {
+            Some(OpeningWork::PlanHandoff) | None => false,
+            Some(work) => self.begin_opening_work(work),
+        }
+    }
+
+    fn begin_opening_work(&mut self, work: OpeningWork) -> bool {
+        let kind = match work {
+            OpeningWork::PlanHandoff => OperationKind::AuthoritativePlanHandoff,
+            OpeningWork::ImplementationReview => OperationKind::AuthoritativeImplementationReview,
+            OpeningWork::ImplementationFix => OperationKind::AuthoritativeImplementationFix,
         };
-        self.begin_operation(kind, command.mode(), role_for_mode(command.mode()))
+        self.begin_operation(kind, work.mode(), role_for_mode(work.mode()))
     }
     pub fn stage_edit(&mut self, target_index: usize) {
         self.pending_edit = Some(PendingEdit {

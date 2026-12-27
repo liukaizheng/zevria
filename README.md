@@ -643,6 +643,9 @@ Run `/review-implementation` from an idle linked Build session, even if the Buil
 never completed successfully. The first review of an implementation sends
 `Review the current implementation against your plan` to the original Plan
 session. Plan reviews the workspace read-only and never starts a fix on its own.
+A changed tool catalog needs no extra Plan message. Review keeps the existing
+declarations and checks current read-only permissions. If the destination opens
+but the task cannot start, TUI and Desktop show the reason there.
 In that Plan session, run `/fix-implementation` to send the latest completed
 review reply verbatim to the linked Build session as a normal Build turn. Both
 commands take no arguments, and you can repeat the fix whenever Build is idle.

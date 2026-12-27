@@ -10,7 +10,7 @@ pub use builder::SessionEngineBuilder;
 pub use side_chat::{ParentForkHandle, ParentForkMeta, SideChatReadOnlyConfig};
 
 use crate::session::kernel::accounting::ContextAccounting;
-use crate::session::kernel::request_plan::RequestPlan;
+use crate::session::kernel::request_plan::{RequestPlan, ToolDeclarationPolicy};
 use crate::session::kernel::state::{EnginePhase, GuidanceState, RootCapabilities, SkillState};
 use crate::session::turn::execution::TurnWork;
 use crate::session::turn::runtime::CommandAction;
@@ -47,6 +47,7 @@ pub struct SessionEngine<P> {
     conversation: Conversation,
     compaction: CompactionPolicy,
     incremental_tools: bool,
+    declaration_policy: ToolDeclarationPolicy,
     phase: EnginePhase,
     context: ContextAccounting,
     request_plans: Mutex<Vec<Arc<RequestPlan>>>,
@@ -175,6 +176,7 @@ impl<P: ModelProvider> SessionEngine<P> {
             conversation,
             compaction: CompactionPolicy::default(),
             incremental_tools: true,
+            declaration_policy: ToolDeclarationPolicy::Reconcile,
             phase: EnginePhase::Idle,
             context,
             request_plans: Mutex::new(Vec::new()),
@@ -315,6 +317,9 @@ impl<P: ModelProvider> SessionEngine<P> {
         if let Some(side) = &self.side_chat {
             return (*side.frozen_tools).clone();
         }
+        if let ToolDeclarationPolicy::ReviewSnapshot(snapshot) = &self.declaration_policy {
+            return snapshot.clone();
+        }
         self.tools
             .snapshot()
             .declarations(|tool| self.allows_tool(policy, tool.name.as_str()))
@@ -325,7 +330,10 @@ impl<P: ModelProvider> SessionEngine<P> {
         desired: &ToolDeclarations,
         window: &zevria_transcript::ToolWindow<'_>,
     ) -> Option<TranscriptItem> {
-        if self.side_chat.is_some() && window.initial.is_some() {
+        if window.initial.is_some()
+            && (self.side_chat.is_some()
+                || !matches!(self.declaration_policy, ToolDeclarationPolicy::Reconcile))
+        {
             return None;
         }
         let (placement, tools) = if window.initial.is_some() {
@@ -529,6 +537,10 @@ impl<P: ModelProvider> SessionEngine<P> {
     }
 
     fn exit_turn(&mut self) {
+        // Both direct and supervised turns exit here, including cancellation and failure.
+        if !matches!(self.declaration_policy, ToolDeclarationPolicy::Reconcile) {
+            self.set_declaration_policy(ToolDeclarationPolicy::Reconcile);
+        }
         self.phase = EnginePhase::Idle;
     }
 

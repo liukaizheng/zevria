@@ -30,16 +30,22 @@ fn original_models() -> SessionModels {
 }
 
 fn views() -> SessionViews {
+    opening_views(None)
+}
+
+fn opening_views(opening_work: Option<zevria_session_api::OpeningWork>) -> SessionViews {
+    let mode = opening_work.map_or(SessionMode::Plan, |work| work.mode());
     let models = original_models();
     let mut root = App::new();
     root.restore_session(RestorationInput {
+        opening_work,
         fresh_handoff_pending: false,
         items: vec![
             TranscriptItem::SessionModels(Box::new(models.clone())),
-            TranscriptItem::SessionMode(SessionMode::Plan),
+            TranscriptItem::SessionMode(mode),
         ],
         workflow: zevria_workflow::PlanWorkflowState::Idle,
-        selected_mode: SessionMode::Plan,
+        selected_mode: mode,
         model_profiles: ModelRole::ALL
             .into_iter()
             .map(|role| {
@@ -65,6 +71,89 @@ fn views() -> SessionViews {
         persistence_error: None,
     });
     SessionViews::new(root, PathBuf::from("."))
+}
+
+#[test]
+fn restored_opening_work_owns_early_errors_cancellation_and_disconnect() {
+    use zevria_session_api::{OpeningWork, TurnEvent};
+    let turn_id = zevria_foundation::TurnId::new(1);
+    for (work, task) in [
+        (OpeningWork::ImplementationReview, "implementation review"),
+        (OpeningWork::ImplementationFix, "implementation fix"),
+        (OpeningWork::PlanHandoff, "plan implementation"),
+    ] {
+        let mut views = opening_views(Some(work));
+        assert!(views.root().is_busy());
+        assert_eq!(views.root().active_turn_id(), None);
+        assert_eq!(
+            views.workspace.root.render_parts().preparing,
+            Some(format!("Starting {task}…"))
+        );
+        views.apply(SessionEvent::Manage(ManagementEvent::McpLoading {
+            loading: true,
+            pending: 1,
+        }));
+        assert_eq!(
+            views.workspace.root.render_parts().preparing.as_deref(),
+            Some("Loading MCP servers…")
+        );
+        let rejected = || {
+            SessionEvent::Turn(TurnEvent::Rejected {
+                turn_id,
+                error: "required server failed".into(),
+            })
+        };
+        views.apply(rejected());
+        views.apply(rejected()); // Stale duplicate while idle.
+        assert!(!views.root().is_busy());
+        assert!(views.workspace.root.render_parts().preparing.is_none());
+        let history = format!("{:?}", views.root().history());
+        assert_eq!(
+            history
+                .matches(&format!("Could not start {task}: required server failed"))
+                .count(),
+            1
+        );
+        assert!(!history.contains("ImplementationReviewStart"));
+
+        let mut views = opening_views(Some(work));
+        views.apply(SessionEvent::Turn(TurnEvent::Cancelled { turn_id }));
+        assert!(!views.root().is_busy());
+        let mut views = opening_views(Some(work));
+        views.engine_disconnected();
+        assert!(!views.root().is_busy());
+        assert!(format!("{:?}", views.root().history()).contains("session engine stopped"));
+    }
+}
+
+#[test]
+fn restored_review_promotes_once_and_ignores_unrelated_terminal_events() {
+    use zevria_session_api::{OpeningWork, TurnEvent};
+    let mut views = opening_views(Some(OpeningWork::ImplementationReview));
+    let turn_id = zevria_foundation::TurnId::new(1);
+    views.apply(SessionEvent::Plan(PlanEvent::ImplementationReviewStarted {
+        turn_id,
+        review_id: zevria_workflow::PlanReviewId::new(),
+        implementation_id: zevria_workflow::PlanImplementationId::new(),
+        build_session_id: "linked-build".into(),
+        prompt: "Review this build".into(),
+    }));
+    assert_eq!(views.root().active_turn_id(), Some(turn_id));
+    assert!(views.workspace.root.render_parts().preparing.is_none());
+    views.apply(SessionEvent::Turn(TurnEvent::Rejected {
+        turn_id: zevria_foundation::TurnId::new(2),
+        error: "unrelated".into(),
+    }));
+    assert!(views.root().is_busy());
+    views.apply(SessionEvent::Turn(TurnEvent::Failed {
+        turn_id,
+        error: "after acceptance".into(),
+    }));
+    assert!(!views.root().is_busy());
+    let history = format!("{:?}", views.root().history());
+    assert!(!history.contains("unrelated"));
+    assert!(!history.contains("Could not start"));
+    assert!(history.contains("after acceptance"));
 }
 
 #[test]

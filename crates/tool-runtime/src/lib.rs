@@ -201,6 +201,11 @@ pub fn decode_arguments<T: DeserializeOwned>(raw: &str) -> Result<T, ToolExecuti
     Ok(args)
 }
 impl Registration {
+    /// Check the definition on the same registration that will execute the call.
+    pub fn declaration(&self) -> &ToolDeclaration {
+        &self.declaration
+    }
+
     pub fn builtin<T: Tool>(tool: T) -> Self {
         let declaration = Arc::new(ToolDeclaration {
             name: T::NAME.into(),

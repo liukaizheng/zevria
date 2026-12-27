@@ -819,6 +819,7 @@ fn spawn(storage: OpenedStorage<'_>, built: BuiltEngine) -> anyhow::Result<Start
         SessionStart::ResumeWithCommand { command, .. } => Some(command),
         _ => None,
     };
+    let opening_work = opening.as_ref().and_then(TurnCommand::opening_work);
     if let Some(command) = opening {
         // Queue while we still own the receiver and have not started any services.
         command_tx
@@ -895,6 +896,7 @@ fn spawn(storage: OpenedStorage<'_>, built: BuiltEngine) -> anyhow::Result<Start
     };
     Ok(StartedSession {
         restored: RestoredSession {
+            opening_work,
             fresh_handoff_pending,
             model_contexts: models.routing.context_policies(),
             reasoning_levels: std::array::from_fn(|index| {

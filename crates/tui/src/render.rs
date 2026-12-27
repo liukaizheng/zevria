@@ -265,8 +265,7 @@ fn render_conversation(
         .map_or(0, |(_, height)| height);
     let mut status_lines = operation_status_lines(
         &parts.tail,
-        parts.pending_prompt.is_some(),
-        parts.mcp_loading,
+        parts.preparing.take(),
         parts.display_turn,
         parts.assistant_header.map(|header| header.turn()),
         usize::from(wrap_width),
@@ -505,8 +504,7 @@ pub(crate) fn queue_status_lines(
 /// Render transient status from already-observed time, never from a live clock.
 fn operation_status_lines(
     tail: &ConversationTail<'_>,
-    preparing: bool,
-    mcp_loading: bool,
+    preparing: Option<String>,
     turn: Option<crate::presentation::DisplayTurn>,
     assistant_turn: Option<crate::presentation::DisplayTurn>,
     width: usize,
@@ -519,16 +517,9 @@ fn operation_status_lines(
     };
     let (elapsed, headline, color) = match tail {
         ConversationTail::None => return Vec::new(),
-        ConversationTail::Waiting { elapsed } if mcp_loading || preparing => (
-            elapsed,
-            if mcp_loading {
-                "Loading MCP servers…"
-            } else {
-                "Preparing prompt…"
-            }
-            .to_string(),
-            theme().text.muted,
-        ),
+        ConversationTail::Waiting { elapsed } if let Some(headline) = preparing => {
+            (elapsed, headline, theme().text.muted)
+        }
         ConversationTail::Waiting { elapsed } | ConversationTail::Streaming { elapsed, .. } => {
             let label =
                 turn.map_or_else(|| "Running".to_owned(), |turn| format!("Turn #{}", turn.0));

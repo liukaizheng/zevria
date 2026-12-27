@@ -161,7 +161,12 @@ impl McpSessionService for ReviewFixMcp {
             }
     }
     fn active_instructions(&self, _: McpToolAccess) -> Vec<McpServerInstruction> {
-        Vec::new()
+        McpServerInstruction::from_body(
+            "fixture".parse().unwrap(),
+            "Inspect with the fixture server.",
+        )
+        .into_iter()
+        .collect()
     }
     fn prompt_catalog(&self) -> Vec<(McpServerName, McpPromptInfo)> {
         Vec::new()
@@ -822,6 +827,109 @@ fn completed_review(events: Vec<SessionEvent>) -> ImplementationReviewRecord {
             _ => None,
         })
         .expect("review completed")
+}
+
+#[tokio::test]
+async fn review_preserves_the_window_and_checks_live_definitions_after_catalog_drift() {
+    use zevria_transcript::{ToolDeclarationPlacement, ToolDeclarationRecord};
+    let calls = ["command", "read_image", "web_search", MCP_INSPECT]
+        .into_iter()
+        .map(|name| named_tool_call(&format!("call-{name}"), name, json!({})))
+        .collect();
+    let provider = ScriptedProvider::new([
+        Ok(Message::Assistant(
+            zevria_foundation::message::AssistantMessage::new(calls),
+        )),
+        Ok(Message::assistant("Reviewed")),
+        Ok(Message::assistant("New plan")),
+    ]);
+    let requests = provider.requests.clone();
+    let mut sessions = ReviewSessions::new(
+        provider,
+        ScriptedProvider::new([Ok(Message::assistant("Built"))]),
+    )
+    .await;
+    let request = request_review(&mut sessions.build).await;
+    let plan = &mut sessions.plan;
+    let policy = plan.policies.policy_mut(SessionMode::Plan);
+    policy.allowed_tool_names = Some(vec![
+        "command".into(),
+        "read_image".into(),
+        "web_search".into(),
+    ]);
+    policy.mcp_access = McpToolAccess::PlanScoped;
+    let registry = plan.tools.snapshot();
+    let mut outdated = registry.get("read_image").unwrap().declaration().clone();
+    outdated.parameters = json!({"type":"object", "required":["old_field"]});
+    let initial = ToolDeclarations::new(vec![outdated]).unwrap();
+    let addition = registry.declarations(|tool| tool.name == "command");
+    plan.commit(initial_declarations(initial.clone())).unwrap();
+    plan.commit(TranscriptItem::ToolDeclarations(Box::new(
+        ToolDeclarationRecord::new(ToolDeclarationPlacement::Additional, addition).unwrap(),
+    )))
+    .unwrap();
+    let mcp = ReviewFixMcp::connected();
+    mcp.connected.store(false, Ordering::SeqCst);
+    plan.capabilities.mcp = Some(mcp.clone());
+    plan.invalidate_request_plans();
+    // Warm the ordinary request-plan cache before switching to review.
+    let policy = plan.policies.policy(SessionMode::Plan).clone();
+    let ordinary = plan.request_plan(&policy);
+    assert!(ordinary.tool_update.is_some());
+    let before = plan.conversation.items().len();
+    let prefix = std::fs::read(plan.conversation.path()).unwrap();
+    let events = check_review(plan, request, IMPLEMENTATION_REVIEW_PROMPT, None).await;
+    assert_eq!(completed_review(events).reply, "Reviewed");
+    assert_eq!(mcp.connections.load(Ordering::SeqCst), 1);
+    let tail = &plan.conversation.items()[before..];
+    assert!(tail.iter().all(|record| !matches!(
+        record,
+        TranscriptItem::ToolDeclarations(_) | TranscriptItem::Directive(_)
+    )));
+    let results = tail
+        .iter()
+        .find_map(|record| match record {
+            TranscriptItem::ToolResults { metadata, .. } => Some(metadata),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(results.len(), 4);
+    assert!(
+        results[0].outcome.is_success(),
+        "previous Additional remains executable"
+    );
+    for result in &results[1..] {
+        assert_eq!(result.outcome, ToolCallOutcome::Denied, "{result:?}");
+    }
+    assert!(
+        std::fs::read(plan.conversation.path())
+            .unwrap()
+            .starts_with(&prefix)
+    );
+    zevria_transcript::transcript::load_report(plan.conversation.path()).unwrap();
+    {
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        for request in requests.iter() {
+            assert_eq!(request.tools, initial);
+            assert_eq!(request.instructions, ordinary.instructions.as_ref());
+        }
+    }
+    let after_review = plan.conversation.items().len();
+    run(
+        plan,
+        TurnCommand::Submit {
+            text: "Continue planning".into(),
+            mode: SessionMode::Plan,
+            behavior: RequestBehavior::Standard,
+            references: Default::default(),
+        },
+    )
+    .await;
+    assert!(plan.conversation.items()[after_review..].iter().any(|record| matches!(record,
+        TranscriptItem::ToolDeclarations(record) if record.placement == ToolDeclarationPlacement::Additional
+            && record.tools.iter().any(|tool| tool.name == MCP_INSPECT)
+    )));
 }
 
 const FIX_REPLY_HEAD: &str = " \n## Fix reply\r\n\r\n- Checked the change";
@@ -1620,6 +1728,16 @@ async fn implementation_post_fix_attribution_survives_compaction_after_inspectio
         .await,
     );
     sessions.fix().await;
+    // An eligible tool added between reviews must not slip through when the
+    // compactor resets the declaration window halfway through the next review.
+    sessions
+        .plan
+        .policies
+        .policy_mut(SessionMode::Plan)
+        .allowed_tool_names
+        .as_mut()
+        .unwrap()
+        .push("web_search".into());
     let request = request_review(&mut sessions.build).await;
     let events = check_review(
         &mut sessions.plan,
@@ -1649,6 +1767,8 @@ async fn implementation_post_fix_attribution_survives_compaction_after_inspectio
         "the compactor sees the exact original reply"
     );
     let resumed = &requests[4];
+    assert_eq!(resumed.tools, requests[0].tools);
+    assert!(!resumed.tools.iter().any(|tool| tool.name == "web_search"));
     let Some(OwnedModelRequestItem::RequestInstruction(boundary)) = resumed.input.last() else {
         panic!("expected the review directive after the checkpoint");
     };

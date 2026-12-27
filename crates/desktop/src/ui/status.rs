@@ -585,6 +585,9 @@ pub fn working_activity(model: &SessionModel, cancelling: bool) -> String {
     if cancelling {
         return "Stopping".into();
     }
+    if let Some(task) = model.session.pending_opening() {
+        return format!("Starting {task}");
+    }
     let streamed = match model.tail(Instant::now()) {
         ConversationTail::Compacting { .. } => return "Compacting".into(),
         ConversationTail::Retrying {

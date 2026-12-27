@@ -717,6 +717,26 @@ impl SessionState {
         }
     }
 
+    /// Only the time before the engine has accepted this linked task.
+    pub fn pending_opening(&self) -> Option<&'static str> {
+        let SessionActivity::PendingTurn(pending) = &self.activity else {
+            return None;
+        };
+        match pending.kind {
+            OperationKind::AuthoritativeImplementationReview => Some("implementation review"),
+            OperationKind::AuthoritativeImplementationFix => Some("implementation fix"),
+            OperationKind::AuthoritativePlanHandoff => Some("plan implementation"),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn opening_error(&self, error: String) -> String {
+        match self.pending_opening() {
+            Some(task) => format!("Could not start {task}: {error}"),
+            None => error,
+        }
+    }
+
     pub const fn activity(&self) -> &SessionActivity {
         &self.activity
     }

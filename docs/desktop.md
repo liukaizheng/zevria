@@ -1079,6 +1079,11 @@ session, which inspects the workspace read-only. To act on the review, run
 session gets the entire review reply verbatim as a normal Build prompt. The fix
 is explicit and repeatable.
 
+The destination shows the pending task while it starts. A startup rejection
+appears there even if no review or fix prompt was accepted. A changed tool catalog
+does not require a refresh turn: review uses the existing declarations and
+checks current read-only permissions before running tools.
+
 If a fix for the latest review completed, the next review forwards Build's
 latest completed reply since that fix verbatim. The read-only `PostFixReply`
 directive tells Plan to treat Build's claims as unverified notes and to
