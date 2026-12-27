@@ -12,7 +12,6 @@ use zevria_session_api::provider::ModelProvider;
 use zevria_session_api::turn::TurnContext;
 use zevria_transcript::SessionReplayError;
 use zevria_transcript::transcript::TranscriptItem;
-use zevria_workflow::ImplementationStatus;
 use zevria_workflow::ensemble::{
     EnsembleRecord, EnsembleRecovery, EnsembleRunId, EnsembleWorkflow,
 };
@@ -509,24 +508,6 @@ impl<P: ModelProvider> SessionEngine<P> {
         }
         self.provider.reset();
         events.stream_cleared(turn.id);
-        let build_status = (accepted.mode() == SessionMode::Build
-            && !matches!(
-                accepted.kind,
-                AcceptedKind::ManualCompaction { .. } | AcceptedKind::ImplementationFix
-            ))
-        .then(|| {
-            let at = crate::session::workflow::implementation::unix_ms();
-            match &failure {
-                Failure::Failed { error, .. } => ImplementationStatus::Failed {
-                    failed_at_unix_ms: at,
-                    error: error.to_string(),
-                },
-                Failure::Cancelled => ImplementationStatus::Cancelled {
-                    cancelled_at_unix_ms: at,
-                },
-                Failure::Fatal(_) => unreachable!(),
-            }
-        });
         let terminal = terminal_records(&accepted.kind, &failure);
         let event = match failure {
             Failure::Failed {
@@ -571,11 +552,6 @@ impl<P: ModelProvider> SessionEngine<P> {
             }
             Failure::Fatal(_) => unreachable!(),
         };
-        if let Some(status) = build_status
-            && let Err(error) = self.record_build_terminal(status, None)
-        {
-            tracing::error!(%error, "could not persist terminal implementation status");
-        }
         let _ = events.send(event).await;
         Ok(())
     }

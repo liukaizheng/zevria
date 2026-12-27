@@ -725,6 +725,10 @@ impl App {
         self.leave_insert_if_composer_locked();
     }
 
+    pub(crate) fn set_handoff_pending(&mut self, pending: bool) {
+        self.model.workflow.set_fresh_handoff_pending(pending);
+    }
+
     /// Append a visible local notice that does not enter model history.
     pub fn push_error(&mut self, error: String) {
         self.view.invalidate_rendered_geometry();

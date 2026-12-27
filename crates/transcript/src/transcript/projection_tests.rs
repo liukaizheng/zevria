@@ -47,6 +47,7 @@ fn plan_records_round_trip_and_only_handoffs_are_model_visible_and_compactable()
             artifact: artifact.clone(),
         })),
         TranscriptItem::Plan(Box::new(PlanRecord::Resolved {
+            build_session_id: None,
             id: artifact.version.id,
             artifact: Some(artifact.clone()),
             resolution: crate::PlanResolution::Implemented {

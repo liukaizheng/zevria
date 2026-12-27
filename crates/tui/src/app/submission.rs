@@ -530,13 +530,9 @@ impl App {
     }
 
     pub(super) fn implement_submitted_plan(&mut self, decision: PlanDecision) -> Option<UiAction> {
-        let Some(expected) = self
-            .model
-            .workflow
-            .submitted_artifact()
-            .map(|artifact| artifact.version)
-            .or_else(|| self.model.workflow.fresh_retry_version())
-        else {
+        // A typed /implement can ask the engine for a diagnostic even if the
+        // reserved Build is no longer eligible for the retry shortcut.
+        let Some(expected) = self.model.workflow.snapshot().version() else {
             self.push_error("No submitted plan is available to implement.".to_string());
             return None;
         };

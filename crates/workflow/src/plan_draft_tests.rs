@@ -145,6 +145,7 @@ fn reducer_rejects_invalid_drafts_and_mismatched_artifacts() {
         apply_plan_record(
             saved,
             &PlanRecord::Resolved {
+                build_session_id: None,
                 id: valid.target.id,
                 artifact: None,
                 resolution: PlanResolution::Abandoned
@@ -339,6 +340,7 @@ fn checkpoints_preserve_exact_working_text_or_submitted_artifacts_and_resolution
     let resolved = apply_plan_record(
         revised,
         &PlanRecord::Resolved {
+            build_session_id: None,
             id: artifact.version.id,
             artifact: Some(artifact),
             resolution: PlanResolution::Implemented {

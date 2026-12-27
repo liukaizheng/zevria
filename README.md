@@ -481,6 +481,14 @@ When you are ready to make the changes, choose `/implement` to start an independ
 Build session for the exact published version. For more worker controls, recovery, and edge cases, see the full
 [ensemble guide](docs/ensemble.md).
 
+The Plan transcript reserves a Build session ID. If startup fails before the
+Build publishes its first transcript, reopen the Plan and retry `/implement`.
+After publication, resume the linked Build even if the turn failed or was
+cancelled. Use `/review-implementation` there and `/fix-implementation` in the
+original Plan. Keep both histories: deleting one selectively is unsupported.
+For approvals without a reservation, resume the original Build or make a new
+Plan decision.
+
 ## Using the terminal UI
 
 The [Vim-style transcript navigation](#vim-style-transcript-navigation) guide
@@ -760,7 +768,7 @@ does not request client permission before running tools. Use an appropriately
 restricted OS account, container, VM, or sandbox for untrusted work.
 
 On Windows, Linux, and macOS, workspace history and generated artifacts live
-in `sessions/`, `subsessions/`, `ensemble-sessions/`, `agent-runs/`, `plans/`, `implementations/`, and `side-chats/`
+in `sessions/`, `subsessions/`, `ensemble-sessions/`, `agent-runs/`, `plans/`, and `side-chats/`
 directly under `<workspace>/.zevria/`. Continue, resume, and ACP listing do not
 look in the old `.zevria/windows/` directory.
 Logs default to `~/.zevria/logs/`. Conversations, tool output, and submitted images
@@ -768,11 +776,13 @@ can contain sensitive source material; images persist as embedded base64 in
 plaintext history. Protect these files, keep credentials out of version control,
 and remember that prompts and relevant tool output go to the configured provider.
 
-`zevria clean` **deletes the seven directories above without confirmation**,
+`zevria clean` **deletes the six directories above without confirmation**,
 regardless of which operating system wrote the data.
 Stop every session and worker using that workspace and back up any state you want
 to keep before cleaning. It preserves `.zevria/windows/`, project skills, and
 other unlisted files. It does not erase global logs or provider-held data.
+Older releases may have left sensitive data in `.zevria/implementations/`.
+Zevria ignores that directory; remove it manually if no longer needed.
 A shared layout does not guarantee safe simultaneous access across platforms
 or filesystems; the processes must have compatible filesystem locking.
 

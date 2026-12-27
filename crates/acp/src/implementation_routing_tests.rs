@@ -69,6 +69,7 @@ impl SessionRuntimeFactory for PairFactory {
                                 artifact: artifact.clone(),
                             },
                             PlanRecord::Resolved {
+                                build_session_id: None,
                                 id: artifact.version.id,
                                 artifact: Some(artifact),
                                 resolution: PlanResolution::Implemented {

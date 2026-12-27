@@ -74,18 +74,18 @@ builder = {{ provider = "test", model = "test-model", reasoning_level = "medium"
                 revision: 1,
             },
             title: "Approved fixture".into(),
-            markdown: "# Approved fixture\n\nImplement the fixture.".into(),
+            markdown: "# Approved fixture\n\n## Goal\nDone\n\n## Decisions\nDone\n\n## Implementation\nDone\n\n## Validation\nDone\n\n## Risks\nNone".into(),
             source_turn_id: zevria_foundation::TurnId::new(1),
         },
         "source-session",
     );
-    zevria_session_api::PlanImplementationService::record_approved(
-        &crate::implementations::LocalPlanImplementationService {
-            workspace: workspace.path().canonicalize().unwrap(),
-        },
-        zevria_workflow::PlanImplementationRecord::approved(&handoff, 1),
+    let target = transcript::pick_session_id();
+    let mut plan = transcript::TranscriptWriter::create_with_id(
+        &transcript::sessions_dir(workspace.path()),
+        &handoff.source_session_id,
     )
     .unwrap();
+    crate::test_support::append_approval(&mut plan, &handoff, Some(target.clone()));
     let mut running = start_session(
         &config,
         workspace.path(),
@@ -96,6 +96,7 @@ builder = {{ provider = "test", model = "test-model", reasoning_level = "medium"
     )
     .await
     .unwrap();
+    assert_eq!(running.restored.session_id, target);
     assert!(running.restored.startup_notices.is_empty());
     std::fs::write(
         workspace.path().join("AGENTS.md"),

@@ -619,23 +619,24 @@ async fn synthesis_and_same_scope_policy_reconciliation_preserve_input_prefix() 
 
 #[tokio::test]
 async fn irreducible_handoff_guidance_is_rejected_before_the_atomic_transition() {
-    let (_directory, mut engine) = engine(0);
+    let handoff = PlanHandoff::new(
+        zevria_workflow::PlanImplementationId::new(),
+        ready_plan_fixture().0,
+        "source-session",
+    );
+    let (_directory, transcript, sessions) = approved_build(&handoff);
+    let mut engine = SessionEngine::new(
+        ScriptedProvider::new([]),
+        test_skill_tools(),
+        test_policies(),
+        transcript,
+        test_skills(),
+    )
+    .unwrap()
+    .with_implementation_service(sessions);
     engine.application_prompt = "too large ".repeat(2_000);
     engine.compaction = test_compaction_policy(1_000, 80, 0);
     let before = engine.conversation.items().to_vec();
-    let handoff = PlanHandoff::new(
-        zevria_workflow::PlanImplementationId::new(),
-        PlanArtifact {
-            version: PlanVersion {
-                id: PlanId::new(),
-                revision: 1,
-            },
-            title: "Approved".into(),
-            markdown: "# Approved\n\nImplement it".into(),
-            source_turn_id: TurnId::new(1),
-        },
-        "source-session",
-    );
     let (events, mut receiver) = session_event_channel(128);
     engine
         .handle_command(

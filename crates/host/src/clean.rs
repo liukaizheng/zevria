@@ -9,10 +9,9 @@ use std::{
 
 use anyhow::Context as _;
 
-const DIRECTORIES: [&str; 7] = [
+const DIRECTORIES: [&str; 6] = [
     "agent-runs",
     "plans",
-    "implementations",
     "sessions",
     "subsessions",
     "ensemble-sessions",
@@ -172,6 +171,7 @@ mod tests {
             ".zevria/models.jsonc",
             ".zevria/unknown/nested/file",
             ".zevria/notes",
+            ".zevria/implementations",
             ".cazean/sessions/legacy.jsonl",
             "ordinary.txt",
         ];

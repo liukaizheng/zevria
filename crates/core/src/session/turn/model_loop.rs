@@ -807,11 +807,6 @@ impl<P: ModelProvider> SessionEngine<P> {
         events: &SessionEventSender,
         turn: &TurnContext,
     ) -> Result<TurnCompletion, Failure> {
-        if accepted.mode() == SessionMode::Build
-            && !matches!(accepted.kind, AcceptedKind::ImplementationFix)
-        {
-            self.record_build_started()?;
-        }
         let policy = self.policies.policy(accepted.mode()).clone();
         let progress = ProgressReporter::for_turn(
             events.clone(),
@@ -1001,17 +996,6 @@ impl<P: ModelProvider> SessionEngine<P> {
                 error,
             })),
         });
-        if accepted.mode() == SessionMode::Build
-            && !matches!(accepted.kind, AcceptedKind::ImplementationFix)
-            && let SessionEvent::Turn(TurnEvent::Completed { message, .. }) = &terminal
-        {
-            self.record_build_terminal(
-                zevria_workflow::ImplementationStatus::Completed {
-                    completed_at_unix_ms: crate::session::workflow::implementation::unix_ms(),
-                },
-                Some(message),
-            )?;
-        }
         let _ = events.send(terminal).await;
         self.emit_plan_state_if_changed(previous, events).await?;
         if let Some(warning) = warning {

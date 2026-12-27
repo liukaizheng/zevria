@@ -421,7 +421,7 @@ fn concurrent_same_workspace_shutdown_removes_all_lease_sidecars(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
-fn failed_plan_handoff_keeps_retry_available_without_an_active_badge(cx: &mut TestAppContext) {
+fn missing_plan_transcript_does_not_offer_unverified_retry(cx: &mut TestAppContext) {
     use zevria_foundation::TurnId;
     use zevria_workflow::{
         PlanArtifact, PlanHandoff, PlanId, PlanImplementationId, PlanResolution, PlanVersion,
@@ -467,10 +467,7 @@ fn failed_plan_handoff_keeps_retry_available_without_an_active_badge(cx: &mut Te
             };
             this.open_plan_handoff(source, request, cx);
             let slot = this.slot(source).unwrap();
-            assert_eq!(
-                slot.model.root.workflow.fresh_retry_version(),
-                Some(version)
-            );
+            assert_eq!(slot.model.root.workflow.fresh_retry_version(), None);
             assert_eq!(slot.attention, attention);
         }
     });

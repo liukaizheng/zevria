@@ -207,6 +207,7 @@ pub fn fixture(workload: Workload, minimum_records: usize, payload_bytes: usize)
                 let id = PlanId::from_uuid(uuid::Uuid::from_u128(index as u128));
                 items.push(TranscriptItem::Plan(Box::new(PlanRecord::Started { id })));
                 items.push(TranscriptItem::Plan(Box::new(PlanRecord::Resolved {
+                    build_session_id: None,
                     id,
                     artifact: None,
                     resolution: PlanResolution::Abandoned,

@@ -32,9 +32,9 @@ use zevria_mcp::{McpConfigPersister, McpConfigSource, McpManager};
 use zevria_provider::{OpenAiWebSearchExecutor, ProviderRouter, ProviderRouterFactory};
 use zevria_session_api::mcp::McpSessionService;
 use zevria_session_api::{
-    CommandJobs, QuestionRequester, QuestionResponder, SessionCommand, SessionEventReceiver,
-    SessionEventSender, SubtaskLaunchRequest, SubtaskLauncher, TurnCommand, WebSearchExecutor,
-    question_channels, session_event_channel, subtask_channels_with_capacity,
+    CommandJobs, PlanImplementationService, QuestionRequester, QuestionResponder, SessionCommand,
+    SessionEventReceiver, SessionEventSender, SubtaskLaunchRequest, SubtaskLauncher, TurnCommand,
+    WebSearchExecutor, question_channels, session_event_channel, subtask_channels_with_capacity,
 };
 use zevria_tool_runtime::Registry;
 use zevria_transcript::{
@@ -135,8 +135,33 @@ pub(super) async fn start(
     let resolved = resolve(config, workspace, start, profile, workspace_is_canonical).await?;
     let mut storage = open_storage(resolved, include_children).await?;
     let services = build_services(&storage, mcp_servers).await?;
-    let engine = build_engine(&mut storage, services).await?;
-    spawn(storage, engine)
+    let mut built = build_engine(&mut storage, services).await?;
+    let fresh_handoff_pending = built.engine.has_pending_fresh_handoff().await;
+    let session = spawn(storage, built, fresh_handoff_pending)?;
+    finish_startup(session).await
+}
+
+/// Keep the command endpoint private until the first handoff commit. A rejected
+/// opening must never leave an empty, writable runtime on the reserved ID.
+async fn finish_startup(mut session: StartedSession) -> anyhow::Result<StartedSession> {
+    if session.restored.opening_work == Some(zevria_session_api::OpeningWork::PlanHandoff) {
+        let running = &mut session.running;
+        let events = running.event_rx.as_mut().expect("startup owns events");
+        let exits = running.exit_rx.as_mut().expect("startup owns exits");
+        let admission = tokio::select! {
+            biased;
+            result = events.wait_for_plan_handoff() => result,
+            exit = exits.recv() => Err(anyhow::anyhow!("Build stopped during Plan handoff: {exit:?}")),
+        };
+        if let Err(error) = admission {
+            // All lease holders must retire before the source probes for retry.
+            if let Err(shutdown) = session.running.shutdown().await {
+                return Err(error.context(format!("Build shutdown also failed: {shutdown:#}")));
+            }
+            return Err(error);
+        }
+    }
+    Ok(session)
 }
 
 async fn resolve<'a>(
@@ -161,6 +186,15 @@ async fn resolve<'a>(
             }
             _ => {}
         }
+    }
+    if matches!(
+        &start,
+        SessionStart::ResumeWithCommand {
+            command: TurnCommand::StartFromPlan { .. },
+            ..
+        }
+    ) {
+        anyhow::bail!("StartFromPlan requires a fresh reserved Build, not a resumed session");
     }
     zevria_foundation::shell::prepare_native().await?;
     zevria_foundation::shell::prepare_environment(config.command.shell_environment).await;
@@ -238,7 +272,19 @@ async fn resolve<'a>(
             (id, path)
         }
         None => {
-            let id = transcript::pick_session_id();
+            let id = match &start {
+                SessionStart::FromPlan { handoff, .. } => {
+                    let service = crate::implementations::LocalPlanImplementationService {
+                        workspace: workspace.clone(),
+                    };
+                    let handoff = handoff.clone();
+                    tokio::task::spawn_blocking(move || service.check_handoff(&handoff, None))
+                        .await
+                        .context("Plan reservation lookup failed")??
+                }
+                SessionStart::New { .. } => transcript::pick_session_id(),
+                _ => unreachable!("resume always supplies a path"),
+            };
             let path = directory.join(format!("{id}.jsonl"));
             (id, path)
         }
@@ -797,7 +843,11 @@ async fn build_engine(
     })
 }
 
-fn spawn(storage: OpenedStorage<'_>, built: BuiltEngine) -> anyhow::Result<StartedSession> {
+fn spawn(
+    storage: OpenedStorage<'_>,
+    built: BuiltEngine,
+    fresh_handoff_pending: bool,
+) -> anyhow::Result<StartedSession> {
     let OpenedStorage {
         resolved,
         lease,
@@ -821,7 +871,6 @@ fn spawn(storage: OpenedStorage<'_>, built: BuiltEngine) -> anyhow::Result<Start
     let transcript_items = engine.conversation().items().to_vec();
     let plan_state = engine.plan_state()?.clone();
     let selected_mode = engine.selected_mode();
-    let fresh_handoff_pending = engine.has_pending_fresh_handoff();
     let (command_tx, command_rx) = unbounded_channel();
     let cleanup_abandoned_history = resolved.start.resume_path().is_some();
     let opening = match resolved.start {

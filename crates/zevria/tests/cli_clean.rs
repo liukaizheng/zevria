@@ -5,10 +5,9 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
-const DIRECTORIES: [&str; 7] = [
+const DIRECTORIES: [&str; 6] = [
     "agent-runs",
     "plans",
-    "implementations",
     "sessions",
     "subsessions",
     "ensemble-sessions",
@@ -114,7 +113,7 @@ fn failure(output: &Output) -> &str {
 }
 
 #[test]
-fn clean_purges_exactly_the_seven_invocation_workspace_directories() {
+fn clean_purges_exactly_the_six_invocation_workspace_directories() {
     let home = tempfile::tempdir().unwrap();
     let ancestor = tempfile::tempdir().unwrap();
     let workspace = ancestor.path().join("project/nested");
@@ -130,6 +129,7 @@ fn clean_purges_exactly_the_seven_invocation_workspace_directories() {
     }
     for path in [
         ".zevria/.gitignore",
+        ".zevria/implementations/old-plan/sentinel.json",
         ".zevria/skills/demo.md",
         ".zevria/themes/ocean.toml",
         ".zevria/config.toml",
@@ -174,6 +174,7 @@ fn clean_purges_exactly_the_seven_invocation_workspace_directories() {
         [
             ".gitignore",
             "config.toml",
+            "implementations",
             "notes.txt",
             "skills",
             "themes",
@@ -592,7 +593,7 @@ fn removal_permission_errors_report_partial_progress_and_stop_before_later_roots
 
 #[cfg(unix)]
 #[test]
-fn final_side_chat_removal_permission_errors_report_six_completed_removals() {
+fn final_side_chat_removal_permission_errors_report_five_completed_removals() {
     let home = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
     let storage = workspace.path().join(".zevria");
@@ -617,7 +618,7 @@ fn final_side_chat_removal_permission_errors_report_six_completed_removals() {
     assert!(stderr.contains("failed to remove"), "{stderr}");
     assert!(stderr.contains(&blocked.display().to_string()), "{stderr}");
     assert!(
-        stderr.contains("directories removed: 6, already absent: 0"),
+        stderr.contains("directories removed: 5, already absent: 0"),
         "{stderr}"
     );
     assert!(stderr.contains("cleanup may be partial"), "{stderr}");

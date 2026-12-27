@@ -319,6 +319,7 @@ async fn new_load_and_resume_use_composed_selection_except_ready_lock() {
                     artifact: artifact.clone(),
                 },
                 PlanRecord::Resolved {
+                    build_session_id: None,
                     id: artifact.version.id,
                     artifact: Some(artifact.clone()),
                     resolution: PlanResolution::Implemented {

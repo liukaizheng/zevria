@@ -288,6 +288,8 @@ plan_agents = ["codex", "claude"]
 
 已发布的计划只是规划结果，**不会自动开始实施**。准备好修改后，请用 `/implement` 为已批准的版本启动独立 Build 会话。其他工作智能体控制、故障恢复和边缘情况，请参阅完整的 [ensemble 指南](docs/ensemble.md)。
 
+Plan 会话记录会预留一个 Build 会话 ID。若启动失败且 Build 尚未写入首份记录，请恢复原 Plan 并重试 `/implement`。一旦写入，即使任务失败或取消，也应恢复已关联的 Build，在其中用 `/review-implementation` 请求审查，再在原 Plan 中用 `/fix-implementation` 请求修复。不支持单独删除其中一份会话记录。旧审批若未预留 ID，请恢复原 Build 或重新审批计划。
+
 <a id="using-the-terminal-ui"></a>
 ## 使用终端 UI
 
@@ -414,9 +416,11 @@ zevria --acp
 
 Zevria 使用当前用户的文件系统和进程权限执行工具。**它不提供操作系统级沙箱。** Plan/Explore 限制和委派工作区所有权都不构成安全隔离。ACP 前端不会在运行工具前向客户端请求许可。处理不可信工作时，请使用权限受限的操作系统账户、容器、虚拟机或沙箱。
 
-在 Windows、Linux 和 macOS 上，工作区历史和生成的产物都保存在 `<workspace>/.zevria/` 下的 `sessions/`、`subsessions/`、`ensemble-sessions/`、`agent-runs/`、`plans/`、`side-chats/` 和 `implementations/` 中。继续或恢复会话以及 ACP 会话列表均不会查找旧的 `.zevria/windows/`。日志默认保存在 `~/.zevria/logs/`。对话、工具输出和提交的图片可能包含敏感源材料；图片会以 Base64 形式嵌入纯文本历史记录并长期保存。请保护这些文件，勿将凭据提交到版本控制，并注意提示和相关工具输出会发送给配置的 provider。
+在 Windows、Linux 和 macOS 上，工作区历史和生成的产物都保存在 `<workspace>/.zevria/` 下的 `sessions/`、`subsessions/`、`ensemble-sessions/`、`agent-runs/`、`plans/` 和 `side-chats/` 中。继续或恢复会话以及 ACP 会话列表均不会查找旧的 `.zevria/windows/`。日志默认保存在 `~/.zevria/logs/`。对话、工具输出和提交的图片可能包含敏感源材料；图片会以 Base64 形式嵌入纯文本历史记录并长期保存。请保护这些文件，勿将凭据提交到版本控制，并注意提示和相关工具输出会发送给配置的 provider。
 
-`zevria clean` 会**不经确认就删除上面列出的七个目录**，无论其中的数据由哪个操作系统写入。执行前请先停止所有使用该工作区的会话和工作智能体，并备份需要保留的状态。该命令会保留 `.zevria/windows/`、项目技能和其他未列出的文件，不会删除全局日志或 provider 保存的数据。统一目录布局不保证跨平台或跨文件系统的并发访问安全；进程之间必须使用兼容的文件锁。
+`zevria clean` 会**不经确认就删除上面列出的六个目录**，无论其中的数据由哪个操作系统写入。执行前请先停止所有使用该工作区的会话和工作智能体，并备份需要保留的状态。该命令会保留 `.zevria/windows/`、项目技能和其他未列出的文件，不会删除全局日志或 provider 保存的数据。统一目录布局不保证跨平台或跨文件系统的并发访问安全；进程之间必须使用兼容的文件锁。
+
+旧版本可能在 `.zevria/implementations/` 留有敏感数据。Zevria 不再管理此目录，`zevria clean` 也不会删除它；如不再需要，请手动删除。
 
 ## 开发
 

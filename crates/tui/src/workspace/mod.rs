@@ -950,6 +950,10 @@ impl SessionViews {
             .show_sessions(SessionPicker::new(sessions));
     }
 
+    pub fn set_handoff_pending(&mut self, pending: bool) {
+        self.workspace.root.set_handoff_pending(pending);
+    }
+
     /// Surface a frontend-side failure as a root-pane notice.
     pub fn show_root_error(&mut self, error: String) {
         self.workspace.root.push_error(error);

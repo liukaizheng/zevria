@@ -227,6 +227,26 @@ fn plan_handoff(source_session_id: &str) -> zevria_workflow::PlanHandoff {
     )
 }
 
+fn approve_model_fixture(path: &Path, handoff: &zevria_workflow::PlanHandoff) -> String {
+    use zevria_workflow::{PlanRecord, PlanResolution, PlanWorkflowState};
+    let report = transcript::load_report(path).unwrap();
+    let mut writer = TranscriptWriter::append_loaded(&report).unwrap();
+    // Some fixtures have already exercised a Plan prompt without submitting it.
+    if let PlanWorkflowState::Planning { id, previous, .. } = report.replay().plan.as_ref() {
+        writer
+            .append(&TranscriptItem::Plan(Box::new(PlanRecord::Resolved {
+                id: *id,
+                artifact: previous.clone(),
+                resolution: PlanResolution::Abandoned,
+                build_session_id: None,
+            })))
+            .unwrap();
+    }
+    let target = transcript::pick_session_id();
+    zevria_host::test_support::append_approval(&mut writer, handoff, Some(target.clone()));
+    target
+}
+
 fn assert_persisted_handoff(
     path: &Path,
     expected: &zevria_workflow::PlanHandoff,
@@ -581,20 +601,9 @@ async fn resumed_roots_pin_build_plan_but_refresh_other_roles_and_current_limits
     assert!(!fresh_path.exists());
     // An independent FromPlan start with no source selections still uses defaults.
     let source_session_id = path.file_stem().unwrap().to_str().unwrap();
-    let source_before = std::fs::read(&path).unwrap();
     let opening_handoff = plan_handoff(source_session_id);
-    let approval_directory =
-        transcript::implementation_session_dir(fixture.directory.path(), source_session_id);
-    std::fs::create_dir_all(&approval_directory).unwrap();
-    std::fs::write(
-        approval_directory.join(format!("{}.json", opening_handoff.implementation_id)),
-        serde_json::to_vec(&zevria_workflow::PlanImplementationRecord::approved(
-            &opening_handoff,
-            1,
-        ))
-        .unwrap(),
-    )
-    .unwrap();
+    let target = approve_model_fixture(&path, &opening_handoff);
+    let source_before = std::fs::read(&path).unwrap();
     let mut handoff = fixture
         .start(runtime::SessionStart::FromPlan {
             handoff: opening_handoff.clone(),
@@ -602,6 +611,7 @@ async fn resumed_roots_pin_build_plan_but_refresh_other_roles_and_current_limits
         })
         .await;
     let handoff_path = handoff.restored.transcript_path.clone();
+    assert_eq!(handoff.restored.session_id, target);
     assert_ne!(handoff.restored.session_id, source_session_id);
     assert_ne!(handoff_path, path);
     assert_eq!(
@@ -1027,20 +1037,9 @@ async fn session_only_switches_inherit_fresh_handoffs_without_affecting_config_o
             // Production /implement transfers both committed selections,
             // without changing either the approved Plan or global defaults.
             let source_session_id = path.file_stem().unwrap().to_str().unwrap();
-            let source_before = std::fs::read(&path).unwrap();
             let opening_handoff = plan_handoff(source_session_id);
-            let approval_directory =
-                transcript::implementation_session_dir(fixture.directory.path(), source_session_id);
-            std::fs::create_dir_all(&approval_directory).unwrap();
-            std::fs::write(
-                approval_directory.join(format!("{}.json", opening_handoff.implementation_id)),
-                serde_json::to_vec(&zevria_workflow::PlanImplementationRecord::approved(
-                    &opening_handoff,
-                    1,
-                ))
-                .unwrap(),
-            )
-            .unwrap();
+            let target = approve_model_fixture(&path, &opening_handoff);
+            let source_before = std::fs::read(&path).unwrap();
             let mut handoff = fixture
                 .start(
                     crate::replacement_start(zevria_tui::UiOutcome::Fresh {
@@ -1051,6 +1050,7 @@ async fn session_only_switches_inherit_fresh_handoffs_without_affecting_config_o
                 )
                 .await;
             let handoff_path = handoff.restored.transcript_path.clone();
+            assert_eq!(handoff.restored.session_id, target);
             assert_ne!(handoff.restored.session_id, source_session_id);
             assert_ne!(handoff_path, path);
             assert_eq!(

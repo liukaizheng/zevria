@@ -248,17 +248,27 @@ async fn pending_orchestrated_acceptance_is_durable_before_dispatch_and_survives
 #[tokio::test]
 async fn pending_plan_handoff_and_ensemble_start_publish_before_acceptance_effects() {
     for ensemble in [false, true] {
-        let (_directory, mut engine) = pending_engine();
-        let launcher = Arc::new(StubEnsembleLauncher::successful(["report"]));
-        let launches = launcher.launches.clone();
-        engine = engine.with_ensemble_launcher(launcher);
-        let path = engine.conversation.path().to_path_buf();
-        let (events, mut receiver) = session_event_channel(64);
         let handoff = PlanHandoff::new(
             zevria_workflow::PlanImplementationId::new(),
             ready_plan_fixture().0,
             "source-session",
         );
+        let (_directory, writer, sessions) = approved_build(&handoff);
+        let mut engine = SessionEngine::new(
+            ScriptedProvider::new([Err(anyhow::anyhow!("provider failed after acceptance"))]),
+            test_skill_tools(),
+            test_policies(),
+            writer,
+            test_skills(),
+        )
+        .unwrap()
+        .with_mode_management()
+        .with_implementation_service(sessions);
+        let launcher = Arc::new(StubEnsembleLauncher::successful(["report"]));
+        let launches = launcher.launches.clone();
+        engine = engine.with_ensemble_launcher(launcher);
+        let path = engine.conversation.path().to_path_buf();
+        let (events, mut receiver) = session_event_channel(64);
         for collision in [true, false] {
             if collision {
                 std::fs::write(&path, b"other history").unwrap();

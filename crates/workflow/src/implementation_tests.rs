@@ -18,6 +18,74 @@ fn prompt_message_text_concatenates_segments_without_new_whitespace() {
 }
 
 #[test]
+fn reservations_are_per_approval_and_only_the_current_unused_one_can_launch() {
+    let mut ledger = PlanImplementationLedger::default();
+    let mut state = PlanWorkflowState::Idle;
+    let mut earlier = None;
+    for target in [
+        None,
+        Some(Uuid::new_v4().to_string()),
+        Some(Uuid::new_v4().to_string()),
+    ] {
+        let id = crate::PlanId::new();
+        let artifact = PlanArtifact {
+            version: crate::PlanVersion { id, revision: 1 },
+            title: "Plan".into(),
+            markdown: "# Plan\n\nImplement the work".into(),
+            source_turn_id: crate::TurnId::new(1),
+        };
+        let implementation_id = PlanImplementationId::new();
+        let record = PlanRecord::Resolved {
+            id,
+            artifact: Some(artifact.clone()),
+            resolution: PlanResolution::Implemented { implementation_id },
+            build_session_id: target.clone(),
+        };
+        let json = serde_json::to_value(&record).unwrap();
+        assert_eq!(json.get("build_session_id").is_some(), target.is_some());
+        let record: PlanRecord = serde_json::from_value(json).unwrap();
+        assert!(record.model_message().is_none());
+        let ready = PlanWorkflowState::Ready {
+            artifact: artifact.clone(),
+        };
+        state = crate::apply_plan_record(ready, &record).unwrap();
+        ledger.apply(&record).unwrap();
+        assert!(ledger.apply(&record).is_err());
+        let handoff = PlanHandoff::new(implementation_id, artifact, "plan");
+        if let Some(previous) = earlier.as_ref() {
+            assert!(ledger.reserved_build_id(&state, previous).is_err());
+        }
+        assert_eq!(
+            ledger.reserved_build_id(&state, &handoff).ok(),
+            target.as_deref()
+        );
+        earlier = Some(handoff);
+    }
+    assert_eq!(ledger.approved.len(), 3);
+    let handoff = earlier.unwrap();
+    let build_session_id = ledger
+        .reserved_build_id(&state, &handoff)
+        .unwrap()
+        .to_owned();
+    ledger
+        .apply(&PlanRecord::ImplementationReviewStarted {
+            review_id: PlanReviewId::new(),
+            implementation_id: handoff.implementation_id,
+            build_session_id,
+            prompt: Message::user(IMPLEMENTATION_REVIEW_PROMPT),
+            review_context: None,
+        })
+        .unwrap();
+    assert!(
+        ledger
+            .reserved_build_id(&state, &handoff)
+            .unwrap_err()
+            .to_string()
+            .contains("already linked")
+    );
+}
+
+#[test]
 fn latest_review_is_read_from_completion_order_not_timestamps_or_starts() {
     let mut state = PlanImplementationLedger::default();
     let first_impl = PlanImplementationId::new();

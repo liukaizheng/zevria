@@ -477,10 +477,16 @@ fn apply_session_update(
     match update {
         SessionUpdate::Lifecycle(SessionEvent::Plan(PlanEvent::FreshHandoffRequested {
             handoff,
-        })) => Ok(Some(UiOutcome::Fresh {
-            handoff: *handoff,
-            models: views.workspace.root.session_models()?,
-        })),
+        })) => {
+            let models = views.workspace.root.session_models()?;
+            views.apply(SessionEvent::Plan(PlanEvent::FreshHandoffRequested {
+                handoff: handoff.clone(),
+            }));
+            Ok(Some(UiOutcome::Fresh {
+                handoff: *handoff,
+                models,
+            }))
+        }
         SessionUpdate::Lifecycle(SessionEvent::Plan(
             PlanEvent::ImplementationReviewRequested { request },
         )) => Ok(route_linked_work(

@@ -1121,6 +1121,7 @@ fn plan_restoration_matrix_seeds_ui_without_turns_and_accepts_live_transitions()
             ))),
             PlanWorkflowState::Resolved { resolution, .. } => {
                 items.push(TranscriptItem::Plan(Box::new(PlanRecord::Resolved {
+                    build_session_id: None,
                     id: artifact.version.id,
                     artifact: Some(artifact.clone()),
                     resolution: *resolution,
@@ -1475,6 +1476,7 @@ fn resumed_fresh_resolution_returns_to_build_and_exposes_typed_retry() {
     let artifact = test_plan_artifact();
     let expected = artifact.version;
     let mut app = App::new();
+    let implementation_id = zevria_workflow::PlanImplementationId::new();
     app.restore(vec![
         TranscriptItem::Plan(Box::new(PlanRecord::Started {
             id: artifact.version.id,
@@ -1483,22 +1485,21 @@ fn resumed_fresh_resolution_returns_to_build_and_exposes_typed_retry() {
             artifact: artifact.clone(),
         })),
         TranscriptItem::Plan(Box::new(PlanRecord::Resolved {
+            build_session_id: Some(zevria_transcript::pick_session_id()),
             id: artifact.version.id,
             artifact: Some(artifact.clone()),
-            resolution: PlanResolution::Implemented {
-                implementation_id: zevria_workflow::PlanImplementationId::new(),
-            },
+            resolution: PlanResolution::Implemented { implementation_id },
         })),
     ]);
     app.reduce_without_effects(SessionEvent::Plan(PlanEvent::StateChanged {
         state: Box::new(PlanWorkflowState::Resolved {
             artifact,
-            resolution: PlanResolution::Implemented {
-                implementation_id: zevria_workflow::PlanImplementationId::new(),
-            },
+            resolution: PlanResolution::Implemented { implementation_id },
         }),
     }));
 
+    assert_eq!(app.workflow.fresh_retry_version(), None);
+    app.set_handoff_pending(true);
     assert_eq!(app.next_mode(), SessionMode::Build);
     for width in [120, 160] {
         let rows = rendered_rows(&mut app, width, 12);
@@ -2022,6 +2023,7 @@ fn semantic_status_precedence_covers_focus_activity_plan_and_warnings() {
             },
         }),
     }));
+    fresh.set_handoff_pending(true);
     let warning = fresh.status_for_test();
     assert_eq!(warning.primary, "Fresh Plan handoff pending");
     assert_eq!(warning.tone, crate::status::StatusTone::Warning);

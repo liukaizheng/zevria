@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt};
 use uuid::Uuid;
 
-use crate::{PlanArtifact, PlanHandoff, PlanRecord, PlanResolution, PlanVersion};
+use crate::{PlanArtifact, PlanHandoff, PlanRecord, PlanResolution, PlanWorkflowState};
 
 #[cfg(test)]
 #[path = "implementation_tests.rs"]
@@ -52,65 +52,6 @@ workflow_id!(PlanReviewId);
 workflow_id!(PlanFixId);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub enum ImplementationStatus {
-    Approved {
-        approved_at_unix_ms: u64,
-    },
-    Started {
-        started_at_unix_ms: u64,
-    },
-    Completed {
-        completed_at_unix_ms: u64,
-    },
-    Failed {
-        failed_at_unix_ms: u64,
-        error: String,
-    },
-    Cancelled {
-        cancelled_at_unix_ms: u64,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExecutedCommandEvidence {
-    pub command: String,
-    pub outcome: String,
-    pub output_excerpt: String,
-}
-
-impl ExecutedCommandEvidence {
-    pub fn new(command: &str, outcome: &str, output: &str) -> Self {
-        Self {
-            command: evidence_excerpt(command),
-            outcome: outcome.to_owned(),
-            output_excerpt: evidence_excerpt(output),
-        }
-    }
-}
-
-pub fn evidence_excerpt(text: &str) -> String {
-    const MAX_BYTES: usize = 4096;
-    if text.len() <= MAX_BYTES {
-        text.to_owned()
-    } else {
-        format!(
-            "{}…",
-            &text[..text.floor_char_boundary(MAX_BYTES - '…'.len_utf8())]
-        )
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ImplementationResult {
-    pub build_session_id: String,
-    pub turn_count: u32,
-    pub final_summary: String,
-    pub changed_files: Vec<String>,
-    pub commands_run: Vec<ExecutedCommandEvidence>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImplementationReviewRecord {
     pub review_id: PlanReviewId,
     pub implementation_id: PlanImplementationId,
@@ -120,64 +61,62 @@ pub struct ImplementationReviewRecord {
     pub completed_at_unix_ms: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PlanImplementationRecord {
-    pub schema_version: u32,
-    pub implementation_id: PlanImplementationId,
-    pub plan_session_id: String,
-    pub plan_version: PlanVersion,
-    pub plan_title: String,
-    pub plan_digest: String,
-    pub build_session_id: Option<String>,
-    pub status: ImplementationStatus,
-    pub result: Option<ImplementationResult>,
-}
-
-impl PlanImplementationRecord {
-    pub const SCHEMA_VERSION: u32 = 1;
-
-    pub fn approved(handoff: &PlanHandoff, approved_at_unix_ms: u64) -> Self {
-        Self {
-            schema_version: Self::SCHEMA_VERSION,
-            implementation_id: handoff.implementation_id,
-            plan_session_id: handoff.source_session_id.clone(),
-            plan_version: handoff.artifact.version,
-            plan_title: handoff.artifact.title.clone(),
-            plan_digest: plan_markdown_digest(&handoff.artifact.markdown),
-            build_session_id: None,
-            status: ImplementationStatus::Approved {
-                approved_at_unix_ms,
-            },
-            result: None,
-        }
-    }
-
-    pub fn matches_handoff(&self, handoff: &PlanHandoff) -> bool {
-        self.implementation_id == handoff.implementation_id
-            && self.plan_session_id == handoff.source_session_id
-            && self.plan_version == handoff.artifact.version
-            && self.plan_title == handoff.artifact.title
-            && self.plan_digest == plan_markdown_digest(&handoff.artifact.markdown)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovedImplementation {
-    pub implementation_id: PlanImplementationId,
-    pub plan_version: PlanVersion,
-    pub plan_digest: String,
+    pub artifact: PlanArtifact,
+    pub build_session_id: Option<String>,
+    /// Even an interrupted review proves this reservation was already used.
+    reviewed: bool,
+}
+
+impl ApprovedImplementation {
+    /// The Plan can rule out a retry without inspecting any other session.
+    pub fn unused_build_id(&self, source_session_id: &str) -> anyhow::Result<&str> {
+        let target = self.build_session_id.as_deref().ok_or_else(|| anyhow::anyhow!(
+            "This approval has no reserved Build session. Resume the original Build or make a new Plan decision."
+        ))?;
+        anyhow::ensure!(target != source_session_id, "a Plan cannot link to itself");
+        anyhow::ensure!(
+            !self.reviewed,
+            "Implementation already linked to Build session {target}; resume that session instead."
+        );
+        Ok(target)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct PlanImplementationLedger {
-    pub artifacts: BTreeMap<PlanVersion, PlanArtifact>,
-    pub approved: Vec<ApprovedImplementation>,
+    pub approved: BTreeMap<PlanImplementationId, ApprovedImplementation>,
     pub latest_review: Option<ImplementationReviewRecord>,
     pub latest_review_by_implementation: BTreeMap<PlanImplementationId, ImplementationReviewRecord>,
     pub active_handoff: Option<PlanHandoff>,
 }
 
 impl PlanImplementationLedger {
+    /// Only the current decision can start a Build. Earlier approvals are
+    /// retained for review/fix, never as an implicit fallback for startup.
+    pub fn reserved_build_id(
+        &self,
+        state: &PlanWorkflowState,
+        handoff: &PlanHandoff,
+    ) -> anyhow::Result<&str> {
+        let id = handoff.implementation_id;
+        let approval = self
+            .approved
+            .get(&id)
+            .ok_or_else(|| anyhow::anyhow!("no persisted approval for implementation {id}"))?;
+        anyhow::ensure!(
+            matches!(state, PlanWorkflowState::Resolved {
+                artifact,
+                resolution: PlanResolution::Implemented { implementation_id },
+            } if *implementation_id == id && artifact == &handoff.artifact)
+                && approval.artifact == handoff.artifact
+                && handoff.is_canonical(),
+            "stale or mismatched handoff for approved implementation {id}"
+        );
+        approval.unused_build_id(&handoff.source_session_id)
+    }
+
     pub fn latest_review_for(
         &self,
         implementation_id: PlanImplementationId,
@@ -187,27 +126,33 @@ impl PlanImplementationLedger {
 
     pub fn apply(&mut self, record: &PlanRecord) -> anyhow::Result<()> {
         match record {
-            PlanRecord::Ready { artifact } | PlanRecord::Published { artifact, .. } => {
-                self.artifacts.insert(artifact.version, artifact.clone());
-            }
             PlanRecord::Resolved {
                 artifact: Some(artifact),
                 resolution: PlanResolution::Implemented { implementation_id },
+                build_session_id,
                 ..
             } => {
                 anyhow::ensure!(
-                    !self
-                        .approved
-                        .iter()
-                        .any(|item| item.implementation_id == *implementation_id),
-                    "duplicate Plan implementation approval"
+                    !implementation_id.0.is_nil() && !self.approved.contains_key(implementation_id),
+                    "invalid or duplicate Plan implementation approval"
                 );
-                self.artifacts.insert(artifact.version, artifact.clone());
-                self.approved.push(ApprovedImplementation {
-                    implementation_id: *implementation_id,
-                    plan_version: artifact.version,
-                    plan_digest: plan_markdown_digest(&artifact.markdown),
-                });
+                if let Some(target) = build_session_id {
+                    anyhow::ensure!(
+                        !self
+                            .approved
+                            .values()
+                            .any(|approval| approval.build_session_id.as_ref() == Some(target)),
+                        "duplicate Build reservation {target}"
+                    );
+                }
+                self.approved.insert(
+                    *implementation_id,
+                    ApprovedImplementation {
+                        artifact: artifact.clone(),
+                        build_session_id: build_session_id.clone(),
+                        reviewed: false,
+                    },
+                );
             }
             PlanRecord::Handoff { handoff } => {
                 anyhow::ensure!(
@@ -216,7 +161,15 @@ impl PlanImplementationLedger {
                 );
                 self.active_handoff = Some(handoff.clone());
             }
+            PlanRecord::ImplementationReviewStarted {
+                implementation_id,
+                build_session_id,
+                ..
+            } => {
+                self.note_review(*implementation_id, build_session_id)?;
+            }
             PlanRecord::ImplementationReviewCompleted { review } => {
+                self.note_review(review.implementation_id, &review.build_session_id)?;
                 let record = (**review).clone();
                 self.latest_review_by_implementation
                     .insert(record.implementation_id, record.clone());
@@ -226,8 +179,17 @@ impl PlanImplementationLedger {
         }
         Ok(())
     }
-}
-
-pub fn plan_markdown_digest(markdown: &str) -> String {
-    crate::ensemble::sha256_hex(markdown.as_bytes())
+    fn note_review(&mut self, id: PlanImplementationId, build_id: &str) -> anyhow::Result<()> {
+        if let Some(approval) = self.approved.get_mut(&id) {
+            anyhow::ensure!(
+                approval
+                    .build_session_id
+                    .as_deref()
+                    .is_none_or(|target| target == build_id),
+                "review does not match the approved Build session"
+            );
+            approval.reviewed = true;
+        }
+        Ok(())
+    }
 }

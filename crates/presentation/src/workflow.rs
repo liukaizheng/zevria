@@ -187,13 +187,9 @@ impl WorkflowState {
         } else {
             None
         };
-        self.fresh_handoff_pending = matches!(
-            snapshot,
-            PlanWorkflowState::Resolved {
-                resolution: PlanResolution::Implemented { .. },
-                ..
-            }
-        );
+        // A resolution alone says nothing about whether the reserved Build
+        // has already published. Only a host probe can offer a retry.
+        self.fresh_handoff_pending = false;
         self.snapshot = snapshot;
         true
     }

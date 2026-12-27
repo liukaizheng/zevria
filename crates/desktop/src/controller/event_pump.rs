@@ -13,7 +13,7 @@ use zevria_presentation::{
 };
 use zevria_session_api::{
     ControlCommand, JobEvent, ModeSelectionResult, SessionCommand, SessionEvent,
-    SessionEventReceiver, SessionUpdate, SideChatCommand, SideChatEvent, TurnEvent,
+    SessionEventReceiver, SessionUpdate, SideChatCommand, SideChatEvent,
 };
 
 // Includes the first update returned by the blocking receive.
@@ -125,24 +125,8 @@ impl SessionController {
         let mut fresh = None;
         let mut review_request = None;
         let mut fix_request = None;
-        let mut launch_failed = None;
         let mut disconnected = false;
         for update in batch {
-            match &update {
-                SessionUpdate::Lifecycle(SessionEvent::Plan(
-                    zevria_session_api::PlanEvent::HandoffStarted { .. },
-                )) => {
-                    slot.handoff_source = None;
-                }
-                SessionUpdate::Lifecycle(SessionEvent::Turn(
-                    TurnEvent::Failed { .. }
-                    | TurnEvent::Rejected { .. }
-                    | TurnEvent::Cancelled { .. },
-                )) => {
-                    launch_failed = launch_failed.or_else(|| slot.handoff_source.take());
-                }
-                _ => {}
-            }
             let (reduction, slot_disconnected) =
                 slot.apply(update, background, suppress_auto_dispatch);
             disconnected |= slot_disconnected;
@@ -156,14 +140,6 @@ impl SessionController {
         if disconnected {
             self.runtime_disconnected(id, "The session engine is no longer available.".into(), cx);
             return false;
-        }
-        if let Some(source) = launch_failed {
-            let weak = cx.weak_entity();
-            cx.defer(move |cx| {
-                let _ = weak.update(cx, |this, cx| {
-                    this.handoff_launch_failed(source, cx);
-                });
-            });
         }
         if let Some(handoff) = fresh {
             match slot.model.root.session_models() {
@@ -181,7 +157,10 @@ impl SessionController {
                     });
                 }
                 Err(error) => {
-                    slot.model.root.workflow.set_fresh_handoff_pending(true);
+                    let weak = cx.weak_entity();
+                    cx.defer(move |cx| {
+                        let _ = weak.update(cx, |this, cx| this.handoff_launch_failed(id, cx));
+                    });
                     slot.model
                         .root
                         .conversation

@@ -403,10 +403,13 @@ async fn open_linked_replacement(
     start: runtime::SessionStart,
     on_rejected: impl FnOnce(String),
 ) -> Option<Box<runtime::StartedSession>> {
-    let runtime::SessionStart::ResumeWithCommand { path, .. } = &start else {
-        unreachable!("linked replacement requires an exact resume with work");
+    let target = match &start {
+        runtime::SessionStart::ResumeWithCommand { path, .. } => path.display().to_string(),
+        runtime::SessionStart::FromPlan { handoff, .. } => {
+            format!("for Plan {}", handoff.artifact.version)
+        }
+        _ => unreachable!("linked replacement requires an opening command"),
     };
-    let target = path.display().to_string();
     match runtime::start_session(config, workspace, start).await {
         Ok(started) => Some(Box::new(started)),
         Err(error) => {
@@ -525,18 +528,32 @@ async fn run_session(
             result = run_ui(terminal, terminal_events, &mut views, &command_tx, &mut event_rx, &ui_context) => result,
         };
         match ui_result {
-            Ok(UiOutcome::ResumeWithCommand { path, command }) => {
-                if let Err(error) = draw_status_frame(terminal, "Resuming linked session…") {
+            Ok(outcome @ (UiOutcome::ResumeWithCommand { .. } | UiOutcome::Fresh { .. })) => {
+                let start = replacement_start(outcome).expect("linked replacement");
+                let handoff = match &start {
+                    runtime::SessionStart::FromPlan { handoff, .. } => Some(handoff.clone()),
+                    _ => None,
+                };
+                if let Err(error) = draw_status_frame(terminal, "Opening linked session…") {
                     break Err(error);
                 }
                 let target = tokio::select! {
                     biased;
                     exit = exit_rx.recv() => break Err(runtime_error(exit)),
                     interrupted = terminal_events.wait_for_interrupt() => break interrupted.map(|()| None),
-                    target = open_linked_replacement(app_config, workspace, runtime::SessionStart::ResumeWithCommand { path, command }, |notice| views.show_root_error(notice)) => target,
+                    target = open_linked_replacement(app_config, workspace, start, |notice| views.show_root_error(notice)) => target,
                 };
                 if let Some(target) = target {
                     break Ok(Some(TerminalStart::Open(target)));
+                }
+                if let Some(handoff) = handoff {
+                    views.set_handoff_pending(
+                        zevria_host::implementations::can_retry_handoff(
+                            workspace.to_owned(),
+                            handoff,
+                        )
+                        .await,
+                    );
                 }
                 // The target may have changed since read-only preflight. Keep
                 // this session, its draft, and the pending origin settlement.

@@ -1745,7 +1745,7 @@ async fn plan_handoff_pre_turn_compaction_remeasures_and_enforces_the_hard_limit
         }
         let count_calls = provider.input_count_calls.clone();
         let requests = provider.requests.clone();
-        let (_directory, transcript) = test_transcript();
+        let (_directory, transcript, sessions) = approved_build(&handoff);
         let mut engine = SessionEngine::new(
             provider,
             RegistryBuilder::new().build(),
@@ -1754,6 +1754,7 @@ async fn plan_handoff_pre_turn_compaction_remeasures_and_enforces_the_hard_limit
             Arc::new(SkillCatalog::default()),
         )
         .expect("engine")
+        .with_implementation_service(sessions)
         .with_compaction_policy(test_compaction_policy(1_000, 50, 200));
         let (events, mut receiver) = session_event_channel(64);
         engine
@@ -2095,7 +2096,7 @@ async fn plan_handoff_mid_turn_compaction_obeys_usage_threshold_and_complete_too
                 calls: calls.clone(),
             })
             .build();
-        let (_directory, transcript) = test_transcript();
+        let (_directory, transcript, sessions) = approved_build(&handoff);
         let mut engine = SessionEngine::new(
             provider,
             tools,
@@ -2104,6 +2105,7 @@ async fn plan_handoff_mid_turn_compaction_obeys_usage_threshold_and_complete_too
             Arc::new(SkillCatalog::default()),
         )
         .expect("engine")
+        .with_implementation_service(sessions)
         .with_compaction_policy(test_compaction_policy(2_000, 50, 200));
         let (events, mut receiver) = session_event_channel(64);
 

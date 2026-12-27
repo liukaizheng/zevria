@@ -498,6 +498,7 @@ pub struct SessionEventReceiver {
     pub(super) streams_drained: bool,
     pub(super) stream_wake_pending: bool,
     pub(super) pending_lifecycle: Option<SequencedSessionEvent>,
+    opening_events: std::collections::VecDeque<SequencedSessionEvent>,
     pub(super) root_fence: u64,
     pub(super) subtask_fences: HashMap<SubtaskId, u64>,
     side_chat_fences: HashMap<SideChatId, u64>,
@@ -528,6 +529,7 @@ pub fn session_event_channel(capacity: usize) -> (SessionEventSender, SessionEve
             streams_drained: false,
             stream_wake_pending: false,
             pending_lifecycle: None,
+            opening_events: Default::default(),
             root_fence: 0,
             subtask_fences: HashMap::new(),
             side_chat_fences: HashMap::new(),
@@ -733,6 +735,32 @@ impl SessionEventSender {
 }
 
 impl SessionEventReceiver {
+    /// Startup owns the only receiver until the reserved Build publishes. Drain
+    /// even a one-slot transport through the admission event, retaining the
+    /// original sequence numbers for normal frontend delivery and stream fencing.
+    pub async fn wait_for_plan_handoff(&mut self) -> anyhow::Result<()> {
+        while let Some(event) = self.lifecycle.recv().await {
+            let admitted = match &event.event {
+                SessionEvent::Plan(PlanEvent::HandoffStarted { .. }) => true,
+                SessionEvent::Turn(
+                    TurnEvent::Rejected { error, .. } | TurnEvent::Failed { error, .. },
+                ) => {
+                    anyhow::bail!("Plan handoff startup failed: {error}")
+                }
+                SessionEvent::Turn(TurnEvent::Cancelled { .. }) => {
+                    anyhow::bail!("Plan handoff cancelled before publication")
+                }
+                SessionEvent::EngineIdle => break,
+                _ => false,
+            };
+            self.opening_events.push_back(event);
+            if admitted {
+                return Ok(());
+            }
+        }
+        anyhow::bail!("Build stopped before publishing its Plan handoff")
+    }
+
     /// Receive the next lifecycle event or eligible coalesced stream batch.
     ///
     /// One lifecycle event is buffered so accumulated stream segments with a
@@ -828,6 +856,10 @@ impl SessionEventReceiver {
 
     pub(super) fn buffer_lifecycle(&mut self) {
         if self.lifecycle_closed || self.pending_lifecycle.is_some() {
+            return;
+        }
+        if let Some(event) = self.opening_events.pop_front() {
+            self.pending_lifecycle = Some(event);
             return;
         }
         match self.lifecycle.try_recv() {

@@ -236,6 +236,7 @@ fn workflow_histories() -> Vec<(Vec<TranscriptItem>, SessionMode)> {
     let published = published_history(&artifact);
     let mut resolved = ready.clone();
     resolved.push(TranscriptItem::Plan(Box::new(PlanRecord::Resolved {
+        build_session_id: None,
         id: artifact.version.id,
         artifact: Some(artifact),
         resolution: PlanResolution::Implemented {
@@ -369,37 +370,47 @@ async fn approval_stays_in_plan_and_only_fresh_handoff_selects_build() {
             );
         }
     }
-    for fail in [false, true] {
-        let (_directory, mut engine) = root(Vec::new());
-        select(&mut engine, SessionMode::Plan).await;
-        let (artifact, _) = ready_plan_fixture();
-        let path = engine.conversation.path().to_path_buf();
-        let backup = path.with_extension("backup");
-        let before = engine.conversation.items().to_vec();
-        if fail {
-            std::fs::rename(&path, &backup).unwrap();
-            std::fs::create_dir(&path).unwrap();
+    for occupied in [false, true] {
+        let handoff = PlanHandoff::new(
+            zevria_workflow::PlanImplementationId::new(),
+            ready_plan_fixture().0,
+            "source",
+        );
+        let (directory, writer, sessions) = approved_build(&handoff);
+        let writer = if occupied {
+            TranscriptWriter::create_with_id(directory.path(), writer.session_id()).unwrap()
+        } else {
+            writer
+        };
+        let mut engine = SessionEngine::new(
+            ScriptedProvider::new([Ok(Message::assistant("completed"))]),
+            RegistryBuilder::new().build(),
+            test_policies(),
+            writer,
+            test_skills(),
+        )
+        .unwrap()
+        .with_mode_management()
+        .with_implementation_service(sessions);
+        if occupied {
+            // Metadata-only published sessions must not accept a fresh handoff.
+            select(&mut engine, SessionMode::Plan).await;
         }
+        let before = engine.conversation.items().to_vec();
         let (events, _receiver) = session_event_channel(64);
         engine
             .handle_command(
                 SessionCommand::Turn(TurnCommand::StartFromPlan {
-                    handoff: Box::new(PlanHandoff::new(
-                        zevria_workflow::PlanImplementationId::new(),
-                        artifact,
-                        "source",
-                    )),
+                    handoff: Box::new(handoff),
                 }),
                 &events,
             )
             .await
             .unwrap();
-        if fail {
+        if occupied {
             assert_eq!(engine.conversation.items(), before);
             assert_eq!(engine.selected_mode(), SessionMode::Plan);
             assert!(engine.provider.requests.lock().unwrap().is_empty());
-            std::fs::remove_dir(&path).unwrap();
-            std::fs::rename(&backup, &path).unwrap();
         } else {
             assert_eq!(engine.selected_mode(), SessionMode::Build);
             assert!(

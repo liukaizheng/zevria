@@ -581,7 +581,10 @@ async fn direct_plan_preserves_loose_markdown_projection_and_explicit_handoffs_w
                     let provider =
                         ScriptedProvider::new([Ok(Message::assistant("Fresh implementation."))]);
                     let requests = provider.requests.clone();
-                    let (_fresh_directory, transcript) = test_transcript();
+                    let sessions = Arc::new(TestPlanSessions(
+                        engine.conversation.path().parent().unwrap().to_owned(),
+                    ));
+                    let transcript = sessions.allocate(handoff);
                     let mut fresh = SessionEngine::new(
                         provider,
                         RegistryBuilder::new().build(),
@@ -589,7 +592,8 @@ async fn direct_plan_preserves_loose_markdown_projection_and_explicit_handoffs_w
                         transcript,
                         Arc::new(SkillCatalog::default()),
                     )
-                    .unwrap();
+                    .unwrap()
+                    .with_implementation_service(sessions);
                     fresh
                         .handle_command(
                             SessionCommand::Turn(TurnCommand::StartFromPlan {

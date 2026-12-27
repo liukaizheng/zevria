@@ -108,15 +108,13 @@ impl<P: ModelProvider> SessionEngine<P> {
             .filter(|review| review.build_session_id == build_session_id);
         let (prompt_body, review_kind) = resolve_review_prompt(latest_review, latest_fix);
         let review_context = latest_review.map(|previous| {
-            let version = ledger
-                .approved
-                .iter()
-                .find(|approval| approval.implementation_id == implementation_id)
-                .map(|approval| approval.plan_version);
-            let title = version
-                .and_then(|version| ledger.artifacts.get(&version))
-                .map(|artifact| artifact.title.as_str());
-            follow_up_reference(previous, version, title, review_kind)
+            let approval = ledger.approved.get(&implementation_id);
+            follow_up_reference(
+                previous,
+                approval.map(|a| a.artifact.version),
+                approval.map(|a| a.artifact.title.as_str()),
+                review_kind,
+            )
         });
         let review_id = PlanReviewId::new();
         let prompt = Message::user(prompt_body);

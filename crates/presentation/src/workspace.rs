@@ -865,13 +865,9 @@ impl WorkspaceModel {
                 .select_mode(SessionMode::Plan)
                 .map(SessionCommand::Manage),
             ClassifiedInput::Builtin(SlashCommand::Implement) => {
-                let Some(version) = self
-                    .root
-                    .workflow
-                    .submitted_artifact()
-                    .map(|artifact| artifact.version)
-                    .or_else(|| self.root.workflow.fresh_retry_version())
-                else {
+                // Explicit retries reach the engine even when the advisory
+                // shortcut is hidden, so it can identify a linked/busy Build.
+                let Some(version) = self.root.workflow.snapshot().version() else {
                     return InputRoute::Notice(
                         "No submitted Plan is awaiting implementation.".into(),
                     );

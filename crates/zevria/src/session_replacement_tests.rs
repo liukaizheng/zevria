@@ -1,4 +1,6 @@
 //! Production replacement wiring, durable model headers and isolation.
+#[path = "session_handoff_tests.rs"]
+mod handoff_tests;
 use super::*;
 use zevria_foundation::ReasoningLevel as Level;
 use zevria_instructions::{DirectiveContent, SkillName, SkillSnapshot};
@@ -731,6 +733,7 @@ async fn linked_review_reopens_an_older_tool_window_without_an_extra_plan_turn()
                 artifact: handoff.artifact.clone(),
             })),
             TranscriptItem::Plan(Box::new(PlanRecord::Resolved {
+                build_session_id: None,
                 id,
                 artifact: Some(handoff.artifact),
                 resolution: zevria_workflow::PlanResolution::Implemented { implementation_id },
@@ -820,6 +823,12 @@ async fn unavailable_inherited_catalog_entries_and_levels_fail_before_generation
                     TranscriptItem::SessionMode(SessionMode::Build),
                 ])
                 .unwrap();
+            let handoff = plan_handoff("catalog-source");
+            zevria_host::test_support::append_approval(
+                &mut writer,
+                &handoff,
+                Some(transcript::pick_session_id()),
+            );
             let path = writer.path().to_path_buf();
             drop(writer);
             let source_before = std::fs::read(&path).unwrap();
@@ -854,7 +863,7 @@ async fn unavailable_inherited_catalog_entries_and_levels_fail_before_generation
                     models: expected.clone(),
                 },
                 UiOutcome::Fresh {
-                    handoff: plan_handoff("catalog-source"),
+                    handoff,
                     models: expected.clone(),
                 },
             ] {

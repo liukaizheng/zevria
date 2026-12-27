@@ -1,13 +1,7 @@
-//! Provider-neutral host boundary for cross-session implementation tracking.
+//! Read-only host boundary for Plan and Build session routing.
 use std::path::PathBuf;
 
-use zevria_workflow::{PlanImplementationId, PlanImplementationRecord, PlanReviewId};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LoadedImplementation {
-    pub record: PlanImplementationRecord,
-    pub build_session_active: bool,
-}
+use zevria_workflow::{PlanHandoff, PlanImplementationId, PlanReviewId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImplementationReviewFixState {
@@ -50,11 +44,15 @@ pub struct ImplementationFixRequest {
 }
 
 pub trait PlanImplementationService: Send + Sync + 'static {
-    fn record_approved(&self, record: PlanImplementationRecord) -> anyhow::Result<()>;
-    fn save_implementation(&self, record: PlanImplementationRecord) -> anyhow::Result<()>;
-    fn load_for_plan_session(
+    /// Resolve an unused reservation from the exact source root. Before lease
+    /// acquisition, reject a busy target. At admission the engine already owns
+    /// its lease and must instead match its own ID to the reservation.
+    fn check_handoff(
         &self,
-        plan_session_id: &str,
-    ) -> anyhow::Result<Vec<LoadedImplementation>>;
+        handoff: &PlanHandoff,
+        leased_build_id: Option<&str>,
+    ) -> anyhow::Result<String>;
+    /// Advisory only: check path occupancy and lease, without opening either history.
+    fn build_target_available(&self, build_session_id: &str) -> anyhow::Result<bool>;
     fn session_transcript_path(&self, session_id: &str) -> anyhow::Result<Option<PathBuf>>;
 }

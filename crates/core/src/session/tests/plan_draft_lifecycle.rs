@@ -1201,6 +1201,7 @@ async fn checkpoints_preserve_ready_and_published_but_not_idle_or_resolved_plans
             })));
             if phase == "resolved" {
                 items.push(TranscriptItem::Plan(Box::new(PlanRecord::Resolved {
+                    build_session_id: None,
                     id,
                     artifact: Some(artifact),
                     resolution: PlanResolution::Implemented {

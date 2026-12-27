@@ -51,15 +51,6 @@ pub fn plans_dir(workspace: &Path) -> PathBuf {
     zevria_foundation::runtime_paths::workspace_state_root(workspace).join("plans")
 }
 
-/// Cross-session implementation records, including linked fix claims and results.
-pub fn implementations_dir(workspace: &Path) -> PathBuf {
-    zevria_foundation::runtime_paths::workspace_state_root(workspace).join("implementations")
-}
-
-pub fn implementation_session_dir(workspace: &Path, plan_session_id: &str) -> PathBuf {
-    implementations_dir(workspace).join(plan_session_id)
-}
-
 /// Pick a fresh session id without touching the filesystem, so composition
 /// can name a session before its transcript file exists.
 pub fn pick_session_id() -> String {

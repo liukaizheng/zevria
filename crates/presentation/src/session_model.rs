@@ -514,6 +514,9 @@ impl SessionModel {
                 };
                 self.pending_edit = None;
                 effects.settled = Some((kind, Settlement::Rejected(error.clone())));
+                if matches!(kind, OperationKind::PlanImplement { .. }) {
+                    self.workflow.set_fresh_handoff_pending(false);
+                }
                 if kind.is_plan_decision() {
                     self.workflow.restore_dialog_after_failure();
                 }

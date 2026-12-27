@@ -205,6 +205,7 @@ fn rejected_draft_recovery_wins_over_fresh_plan_retry() {
             implementation_id: zevria_workflow::PlanImplementationId::new(),
         },
     });
+    app.set_handoff_pending(true);
     assert_eq!(app.handle_event(key(KeyCode::Char('r'))), None);
     assert_eq!(app.input(), "recover this draft");
     assert!(app.interaction().is_insert());

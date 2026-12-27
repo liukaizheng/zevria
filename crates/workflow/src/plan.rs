@@ -398,6 +398,10 @@ pub enum PlanRecord {
         id: PlanId,
         artifact: Option<PlanArtifact>,
         resolution: PlanResolution,
+        /// Reserved only: attachment occurs when this Build publishes its handoff.
+        /// Absent on abandonment and approvals predating reservations.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        build_session_id: Option<String>,
     },
     Handoff {
         handoff: PlanHandoff,
@@ -597,7 +601,16 @@ pub fn apply_plan_record(
             id,
             artifact,
             resolution,
+            build_session_id,
         } => {
+            if let Some(target) = build_session_id {
+                anyhow::ensure!(
+                    matches!(resolution, PlanResolution::Implemented { .. })
+                        && Uuid::parse_str(target)
+                            .is_ok_and(|uuid| !uuid.is_nil() && uuid.to_string() == *target),
+                    "invalid Plan Build reservation"
+                );
+            }
             if *resolution == PlanResolution::Abandoned {
                 let PlanWorkflowState::Planning {
                     id: active,
@@ -918,6 +931,7 @@ mod tests {
                 id,
                 artifact: Some(artifact.clone()),
                 resolution: PlanResolution::Implemented { implementation_id },
+                build_session_id: None,
             },
         ];
 

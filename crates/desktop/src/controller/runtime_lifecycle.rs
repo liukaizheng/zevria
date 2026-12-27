@@ -108,13 +108,47 @@ impl SessionController {
 
     pub(super) fn handoff_launch_failed(&mut self, source: SlotId, cx: &mut Context<Self>) {
         let background = self.active_slot != Some(source);
-        if let Some(source) = self.slot_mut(source) {
-            source.model.root.workflow.set_fresh_handoff_pending(true);
-            if background {
-                source.attention = SessionAttention::Failed;
-            }
-            cx.notify();
+        let Some(slot) = self.slot_mut(source) else {
+            return;
+        };
+        if background {
+            slot.attention = SessionAttention::Failed;
         }
+        cx.notify();
+        let Some(id) = slot
+            .transcript_path()
+            .and_then(Path::file_stem)
+            .and_then(|id| id.to_str())
+        else {
+            return;
+        };
+        let zevria_workflow::PlanWorkflowState::Resolved {
+            artifact,
+            resolution: zevria_workflow::PlanResolution::Implemented { implementation_id },
+        } = slot.model.root.workflow.snapshot()
+        else {
+            return;
+        };
+        let handoff = zevria_workflow::PlanHandoff::new(*implementation_id, artifact.clone(), id);
+        let snapshot = slot.model.root.workflow.snapshot().clone();
+        let check =
+            cx.global::<EngineRuntime>()
+                .spawn(zevria_host::implementations::can_retry_handoff(
+                    slot.workspace.clone(),
+                    handoff,
+                ));
+        cx.spawn(async move |owner, cx| {
+            let pending = check.await.unwrap_or(false);
+            let _ = owner.update(cx, |this, cx| {
+                if let Some(slot) = this.slot_mut(source)
+                    && slot.model.root.workflow.snapshot() == &snapshot
+                {
+                    slot.model.root.workflow.set_fresh_handoff_pending(pending);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn route_implementation_review(
@@ -439,6 +473,8 @@ impl SessionController {
                             .expect("startup delivery")
                             .take()
                             .expect("ready session");
+                        // The host only delivers a fresh Build after durable admission.
+                        slot.handoff_source = None;
                         slot.running = Some(opened.running);
                         slot.workspace = opened.workspace;
                         slot.model = opened.model;
@@ -613,12 +649,13 @@ impl SessionController {
             self.active_slot = None;
         }
         let mut slot = self.slots.remove(index);
-        if let Some(source) = slot.handoff_source.take() {
-            self.handoff_launch_failed(source, cx);
-        }
+        let handoff_source = slot.handoff_source.take();
         let path = slot.transcript_path().map(Path::to_owned);
         let jobs = Self::shutdown_slot(&mut slot, cx);
         if jobs.is_empty() {
+            if let Some(source) = handoff_source {
+                self.handoff_launch_failed(source, cx);
+            }
             if self.workspace() == Some(slot.workspace.as_path()) {
                 self.refresh_sessions(cx);
             }
@@ -630,6 +667,7 @@ impl SessionController {
                 slot.looking_up_latest,
                 jobs,
                 None,
+                handoff_source,
                 cx,
             );
         }
@@ -651,17 +689,13 @@ impl SessionController {
             slot.attention = SessionAttention::Failed;
         }
         slot.phase = Phase::Stopping;
-        let handoff_source = slot.handoff_source.take();
         let path = slot.transcript_path().map(Path::to_owned);
         let workspace = slot.workspace.clone();
         let jobs = Self::shutdown_slot(slot, cx);
         if jobs.is_empty() {
             slot.phase = Phase::Failed(detail);
         } else {
-            self.track_retirement(id, workspace, path, false, jobs, Some(detail), cx);
-        }
-        if let Some(source) = handoff_source {
-            self.handoff_launch_failed(source, cx);
+            self.track_retirement(id, workspace, path, false, jobs, Some(detail), None, cx);
         }
         self.ensure_tick(cx);
         cx.notify();
@@ -676,6 +710,7 @@ impl SessionController {
         looking_up_latest: bool,
         jobs: Vec<JoinHandle<()>>,
         failure: Option<String>,
+        handoff_source: Option<SlotId>,
         cx: &mut Context<Self>,
     ) {
         let (complete, done) = watch::channel(false);
@@ -691,6 +726,11 @@ impl SessionController {
                     return;
                 };
                 let retired = this.retiring.swap_remove(index);
+                // A cancelled installation can still own a provisional runtime.
+                // Probe only after the startup worker has finished its shutdown.
+                if let Some(source) = handoff_source {
+                    this.handoff_launch_failed(source, cx);
+                }
                 if let Some(detail) = failure
                     && let Some(slot) = this.slot_mut(id)
                 {

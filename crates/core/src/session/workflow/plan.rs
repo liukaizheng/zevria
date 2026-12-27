@@ -1,6 +1,5 @@
 //! Plan orchestration.
 
-use super::implementation::unix_ms;
 use crate::session::SessionEngine;
 use crate::session::kernel::records::{RecordChange, TurnAnchor};
 use crate::session::turn::execution::{AcceptedKind, AcceptedTurn, Rejection};
@@ -19,6 +18,7 @@ use zevria_session_api::provider::ModelProvider;
 use zevria_session_api::turn::TurnContext;
 use zevria_transcript::SessionReplayError;
 use zevria_transcript::transcript::TranscriptItem;
+use zevria_workflow::PlanImplementationId;
 use zevria_workflow::ensemble::{
     EnsembleRecord, EnsembleRunId, ReconciliationNextStep, ReportReconciliation,
     ReportReconciliationCatalog, ValidatedReportReconciliation,
@@ -28,7 +28,6 @@ use zevria_workflow::plan::{
     PlanId, PlanPublicationProvenance, PlanRecord, PlanResolution, PlanVersion, PlanWorkflowState,
     derived_title, replay_plan_state,
 };
-use zevria_workflow::{ImplementationStatus, PlanImplementationId, PlanImplementationRecord};
 
 pub(in crate::session) const PLAN_SLUG_MAX_WORDS: usize = 8;
 /// Cap on a plan file name's characters, bounding wordless scripts where a
@@ -76,6 +75,7 @@ pub(in crate::session) fn workflow_transition_for_mode(
                 id: *id,
                 artifact: previous.clone(),
                 resolution: PlanResolution::Abandoned,
+                build_session_id: None,
             }))
         }
         (
@@ -531,13 +531,20 @@ impl<P: ModelProvider> SessionEngine<P> {
                 artifact.clone(),
                 self.conversation.session_id(),
             );
-            self.persist_handoff_approval(&handoff)?;
+            let reservation = self.check_unused_handoff(&handoff).await;
+            if turn.is_cancelled() {
+                return Err(Rejection::Cancelled);
+            }
+            reservation?;
             self.emit_selected_mode(events).await;
-            let _ = events
-                .send(SessionEvent::Plan(PlanEvent::FreshHandoffRequested {
+            // A full event queue can also suspend the retry after validation.
+            tokio::select! {
+                biased;
+                _ = turn.cancellation().cancelled() => return Err(Rejection::Cancelled),
+                _ = events.send(SessionEvent::Plan(PlanEvent::FreshHandoffRequested {
                     handoff: Box::new(handoff),
-                }))
-                .await;
+                })) => {}
+            }
             return Ok(AcceptedTurn::new(AcceptedKind::PlanDecision));
         }
         let artifact = match self.plan_state()? {
@@ -566,6 +573,10 @@ impl<P: ModelProvider> SessionEngine<P> {
             PlanDecision::Revise => (PlanRecord::RevisionRequested { artifact }, None),
             PlanDecision::Implement => {
                 let implementation_id = PlanImplementationId::new();
+                let build_session_id = zevria_transcript::pick_session_id();
+                if build_session_id == self.conversation.session_id() {
+                    return Err(Rejection::Rejected("a Plan cannot link to itself".into()));
+                }
                 let handoff = PlanHandoff::new(
                     implementation_id,
                     artifact.clone(),
@@ -576,6 +587,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                         id: artifact.version.id,
                         artifact: Some(artifact),
                         resolution: PlanResolution::Implemented { implementation_id },
+                        build_session_id: Some(build_session_id),
                     },
                     Some(handoff),
                 )
@@ -593,7 +605,6 @@ impl<P: ModelProvider> SessionEngine<P> {
         if let Some(handoff) = handoff {
             self.emit_implementation_approval_if_changed(had_approval, events)
                 .await?;
-            self.persist_handoff_approval(&handoff)?;
             let _ = events
                 .send(SessionEvent::Plan(PlanEvent::FreshHandoffRequested {
                     handoff: Box::new(handoff),
@@ -601,29 +612,6 @@ impl<P: ModelProvider> SessionEngine<P> {
                 .await;
         }
         Ok(AcceptedTurn::new(AcceptedKind::PlanDecision))
-    }
-
-    fn persist_handoff_approval(&self, handoff: &PlanHandoff) -> anyhow::Result<()> {
-        let Some(service) = &self.capabilities.implementation_service else {
-            return Ok(());
-        };
-        let saved = service.load_for_plan_session(&handoff.source_session_id)?;
-        if let Some(saved) = saved
-            .iter()
-            .find(|entry| entry.record.implementation_id == handoff.implementation_id)
-        {
-            anyhow::ensure!(
-                saved.record.matches_handoff(handoff),
-                "stored implementation does not match the approved Plan"
-            );
-            anyhow::ensure!(
-                matches!(saved.record.status, ImplementationStatus::Approved { .. }),
-                "this implementation has already started ({}); run /review-implementation from the linked Build session when it is idle",
-                super::implementation::implementation_status_label(saved)
-            );
-            return Ok(());
-        }
-        service.record_approved(PlanImplementationRecord::approved(handoff, unix_ms()))
     }
 
     pub(in crate::session) async fn resolve_plan(
@@ -649,11 +637,13 @@ impl<P: ModelProvider> SessionEngine<P> {
         turn: &TurnContext,
     ) -> Result<AcceptedTurn, Rejection> {
         self.gate_persistence(events).await?;
-        if self
-            .conversation
-            .items()
-            .iter()
-            .any(|item| !zevria_transcript::transcript::is_leading_metadata(item))
+        if !self.conversation.is_pending()
+            || self.side_chat.is_some()
+            || self
+                .conversation
+                .items()
+                .iter()
+                .any(|item| !zevria_transcript::transcript::is_leading_metadata(item))
         {
             return Err(Rejection::Rejected(
                 "StartFromPlan is only valid for an empty fresh session".into(),
@@ -668,35 +658,18 @@ impl<P: ModelProvider> SessionEngine<P> {
         if turn.is_cancelled() {
             return Err(Rejection::Cancelled);
         }
-        let service = self.capabilities.implementation_service.clone();
-        let mut implementation = if let Some(service) = &service {
-            let record = service
-                .load_for_plan_session(&handoff.source_session_id)?
-                .into_iter()
-                .map(|entry| entry.record)
-                .find(|record| record.implementation_id == handoff.implementation_id)
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "no persisted approval for implementation {}",
-                        handoff.implementation_id
-                    )
-                })?;
-            if !record.matches_handoff(&handoff)
-                || !matches!(record.status, ImplementationStatus::Approved { .. })
-            {
-                return Err(Rejection::Rejected(
-                    "the handoff does not match an implementation awaiting startup".into(),
-                ));
-            }
-            Some(record)
-        } else {
-            None
-        };
-        if let Some(record) = &mut implementation {
-            record.build_session_id = Some(self.conversation.session_id().to_owned());
-            record.status = ImplementationStatus::Started {
-                started_at_unix_ms: unix_ms(),
-            };
+        let target = self.conversation.session_id().to_owned();
+        if self
+            .check_handoff(handoff.clone(), Some(target.clone()))
+            .await?
+            != target
+        {
+            return Err(Rejection::Rejected(
+                "StartFromPlan does not match this Build session".into(),
+            ));
+        }
+        if turn.is_cancelled() {
+            return Err(Rejection::Cancelled);
         }
         let mut records = vec![TranscriptItem::Plan(Box::new(PlanRecord::Handoff {
             handoff: handoff.clone(),
@@ -716,9 +689,6 @@ impl<P: ModelProvider> SessionEngine<P> {
             return Err(self
                 .acceptance_failed("fresh-session Plan handoff", error, events)
                 .await);
-        }
-        if let (Some(service), Some(record)) = (service, implementation) {
-            service.save_implementation(record)?;
         }
         self.emit_selected_mode(events).await;
         let _ = events

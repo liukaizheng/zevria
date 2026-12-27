@@ -1,27 +1,20 @@
-//! Shared implementation admission and evidence extraction.
-use std::{
-    collections::{BTreeSet, HashMap},
-    time::{SystemTime, UNIX_EPOCH},
-};
+//! Read-only Plan/Build session lookup and review/fix routing.
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use zevria_foundation::message::{AssistantContent, AssistantMessage, Message, ToolResultContent};
-use zevria_foundation::{FileChange, SessionMode, ToolCallOutcome};
+use zevria_foundation::SessionMode;
+use zevria_foundation::message::{AssistantContent, AssistantMessage, Message};
 use zevria_instructions::RequestDirectiveKind;
 use zevria_session_api::{
-    ImplementationReviewFixState, ImplementationReviewRequest, LoadedImplementation, ModelProvider,
-    PlanEvent, PlanImplementationService, SessionEvent, SessionEventSender, TurnContext, TurnEvent,
+    ImplementationReviewFixState, ImplementationReviewRequest, ModelProvider, PlanEvent,
+    SessionEvent, SessionEventSender, TurnContext, TurnEvent,
 };
 use zevria_transcript::{TranscriptItem, is_prompt_item};
 use zevria_workflow::{
-    EnsembleRecord, ExecutedCommandEvidence, ImplementationResult, ImplementationStatus,
-    PlanHandoff, PlanImplementationId, PlanImplementationRecord, PlanRecord, PlanResolution,
-    PlanWorkflowState, evidence_excerpt,
+    EnsembleRecord, PlanHandoff, PlanImplementationId, PlanRecord, PlanResolution,
+    PlanWorkflowState,
 };
 
-use crate::session::{
-    SessionEngine,
-    turn::{execution::Rejection, tools::assistant_tool_calls},
-};
+use crate::session::{SessionEngine, turn::execution::Rejection};
 
 pub(in crate::session) fn unix_ms() -> u64 {
     SystemTime::now()
@@ -32,53 +25,63 @@ pub(in crate::session) fn unix_ms() -> u64 {
         .unwrap_or(u64::MAX)
 }
 
-pub(super) fn implementation_status_label(entry: &LoadedImplementation) -> String {
-    match &entry.record.status {
-        ImplementationStatus::Approved { .. } => "approved; fresh Build not started".into(),
-        ImplementationStatus::Started { .. } if entry.build_session_active => {
-            "started; Build session is active".into()
-        }
-        ImplementationStatus::Started { .. } => {
-            "started; Build session is no longer active and did not complete".into()
-        }
-        ImplementationStatus::Completed {
-            completed_at_unix_ms,
-        } => format!("completed at Unix ms {completed_at_unix_ms}"),
-        ImplementationStatus::Failed { error, .. } => {
-            format!("failed: {}", evidence_excerpt(error))
-        }
-        ImplementationStatus::Cancelled { .. } => "cancelled".into(),
-    }
-}
-
 impl<P: ModelProvider> SessionEngine<P> {
-    pub fn has_pending_fresh_handoff(&self) -> bool {
-        let Ok(PlanWorkflowState::Resolved {
-            artifact,
+    pub async fn has_pending_fresh_handoff(&mut self) -> bool {
+        let Ok(replay) = self.conversation.replay() else {
+            return false;
+        };
+        let PlanWorkflowState::Resolved {
             resolution: PlanResolution::Implemented { implementation_id },
-        }) = self.plan_state()
+            ..
+        } = replay.plan.as_ref()
         else {
             return false;
         };
-        let Some(service) = &self.capabilities.implementation_service else {
-            return true;
+        let Some(approval) = replay.plan_ledger.approved.get(implementation_id) else {
+            return false;
         };
-        let handoff = PlanHandoff::new(
-            *implementation_id,
-            artifact.clone(),
-            self.conversation.session_id(),
-        );
-        service
-            .load_for_plan_session(&handoff.source_session_id)
-            .is_ok_and(|entries| {
-                entries
-                    .iter()
-                    .find(|entry| entry.record.implementation_id == *implementation_id)
-                    .is_none_or(|entry| {
-                        entry.record.matches_handoff(&handoff)
-                            && matches!(entry.record.status, ImplementationStatus::Approved { .. })
-                    })
-            })
+        let Ok(id) = approval.unused_build_id(self.conversation.session_id()) else {
+            return false;
+        };
+        let Ok(service) = self.implementation_service() else {
+            return false;
+        };
+        let id = id.to_owned();
+        matches!(
+            tokio::task::spawn_blocking(move || service.build_target_available(&id)).await,
+            Ok(Ok(true))
+        )
+    }
+
+    pub(super) async fn check_unused_handoff(
+        &mut self,
+        handoff: &PlanHandoff,
+    ) -> Result<(), Rejection> {
+        let replay = self.conversation.replay()?;
+        let reserved = replay
+            .plan_ledger
+            .reserved_build_id(&replay.plan, handoff)?
+            .to_owned();
+        let target = self.check_handoff(handoff.clone(), None).await?;
+        if target != reserved {
+            return Err(Rejection::Rejected(
+                "The saved Build reservation changed; reopen the Plan session.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) async fn check_handoff(
+        &mut self,
+        handoff: PlanHandoff,
+        leased_id: Option<String>,
+    ) -> Result<String, Rejection> {
+        let service = self.implementation_service()?;
+        Ok(tokio::task::spawn_blocking(move || {
+            service.check_handoff(&handoff, leased_id.as_deref())
+        })
+        .await
+        .map_err(anyhow::Error::from)??)
     }
 
     pub(super) async fn admit_implementation_plan(
@@ -134,17 +137,27 @@ impl<P: ModelProvider> SessionEngine<P> {
             })
     }
 
-    pub(super) fn implementation_service(
+    fn implementation_service(
         &self,
-    ) -> Result<&dyn PlanImplementationService, Rejection> {
+    ) -> Result<std::sync::Arc<dyn zevria_session_api::PlanImplementationService>, Rejection> {
         self.capabilities
             .implementation_service
-            .as_deref()
+            .clone()
             .ok_or_else(|| {
-                Rejection::Rejected(
-                    "Implementation tracking is unavailable in this session.".into(),
-                )
+                Rejection::Rejected("Plan session lookup is unavailable in this session.".into())
             })
+    }
+
+    pub(super) async fn linked_session_path(
+        &mut self,
+        id: String,
+    ) -> Result<Option<std::path::PathBuf>, Rejection> {
+        let service = self.implementation_service()?;
+        Ok(
+            tokio::task::spawn_blocking(move || service.session_transcript_path(&id))
+                .await
+                .map_err(anyhow::Error::from)??,
+        )
     }
 
     async fn linked_review_request(
@@ -155,9 +168,9 @@ impl<P: ModelProvider> SessionEngine<P> {
         let handoff = self.admit_linked_build_workflow(events, turn).await?;
         let plan_session_id = handoff.source_session_id.clone();
         let implementation_id = handoff.implementation_id;
-        let service = self.implementation_service()?;
-        let plan_transcript_path = service
-            .session_transcript_path(&plan_session_id)?
+        let plan_transcript_path = self
+            .linked_session_path(plan_session_id.clone())
+            .await?
             .ok_or_else(|| {
                 Rejection::Rejected(format!(
                     "The original Plan session ({}) could not be found.",
@@ -220,87 +233,6 @@ impl<P: ModelProvider> SessionEngine<P> {
                 .await;
         }
         Ok(())
-    }
-
-    pub(in crate::session) fn record_build_started(&self) -> anyhow::Result<()> {
-        let Some((service, mut record)) = self.active_implementation()? else {
-            return Ok(());
-        };
-        if !matches!(record.status, ImplementationStatus::Started { .. }) {
-            record.status = ImplementationStatus::Started {
-                started_at_unix_ms: unix_ms(),
-            };
-            service.save_implementation(record)?;
-        }
-        Ok(())
-    }
-
-    fn active_implementation(
-        &self,
-    ) -> anyhow::Result<Option<(&dyn PlanImplementationService, PlanImplementationRecord)>> {
-        let Some(service) = self.capabilities.implementation_service.as_deref() else {
-            return Ok(None);
-        };
-        let Some(handoff) = &self.conversation.replay()?.plan_ledger.active_handoff else {
-            return Ok(None);
-        };
-        let record = service
-            .load_for_plan_session(&handoff.source_session_id)?
-            .into_iter()
-            .map(|entry| entry.record)
-            .find(|record| {
-                record.matches_handoff(handoff)
-                    && record.build_session_id.as_deref() == Some(self.conversation.session_id())
-            })
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "this Build session is not linked to implementation {}",
-                    handoff.implementation_id
-                )
-            })?;
-        Ok(Some((service, record)))
-    }
-
-    pub(in crate::session) fn record_build_terminal(
-        &self,
-        status: ImplementationStatus,
-        final_message: Option<&Message>,
-    ) -> anyhow::Result<()> {
-        let Some((service, mut record)) = self.active_implementation()? else {
-            return Ok(());
-        };
-        if matches!(status, ImplementationStatus::Completed { .. }) {
-            let (changed_files, commands_run) = self.implementation_evidence();
-            record.result = Some(ImplementationResult {
-                build_session_id: self.conversation.session_id().to_owned(),
-                turn_count: self
-                    .conversation
-                    .items()
-                    .iter()
-                    .filter(|item| {
-                        zevria_transcript::is_prompt_item(item)
-                            || matches!(
-                                item.plan_record(),
-                                Some(zevria_workflow::PlanRecord::Handoff { .. })
-                            )
-                    })
-                    .count()
-                    .try_into()
-                    .unwrap_or(u32::MAX),
-                final_summary: final_message.map(assistant_summary).unwrap_or_default(),
-                changed_files,
-                commands_run,
-            });
-        } else {
-            record.result = None;
-        }
-        record.status = status;
-        service.save_implementation(record)
-    }
-
-    /// Extract observed tool activity, not the model's claims about tests or edits.
-    pub fn implementation_evidence(&self) -> (Vec<String>, Vec<ExecutedCommandEvidence>) {
-        transcript_evidence(self.conversation.items())
     }
 }
 
@@ -408,123 +340,4 @@ pub(super) fn assistant_reply_text(assistant: &AssistantMessage) -> String {
             _ => None,
         })
         .collect()
-}
-
-fn assistant_summary(message: &Message) -> String {
-    let Message::Assistant(assistant) = message else {
-        return String::new();
-    };
-    evidence_excerpt(
-        &assistant
-            .content
-            .iter()
-            .filter_map(|block| match block {
-                AssistantContent::Text(text) => Some(text.text.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-    )
-}
-
-pub(in crate::session) fn transcript_evidence<'h>(
-    items: impl Into<zevria_transcript::Items<'h>>,
-) -> (Vec<String>, Vec<ExecutedCommandEvidence>) {
-    let items = items.into();
-    let mut files = BTreeSet::new();
-    let mut commands = Vec::new();
-    let mut pending = HashMap::new();
-    let mut jobs = HashMap::new();
-    for item in items {
-        if let Some(message) = item.message() {
-            for call in assistant_tool_calls(message) {
-                if call.function.name == zevria_foundation::COMMAND_TOOL_NAME
-                    && let Some(command) = call
-                        .function
-                        .arguments
-                        .get("command")
-                        .and_then(|value| value.as_str())
-                {
-                    pending.insert(call.id.to_string(), command.to_owned());
-                }
-            }
-        }
-        match item {
-            TranscriptItem::ToolResults(results) => {
-                for entry in results.entries() {
-                    let result = &entry.metadata;
-                    if let Some(detail) = &result.detail {
-                        for file in detail.file_changes() {
-                            files.insert(file.path.to_string_lossy().into_owned());
-                            if let FileChange::Update {
-                                move_path: Some(path),
-                                ..
-                            } = &file.change
-                            {
-                                files.insert(path.to_string_lossy().into_owned());
-                            }
-                        }
-                    }
-                    let Some(command) = pending.remove(&result.id) else {
-                        continue;
-                    };
-                    if result.tool_name != zevria_foundation::COMMAND_TOOL_NAME
-                        || matches!(
-                            result.outcome,
-                            ToolCallOutcome::Denied | ToolCallOutcome::Skipped
-                        )
-                    {
-                        continue;
-                    }
-                    let output = entry
-                        .result
-                        .content
-                        .iter()
-                        .filter_map(ToolResultContent::as_text)
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    let job = result
-                        .detail
-                        .as_ref()
-                        .and_then(|detail| detail.command_job());
-                    if let Some(job) = job {
-                        jobs.insert(job.id.clone(), commands.len());
-                    }
-                    commands.push(ExecutedCommandEvidence::new(
-                        &command,
-                        &job.map_or_else(
-                            || command_outcome(result.outcome, &output),
-                            |_| "background (no recorded exit yet)".to_owned(),
-                        ),
-                        &output,
-                    ));
-                }
-            }
-            TranscriptItem::CommandJobNotice(notice) => {
-                for job in notice.jobs() {
-                    if let Some(index) = jobs.get(&job.id) {
-                        commands[*index] = ExecutedCommandEvidence::new(
-                            &job.command,
-                            &format!("{:?}", job.status),
-                            notice.text(),
-                        );
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    (files.into_iter().collect(), commands)
-}
-
-fn command_outcome(outcome: ToolCallOutcome, output: &str) -> String {
-    // `command` reports status through its own deterministic renderer; a tool
-    // invocation can succeed in executing a command with a nonzero exit code.
-    if outcome.is_success()
-        && let Some(status) = output.lines().next()
-        && (status.starts_with("exit_code: ") || status.starts_with("signal: "))
-    {
-        return status.to_owned();
-    }
-    format!("{outcome:?}").to_ascii_lowercase()
 }

@@ -1677,6 +1677,7 @@ async fn root_load_and_resume_seed_plan_mode_and_ready_content_without_startup_e
                     artifact: artifact.clone(),
                 },
                 PlanRecord::Resolved {
+                    build_session_id: None,
                     id: artifact.version.id,
                     artifact: Some(artifact.clone()),
                     resolution: PlanResolution::Implemented {

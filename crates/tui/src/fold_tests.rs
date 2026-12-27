@@ -1638,6 +1638,7 @@ fn zr_does_not_trigger_a_pending_fresh_plan_retry() {
             implementation_id: zevria_workflow::PlanImplementationId::new(),
         },
     });
+    app.set_handoff_pending(true);
     app.seed_history_entry(history_message(assistant_message(vec![
         AssistantContent::Reasoning(zevria_content::reasoning::summaries(vec!["thought".into()])),
     ])));

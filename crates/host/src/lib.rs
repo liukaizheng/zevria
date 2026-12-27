@@ -42,6 +42,34 @@ pub mod test_support {
     pub use crate::prompt_count_fixture::BlockedPromptCount;
     pub use crate::session_lease::RootSessionLease;
 
+    pub fn append_approval(
+        writer: &mut zevria_transcript::TranscriptWriter,
+        handoff: &zevria_workflow::PlanHandoff,
+        build_session_id: Option<String>,
+    ) {
+        use zevria_workflow::{PlanRecord, PlanResolution};
+        assert_eq!(writer.session_id(), handoff.source_session_id);
+        let id = handoff.artifact.version.id;
+        for record in [
+            PlanRecord::Started { id },
+            PlanRecord::Ready {
+                artifact: handoff.artifact.clone(),
+            },
+            PlanRecord::Resolved {
+                id,
+                artifact: Some(handoff.artifact.clone()),
+                resolution: PlanResolution::Implemented {
+                    implementation_id: handoff.implementation_id,
+                },
+                build_session_id,
+            },
+        ] {
+            writer
+                .append(&zevria_transcript::TranscriptItem::Plan(Box::new(record)))
+                .unwrap();
+        }
+    }
+
     /// Compact TOML fixture notation only: production accepts models.jsonc,
     /// never provider tables in the ordinary config. All model fields remain required.
     pub fn split_fixture(source: &str) -> anyhow::Result<(String, String)> {

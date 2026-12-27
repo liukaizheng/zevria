@@ -26,11 +26,11 @@ impl<P: ModelProvider> SessionEngine<P> {
     ) -> Result<ImplementationFixRequest, Rejection> {
         self.admit_implementation_plan(events, turn).await?;
         let review = self.conversation.replay()?.plan_ledger.latest_review.as_ref()
-            .filter(|review| !review.reply.trim().is_empty())
+            .filter(|review| !review.reply.trim().is_empty()).cloned()
             .ok_or_else(|| Rejection::Rejected("No completed implementation review. Run /review-implementation from the linked Build session first.".into()))?;
         let build_transcript_path = self
-            .implementation_service()?
-            .session_transcript_path(&review.build_session_id)?
+            .linked_session_path(review.build_session_id.clone())
+            .await?
             .ok_or_else(|| {
                 Rejection::Rejected(format!(
                     "The linked Build session ({}) could not be found.",
@@ -43,7 +43,7 @@ impl<P: ModelProvider> SessionEngine<P> {
             plan_session_id: review.plan_session_id.clone(),
             build_session_id: review.build_session_id.clone(),
             build_transcript_path,
-            prompt: review.reply.clone(),
+            prompt: review.reply,
         })
     }
 

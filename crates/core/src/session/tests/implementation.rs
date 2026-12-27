@@ -6,48 +6,90 @@ use zevria_foundation::{
 };
 use zevria_instructions::ImplementationReviewKind;
 use zevria_session_api::{
-    ImplementationReviewFixState, ImplementationReviewRequest, LoadedImplementation, PlanEvent,
-    PlanImplementationService,
+    ImplementationReviewFixState, ImplementationReviewRequest, PlanEvent,
     mcp::{McpEnsureOutcome, McpSessionService, McpSyncSummary},
 };
 use zevria_workflow::{
     IMPLEMENTATION_INCOMPLETE_FIX_REVIEW_PROMPT, IMPLEMENTATION_POST_FIX_REVIEW_FALLBACK_PROMPT,
     IMPLEMENTATION_REREVIEW_PROMPT, IMPLEMENTATION_REVIEW_PROMPT, ImplementationReviewRecord,
-    ImplementationStatus, POST_FIX_REPLY_PROVENANCE, PlanImplementationRecord,
+    POST_FIX_REPLY_PROVENANCE,
 };
 
-#[derive(Default)]
-struct ImplementationStore {
-    records: Mutex<Vec<PlanImplementationRecord>>,
-    transcripts: Mutex<std::collections::HashMap<String, std::path::PathBuf>>,
-}
-
-impl PlanImplementationService for ImplementationStore {
-    fn record_approved(&self, record: PlanImplementationRecord) -> anyhow::Result<()> {
-        self.save_implementation(record)
+#[tokio::test]
+async fn restoration_only_probes_target_and_cancelled_retry_never_requests_launch() {
+    struct Lookup {
+        sessions: TestPlanSessions,
+        full_checks: AtomicUsize,
+        probes: AtomicUsize,
+        cancel: CancellationToken,
     }
-    fn save_implementation(&self, record: PlanImplementationRecord) -> anyhow::Result<()> {
-        let mut records = self.records.lock().unwrap();
-        records.retain(|old| old.implementation_id != record.implementation_id);
-        records.push(record);
-        Ok(())
+    impl zevria_session_api::PlanImplementationService for Lookup {
+        fn check_handoff(
+            &self,
+            handoff: &PlanHandoff,
+            leased: Option<&str>,
+        ) -> anyhow::Result<String> {
+            self.full_checks.fetch_add(1, Ordering::SeqCst);
+            let target = self.sessions.check_handoff(handoff, leased)?;
+            // Cancel from the blocking lookup before its result reaches the engine.
+            self.cancel.cancel();
+            Ok(target)
+        }
+        fn build_target_available(&self, id: &str) -> anyhow::Result<bool> {
+            self.probes.fetch_add(1, Ordering::SeqCst);
+            self.sessions.build_target_available(id)
+        }
+        fn session_transcript_path(&self, _: &str) -> anyhow::Result<Option<std::path::PathBuf>> {
+            panic!("restoration must not look up another transcript")
+        }
     }
-    fn load_for_plan_session(&self, id: &str) -> anyhow::Result<Vec<LoadedImplementation>> {
-        Ok(self
-            .records
-            .lock()
-            .unwrap()
+    let (dir, mut writer) = test_transcript();
+    let (artifact, items) = ready_plan_fixture();
+    persist_fixture(&mut writer, &items);
+    let lookup = Arc::new(Lookup {
+        sessions: TestPlanSessions(dir.path().to_owned()),
+        full_checks: AtomicUsize::new(0),
+        probes: AtomicUsize::new(0),
+        cancel: CancellationToken::new(),
+    });
+    let mut plan = SessionEngine::new(
+        ScriptedProvider::new([]),
+        fixture_tools(),
+        test_policies(),
+        writer,
+        test_skills(),
+    )
+    .unwrap()
+    .with_implementation_service(lookup.clone());
+    let decision = || TurnCommand::ResolvePlan {
+        expected: artifact.version,
+        decision: PlanDecision::Implement,
+    };
+    let initial = run(&mut plan, decision()).await;
+    assert!(initial.iter().any(|event| matches!(
+        event,
+        SessionEvent::Plan(PlanEvent::FreshHandoffRequested { .. })
+    )));
+    let before = std::fs::read(plan.conversation.path()).unwrap();
+    assert!(plan.has_pending_fresh_handoff().await);
+    assert_eq!(lookup.probes.load(Ordering::SeqCst), 1);
+    assert_eq!(lookup.full_checks.load(Ordering::SeqCst), 0);
+    let (events, mut receiver) = session_event_channel(16);
+    let turn = TurnContext::new(TurnId::new(2), SessionMode::Plan, lookup.cancel.clone());
+    plan.handle_turn(decision(), &turn, &events).await.unwrap();
+    let updates = collect_events(&mut receiver).await;
+    assert_eq!(lookup.full_checks.load(Ordering::SeqCst), 1);
+    assert!(
+        updates
             .iter()
-            .filter(|record| record.plan_session_id == id)
-            .map(|record| LoadedImplementation {
-                record: record.clone(),
-                build_session_active: false,
-            })
-            .collect())
-    }
-    fn session_transcript_path(&self, id: &str) -> anyhow::Result<Option<std::path::PathBuf>> {
-        Ok(self.transcripts.lock().unwrap().get(id).cloned())
-    }
+            .any(|event| matches!(event, SessionEvent::Turn(TurnEvent::Cancelled { .. })))
+    );
+    assert!(!updates.iter().any(|event| matches!(
+        event,
+        SessionEvent::Plan(PlanEvent::FreshHandoffRequested { .. })
+    )));
+    assert_eq!(std::fs::read(plan.conversation.path()).unwrap(), before);
+    assert!(plan.has_pending_fresh_handoff().await);
 }
 
 // Register both inspection and mutating tools so successful inspection and
@@ -292,7 +334,7 @@ async fn review_of_failed_build_routes_exact_prompt_and_repeatable_verbatim_fix(
     let (workspace, mut writer) = test_transcript();
     let plans_dir = workspace.path().join(".zevria/plans");
     persist_fixture(&mut writer, &items);
-    let store = Arc::new(ImplementationStore::default());
+    let store = Arc::new(TestPlanSessions(workspace.path().to_owned()));
     const REPLY_HEAD: &str =
         "\n# Review\n\n**First** line\nSecond line\n\n- One\n  continuation\n\n";
     const REPLY_TAIL: &str = "```rust\nlet value = 1;\n```\n  ";
@@ -373,9 +415,9 @@ async fn review_of_failed_build_routes_exact_prompt_and_repeatable_verbatim_fix(
         _ => None,
     })
     .expect("Build handoff");
-    assert!(plan.has_pending_fresh_handoff());
+    assert!(plan.has_pending_fresh_handoff().await);
 
-    let (_dir, build_writer) = test_transcript();
+    let build_writer = store.allocate(&handoff);
     let build_provider = ScriptedProvider::new([
         Err(anyhow::anyhow!("initial Build failed")),
         Err(anyhow::anyhow!("first fix failed")),
@@ -424,24 +466,10 @@ async fn review_of_failed_build_routes_exact_prompt_and_repeatable_verbatim_fix(
     .await;
     let build_id = build.conversation.session_id().to_owned();
     let build_path = build.conversation.path().to_owned();
-    let saved = store.records.lock().unwrap()[0].clone();
-    assert!(matches!(saved.status, ImplementationStatus::Failed { .. }));
-    assert!(saved.result.is_none());
-    store.transcripts.lock().unwrap().extend([
-        (plan_id.clone(), plan_path.clone()),
-        (build_id.clone(), build_path.clone()),
-    ]);
+    assert!(build.conversation.items().iter().any(|item| matches!(item.plan_record(), Some(PlanRecord::Handoff { handoff: saved }) if saved == handoff.as_ref())));
+    assert!(!plan.has_pending_fresh_handoff().await);
     let build_prefix = build.conversation.items().to_vec();
-    for status in [
-        saved.status.clone(),
-        ImplementationStatus::Cancelled {
-            cancelled_at_unix_ms: 1,
-        },
-        ImplementationStatus::Started {
-            started_at_unix_ms: 1,
-        },
-    ] {
-        store.records.lock().unwrap()[0].status = status;
+    {
         let retry = run(
             &mut plan,
             TurnCommand::ResolvePlan {
@@ -452,7 +480,7 @@ async fn review_of_failed_build_routes_exact_prompt_and_repeatable_verbatim_fix(
         .await;
         assert!(retry.iter().any(|event| matches!(event,
             SessionEvent::Turn(TurnEvent::Rejected { error, .. })
-                if error.contains("run /review-implementation from the linked Build session when it is idle")
+                if error.contains("already linked") && error.contains(&build_id)
         )));
         let route = run(&mut build, TurnCommand::RequestImplementationReview)
             .await
@@ -471,7 +499,6 @@ async fn review_of_failed_build_routes_exact_prompt_and_repeatable_verbatim_fix(
         assert_eq!(route.latest_fix, None);
     }
     assert_eq!(build.conversation.items(), build_prefix);
-    store.records.lock().unwrap()[0] = saved.clone();
 
     let review_command = || TurnCommand::ReviewImplementation {
         implementation_id: handoff.implementation_id,
@@ -653,7 +680,7 @@ async fn review_of_failed_build_routes_exact_prompt_and_repeatable_verbatim_fix(
     }
     assert_one_prompt(&requests[1].prompt, &reply);
     assert_one_prompt(&requests[2].prompt, &reply);
-    assert_eq!(store.records.lock().unwrap()[0], saved);
+    assert!(!plan.has_pending_fresh_handoff().await);
 }
 
 type ReviewEngine = SessionEngine<ScriptedProvider>;
@@ -661,9 +688,8 @@ type ReviewEngine = SessionEngine<ScriptedProvider>;
 struct ReviewSessions {
     plan: ReviewEngine,
     build: ReviewEngine,
-    store: Arc<ImplementationStore>,
+    store: Arc<TestPlanSessions>,
     _plan_dir: tempfile::TempDir,
-    _build_dir: tempfile::TempDir,
 }
 
 impl ReviewSessions {
@@ -671,7 +697,7 @@ impl ReviewSessions {
         let (plan_dir, mut writer) = test_transcript();
         let (artifact, items) = ready_plan_fixture();
         persist_fixture(&mut writer, &items);
-        let store = Arc::new(ImplementationStore::default());
+        let store = Arc::new(TestPlanSessions(plan_dir.path().to_owned()));
         let mut plan = SessionEngine::new(
             plan_provider,
             fixture_tools(),
@@ -684,14 +710,12 @@ impl ReviewSessions {
         .unwrap()
         .with_plans_dir(plan_dir.path().join(".zevria/plans"))
         .with_implementation_service(store.clone());
-        let (build_dir, build) =
-            start_linked_build(&mut plan, &store, artifact.version, build_provider).await;
+        let build = start_linked_build(&mut plan, &store, artifact.version, build_provider).await;
         Self {
             plan,
             build,
             store,
             _plan_dir: plan_dir,
-            _build_dir: build_dir,
         }
     }
 
@@ -716,10 +740,10 @@ impl ReviewSessions {
 
 async fn start_linked_build(
     plan: &mut ReviewEngine,
-    store: &Arc<ImplementationStore>,
+    store: &Arc<TestPlanSessions>,
     expected: PlanVersion,
     provider: ScriptedProvider,
-) -> (tempfile::TempDir, ReviewEngine) {
+) -> ReviewEngine {
     let handoff = run(
         plan,
         TurnCommand::ResolvePlan {
@@ -734,7 +758,7 @@ async fn start_linked_build(
         _ => None,
     })
     .expect("Plan approved Build handoff");
-    let (directory, writer) = test_transcript();
+    let writer = store.allocate(&handoff);
     let mut build = SessionEngine::new(
         provider,
         fixture_tools(),
@@ -745,18 +769,6 @@ async fn start_linked_build(
     .unwrap()
     .with_mode_management()
     .with_implementation_service(store.clone());
-    store
-        .transcripts
-        .lock()
-        .unwrap()
-        .extend(
-            [plan.conversation(), build.conversation()].map(|conversation| {
-                (
-                    conversation.session_id().to_owned(),
-                    conversation.path().to_owned(),
-                )
-            }),
-        );
     let events = run(&mut build, TurnCommand::StartFromPlan { handoff }).await;
     assert!(
         events
@@ -764,7 +776,7 @@ async fn start_linked_build(
             .any(|event| matches!(event, SessionEvent::Turn(TurnEvent::Completed { .. }))),
         "{events:?}"
     );
-    (directory, build)
+    build
 }
 
 async fn request_review(build: &mut ReviewEngine) -> ImplementationReviewRequest {
@@ -1092,7 +1104,7 @@ async fn implementation_rereview_routes_verbatim_fix_replies_without_changing_th
         artifact,
     })));
     sessions.plan.commit(items).unwrap();
-    let (_dir, mut build) = start_linked_build(
+    let mut build = start_linked_build(
         &mut sessions.plan,
         &sessions.store,
         version,
@@ -2061,6 +2073,7 @@ async fn implementation_checkpoint_keeps_the_exact_pending_task_and_legacy_polic
                     artifact: artifact.clone(),
                 })),
                 TranscriptItem::Plan(Box::new(PlanRecord::Resolved {
+                    build_session_id: None,
                     id: artifact.version.id,
                     artifact: Some(artifact),
                     resolution: PlanResolution::Implemented { implementation_id },

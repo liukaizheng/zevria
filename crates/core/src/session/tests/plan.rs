@@ -1319,7 +1319,7 @@ async fn fresh_session_starts_only_from_a_canonical_typed_handoff() {
     let provider = ScriptedProvider::new([Ok(Message::assistant("Implemented fresh."))]);
     let requests = provider.requests.clone();
     let tools = RegistryBuilder::new().build();
-    let (_directory, transcript) = test_transcript();
+    let (_directory, transcript, sessions) = approved_build(&handoff);
     let mut engine = SessionEngine::new(
         provider,
         tools,
@@ -1327,7 +1327,8 @@ async fn fresh_session_starts_only_from_a_canonical_typed_handoff() {
         transcript,
         Arc::new(SkillCatalog::default()),
     )
-    .expect("engine");
+    .expect("engine")
+    .with_implementation_service(sessions);
     let (events, mut receiver) = session_event_channel(32);
     engine
         .handle_command(

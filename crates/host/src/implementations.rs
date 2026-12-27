@@ -1,4 +1,4 @@
-//! Atomic cross-session implementation storage and read-only target preflight.
+//! Read-only Plan/Build reservation checks and linked session preflight.
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -6,14 +6,9 @@ use std::{
 
 use anyhow::Context as _;
 use zevria_foundation::SessionMode;
-use zevria_session_api::{LoadedImplementation, PlanImplementationService};
-use zevria_transcript::{
-    self as transcript,
-    transcript::{implementation_session_dir, sessions_dir},
-};
-use zevria_workflow::{
-    ImplementationStatus, PlanImplementationId, PlanImplementationRecord, PlanWorkflowState,
-};
+use zevria_session_api::PlanImplementationService;
+use zevria_transcript::{self as transcript, sessions_dir};
+use zevria_workflow::{PlanHandoff, PlanWorkflowState};
 
 use crate::session_lease::RootSessionLease;
 
@@ -37,142 +32,98 @@ fn validated_component(id: &str) -> anyhow::Result<&str> {
     Ok(id)
 }
 
-fn read_record(path: &Path) -> anyhow::Result<Option<PlanImplementationRecord>> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
-    };
-    let record: PlanImplementationRecord =
-        serde_json::from_slice(&bytes).with_context(|| format!("decode {}", path.display()))?;
-    anyhow::ensure!(
-        record.schema_version == PlanImplementationRecord::SCHEMA_VERSION,
-        "unsupported implementation record version at {}",
-        path.display()
-    );
-    anyhow::ensure!(
-        path.file_stem().and_then(|name| name.to_str())
-            == Some(record.implementation_id.to_string().as_str()),
-        "implementation identity does not match {}",
-        path.display()
-    );
-    Ok(Some(record))
-}
-
-fn lock_record(path: &Path) -> anyhow::Result<fs::File> {
-    // This separate locking inode survives atomic replacement of the data file.
-    let lock = zevria_foundation::open_lock_file(&path.with_extension("lock"), true)?;
-    lock.lock()?;
-    Ok(lock)
-}
-
-fn replace_record(path: &Path, record: &PlanImplementationRecord) -> anyhow::Result<()> {
-    zevria_foundation::atomic_file::replace(path, &serde_json::to_vec_pretty(record)?)
-}
-
 impl LocalPlanImplementationService {
-    fn record_path(
-        &self,
-        plan_session_id: &str,
-        implementation_id: PlanImplementationId,
-    ) -> anyhow::Result<PathBuf> {
-        Ok(
-            implementation_session_dir(&self.workspace, validated_component(plan_session_id)?)
-                .join(format!("{implementation_id}.json")),
-        )
+    fn session_directory(&self) -> anyhow::Result<PathBuf> {
+        let directory = sessions_dir(&self.workspace);
+        for dir in [
+            directory.parent().context("missing state root")?,
+            &directory,
+        ] {
+            anyhow::ensure!(
+                fs::symlink_metadata(dir)?.is_dir(),
+                "unsafe session directory {}",
+                dir.display()
+            );
+        }
+        Ok(directory)
     }
 
-    fn update(&self, record: PlanImplementationRecord, approval: bool) -> anyhow::Result<()> {
-        let path = self.record_path(&record.plan_session_id, record.implementation_id)?;
-        fs::create_dir_all(path.parent().expect("implementation directory"))?;
-        let _lock = lock_record(&path)?;
-        match read_record(&path)? {
-            None if approval && matches!(record.status, ImplementationStatus::Approved { .. }) => {}
-            None => anyhow::bail!(
-                "implementation {} has no saved approval",
-                record.implementation_id
-            ),
-            Some(saved) => {
-                anyhow::ensure!(
-                    saved.plan_session_id == record.plan_session_id
-                        && saved.plan_version == record.plan_version
-                        && saved.plan_title == record.plan_title
-                        && saved.plan_digest == record.plan_digest,
-                    "implementation approval does not match the saved Plan"
-                );
-                if approval {
-                    anyhow::ensure!(
-                        matches!(saved.status, ImplementationStatus::Approved { .. }),
-                        "the approved implementation has already started"
-                    );
-                    return Ok(());
-                }
-                anyhow::ensure!(
-                    saved.build_session_id == record.build_session_id
-                        || (matches!(saved.status, ImplementationStatus::Approved { .. })
-                            && saved.build_session_id.is_none()
-                            && matches!(record.status, ImplementationStatus::Started { .. })
-                            && record.build_session_id.is_some()),
-                    "implementation is already linked to another Build session"
-                );
-            }
-        }
-        replace_record(&path, &record)
+    fn load_reservation(directory: &Path, handoff: &PlanHandoff) -> anyhow::Result<String> {
+        let source = validated_component(&handoff.source_session_id)?;
+        let path = transcript::find_session_file(directory, source)?
+            .with_context(|| format!("missing or unsafe source Plan session {source}"))?;
+        // load_report validates the root header (including the filename/ID)
+        // and replays typed facts without leasing or repairing the live Plan.
+        let report = transcript::load_report(&path)?;
+        report.ensure_resumable()?;
+        anyhow::ensure!(
+            report.recoverable_lines == 0,
+            "incomplete source Plan session {source}; reopen it before retrying"
+        );
+        let replay = report.replay();
+        Ok(replay
+            .plan_ledger
+            .reserved_build_id(&replay.plan, handoff)?
+            .to_owned())
     }
 }
 
 impl PlanImplementationService for LocalPlanImplementationService {
-    fn record_approved(&self, record: PlanImplementationRecord) -> anyhow::Result<()> {
-        self.update(record, true)
-    }
-
-    fn save_implementation(&self, record: PlanImplementationRecord) -> anyhow::Result<()> {
-        self.update(record, false)
-    }
-
-    fn load_for_plan_session(
+    fn check_handoff(
         &self,
-        plan_session_id: &str,
-    ) -> anyhow::Result<Vec<LoadedImplementation>> {
-        let directory =
-            implementation_session_dir(&self.workspace, validated_component(plan_session_id)?);
-        let entries = match fs::read_dir(directory) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(error.into()),
-        };
-        let mut records = Vec::new();
-        for entry in entries {
-            let entry = entry?;
-            if !entry.file_type()?.is_file()
-                || entry.path().extension().is_none_or(|ext| ext != "json")
-            {
-                continue;
-            }
-            let Some(record) = read_record(&entry.path())? else {
-                continue;
-            };
+        handoff: &PlanHandoff,
+        leased_build_id: Option<&str>,
+    ) -> anyhow::Result<String> {
+        let directory = self.session_directory()?;
+        let target = Self::load_reservation(&directory, handoff)?;
+        if let Some(leased) = leased_build_id {
             anyhow::ensure!(
-                record.plan_session_id == plan_session_id,
-                "implementation has the wrong source session"
+                leased == target,
+                "implementation is reserved for Build session {target}, not {leased}"
             );
-            let build_session_active = if let (ImplementationStatus::Started { .. }, Some(id)) =
-                (&record.status, &record.build_session_id)
-            {
-                RootSessionLease::is_active(
-                    &sessions_dir(&self.workspace)
-                        .join(format!("{}.jsonl", validated_component(id)?)),
-                )?
-            } else {
-                false
-            };
-            records.push(LoadedImplementation {
-                record,
-                build_session_active,
-            });
         }
-        records.sort_by_key(|entry| entry.record.implementation_id);
-        Ok(records)
+        let path = directory.join(format!("{target}.jsonl"));
+        match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("cannot inspect reserved Build session {target}"));
+            }
+            Ok(metadata) => {
+                anyhow::ensure!(
+                    metadata.is_file(),
+                    "unsafe reserved Build path {}",
+                    path.display()
+                );
+                let existing = transcript::load_report(&path)?;
+                existing.ensure_resumable()?;
+                if existing.replay().plan_ledger.active_handoff.as_ref() == Some(handoff) {
+                    anyhow::bail!(
+                        "Implementation already linked to Build session {target}; resume it or run /review-implementation there when idle."
+                    );
+                }
+                anyhow::bail!(
+                    "Reserved Build session {target} is occupied by another history; it was not overwritten."
+                );
+            }
+        }
+        anyhow::ensure!(
+            leased_build_id.is_some() || !RootSessionLease::is_active(&path)?,
+            "Reserved Build session {target} is busy; wait for startup to finish before retrying."
+        );
+        Ok(target)
+    }
+
+    fn build_target_available(&self, build_session_id: &str) -> anyhow::Result<bool> {
+        let id = validated_component(build_session_id)?;
+        let path = self.session_directory()?.join(format!("{id}.jsonl"));
+        match fs::symlink_metadata(&path) {
+            Ok(_) => Ok(false), // Any entry, including a dangling symlink, blocks retry.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Ok(!RootSessionLease::is_active(&path)?)
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn session_transcript_path(&self, session_id: &str) -> anyhow::Result<Option<PathBuf>> {
@@ -182,6 +133,21 @@ impl PlanImplementationService for LocalPlanImplementationService {
         )?
         .filter(|path| !transcript::is_abandoned_root(path)))
     }
+}
+
+/// After a frontend startup error, recheck rather than guessing whether the
+/// Build published or another client acquired its lease.
+pub async fn can_retry_handoff(workspace: PathBuf, handoff: PlanHandoff) -> bool {
+    tokio::task::spawn_blocking(move || {
+        let service = LocalPlanImplementationService { workspace };
+        let target = LocalPlanImplementationService::load_reservation(
+            &service.session_directory()?,
+            &handoff,
+        )?;
+        service.build_target_available(&target)
+    })
+    .await
+    .is_ok_and(|result| result.unwrap_or(false))
 }
 
 /// Check a closed root without acquiring a lease or repairing/writing history.

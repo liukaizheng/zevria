@@ -866,6 +866,7 @@ fn session_replacement_and_fresh_plan_choices_and_retries_refuse_to_drop_queued_
             implementation_id: zevria_workflow::PlanImplementationId::new(),
         },
     });
+    app.set_handoff_pending(true);
     for event in [key(KeyCode::Enter), key(KeyCode::Char('r'))] {
         assert_eq!(app.handle_event(event), None);
         assert!(!app.is_busy());

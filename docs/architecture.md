@@ -1763,12 +1763,11 @@ remains a legitimate interruption rather than an unsupported format.
 
 ## Offline workspace cleanup
 
-Run `zevria clean` from the workspace to irreversibly remove these seven directories
+Run `zevria clean` from the workspace to irreversibly remove these six directories
 and everything inside them, in this order, on Windows, Linux, and macOS:
 
 - `.zevria/agent-runs`
 - `.zevria/plans`
-- `.zevria/implementations`
 - `.zevria/sessions`
 - `.zevria/subsessions`
 - `.zevria/ensemble-sessions`
@@ -1795,20 +1794,22 @@ artifacts, `.jsonl.lock` leases, `.leases.lock` coordinators, customized files, 
 `.gitignore` guards. It keeps `.zevria` itself and all other siblings, including
 `skills`, `themes`, configuration files, the legacy `.zevria/windows/` subtree,
 and unknown user files. It does not separately clean home directory state,
-ancestor workspaces, or legacy `.cazean` storage.
+ancestor workspaces, or legacy `.cazean` storage. The retired
+`.zevria/implementations/` directory is neither inspected nor removed. Older
+sensitive records there require manual deletion.
 
 Missing directories are successful no-ops; repeated invocations succeed without
 creating configuration, logs, storage directories, or replacement ignore guards.
 Normal session startup can recreate the storage it needs later. Before deleting
 anything, cleanup uses `symlink_metadata` to validate the resolved `.zevria` root
-and all seven targets. Symlinks (including dangling links), Windows reparse points,
+and all six targets. Symlinks (including dangling links), Windows reparse points,
 non-directory roots, and inspection failures other than `NotFound` reject the
 operation without deleting any target. Recursive removal of valid directories
 removes nested symlinks without following them or modifying their referents. These static checks do not claim protection against
 hostile concurrent filesystem replacement or arbitrary external writers.
 
 Output identifies the canonical workspace and each removed or already-absent
-directory. The seven removals are not atomic: on the first genuine removal error,
+directory. The six removals are not atomic: on the first genuine removal error,
 the command stops with a nonzero exit, the failing path, and progress counts.
 Earlier removals are not rolled back, the failing directory may be partly removed,
 and later targets are not attempted. Interruption can likewise leave partial
@@ -3672,21 +3673,30 @@ and restores the draft. Queue dispatch, continuations, ensembles, compaction, ed
 whose retained prefix is Ready, and mode/model management remain blocked; mode
 commands cannot substitute for the version-checked decision.
 
-Approval appends `Resolved(Implemented { implementation_id })` and leaves the
-source in Plan. The manager responds to `FreshHandoffRequested` by opening a
-fresh Build session and delivering the typed `StartFromPlan` handoff. The new
-session inherits both model selections (including reasoning and service tier),
-not conversation history or provider continuation state. The handoff is a
-Standard request and its prompt contains the exact approved artifact.
+Approval commits one `Resolved` record with the exact submitted artifact,
+`Implemented { implementation_id }` and a reserved `build_session_id`. Only then
+does `FreshHandoffRequested` ask the manager to open an independent Build. The
+reservation is non-model metadata, not a file or a started session. Both model
+selections (including reasoning and service tier) are inherited, not conversation
+history or provider continuation state. The canonical Standard handoff prompt
+is unchanged.
 
-The Plan transcript is the approval authority. A record in
-`.zevria/implementations/<plan-session>/<implementation-id>.json` links the
-version and Markdown digest to the Build session ID and its `Approved`,
-`Started`, `Completed`, `Failed`, or `Cancelled` state. A start that never
-attached a Build may be retried under the same approval. A completed Build
-supplies changed-file and command-result evidence, not implementation authority.
-Changed-file summaries stay inside the project; external edits remain in their
-tool transcript.
+Startup replays only the named source root read-only, without leasing it. It
+checks the current approval and full handoff, takes the ordinary reserved target
+lease, and allocates a pending writer for that exact ID. `StartFromPlan` checks
+again against the actual target before publishing `Handoff` with the first
+no-clobber transcript commit. Build never updates the Plan's approval. Tool
+results and replies remain in the normal histories, without a second summary.
+
+Only an absent, unleased target with no retained review evidence is retryable.
+Restoration uses the validated Plan ledger and probes only the reserved path
+and lease. It does not replay the Plan again or open the Build history. An
+explicit `/implement` retry revalidates the same approval, artifact and IDs. Once linked,
+resume the Build even after failure, cancellation or interruption. An occupied
+or invalid path is never repaired or replaced by startup. Selective history
+deletion is unsupported: removing a Build before review can make it look unused.
+Older approvals without a reserved ID cannot launch; resume the original Build
+or make a new Plan decision. Existing handoffs and reviews still route normally.
 
 In an idle linked Build session, `/review-implementation` takes no arguments.
 It uses the handoff to route the request to the original Plan session, even
@@ -3748,10 +3758,13 @@ only new task body. Pending background-job notices are delivered on subsequent
 rounds, as in Build.
 
 For a fresh handoff or linked Review/Fix, the host queues exactly one opening
-command and returns its kind as transient restoration metadata. TUI and Desktop
-register a pending turn before reading events. A pre-acceptance rejection or
-failure therefore appears in the target session without synthesizing a prompt.
-Ordinary resume never restores a pending operation from history.
+command and returns its kind as transient restoration metadata. A fresh Build
+stays private until `HandoffStarted` confirms publication. The host preserves
+opening events for the frontend. On rejection or cancellation before publication,
+it shuts down the provisional runtime and releases its lease before reporting
+startup failure. For Review/Fix, TUI and Desktop register a pending turn before
+reading events, so a rejection appears in the existing target session without
+synthesizing a prompt. Ordinary resume never restores a pending operation from history.
 
 Review and Fix prompt items appear only in the session that receives the task.
 TUI and Desktop show collapsed previews by default and copy the original

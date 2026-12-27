@@ -1391,6 +1391,72 @@ fn test_transcript() -> (tempfile::TempDir, TranscriptWriter) {
     (directory, writer)
 }
 
+struct TestPlanSessions(std::path::PathBuf);
+
+impl zevria_session_api::PlanImplementationService for TestPlanSessions {
+    fn build_target_available(&self, id: &str) -> anyhow::Result<bool> {
+        Ok(self.session_transcript_path(id)?.is_none())
+    }
+
+    fn session_transcript_path(&self, id: &str) -> anyhow::Result<Option<std::path::PathBuf>> {
+        zevria_transcript::find_session_file(&self.0, id)
+    }
+
+    fn check_handoff(&self, handoff: &PlanHandoff, leased: Option<&str>) -> anyhow::Result<String> {
+        let source = self
+            .session_transcript_path(&handoff.source_session_id)?
+            .unwrap();
+        let report = zevria_transcript::load_report(&source)?;
+        report.ensure_resumable()?;
+        let replay = report.replay();
+        let target = replay
+            .plan_ledger
+            .reserved_build_id(&replay.plan, handoff)?;
+        anyhow::ensure!(leased.is_none_or(|id| id == target), "wrong Build session");
+        anyhow::ensure!(
+            self.session_transcript_path(target)?.is_none(),
+            "already linked to {target}"
+        );
+        Ok(target.to_owned())
+    }
+}
+
+impl TestPlanSessions {
+    fn allocate(&self, handoff: &PlanHandoff) -> TranscriptWriter {
+        use zevria_session_api::PlanImplementationService;
+        let id = self.check_handoff(handoff, None).unwrap();
+        TranscriptWriter::allocate_with_id(&self.0, &id).unwrap()
+    }
+}
+
+fn approved_build(
+    handoff: &PlanHandoff,
+) -> (tempfile::TempDir, TranscriptWriter, Arc<TestPlanSessions>) {
+    let directory = tempfile::tempdir().unwrap();
+    let sessions = Arc::new(TestPlanSessions(directory.path().to_owned()));
+    let mut plan =
+        TranscriptWriter::create_with_id(&sessions.0, &handoff.source_session_id).unwrap();
+    let id = handoff.artifact.version.id;
+    for record in [
+        PlanRecord::Started { id },
+        PlanRecord::Ready {
+            artifact: handoff.artifact.clone(),
+        },
+        PlanRecord::Resolved {
+            id,
+            artifact: Some(handoff.artifact.clone()),
+            resolution: PlanResolution::Implemented {
+                implementation_id: handoff.implementation_id,
+            },
+            build_session_id: Some(zevria_transcript::pick_session_id()),
+        },
+    ] {
+        plan.append(&TranscriptItem::Plan(Box::new(record)))
+            .unwrap();
+    }
+    (directory, sessions.allocate(handoff), sessions)
+}
+
 fn saved_checkpoint() -> TranscriptItem {
     TranscriptItem::Compaction(Box::new(
         CompactionCheckpoint::new(
