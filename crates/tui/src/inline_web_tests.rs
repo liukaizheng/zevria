@@ -102,6 +102,7 @@ fn publish(app: &mut App, attempt: ResponseAttempt) {
 #[test]
 fn hosted_header_stays_live_while_its_native_command_executes() {
     let mut app = App::new();
+    app.conversation.set_header_time_for_test(9, 5, 0);
     let now = Instant::now();
     for event in [
         SessionEvent::Turn(TurnEvent::Started {
@@ -163,7 +164,7 @@ fn hosted_header_stays_live_while_its_native_command_executes() {
         let text = rendered_text(&mut app, 120, 40);
         assert_eq!(text.matches("● Assistant").count(), 1);
         assert!(text.contains(&format!(
-            "● Assistant · #(1 - 1) · {}",
+            "● Assistant · #(1 - 1) · 09:05 · {}",
             crate::text::format_elapsed(Duration::from_secs(seconds))
         )));
         assert!(text.contains("slow command ◌"));
@@ -206,7 +207,7 @@ fn hosted_header_stays_live_while_its_native_command_executes() {
     app.observe_clock(now + Duration::from_secs(100));
     let text = rendered_text(&mut app, 120, 40);
     assert_eq!(text.matches("● Assistant").count(), 1);
-    assert!(text.contains("● Assistant · #(1 - 1) · 1m 10s"));
+    assert!(text.contains("● Assistant · #(1 - 1) · 09:05 · 1m 10s"));
     assert!(text.contains("slow command ✓"));
 }
 
@@ -274,6 +275,7 @@ fn hosted_headers_keep_ticking_in_history_without_rebuilding_bodies_and_freeze_o
     for activity_only in [false, true] {
         for intermediate in [false, true] {
             let mut app = App::new();
+            app.conversation.set_header_time_for_test(9, 5, 0);
             let now = Instant::now();
             for event in [
                 SessionEvent::Turn(TurnEvent::Started {
@@ -315,7 +317,7 @@ fn hosted_headers_keep_ticking_in_history_without_rebuilding_bodies_and_freeze_o
                 let text = rendered_text(&mut app, 120, 40);
                 assert_eq!(text.matches("● Assistant").count(), 1);
                 assert!(text.contains(&format!(
-                    "● Assistant · #(1 - 1) · {}",
+                    "● Assistant · #(1 - 1) · 09:05 · {}",
                     crate::text::format_elapsed(Duration::from_secs(seconds))
                 )));
                 assert!(!app.render_parts().pending_header);
@@ -359,8 +361,8 @@ fn hosted_headers_keep_ticking_in_history_without_rebuilding_bodies_and_freeze_o
             );
             let text = rendered_text(&mut app, 120, 40);
             let frozen = if intermediate { "1m 10s" } else { "1m 20s" };
-            assert!(text.contains(&format!("● Assistant · #(1 - 1) · {frozen}")));
-            assert!(text.contains("● Assistant · #(1 - 2) · 2s"));
+            assert!(text.contains(&format!("● Assistant · #(1 - 1) · 09:05 · {frozen}")));
+            assert!(text.contains("● Assistant · #(1 - 2) · 09:05 · 2s"));
             assert!(
                 app.reduce_at(
                     SessionEvent::Turn(TurnEvent::Completed {
@@ -375,8 +377,8 @@ fn hosted_headers_keep_ticking_in_history_without_rebuilding_bodies_and_freeze_o
             app.observe_clock(now + Duration::from_secs(200));
             let text = rendered_text(&mut app, 120, 40);
             assert_eq!(text.matches("● Assistant").count(), 2);
-            assert!(text.contains(&format!("● Assistant · #(1 - 1) · {frozen}")));
-            assert!(text.contains("● Assistant · #(1 - 2) · 5s"));
+            assert!(text.contains(&format!("● Assistant · #(1 - 1) · 09:05 · {frozen}")));
+            assert!(text.contains("● Assistant · #(1 - 2) · 09:05 · 5s"));
         }
     }
 }
@@ -385,6 +387,7 @@ fn hosted_headers_keep_ticking_in_history_without_rebuilding_bodies_and_freeze_o
 fn every_accepted_terminal_freezes_retained_hosted_output_and_stale_terminals_do_not() {
     for terminal in 0..5 {
         let mut app = App::new();
+        app.conversation.set_header_time_for_test(9, 5, 0);
         let now = Instant::now();
         for event in [
             SessionEvent::Turn(TurnEvent::Started {
@@ -427,7 +430,7 @@ fn every_accepted_terminal_freezes_retained_hosted_output_and_stale_terminals_do
             .is_empty()
         );
         app.observe_clock(now + Duration::from_secs(6));
-        assert!(rendered_text(&mut app, 120, 40).contains("● Assistant · #(1 - 1) · 6s"));
+        assert!(rendered_text(&mut app, 120, 40).contains("● Assistant · #(1 - 1) · 09:05 · 6s"));
         let event = match terminal {
             0 => SessionEvent::Turn(TurnEvent::Completed {
                 turn_id: TEST_TURN_ID,
@@ -459,7 +462,7 @@ fn every_accepted_terminal_freezes_retained_hosted_output_and_stale_terminals_do
         app.observe_clock(now + Duration::from_secs(100));
         let text = rendered_text(&mut app, 120, 40);
         assert_eq!(text.matches("● Assistant").count(), 1);
-        assert!(text.contains("● Assistant · #(1 - 1) · 7s"));
+        assert!(text.contains("● Assistant · #(1 - 1) · 09:05 · 7s"));
         assert_eq!(
             app.render_parts().header_timings.elapsed(header),
             Some(Duration::from_secs(7))

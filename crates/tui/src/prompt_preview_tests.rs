@@ -52,6 +52,7 @@ async fn first_frame_echoes_the_prompt_while_provider_count_is_blocked() {
     let commands = running.running.command_sender();
     let mut updates = running.running.take_event_receiver().unwrap();
     let mut views = SessionViews::new(App::new(), workspace);
+    views.set_visible_header_time_for_test(9, 5);
     let mut done = false;
     let action = submit(&mut views, PROMPT);
     dispatch_turn_action(&mut views, &commands, &mut done, action).unwrap();
@@ -74,6 +75,8 @@ async fn first_frame_echoes_the_prompt_while_provider_count_is_blocked() {
         "{pending}"
     );
     assert!(!pending.contains("You · #1"));
+    assert!(!pending.contains(" · 09:05"));
+    views.set_visible_header_time_for_test(9, 6);
     assert_eq!(views.workspace.root.input(), "");
     assert!(views.workspace.root.history().is_empty());
     assert!(
@@ -102,7 +105,7 @@ async fn first_frame_echoes_the_prompt_while_provider_count_is_blocked() {
     .unwrap();
     let accepted = frame(&mut views);
     assert!(!accepted.contains(PREPARING_PROMPT));
-    assert!(accepted.contains("You · #1"));
+    assert!(accepted.contains("You · #1 · 09:06"));
     assert_eq!(accepted.matches(PROMPT).count(), 1);
     assert!(matches!(
         views.workspace.root.history(),

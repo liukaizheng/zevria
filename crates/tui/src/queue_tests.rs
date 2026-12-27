@@ -137,35 +137,47 @@ fn capturing_overlays_pause_root_dispatch_until_dismissed() {
 #[test]
 fn job_notice_is_a_compact_system_block_without_stream_output() {
     use zevria_foundation::*;
-    let notice = CommandJobNotice::new(
-        CommandJobNoticeKind::Continuation,
-        vec![CommandJobSnapshot {
-            id: CommandJobId::new("job-view"),
-            call_id: None,
-            command: "sleep 5; false".into(),
-            mode: CommandJobMode::Background,
-            status: CommandJobStatus::Exited {
-                code: Some(1),
-                success: false,
-                signal: None,
-            },
-            started_at: std::time::SystemTime::UNIX_EPOCH,
-            finished_at: Some(std::time::SystemTime::UNIX_EPOCH),
-            stdout_bytes: 6,
-            stderr_bytes: 0,
-        }],
-        vec![],
-        "Command job update: hidden stream output".into(),
-    );
+    let notice = |kind| {
+        CommandJobNotice::new(
+            kind,
+            vec![CommandJobSnapshot {
+                id: CommandJobId::new("job-view"),
+                call_id: None,
+                command: "sleep 5; false".into(),
+                mode: CommandJobMode::Background,
+                status: CommandJobStatus::Exited {
+                    code: Some(1),
+                    success: false,
+                    signal: None,
+                },
+                started_at: std::time::SystemTime::UNIX_EPOCH,
+                finished_at: Some(std::time::SystemTime::UNIX_EPOCH),
+                stdout_bytes: 6,
+                stderr_bytes: 0,
+            }],
+            vec![],
+            "Command job update: hidden stream output".into(),
+        )
+    };
     let mut app = App::new();
+    app.conversation.set_header_time_for_test(0, 0, 59);
     app.reduce_without_effects(SessionEvent::Job(JobEvent::ContinuationStarted {
         delivery: vec![],
         turn_id: TEST_TURN_ID,
         mode: SessionMode::Build,
-        notice: Box::new(notice),
+        notice: Box::new(notice(CommandJobNoticeKind::Continuation)),
+    }));
+    app.reduce_without_effects(SessionEvent::Job(JobEvent::Reported {
+        delivery: vec![],
+        turn_id: TEST_TURN_ID,
+        notice: Box::new(notice(CommandJobNoticeKind::Update)),
     }));
     let text = rendered_text(&mut app, 100, 24);
-    assert!(text.contains("Background jobs finished"));
+    assert!(text.contains("● Background jobs finished · #1 · 00:00"));
+    assert_eq!(
+        role_label_text(&app.view_cache().entries()[1].lines[0]),
+        "● Background jobs finished"
+    );
     assert!(text.contains("Agent resumed automatically"));
     assert!(text.contains("✗ exited 1 · 0.0s · sleep 5; false"));
     assert!(!text.contains("hidden stream output"));

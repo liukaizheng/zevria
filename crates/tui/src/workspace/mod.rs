@@ -2007,6 +2007,13 @@ impl SessionViews {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_visible_header_time_for_test(&mut self, hour: u32, minute: u32) {
+        self.visible_app_mut()
+            .conversation
+            .set_header_time_for_test(hour, minute, 0);
+    }
+
+    #[cfg(test)]
     pub(crate) fn visible_child_id(&self) -> Option<&SubtaskId> {
         match self.visible {
             Some(VisiblePane::Subtask(id)) => self

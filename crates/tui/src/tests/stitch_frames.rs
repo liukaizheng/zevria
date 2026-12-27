@@ -286,6 +286,7 @@ fn role_heads_and_reasoning_items_keep_their_columns_and_copy() {
     let mut root = App::new();
     let now = Instant::now();
     let turn = |event| SessionEvent::Turn(event);
+    root.conversation.set_header_time_for_test(9, 5, 59);
     root.apply_test_update_at(
         turn(TurnEvent::Started {
             turn_id: TEST_TURN_ID,
@@ -296,6 +297,7 @@ fn role_heads_and_reasoning_items_keep_their_columns_and_copy() {
         }),
         now,
     );
+    root.conversation.set_header_time_for_test(9, 6, 0);
     root.apply_test_update_at(
         turn(TurnEvent::ModelCallStarted {
             turn_id: TEST_TURN_ID,
@@ -315,6 +317,9 @@ fn role_heads_and_reasoning_items_keep_their_columns_and_copy() {
             .unwrap()
     };
     let pending = workspace_frame(&mut views, 120, 36);
+    assert!(contains(&pending, "› You · #1 · 09:05"));
+    assert!(contains(&pending, "● Assistant · #(1 - 1) · 09:06 · 0s"));
+    views.set_visible_header_time_for_test(13, 7);
     let x = workspace_x(&pending);
     assert_eq!(pending[(x, row(&pending, "● Assistant"))].symbol(), "●");
 
@@ -367,6 +372,7 @@ fn role_heads_and_reasoning_items_keep_their_columns_and_copy() {
     };
     let streamed = workspace_frame(&mut views, 120, 36);
     assert_columns(&streamed);
+    assert!(contains(&streamed, "● Assistant · #(1 - 1) · 09:06 · 1s"));
     capture("Role alignment / streamed summary", &streamed);
     views.workspace.root.apply_test_update_at(
         turn(TurnEvent::Intermediate {
@@ -378,6 +384,8 @@ fn role_heads_and_reasoning_items_keep_their_columns_and_copy() {
     );
     let committed = workspace_frame(&mut views, 120, 36);
     assert_columns(&committed);
+    assert!(contains(&committed, "› You · #1 · 09:05"));
+    assert!(contains(&committed, "● Assistant · #(1 - 1) · 09:06 · 2s"));
     capture("Role alignment / committed summary", &committed);
 
     let root = &mut views.workspace.root;
@@ -391,6 +399,8 @@ fn role_heads_and_reasoning_items_keep_their_columns_and_copy() {
     views.handle_event(key(KeyCode::Enter)); // select text in the summary item
     views.handle_event(key(KeyCode::Char('V')));
     let narrow = workspace_frame(&mut views, 34, 36);
+    assert!(contains(&narrow, "› You · #1 · 09:05"));
+    assert!(contains(&narrow, "● Assistant · #(1 - 1) · 2s"));
     let x = workspace_x(&narrow);
     let y = row(&narrow, "• Compare empty rows");
     assert_eq!(narrow[(x + 2, y)].symbol(), "•");
@@ -886,6 +896,8 @@ fn trace_workspace() -> SessionViews {
         metadata,
     };
     let mut emit_at = |secs, event| {
+        root.conversation
+            .set_header_time_for_test(9, if secs < 10 { 5 } else { 6 }, 0);
         assert!(
             root.apply_test_update_at(event, now + Duration::from_secs(secs))
                 .is_empty()

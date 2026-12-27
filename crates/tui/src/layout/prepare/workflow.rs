@@ -5,9 +5,9 @@ use ratatui::{
 };
 use zevria_workflow::{AgentRunStatus, EnsembleWorkflow, PlanArtifact, PlanHandoff};
 
-use crate::app::{EnsembleHistory, EntryFolds};
+use crate::app::{EnsembleHistory, EntryFolds, NativeTitle};
 use crate::fold::FoldMode;
-use crate::presentation::{NativeHeader, PresentedChecklist, PresentedPlan, PresentedPlanContent};
+use crate::presentation::{PresentedChecklist, PresentedPlan, PresentedPlanContent};
 use crate::status_icon::{StatusIcon, StatusIconColor};
 use crate::text::display_width;
 use crate::theme::theme;
@@ -37,7 +37,7 @@ pub(crate) fn render_plan_artifact(
 
 pub(crate) fn render_plan_handoff(
     handoff: &PlanHandoff,
-    header: Option<NativeHeader>,
+    header: Option<NativeTitle>,
     lines: &mut Vec<Line<'static>>,
     wrap_width: u16,
     folded: FoldMode,
@@ -58,7 +58,7 @@ pub(crate) fn render_plan_handoff(
 
 pub(crate) fn render_job_notice(
     notice: &zevria_presentation::jobs::NoticeProjection,
-    header: Option<NativeHeader>,
+    header: Option<NativeTitle>,
     lines: &mut Vec<Line<'static>>,
     wrap_width: u16,
     folded: FoldMode,
@@ -67,7 +67,7 @@ pub(crate) fn render_job_notice(
     let (finished, running) = notice.rows();
     let summary = JobSummary::new(&finished);
     let mut title = role_header("Background jobs finished", theme().roles.system);
-    append_native_header(&mut title, header);
+    append_native_header(&mut title, header, wrap_width);
     lines.push(title);
     let start = lines.len();
     let muted = Style::new().fg(theme().text.muted);
@@ -131,6 +131,7 @@ pub(crate) fn render_job_notice(
 
 pub(crate) fn render_ensemble(
     ensemble: &EnsembleHistory,
+    title: Option<NativeTitle>,
     lines: &mut Vec<Line<'static>>,
     wrap_width: u16,
     entry_folds: &EntryFolds<'_>,
@@ -142,7 +143,7 @@ pub(crate) fn render_ensemble(
         EnsembleWorkflow::Review => theme().workflow.review,
     };
     let mut header = role_header(&ensemble.workflow.to_string(), workflow_color);
-    append_native_header(&mut header, ensemble.header);
+    append_native_header(&mut header, title, wrap_width);
     lines.push(header);
     let mut ranges = Vec::with_capacity(ensemble.workers.len().saturating_add(1));
     let prompt_start = lines.len();
@@ -334,7 +335,7 @@ fn render_checklist(checklist: &PresentedChecklist, lines: &mut Vec<Line<'static
 #[allow(clippy::too_many_arguments)]
 fn render_plan_block(
     label: &str,
-    identity: Option<NativeHeader>,
+    title: Option<NativeTitle>,
     metadata: &str,
     markdown: &str,
     lines: &mut Vec<Line<'static>>,
@@ -343,7 +344,7 @@ fn render_plan_block(
 ) -> RowRange {
     let start = lines.len();
     let mut header = role_header(label, theme().workflow.plan);
-    append_native_header(&mut header, identity);
+    append_native_header(&mut header, title, wrap_width);
     lines.push(header);
     let content_start = lines.len();
     if !metadata.is_empty() {
@@ -363,7 +364,7 @@ fn render_plan_block(
 
 pub(in crate::layout) fn render_implementation_prompt_block(
     title: &str,
-    header: NativeHeader,
+    header: Option<NativeTitle>,
     prompt: &str,
     lines: &mut Vec<Line<'static>>,
     width: u16,
@@ -371,7 +372,7 @@ pub(in crate::layout) fn render_implementation_prompt_block(
 ) -> RowRange {
     let start = lines.len();
     let mut label = role_header(title, theme().workflow.plan);
-    append_native_header(&mut label, Some(header));
+    append_native_header(&mut label, header, width);
     lines.push(label);
     let body = crate::markdown::markdown_lines(prompt, Style::default(), usize::from(width));
     if mode.is_folded() {

@@ -4,6 +4,7 @@ use ratatui::{
     text::{Line, Span},
 };
 
+use crate::app::NativeTitle;
 use crate::presentation::{NativeHeader, PresentationRole};
 use crate::text::format_elapsed;
 use crate::theme::theme;
@@ -77,31 +78,40 @@ pub(crate) fn render_compaction_divider(
     ])
 }
 
-pub(super) fn append_native_header(header: &mut Line<'static>, identity: Option<NativeHeader>) {
-    if let Some(identity) = identity {
-        header.spans.push(Span::styled(
-            format!(" · {identity}"),
-            Style::default().fg(theme().text.muted),
-        ));
+pub(super) fn append_native_header(
+    header: &mut Line<'static>,
+    title: Option<NativeTitle>,
+    width: u16,
+) {
+    let Some(title) = title else { return };
+    let muted = Style::default().fg(theme().text.muted);
+    header
+        .spans
+        .push(Span::styled(format!(" · {}", title.identity), muted));
+    let elapsed = title.elapsed_seconds.map(|seconds| {
+        let label = format_elapsed(std::time::Duration::from_secs(seconds));
+        Span::styled(format!(" · {label}"), muted)
+    });
+    // Preserve the original number and duration. Never wrap or clip a partial HH:MM.
+    if let Some(start) = title.start {
+        let clock = Span::styled(format!(" · {start}"), muted);
+        if header.width() + clock.width() + elapsed.as_ref().map_or(0, Span::width)
+            <= usize::from(width)
+        {
+            header.spans.push(clock);
+        }
     }
+    header.spans.extend(elapsed);
 }
 
-pub(crate) fn native_assistant_header(
-    identity: NativeHeader,
-    elapsed_seconds: Option<u64>,
-    width: u16,
-) -> Line<'static> {
-    let mut header = role_header("Assistant", theme().roles.assistant);
-    append_native_header(&mut header, Some(identity));
-    if let Some(seconds) = elapsed_seconds {
-        header.spans.push(Span::styled(
-            format!(
-                " · {}",
-                format_elapsed(std::time::Duration::from_secs(seconds))
-            ),
-            Style::default().fg(theme().text.muted),
-        ));
-    }
+pub(in crate::layout) fn native_role_header(title: NativeTitle, width: u16) -> Line<'static> {
+    let role = match title.identity {
+        NativeHeader::Prompt(_) => PresentationRole::User,
+        NativeHeader::Assistant { .. } => PresentationRole::Assistant,
+    };
+    let (label, color) = presentation_role(role);
+    let mut header = role_header(label, color);
+    append_native_header(&mut header, Some(title), width);
     fit_role_header(header, width)
 }
 

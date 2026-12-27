@@ -1363,6 +1363,7 @@ fn live_and_restored_ensemble_entries_display_prompts_but_copy_full_commands() {
             ] {
                 let start = editable_ensemble_start("display-run", workflow, prompt);
                 let mut app = App::new();
+                app.conversation.set_header_time_for_test(9, 5, 59);
                 if restored {
                     app.restore(vec![TranscriptItem::Ensemble(Box::new(
                         EnsembleRecord::Started { start },
@@ -1384,7 +1385,11 @@ fn live_and_restored_ensemble_entries_display_prompts_but_copy_full_commands() {
                     ""
                 };
                 let status = if restored { "interrupted" } else { "queued" };
-                let turn = " · #1";
+                let turn = if restored {
+                    " · #1"
+                } else {
+                    " · #1 · 09:05"
+                };
                 assert_eq!(
                     rendered,
                     format!(

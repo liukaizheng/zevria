@@ -19,7 +19,7 @@ mod render_state;
 mod session;
 mod submission;
 pub(crate) use render_state::{
-    ComposerChrome, ConversationTail, HeaderTimings, PlanDialogView, RenderParts,
+    ComposerChrome, ConversationTail, HeaderTimings, NativeTitle, PlanDialogView, RenderParts,
 };
 #[cfg(test)]
 mod test_support;

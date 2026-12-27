@@ -511,6 +511,7 @@ fn assert_spinner(text: &str, expected: &str) {
 #[test]
 fn numbered_header_only_tail_refreshes_decoration_outside_selection_and_gutter() {
     let mut app = App::new();
+    app.conversation.set_header_time_for_test(9, 5, 59);
     let now = Instant::now();
     start_at(&mut app, now);
     reduce_at(
@@ -524,7 +525,9 @@ fn numbered_header_only_tail_refreshes_decoration_outside_selection_and_gutter()
     let reference = rendered_buffer(&mut app, 100, 20);
     let content = conversation_content_area(&reference, false);
     let (lines, header_height) = app.view_cache().streaming().unwrap();
-    let header_spans = lines[0].spans[..2].to_vec();
+    let header_spans = lines[0].spans[..3].to_vec();
+    assert_eq!(header_spans[2].content, " · 09:05");
+    assert_eq!(header_spans[1].style, header_spans[2].style);
     assert_eq!(
         lines[0].spans[2].style.fg,
         Some(crate::theme::theme().text.muted)
@@ -553,13 +556,16 @@ fn numbered_header_only_tail_refreshes_decoration_outside_selection_and_gutter()
         app.observe_clock(now + Duration::from_millis(millis));
         let text = rendered_text(&mut app, 100, 20);
         assert_eq!(
-            text.matches(&format!("● Assistant · #(1 - 1) · {}s", millis / 1000))
-                .count(),
+            text.matches(&format!(
+                "● Assistant · #(1 - 1) · 09:05 · {}s",
+                millis / 1000
+            ))
+            .count(),
             1
         );
         assert!(text.contains(&format!("{glyph} Turn #1 · {}s", millis / 1000)));
         assert_eq!(
-            app.view_cache().streaming().unwrap().0[0].spans[..2],
+            app.view_cache().streaming().unwrap().0[0].spans[..3],
             header_spans
         );
         assert_eq!(
@@ -585,7 +591,7 @@ fn numbered_header_only_tail_refreshes_decoration_outside_selection_and_gutter()
     );
     let text = rendered_text(&mut app, 100, 20);
     assert!(text.contains("4s · 3s"));
-    assert!(text.contains("● Assistant · #(1 - 1) · 3s"));
+    assert!(text.contains("● Assistant · #(1 - 1) · 09:05 · 3s"));
     reduce_at(
         &mut app,
         SessionEvent::Turn(TurnEvent::CompactionStarted {
@@ -596,7 +602,7 @@ fn numbered_header_only_tail_refreshes_decoration_outside_selection_and_gutter()
     );
     let text = rendered_text(&mut app, 100, 20);
     assert!(text.contains("Compacting context… · 4s"));
-    assert!(text.contains("● Assistant · #(1 - 1) · 4s"));
+    assert!(text.contains("● Assistant · #(1 - 1) · 09:05 · 4s"));
     reduce_at(
         &mut app,
         SessionEvent::Turn(TurnEvent::Cancelled {
@@ -621,8 +627,9 @@ fn timed_stream_headers_advance_without_tokens_or_semantic_body_rebuilds() {
             content: Vec::new(),
         },
     ] {
-        for width in [8, 26, 30, 100] {
+        for width in [8, 26, 30, 38, 39, 40, 100] {
             let mut app = App::new();
+            app.conversation.set_header_time_for_test(13, 7, 59);
             let now = Instant::now();
             start_at(&mut app, now);
             reduce_at(
@@ -646,16 +653,17 @@ fn timed_stream_headers_advance_without_tokens_or_semantic_body_rebuilds() {
                 app.observe_clock(now + Duration::from_secs(seconds));
                 rendered_buffer(&mut app, width, 30);
                 let (lines, height) = app.view_cache().streaming().unwrap();
-                assert_eq!(
-                    role_label_text(&lines[0]),
+                let elapsed = crate::text::format_elapsed(Duration::from_secs(seconds));
+                let full = format!("● Assistant · #(1 - 1) · 13:07 · {elapsed}");
+                let expected = if crate::text::display_width(&full) <= usize::from(wrap_width) {
+                    full
+                } else {
                     crate::text::truncate_display_width(
-                        &format!(
-                            "● Assistant · #(1 - 1) · {}",
-                            crate::text::format_elapsed(Duration::from_secs(seconds))
-                        ),
-                        usize::from(wrap_width)
+                        &format!("● Assistant · #(1 - 1) · {elapsed}"),
+                        usize::from(wrap_width),
                     )
-                );
+                };
+                assert_eq!(role_label_text(&lines[0]), expected);
                 assert_eq!(lines[1..], body);
                 assert_eq!(
                     height,
@@ -1307,6 +1315,7 @@ fn multiline_retry_errors_wrap_as_plain_text_and_small_viewports_remain_bounded(
 #[test]
 fn child_call_clocks_are_independent_across_switches_and_hidden_completion() {
     let mut root = App::new();
+    root.conversation.set_header_time_for_test(9, 5, 0);
     // Pin all event receipt to observed future instants so the workspace's
     // real-time forwarding cannot introduce subsecond nondeterminism.
     let now = Instant::now() + Duration::from_secs(60);
@@ -1329,6 +1338,7 @@ fn child_call_clocks_are_independent_across_switches_and_hidden_completion() {
     }));
     views.handle_event(ctrl('i'));
     views.observe_clock(now + Duration::from_secs(10));
+    views.set_visible_header_time_for_test(13, 7);
     for event in [
         SessionEvent::Turn(TurnEvent::Started {
             turn_id: TEST_TURN_ID,
@@ -1347,15 +1357,23 @@ fn child_call_clocks_are_independent_across_switches_and_hidden_completion() {
             event: Box::new(event),
         }));
     }
-    assert!(rendered_views_text(&mut views, 120, 25).contains("● Assistant · #(1 - 1) · 0s"));
+    assert!(
+        rendered_views_text(&mut views, 120, 25).contains("● Assistant · #(1 - 1) · 13:07 · 0s")
+    );
     views.observe_clock(now + Duration::from_secs(15));
-    assert!(rendered_views_text(&mut views, 120, 25).contains("● Assistant · #(1 - 1) · 5s"));
+    assert!(
+        rendered_views_text(&mut views, 120, 25).contains("● Assistant · #(1 - 1) · 13:07 · 5s")
+    );
     views.handle_event(ctrl('o'));
     views.observe_clock(now + Duration::from_secs(25));
-    assert!(rendered_views_text(&mut views, 120, 25).contains("● Assistant · #(1 - 1) · 25s"));
+    assert!(
+        rendered_views_text(&mut views, 120, 25).contains("● Assistant · #(1 - 1) · 09:05 · 25s")
+    );
     views.handle_event(ctrl('i'));
     views.observe_clock(now + Duration::from_secs(30));
-    assert!(rendered_views_text(&mut views, 120, 25).contains("● Assistant · #(1 - 1) · 20s"));
+    assert!(
+        rendered_views_text(&mut views, 120, 25).contains("● Assistant · #(1 - 1) · 13:07 · 20s")
+    );
     views.handle_event(ctrl('o'));
     views.observe_clock(now + Duration::from_secs(50));
     views.apply(SessionEvent::Subtask(SubtaskEvent::Session {
@@ -1367,17 +1385,22 @@ fn child_call_clocks_are_independent_across_switches_and_hidden_completion() {
         })),
     }));
     assert_eq!(views.visible_child_id(), None, "completion stayed hidden");
-    assert!(rendered_views_text(&mut views, 120, 25).contains("● Assistant · #(1 - 1) · 50s"));
+    assert!(
+        rendered_views_text(&mut views, 120, 25).contains("● Assistant · #(1 - 1) · 09:05 · 50s")
+    );
     views.handle_event(ctrl('i'));
     assert!(!views.clock_required());
     views.observe_clock(now + Duration::from_secs(100));
     let text = rendered_views_text(&mut views, 120, 25);
-    assert!(text.contains("● Assistant · #(1 - 1) · 20s"));
+    assert!(text.contains("● Assistant · #(1 - 1) · 13:07 · 20s"));
     assert!(!text.contains(" elapsed"));
     views.handle_event(ctrl('o'));
     assert!(views.clock_required());
     views.observe_clock(now + Duration::from_secs(101));
-    assert!(rendered_views_text(&mut views, 120, 25).contains("● Assistant · #(1 - 1) · 1m 41s"));
+    assert!(
+        rendered_views_text(&mut views, 120, 25)
+            .contains("● Assistant · #(1 - 1) · 09:05 · 1m 41s")
+    );
 }
 
 #[test]

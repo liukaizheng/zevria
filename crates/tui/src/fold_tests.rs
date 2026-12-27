@@ -671,6 +671,7 @@ let check = true;
                 };
                 app.restore(vec![TranscriptItem::Plan(Box::new(record))]);
             } else {
+                app.conversation.set_header_time_for_test(13, 7, 59);
                 let event = if fix {
                     PlanEvent::ImplementationFixStarted {
                         turn_id,
@@ -709,6 +710,15 @@ let check = true;
                 assert!(app.folds().contains(fold_key));
                 rendered_text(&mut app, 100, 40);
                 let collapsed = laid_out_transcript_text(&app);
+                let title = role_label_text(&app.view_cache().entries()[0].lines[0]);
+                assert!(
+                    title.ends_with(if restored {
+                        " · #1"
+                    } else {
+                        " · #1 · 13:07"
+                    }),
+                    "{title}"
+                );
                 let preview = if fix {
                     "▸ Fix notes"
                 } else {
@@ -722,6 +732,10 @@ let check = true;
                 assert!(!app.folds().contains(fold_key));
                 rendered_text(&mut app, 100, 40);
                 let expanded = laid_out_transcript_text(&app);
+                assert_eq!(
+                    role_label_text(&app.view_cache().entries()[0].lines[0]),
+                    title
+                );
                 assert!(!expanded.contains(preview));
                 if fix {
                     for text in [

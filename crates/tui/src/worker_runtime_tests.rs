@@ -676,6 +676,9 @@ fn worker_abandonment_restores_from_root_without_creating_a_missing_sidecar_pane
         let mut lines = Vec::new();
         let items = crate::layout::prepare::render_ensemble(
             ensemble,
+            ensemble
+                .header
+                .map(|header| crate::app::HeaderTimings::default().title(header)),
             &mut lines,
             100,
             &crate::app::EntryFolds::none(),

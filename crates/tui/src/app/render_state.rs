@@ -1,6 +1,8 @@
 //! Derived render state, never authoritative session state.
 use super::*;
 use crate::pane_header::{PaneHeaderView, WorkerHeaderBadges};
+use crate::presentation::NativeHeader;
+use zevria_presentation::conversation::{HeaderTime, LocalMinute};
 
 const fn role_label(role: ModelRole) -> &'static str {
     match role {
@@ -11,22 +13,49 @@ const fn role_label(role: ModelRole) -> &'static str {
     }
 }
 
-/// Read-only pane-local durations evaluated once against the observed UI clock.
-/// This projection is decoration only; it never changes a semantic block revision.
+/// Only the visible precision belongs in a cached title, not fractional ticks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct NativeTitle {
+    pub(crate) identity: NativeHeader,
+    pub(crate) start: Option<LocalMinute>,
+    pub(crate) elapsed_seconds: Option<u64>,
+}
+
+/// Read-only pane-local decoration, independent of semantic block revisions.
 #[derive(Default)]
 pub(crate) struct HeaderTimings {
-    elapsed: std::collections::HashMap<crate::presentation::NativeHeader, Duration>,
+    times: std::collections::HashMap<NativeHeader, HeaderTime>,
 }
 
 impl HeaderTimings {
     pub(crate) fn observe(conversation: &ConversationState, now: Instant) -> Self {
         Self {
-            elapsed: conversation.header_timings(now).collect(),
+            times: conversation.header_timings(now).collect(),
         }
     }
 
-    pub(crate) fn elapsed(&self, header: crate::presentation::NativeHeader) -> Option<Duration> {
-        self.elapsed.get(&header).copied()
+    pub(crate) fn title(&self, identity: NativeHeader) -> NativeTitle {
+        let time = self.times.get(&identity).copied().unwrap_or_default();
+        NativeTitle {
+            identity,
+            start: time.start,
+            elapsed_seconds: time.elapsed.map(|duration| duration.as_secs()),
+        }
+    }
+
+    /// Between ledger revisions only the running calls' displayed seconds can change.
+    pub(crate) fn tick(&mut self, header: NativeHeader, seconds: u64) -> Option<NativeTitle> {
+        let time = self.times.get_mut(&header)?;
+        if time.elapsed?.as_secs() == seconds {
+            return None;
+        }
+        time.elapsed = Some(Duration::from_secs(seconds));
+        Some(self.title(header))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn elapsed(&self, header: NativeHeader) -> Option<Duration> {
+        self.times.get(&header)?.elapsed
     }
 }
 

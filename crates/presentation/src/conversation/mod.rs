@@ -2,6 +2,7 @@
 mod attempts;
 mod ensemble;
 mod headers;
+pub use headers::{HeaderTime, LocalMinute};
 mod implementation;
 mod restore;
 pub use implementation::*;
@@ -650,6 +651,7 @@ impl HeaderTiming {
 struct HeaderObservation {
     history_index: usize,
     header: NativeHeader,
+    start: Option<LocalMinute>,
     timing: Option<HeaderTiming>,
 }
 
@@ -671,6 +673,8 @@ pub struct ConversationState {
     header_indices: HashMap<NativeHeader, usize>,
     running_headers: HashMap<NativeHeader, Instant>,
     timing_revision: u64,
+    #[cfg(any(test, feature = "test-support"))]
+    fixed_header_time: Option<chrono::NaiveTime>,
     prompt_count: usize,
     call_counts: HashMap<DisplayTurn, usize>,
     represented_headers: HashMap<NativeHeader, Vec<usize>>,

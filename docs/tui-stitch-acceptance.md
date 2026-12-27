@@ -6,7 +6,7 @@ These checks exercise the native Rust/Ratatui renderer against the approved term
 | --- | --- | --- |
 | Airy composer | `airy_composer_shares_the_canvas_and_keeps_live_actions_on_the_rule` → [Waiting and typing](#open-message-editor) | Replaces the boxed Message editor. Real action flags share its rule; pane shortcuts are space-separated with help pinned right when bound. |
 | Message boundaries | `native_chat_rules_replace_gaps_without_decorating_role_titles` and the parser trace | Supersedes the inline role rules. One fixed rule below the workspace or pane header above 20 rows, one scrolling rule per adjacent message pair. No trailing rule before the Turn summary. |
-| Normal | `normal_select_and_insert_share_the_same_transcript_at_four_sizes` → [Normal / parser trace](#workspace-and-message-parts) | Real turn IDs and elapsed times. The role markers share the `zevria` column; the body starts two cells later. No persistent activity rail. |
+| Normal | `normal_select_and_insert_share_the_same_transcript_at_four_sizes` → [Normal / parser trace](#workspace-and-message-parts) | Pane-local turn numbers, local start times, and elapsed durations. The role markers share the `zevria` column; the body starts two cells later. No persistent activity rail. |
 | Continuous selection | [Select / parser trace](#workspace-and-message-parts) and [selected edit](#inline-edit) | Supersedes the old Select rail. One uninterrupted background fills the selected body including indentation, internal gaps, and trailing spaces, with no added glyphs. |
 | Message parts | `message_parts_have_a_continuous_fill_and_preserve_every_semantic_cell` → [17 independent pairs](#workspace-and-message-parts) | The reference table and annotations are not product UI. Diff ink, syntax colors and modifiers survive selection. Local diff backgrounds return on deselection. |
 | Model picker | `model_next_turn_rect_has_distinct_current_and_staged_rows` → [Model picker / next turn](#model-jobs-and-subtasks) | 92×16 when space allows. `*` means current model, `▸` is focus, and `Staged` is not an engine acknowledgement. Effort/tier come from the configured catalogue. |
@@ -64,23 +64,25 @@ The `busy` flag and queue action come from the active turn. Insert owns `?` as t
 
 ### Workspace and message parts
 
+A numbered native title shows the local start minute (`HH:MM`, 24-hour, no rounding) after the number. For Assistant, the final field is the elapsed duration of that call, measured separately with a monotonic clock. The time stays fixed through retries, streaming, tools and completion. A narrow pane drops the whole start-time segment rather than wrapping it or displacing the duration. Only live titles get a time: reopening a transcript restores numbers, not clocks. These labels are decoration, not part of copied or recalled text.
+
 `Normal / parser trace`, 160×52 (noncontiguous excerpt):
 
 ```text
   zevria  /zevria-tui-test-workspace
   ────────────────────────────────────────────────
-  › You · #1
+  › You · #1 · 09:05
     Verify whitespace-only rows.
 
     ● Error
     Provider unavailable
 
-  › You · #2
+  › You · #2 · 09:06
     Retry the fixture. 中 文  é 👩🏽‍💻
 
     [image 1 · png · 1×1]
   ────────────────────────────────────────────────
-  ● Assistant · #(2 - 1) · 4s
+  ● Assistant · #(2 - 1) · 09:06 · 4s
     Reproduce the failure before editing the parser.
 
     ◆ task · 1/3 completed •
@@ -98,7 +100,7 @@ The `busy` flag and queue action come from the active turn. Insert owns `?` as t
 
 ```text
   ────────────────────────────────────────────────
-  ● Assistant · #(2 - 4) · 2s
+  ● Assistant · #(2 - 4) · 09:06 · 2s
     The whitespace-only case now passes. Both regression tests are green.
 ```
 
@@ -109,10 +111,10 @@ The `busy` flag and queue action come from the active turn. Insert owns `?` as t
 ```text
   zevria  /zevria-tui-test-workspace
   ────────────────────────────────────
-  › You · #1
+  › You · #1 · 09:05
     Find why whitespace-only rows fail.
   ────────────────────────────────────
-  ● Assistant · #(1 - 1) · 2s
+  ● Assistant · #(1 - 1) · 09:06 · 2s
     • Tracing the whitespace-only failure
     • Checking where the parser trims input
     • Locating the early return
@@ -181,7 +183,7 @@ Noncontiguous excerpts from 120×36 frames (long rules cropped):
 
   ◂ Explore · Review parser cases                                                crates/parser · ✓ completed · inspect
   ────────────────────────────────────────────────
-  › You · #1
+  › You · #1 · 13:07
     Check the existing empty-row regression tests.
   ────────────────────────────────────────────────
   ● Assistant

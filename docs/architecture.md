@@ -749,17 +749,27 @@ stable-identity exceptions: they can repair existing rows without erasing a newe
 root stream or retry tail. Authoritative review/receipt revocations outrank late
 outcome or ReportsReady summaries in both live and restored projections.
 
-Native headers carry pane-local, rebuildable display ordinals: `● You · #3`
-and `● Assistant · #(3 - 1)`. The parentheses describe a (turn - call) pair,
+Native TUI headers carry pane-local, rebuildable display ordinals: `› You · #3 · 09:05`
+and `● Assistant · #(3 - 1) · 09:06 · 12s`. The parentheses describe a (turn - call) pair,
 not subtraction. `DisplayTurn` and `NativeHeader` belong only to TUI presentation
 state; engine `TurnId` and raw dispatch markers remain separate lifecycle guards.
-Accepted user prompts (including direct skills), new ensembles, and Plan
-handoffs allocate sequential 1-based display turns. Ensemble and approved Plan
-handoff cards retain their workflow titles with the same ` · #N` suffix. Pending,
-rejected, management, and standalone compaction operations consume no turn.
+Accepted user prompts (including direct skills), new ensembles, Plan handoffs,
+implementation reviews and fixes, and background job continuations allocate
+sequential 1-based display turns. Numbered workflow cards retain their own titles
+with the same ` · #N · HH:MM` suffix. Pending, rejected, management, and
+standalone compaction operations consume no turn.
 Engine ID gaps or restarts do not affect the display sequence. Each native root
 or child pane owns independent numbering; ACP headers, queued/feedback
 annotations, and statuses are unchanged.
+
+The local 24-hour `HH:MM` is sampled once when a new live prompt number is
+allocated, or when each `ModelCallStarted` is accepted, not on the first token.
+Only the hour and minute are kept, without rounding. Retries, clock or zone
+changes, and completion cannot change that label. The separate Assistant duration
+uses a monotonic clock and includes tool execution. A narrow pane omits the whole
+start-time segment before clipping the original title. These observations live
+only in the pane's in-memory header ledger. Restored headers show their numbers
+without a time or duration; new calls get their own times, even on a resumed turn.
 
 An accepted `ModelCallStarted` immediately exposes a numbered, render-only
 Assistant header, before any body arrives. Its identity passes unchanged into
@@ -770,7 +780,8 @@ message, selectable block, or copy payload is manufactured. Header-only tails
 use the same wrapping, gutter, separators, scrolling, and bottom-follow geometry
 as streamed headers. Native header identity participates in block fingerprints,
 so identical content in successive calls receives its new label while unrelated
-blocks remain cached. Clock-only frames reuse message and header-only caches.
+blocks remain cached. Clock-only frames update just the title as elapsed seconds
+change; body geometry and selection are independent of both time labels.
 
 Live calls count accepted model/tool-loop dispatches, not tools, content blocks,
 network attempts, provider retries/continuations, token counting, or compaction
@@ -784,8 +795,8 @@ automatic compaction preserve the current identity and elapsed timer. Terminal
 settlement or restoration drops transient headers, not labels on existing content.
 
 Restore processes transcript records individually, never parsing text or using
-the model-input projection. Actual prompts, skills, ensemble starts and Plan
-handoffs anchor turns. Each committed assistant `Message` or `ProviderMessage`
+the model-input projection. Actual prompts, skills, ensemble starts, Plan
+handoffs, implementation review/fix starts and job continuations anchor turns. Each committed assistant `Message` or `ProviderMessage`
 consumes one call, including tool-only and opaque-reasoning responses with no
 readable body. Responses replay derives an indexed Completed attempt with a
 local `transcript-<index>` ID, then commits that same message to it. Tool results,

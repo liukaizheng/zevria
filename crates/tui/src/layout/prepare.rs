@@ -14,10 +14,11 @@ use ratatui::{
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
+use crate::app::NativeTitle;
 use crate::fold::{ActivityDigest, BlockFold, FoldMode, SpanSummary};
 use crate::presentation::{
-    NativeHeader, PresentationBlock, PresentationBlockKind, PresentationRole, PromptPhase,
-    TextFlavor, TranscriptAppearance,
+    PresentationBlock, PresentationBlockKind, PresentationRole, PromptPhase, TextFlavor,
+    TranscriptAppearance,
 };
 use crate::status_icon::{StatusIcon, StatusIconColor};
 use crate::text::display_width;
@@ -27,11 +28,9 @@ use crate::viewport::RowRange;
 pub(super) use content::SummaryText;
 use content::render_presentation_block;
 pub(crate) use content::{push_plain_text, render_compaction_issue, render_error};
-use roles::{append_native_header, fit_role_header};
-pub(crate) use roles::{
-    native_assistant_header, presentation_role, render_compaction_divider, role_header,
-};
-pub(super) use roles::{render_pending_prompt, side_reference_lines};
+use roles::fit_role_header;
+pub(super) use roles::{native_role_header, render_pending_prompt, side_reference_lines};
+pub(crate) use roles::{presentation_role, render_compaction_divider, role_header};
 pub(super) use workflow::render_implementation_prompt_block;
 pub(crate) use workflow::{
     render_ensemble, render_job_notice, render_plan_artifact, render_plan_handoff,
@@ -51,7 +50,7 @@ pub(crate) fn wrapped_height(lines: &[Line<'static>], width: u16) -> usize {
 pub(crate) struct ConversationBlockContext {
     pub(crate) width: u16,
     pub(crate) header_role: Option<PresentationRole>,
-    pub(crate) header: Option<NativeHeader>,
+    pub(crate) header: Option<NativeTitle>,
     pub(crate) separator_before: bool,
     pub(crate) item_gap_before: bool,
     pub(crate) folded: BlockFold,
@@ -254,8 +253,6 @@ fn single_line_label(label: &Line<'static>) -> Line<'static> {
 }
 
 pub(crate) struct RenderedBlockRows {
-    /// Native assistant decoration can be replaced without touching body lines.
-    pub(crate) assistant_header_line: Option<usize>,
     pub(crate) fold_header: Option<FoldHeader>,
     pub(super) summary: Option<SummaryText>,
     pub(crate) content_line_start: usize,
@@ -275,7 +272,7 @@ pub(crate) fn render_conversation_block(
     let ConversationBlockContext {
         width: wrap_width,
         header_role,
-        header: identity,
+        header,
         separator_before,
         item_gap_before,
         folded,
@@ -284,7 +281,6 @@ pub(crate) fn render_conversation_block(
     } = context;
     if folded == BlockFold::Merged {
         return RenderedBlockRows {
-            assistant_header_line: None,
             fold_header: None,
             summary: None,
             content_line_start: 0,
@@ -307,16 +303,11 @@ pub(crate) fn render_conversation_block(
         // provide the boundary row when present.
         lines.push(Line::default());
     }
-    let assistant_header_line = (!acp
-        && header_role == Some(PresentationRole::Assistant)
-        && matches!(identity, Some(NativeHeader::Assistant { .. })))
-    .then_some(lines.len() - block_start);
-    if let Some(role) = header_role {
+    if !acp && let Some(title) = header {
+        lines.push(native_role_header(title, wrap_width));
+    } else if let Some(role) = header_role {
         let (label, color) = presentation_role(role);
         let mut header = role_header(label, color);
-        if !acp {
-            append_native_header(&mut header, identity);
-        }
         if acp && let Some(prompt) = &block.prompt {
             if let Some(origin) = prompt.origin.label() {
                 header.spans.push(Span::styled(
@@ -409,7 +400,6 @@ pub(crate) fn render_conversation_block(
     let start = wrapped_height(&lines[block_start..content_start], wrap_width);
     let height = wrapped_height(&lines[content_start..], wrap_width);
     RenderedBlockRows {
-        assistant_header_line,
         fold_header,
         summary: summary.filter(|_| folded == BlockFold::Expanded),
         content_line_start: content_start - block_start,

@@ -186,7 +186,7 @@ impl SessionModel {
                 if self.session.start_job_continuation(turn_id, mode).is_none() { return effects; }
                 self.continuation_offer = None;
                 effects.accepted = self.session.operation_kind();
-                let turn = self.conversation.allocate_turn();
+                let turn = self.conversation.allocate_live_turn();
                 self.session.bind_display_turn(turn);
                 self.conversation.push_job_notice(crate::jobs::NoticeProjection::live(*notice,delivery), Some(crate::presentation::NativeHeader::Prompt(turn)));
             }
@@ -262,7 +262,7 @@ impl SessionModel {
                 if start.operation().is_transcript_edit() && let Some(edit) = self.pending_edit.take() {
                     effects.change.merge(self.commit_edit(edit));
                 }
-                let turn = self.conversation.allocate_turn();
+                let turn = self.conversation.allocate_live_turn();
                 self.session.bind_display_turn(turn);
                 let index = self.conversation.history().len();
                 self.conversation.push_referenced_user_turn(message, turn, references, file_selections);
@@ -280,7 +280,7 @@ impl SessionModel {
             SessionEvent::Turn(TurnEvent::ModelCallStarted { turn_id, call }) => {
                 let previous = self.session.call_header();
                 if self.session.model_call_started(turn_id, call) {
-                        let now = self.session.observed_at();
+                    let now = self.session.observed_at();
                     self.conversation.finish_header(previous, now);
                     if let Some(turn) = self.session.display_turn() {
                         let header = self.conversation.allocate_call(turn);
@@ -304,7 +304,7 @@ impl SessionModel {
                     effects.change.merge(self.commit_edit(edit));
                 }
                 let turn = self.conversation.ensemble_turn(&start.run_id)
-                    .unwrap_or_else(|| self.conversation.allocate_turn());
+                    .unwrap_or_else(|| self.conversation.allocate_live_turn());
                 self.session.bind_display_turn(turn);
                 if !self.conversation.has_ensemble(&start.run_id) {
                     self.conversation.add_ensemble(
@@ -353,7 +353,7 @@ impl SessionModel {
                     return effects;
                 };
                 effects.accepted = Some(transition.operation());
-                let turn = self.conversation.allocate_turn();
+                let turn = self.conversation.allocate_live_turn();
                 self.session.bind_display_turn(turn);
                 self.is_linked_build = true;
                 self.conversation.push_plan_handoff(*handoff, turn);
@@ -362,7 +362,7 @@ impl SessionModel {
             SessionEvent::Plan(PlanEvent::ImplementationReviewStarted { turn_id, review_id, build_session_id, prompt, .. }) => {
                 let Some(transition) = self.session.start_implementation_work(turn_id, OperationKind::AuthoritativeImplementationReview) else { return effects; };
                 effects.accepted = Some(transition.operation());
-                let turn = self.conversation.allocate_turn();
+                let turn = self.conversation.allocate_live_turn();
                 self.session.bind_display_turn(turn);
                 self.conversation.push_entry(crate::conversation::HistoryEntry::ImplementationReviewStart(crate::conversation::ImplementationReviewStart {
                     review_id, build_session_id, prompt, status: crate::conversation::ImplementationActivity::Running, header: NativeHeader::Prompt(turn),
@@ -374,7 +374,7 @@ impl SessionModel {
             SessionEvent::Plan(PlanEvent::ImplementationFixStarted { turn_id, fix_id, review_id, build_session_id, prompt, .. }) => {
                 let Some(transition) = self.session.start_implementation_work(turn_id, OperationKind::AuthoritativeImplementationFix) else { return effects; };
                 effects.accepted = Some(transition.operation());
-                let turn = self.conversation.allocate_turn();
+                let turn = self.conversation.allocate_live_turn();
                 self.session.bind_display_turn(turn);
                 self.conversation.push_entry(crate::conversation::HistoryEntry::ImplementationFix(crate::conversation::ImplementationFixHistory {
                     fix_id, review_id, build_session_id, prompt, status: crate::conversation::ImplementationActivity::Running, header: NativeHeader::Prompt(turn),
@@ -1266,7 +1266,7 @@ impl SessionModel {
     pub fn header_timings(
         &self,
         now: Instant,
-    ) -> impl Iterator<Item = (crate::blocks::NativeHeader, Duration)> + '_ {
+    ) -> impl Iterator<Item = (NativeHeader, conversation::HeaderTime)> + '_ {
         self.conversation.header_timings(now)
     }
     pub fn install_model(

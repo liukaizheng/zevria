@@ -19,8 +19,8 @@ use ratatui::text::Line;
 use zevria_foundation::message::Message;
 
 use crate::app::{
-    ActiveSelection, EntryFolds, FoldState, HeaderTimings, HistoryEntry, Selection, SelectionScope,
-    SpanRole, ToolCallStatus, TurnStartTarget,
+    ActiveSelection, EntryFolds, FoldState, HeaderTimings, HistoryEntry, NativeTitle, Selection,
+    SelectionScope, SpanRole, ToolCallStatus, TurnStartTarget,
 };
 use crate::layout::prepare::{
     ConversationBlockContext, FoldHeader, card_inset, fold_body_rows_measured,
@@ -69,8 +69,7 @@ struct PresentationBlockLayout {
     width: u16,
     lines: Vec<Line<'static>>,
     visual: Option<Vec<Line<'static>>>,
-    assistant_header_line: Option<usize>,
-    elapsed_seconds: Option<u64>,
+    title: Option<NativeTitle>,
     body_line_start: usize,
     summary: Option<prepare::SummaryText>,
     ref_line_count: usize,
@@ -87,6 +86,7 @@ impl PresentationBlockLayout {
     fn render(
         block: &crate::presentation::PresentationBlock,
         fingerprint: BlockFingerprint,
+        title: Option<NativeTitle>,
         width: u16,
     ) -> Self {
         let mut lines = Vec::new();
@@ -96,7 +96,7 @@ impl PresentationBlockLayout {
             ConversationBlockContext {
                 width,
                 header_role: fingerprint.header_role,
-                header: fingerprint.header,
+                header: title,
                 separator_before: fingerprint.separator_before,
                 item_gap_before: fingerprint.item_gap_before,
                 folded: fingerprint.folded,
@@ -111,8 +111,7 @@ impl PresentationBlockLayout {
             width,
             lines,
             visual,
-            assistant_header_line: rows.assistant_header_line,
-            elapsed_seconds: None,
+            title,
             body_line_start: rows.content_line_start,
             summary: rows.summary,
             ref_line_count: 0,
@@ -142,34 +141,20 @@ impl PresentationBlockLayout {
         [separator, role].into_iter().flatten()
     }
 
-    fn header_is_current(&self, timings: &HeaderTimings) -> bool {
-        self.assistant_header_line.is_none()
-            || self.elapsed_seconds == header_elapsed_seconds(self.fingerprint.header, timings)
-    }
-
     /// Refresh only decoration, retaining Markdown/highlighting and folded body lines.
-    fn refresh_header(&mut self, timings: &HeaderTimings) {
-        let (Some(line), Some(header)) = (self.assistant_header_line, self.fingerprint.header)
-        else {
-            return;
-        };
-        let seconds = header_elapsed_seconds(Some(header), timings);
-        if self.elapsed_seconds == seconds {
-            return;
+    fn refresh_header(&mut self, title: NativeTitle) -> Option<usize> {
+        if self.fingerprint.header != Some(title.identity) || self.title == Some(title) {
+            return None;
         }
-        self.elapsed_seconds = seconds;
-        self.lines[line] = prepare::native_assistant_header(header, seconds, self.width);
+        let line = self.role_row()?;
+        self.title = Some(title);
+        self.lines[line] = prepare::native_role_header(title, self.width);
         // Role headers always occupy one visual row. Ensuing body geometry is immutable.
         if let Some(visual) = &mut self.visual {
             visual[line] = self.lines[line].clone();
         }
+        Some(line)
     }
-}
-
-fn header_elapsed_seconds(header: Option<NativeHeader>, timings: &HeaderTimings) -> Option<u64> {
-    header
-        .and_then(|header| timings.elapsed(header))
-        .map(|elapsed| elapsed.as_secs())
 }
 
 #[cfg(test)]
@@ -185,6 +170,7 @@ pub(crate) struct DecorationRows {
 pub(crate) struct EntryLayout {
     width: u16,
     revision: Option<u64>,
+    workflow_title: Option<NativeTitle>,
     prefix_height: usize,
     pub(crate) span: Option<SpanRole>,
     /// Summary-only fingerprint; covered entries retain their real layouts.
@@ -211,6 +197,19 @@ pub(crate) struct EntryLayout {
     /// The selected content item's wrapped row range relative to the entry's
     /// first row, when this entry holds the selection.
     pub(crate) selection: Option<RowRange>,
+}
+
+/// Conversation titles live on their role blocks; a workflow card owns one title.
+fn workflow_title(
+    entry: &HistoryEntry,
+    appearance: TranscriptAppearance,
+    timings: &HeaderTimings,
+) -> Option<NativeTitle> {
+    if appearance != TranscriptAppearance::Native || matches!(entry, HistoryEntry::Conversation(_))
+    {
+        return None;
+    }
+    entry.prompt_header().map(|header| timings.title(header))
 }
 
 /// Most semantic lines fit without wrapping; retain one copy in that case.
@@ -436,6 +435,7 @@ impl EntryLayout {
         self.span.is_none()
             && self.appearance == appearance
             && self.width == width
+            && self.workflow_title == workflow_title(entry, appearance, timings)
             && self.message_folded == message_fold_mode(entry, entry_folds)
             && self.diagnostics_visible == diagnostics_visible
             && self.absorbing_span == entry_folds.absorbing_span().map(|(start, _)| start)
@@ -528,6 +528,30 @@ impl EntryLayout {
         Some(rebuilt_blocks)
     }
 
+    /// Clock-only updates leave the layout, selection and fold geometry intact.
+    fn refresh_title(&mut self, title: NativeTitle) {
+        let Some(blocks) = &mut self.conversation_blocks else {
+            return;
+        };
+        let mut offset = 0;
+        for block in blocks {
+            if let Some(row) = block.refresh_header(title) {
+                // A message fold retains the first block's title. Tests also keep
+                // a flat copy of the logical lines for expanded entries.
+                if let Some(line) = self.lines.get_mut(offset + row) {
+                    *line = block.lines[row].clone();
+                }
+                if let Some(visual) = &mut self.visual {
+                    visual[row] = block.lines[row].clone();
+                }
+            }
+            if self.message_folded.is_folded() {
+                break;
+            }
+            offset += block.lines.len();
+        }
+    }
+
     fn span_placeholder(role: SpanRole, width: u16) -> Self {
         Self {
             span: Some(role),
@@ -573,7 +597,7 @@ impl EntryLayout {
             if !cached.next().is_some_and(|layout| {
                 layout.width == width
                     && layout.fingerprint == expected
-                    && layout.header_is_current(timings)
+                    && layout.title == expected.header.map(|header| timings.title(header))
             }) {
                 return false;
             }
@@ -594,6 +618,7 @@ impl EntryLayout {
     ) -> (Self, usize) {
         let mut lines = Vec::new();
         let message_folded = message_fold_mode(entry, entry_folds);
+        let workflow_title = workflow_title(entry, appearance, timings);
         let mut rebuilt_blocks = 0;
         let (items, conversation_blocks) = match entry {
             HistoryEntry::Conversation(entry) => {
@@ -667,12 +692,12 @@ impl EntryLayout {
                 )],
                 None,
             ),
-            HistoryEntry::PlanHandoff(handoff, header) => (
+            HistoryEntry::PlanHandoff(handoff, _) => (
                 vec![(
                     0,
                     render_plan_handoff(
                         handoff,
-                        *header,
+                        workflow_title,
                         &mut lines,
                         width,
                         if message_folded.is_folded() {
@@ -689,17 +714,12 @@ impl EntryLayout {
                 let (title, prompt) = entry
                     .implementation_prompt()
                     .expect("implementation prompt");
-                let header = match entry {
-                    HistoryEntry::ImplementationReviewStart(start) => start.header,
-                    HistoryEntry::ImplementationFix(fix) => fix.header,
-                    _ => unreachable!(),
-                };
                 (
                     vec![(
                         0,
                         prepare::render_implementation_prompt_block(
                             title,
-                            header,
+                            workflow_title,
                             prompt,
                             &mut lines,
                             width,
@@ -709,12 +729,12 @@ impl EntryLayout {
                     None,
                 )
             }
-            HistoryEntry::JobNotice(notice, header) => (
+            HistoryEntry::JobNotice(notice, _) => (
                 vec![(
                     0,
                     render_job_notice(
                         notice,
-                        *header,
+                        workflow_title,
                         &mut lines,
                         width,
                         if message_folded.is_folded() {
@@ -727,10 +747,17 @@ impl EntryLayout {
                 None,
             ),
             HistoryEntry::Ensemble(ensemble) => (
-                render_ensemble(ensemble, &mut lines, width, &entry_folds, message_folded)
-                    .into_iter()
-                    .enumerate()
-                    .collect(),
+                render_ensemble(
+                    ensemble,
+                    workflow_title,
+                    &mut lines,
+                    width,
+                    &entry_folds,
+                    message_folded,
+                )
+                .into_iter()
+                .enumerate()
+                .collect(),
                 None,
             ),
             HistoryEntry::Compaction(checkpoint) => {
@@ -814,6 +841,7 @@ impl EntryLayout {
             Self {
                 width,
                 revision: None,
+                workflow_title,
                 prefix_height: 0,
                 span: None,
                 span_summary: None,
@@ -980,11 +1008,17 @@ fn build_conversation_blocks(
     for (index, block, fingerprint) in
         conversation_fingerprints(entry, width, diagnostics_visible, appearance, entry_folds)
     {
+        let title = fingerprint.header.map(|header| timings.title(header));
         let mut layout = match reusable.remove(&block.id) {
-            Some(layout) if layout.width == width && layout.fingerprint == fingerprint => layout,
+            Some(mut layout) if layout.width == width && layout.fingerprint == fingerprint => {
+                if let Some(title) = title {
+                    let _ = layout.refresh_header(title);
+                }
+                layout
+            }
             _ => {
                 rebuilt += 1;
-                let mut layout = PresentationBlockLayout::render(block, fingerprint, width);
+                let mut layout = PresentationBlockLayout::render(block, fingerprint, title, width);
                 if reference_target == Some(block.id)
                     && fingerprint.folded == BlockFold::Expanded
                     && width > 0
@@ -1014,7 +1048,6 @@ fn build_conversation_blocks(
                 layout
             }
         };
-        layout.refresh_header(timings);
         let rows = layout.rows.shifted(prefix_height);
         match fingerprint.folded {
             BlockFold::Activity(_) => {
@@ -1045,7 +1078,6 @@ fn build_conversation_blocks(
 struct StreamingKey {
     snapshot: Option<zevria_presentation::session::StreamSnapshotId>,
     header: Option<NativeHeader>,
-    elapsed_seconds: Option<u64>,
     width: u16,
     folded: bool,
     has_body: bool,
@@ -1053,9 +1085,29 @@ struct StreamingKey {
 
 struct StreamingLayout {
     key: StreamingKey,
+    title: Option<NativeTitle>,
     blocks: Vec<PresentationBlockLayout>,
     lines: Vec<Line<'static>>,
     height: usize,
+}
+
+impl StreamingLayout {
+    /// A clock tick must not re-project, hash or rewrap the current snapshot.
+    fn refresh_title(&mut self, title: NativeTitle) {
+        if self.title == Some(title) {
+            return;
+        }
+        self.title = Some(title);
+        if self.blocks.is_empty() {
+            self.lines[0] = prepare::native_role_header(title, self.key.width);
+            return;
+        }
+        for block in &mut self.blocks {
+            if let Some(row) = block.refresh_header(title) {
+                self.lines[block.prefix_height + row] = block.lines[row].clone();
+            }
+        }
+    }
 }
 
 struct PendingPromptLayout {
@@ -1077,11 +1129,7 @@ struct LayoutContext {
     appearance: TranscriptAppearance,
 }
 
-type TimingKey = (
-    zevria_presentation::blocks::ProjectionEpoch,
-    u64,
-    Vec<(NativeHeader, u64)>,
-);
+type TimingKey = (zevria_presentation::blocks::ProjectionEpoch, u64);
 
 /// Per-frame validated cache of the conversation pane's wrapped lines.
 #[derive(Default)]
@@ -1157,26 +1205,27 @@ impl ConversationCache {
         conversation: &zevria_presentation::conversation::ConversationState,
         now: std::time::Instant,
     ) {
-        let epoch = conversation.epoch();
-        let revision = conversation.header_timing_revision();
-        if self
-            .timing_key
-            .as_ref()
-            .is_some_and(|(old_epoch, old_revision, running)| {
-                *old_epoch == epoch
-                    && *old_revision == revision
-                    && conversation
-                        .running_header_seconds(now)
-                        .eq(running.iter().copied())
-            })
-        {
+        let key = (conversation.epoch(), conversation.header_timing_revision());
+        if self.timing_key == Some(key) {
+            // A tick changes only running titles. Avoid revalidating the entire
+            // history, including layouts currently hidden under span summaries.
+            for (header, seconds) in conversation.running_header_seconds(now) {
+                let Some(title) = self.header_timings.tick(header, seconds) else {
+                    continue;
+                };
+                for &index in conversation.represented_header_indices(header) {
+                    if let Some(entry) = self
+                        .covered
+                        .get_mut(&index)
+                        .or_else(|| self.entries.get_mut(index))
+                    {
+                        entry.refresh_title(title);
+                    }
+                }
+            }
             return;
         }
-        self.timing_key = Some((
-            epoch,
-            revision,
-            conversation.running_header_seconds(now).collect(),
-        ));
+        self.timing_key = Some(key);
         self.header_timings = HeaderTimings::observe(conversation, now);
         self.timing_revision += 1;
     }
@@ -1604,39 +1653,46 @@ impl ConversationCache {
         width: u16,
         entry_folds: EntryFolds<'_>,
     ) {
-        let elapsed_seconds = header_elapsed_seconds(header, &self.header_timings);
+        let title = header.map(|header| self.header_timings.title(header));
         let key = StreamingKey {
             snapshot,
             header,
-            elapsed_seconds,
             width,
             folded: entry_folds.stream_is_folded(),
             has_body: streaming.is_some(),
         };
         if (streaming.is_none() || snapshot.is_some())
-            && self
-                .streaming
-                .as_ref()
-                .is_some_and(|cached| cached.key == key)
+            && let Some(cached) = &mut self.streaming
+            && cached.key == key
         {
+            if let Some(title) = title {
+                cached.refresh_title(title);
+            }
             return;
         }
         let entry = streaming.and_then(|message| {
-            HistoryEntry::from_message(message.clone(), ToolCallStatus::Finished)
+            let HistoryEntry::Conversation(entry) =
+                HistoryEntry::from_message(message.clone(), ToolCallStatus::Finished)?
+            else {
+                return None;
+            };
+            // Hidden-only content still needs a real, single-row pending title.
+            entry
+                .blocks
+                .iter()
+                .any(|block| block.visible(false))
+                .then_some(entry)
         });
-        let Some(HistoryEntry::Conversation(mut entry)) = entry else {
-            let Some(header) = header else {
+        let Some(mut entry) = entry else {
+            let Some(title) = title else {
                 self.streaming = None;
                 return;
             };
-            let lines = vec![prepare::native_assistant_header(
-                header,
-                elapsed_seconds,
-                width,
-            )];
+            let lines = vec![prepare::native_role_header(title, width)];
             let height = wrapped_height(&lines, width);
             self.streaming = Some(StreamingLayout {
                 key,
+                title: Some(title),
                 blocks: Vec::new(),
                 lines,
                 height,
@@ -1684,6 +1740,7 @@ impl ConversationCache {
             .collect();
         self.streaming = Some(StreamingLayout {
             key,
+            title,
             blocks,
             lines,
             height,
@@ -1812,9 +1869,11 @@ mod tests {
 
         let now = Instant::now();
         let mut conversation = ConversationState::default();
-        let turn = conversation.allocate_turn();
+        conversation.set_header_time_for_test(9, 5, 59);
+        let turn = conversation.allocate_live_turn();
         conversation.push_user_turn(Message::user("before"), turn);
         let header = conversation.allocate_call(turn);
+        conversation.set_header_time_for_test(9, 6, 0);
         conversation.start_header(header, now);
         conversation.commit_response(
             Message::Assistant(zevria_foundation::message::AssistantMessage::new(vec![
@@ -1861,12 +1920,20 @@ mod tests {
                         folds.fold(FoldKey::Span { start: 0, end: 1 });
                     }
                     let mut cache = ConversationCache::default();
-                    cache.set_header_timings(HeaderTimings::observe(
-                        &conversation,
-                        now + Duration::from_secs(9),
-                    ));
-                    cache.refresh(conversation.history(), selected, width, false, &folds);
+                    let refresh = |cache: &mut ConversationCache, at| {
+                        cache.observe_header_timings(&conversation, at);
+                        cache.refresh_with_revisions(
+                            conversation.history(),
+                            Some(&conversation),
+                            selected,
+                            width,
+                            false,
+                            &folds,
+                        );
+                    };
+                    refresh(&mut cache, now + Duration::from_secs(9));
                     let rebuilt = cache.block_rebuilds;
+                    let geometry = cache.geometry_revision();
                     let real = cache.covered.get(&1).unwrap_or(&cache.entries[1]);
                     let bodies = real
                         .conversation_blocks
@@ -1878,8 +1945,8 @@ mod tests {
                     let first_header_height = real.items[0].1.start();
                     for seconds in [10, 59, 60, 3723] {
                         let at = now + Duration::from_secs(seconds);
-                        cache.set_header_timings(HeaderTimings::observe(&conversation, at));
-                        cache.refresh(conversation.history(), selected, width, false, &folds);
+                        refresh(&mut cache, at);
+                        assert_eq!(cache.geometry_revision(), geometry);
                         assert_eq!(cache.block_rebuilds, rebuilt);
                         let real = cache.covered.get(&1).unwrap_or(&cache.entries[1]);
                         assert_eq!(
@@ -1939,11 +2006,7 @@ mod tests {
                             );
                         }
                         let entry_rebuilds = cache.rebuilds;
-                        cache.set_header_timings(HeaderTimings::observe(
-                            &conversation,
-                            at + Duration::from_millis(250),
-                        ));
-                        cache.refresh(conversation.history(), selected, width, false, &folds);
+                        refresh(&mut cache, at + Duration::from_millis(250));
                         assert_eq!(
                             cache.rebuilds, entry_rebuilds,
                             "subsecond ticks leave the header cache intact"
@@ -1953,12 +2016,14 @@ mod tests {
                         folds.unfold(FoldKey::Span { start: 0, end: 1 });
                         cache.refresh(conversation.history(), selected, width, false, &folds);
                         assert!(cache.covered.is_empty());
+                        let expected = if width == 100 {
+                            "● Assistant · #(1 - 1) · 09:06 · 1h 02m 03s"
+                        } else {
+                            "● Assistant · #(1 - 1) · 1h 02m 03s"
+                        };
                         assert_eq!(
                             crate::tests::role_label_text(&cache.entries[1].lines[0]),
-                            crate::text::truncate_display_width(
-                                "● Assistant · #(1 - 1) · 1h 02m 03s",
-                                usize::from(width)
-                            )
+                            crate::text::truncate_display_width(expected, usize::from(width))
                         );
                         if selected.is_none() {
                             assert_eq!(

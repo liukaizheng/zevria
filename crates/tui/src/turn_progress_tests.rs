@@ -73,6 +73,7 @@ fn call_durations_exclude_dispatch_delay_and_freeze_independently_after_tools() 
     app.set_input_for_test("prompt", 6);
     let now = Instant::now();
     assert!(app.handle_event_at(ctrl_enter(), now).is_some());
+    app.conversation.set_header_time_for_test(23, 58, 55);
     event_at(
         &mut app,
         SessionEvent::Turn(TurnEvent::Started {
@@ -86,7 +87,10 @@ fn call_durations_exclude_dispatch_delay_and_freeze_independently_after_tools() 
     );
     app.observe_clock(now + Duration::from_secs(11));
     assert_eq!(duration(&mut app, 1, 1), None);
-    assert!(!rendered_text(&mut app, 120, 30).contains("● Assistant"));
+    let text = rendered_text(&mut app, 120, 30);
+    assert!(text.contains("› You · #1 · 23:58"));
+    assert!(!text.contains("● Assistant"));
+    app.conversation.set_header_time_for_test(23, 59, 59);
     event_at(
         &mut app,
         SessionEvent::Turn(TurnEvent::ModelCallStarted {
@@ -96,14 +100,15 @@ fn call_durations_exclude_dispatch_delay_and_freeze_independently_after_tools() 
         now + Duration::from_secs(12),
     );
     let text = rendered_text(&mut app, 120, 30);
-    assert!(text.contains("● Assistant · #(1 - 1) · 0s"));
+    assert!(text.contains("● Assistant · #(1 - 1) · 23:59 · 0s"));
     assert!(text.contains("◌ Turn #1 · 12s"));
+    app.conversation.set_header_time_for_test(0, 0, 1);
     event_at(
         &mut app,
         SessionStreamState::new(TEST_TURN_ID, Message::assistant("first response").into()),
         now + Duration::from_secs(14),
     );
-    assert!(rendered_text(&mut app, 120, 30).contains("● Assistant · #(1 - 1) · 2s"));
+    assert!(rendered_text(&mut app, 120, 30).contains("● Assistant · #(1 - 1) · 23:59 · 2s"));
     event_at(
         &mut app,
         SessionEvent::Turn(TurnEvent::Intermediate {
@@ -131,7 +136,7 @@ fn call_durations_exclude_dispatch_delay_and_freeze_independently_after_tools() 
     );
     let text = rendered_text(&mut app, 120, 30);
     assert_eq!(text.matches("● Assistant").count(), 1);
-    assert!(text.contains("● Assistant · #(1 - 1) · 58s"));
+    assert!(text.contains("● Assistant · #(1 - 1) · 23:59 · 58s"));
     assert!(text.contains("◌ Turn #1 · 1m 10s"));
     event_at(
         &mut app,
@@ -143,7 +148,8 @@ fn call_durations_exclude_dispatch_delay_and_freeze_independently_after_tools() 
     );
     assert_eq!(duration(&mut app, 1, 1), Some(Duration::from_secs(58)));
     assert_eq!(duration(&mut app, 1, 2), Some(Duration::ZERO));
-    assert!(rendered_text(&mut app, 120, 30).contains("● Assistant · #(1 - 2) · 0s"));
+    assert!(rendered_text(&mut app, 120, 30).contains("● Assistant · #(1 - 2) · 00:00 · 0s"));
+    app.conversation.set_header_time_for_test(0, 1, 6);
     event_at(
         &mut app,
         SessionEvent::Turn(TurnEvent::Completed {
@@ -155,8 +161,9 @@ fn call_durations_exclude_dispatch_delay_and_freeze_independently_after_tools() 
     );
     app.observe_clock(now + Duration::from_secs(3723));
     let text = rendered_text(&mut app, 120, 30);
-    assert!(text.contains("● Assistant · #(1 - 1) · 58s"));
-    assert!(text.contains("● Assistant · #(1 - 2) · 1m 05s"));
+    assert!(text.contains("● Assistant · #(1 - 1) · 23:59 · 58s"));
+    assert!(text.contains("● Assistant · #(1 - 2) · 00:00 · 1m 05s"));
+    assert!(text.contains("› You · #1 · 23:58"));
     assert!(!text.contains("Turn #1 ·"));
     assert_eq!(duration(&mut app, 1, 2), Some(Duration::from_secs(65)));
     app.select_for_test(cursor(1, 0));
@@ -171,6 +178,7 @@ fn call_durations_exclude_dispatch_delay_and_freeze_independently_after_tools() 
 #[test]
 fn long_command_headers_tick_without_events_until_all_their_tools_finish() {
     for mut app in [App::new(), App::subtask_inspect("slow child command")] {
+        app.conversation.set_header_time_for_test(9, 5, 59);
         let now = Instant::now();
         for event in [
             SessionEvent::Turn(TurnEvent::Started {
@@ -216,7 +224,7 @@ fn long_command_headers_tick_without_events_until_all_their_tools_finish() {
             app.observe_clock(now + Duration::from_secs(seconds));
             let text = rendered_text(&mut app, 120, 30);
             assert!(text.contains(&format!(
-                "● Assistant · #(1 - 1) · {}",
+                "● Assistant · #(1 - 1) · 09:05 · {}",
                 crate::text::format_elapsed(Duration::from_secs(seconds))
             )));
             assert_eq!(text.matches("● Assistant").count(), 1);
@@ -267,7 +275,7 @@ fn long_command_headers_tick_without_events_until_all_their_tools_finish() {
         );
         app.observe_clock(now + Duration::from_secs(240));
         let text = rendered_text(&mut app, 120, 30);
-        assert!(text.contains("● Assistant · #(1 - 1) · 3m 00s"));
+        assert!(text.contains("● Assistant · #(1 - 1) · 09:05 · 3m 00s"));
         assert!(text.contains("◌ Turn #1 · 4m 00s"));
         assert_eq!(duration(&mut app, 1, 1), Some(Duration::from_secs(180)));
     }
@@ -276,6 +284,7 @@ fn long_command_headers_tick_without_events_until_all_their_tools_finish() {
 #[test]
 fn late_tool_results_only_finish_their_own_header_not_a_new_model_call() {
     let mut app = App::new();
+    app.conversation.set_header_time_for_test(13, 7, 0);
     let now = Instant::now();
     for event in [
         SessionEvent::Turn(TurnEvent::Started {
@@ -336,7 +345,7 @@ fn late_tool_results_only_finish_their_own_header_not_a_new_model_call() {
         );
     }
     app.observe_clock(now + Duration::from_secs(50));
-    assert!(rendered_text(&mut app, 120, 30).contains("● Assistant · #(1 - 2) · 30s"));
+    assert!(rendered_text(&mut app, 120, 30).contains("● Assistant · #(1 - 2) · 13:07 · 30s"));
 }
 
 #[test]
@@ -417,6 +426,7 @@ fn terminal_events_stop_headers_with_pending_commands() {
 #[test]
 fn retries_backward_clocks_and_rejected_events_cannot_restart_or_rewind_a_call() {
     let mut app = App::new();
+    app.conversation.set_header_time_for_test(13, 7, 59);
     let now = Instant::now();
     event_at(
         &mut app,
@@ -437,6 +447,7 @@ fn retries_backward_clocks_and_rejected_events_cannot_restart_or_rewind_a_call()
         }),
         now + Duration::from_secs(5),
     );
+    app.conversation.set_header_time_for_test(9, 5, 1);
     event_at(
         &mut app,
         SessionEvent::Turn(TurnEvent::Retrying {
@@ -483,7 +494,7 @@ fn retries_backward_clocks_and_rejected_events_cannot_restart_or_rewind_a_call()
         SessionStreamState::clear(TEST_TURN_ID),
         now + Duration::from_secs(20),
     );
-    assert!(rendered_text(&mut app, 120, 20).contains("● Assistant · #(1 - 1) · 15s"));
+    assert!(rendered_text(&mut app, 120, 20).contains("● Assistant · #(1 - 1) · 13:07 · 15s"));
     event_at(
         &mut app,
         SessionEvent::Turn(TurnEvent::ModelCallStarted {
@@ -527,6 +538,7 @@ fn retries_backward_clocks_and_rejected_events_cannot_restart_or_rewind_a_call()
     );
     assert_eq!(duration(&mut app, 1, 1), Some(Duration::from_secs(20)));
     assert_eq!(duration(&mut app, 1, 2), Some(Duration::from_secs(10)));
+    assert!(rendered_text(&mut app, 120, 20).contains("● Assistant · #(1 - 2) · 09:05 · 10s"));
     assert_eq!(
         labels(&app),
         ["#1", "#(1 - 2)"],
@@ -538,6 +550,7 @@ fn retries_backward_clocks_and_rejected_events_cannot_restart_or_rewind_a_call()
 fn accepted_edits_prune_timing_before_ordinal_reuse_and_restore_discards_it() {
     for accepted in [false, true] {
         let mut app = App::new();
+        app.conversation.set_header_time_for_test(9, 5, 0);
         let now = Instant::now();
         for (id, offset, seconds) in [(1, 0, 5), (2, 10, 11)] {
             let turn_id = TurnId::new(id);
@@ -570,6 +583,10 @@ fn accepted_edits_prune_timing_before_ordinal_reuse_and_restore_discards_it() {
         }
         assert_eq!(duration(&mut app, 1, 1), Some(Duration::from_secs(5)));
         assert_eq!(duration(&mut app, 2, 1), Some(Duration::from_secs(11)));
+        let text = rendered_text(&mut app, 120, 30);
+        assert!(text.contains("› You · #2 · 09:05"));
+        assert!(text.contains("● Assistant · #(2 - 1) · 09:05 · 11s"));
+        app.conversation.set_header_time_for_test(13, 7, 0);
         app.select_for_test(cursor(2, 0));
         ctrl_e(&mut app);
         assert_eq!(app.input(), "prompt 2", "recall excludes decoration");
@@ -594,6 +611,10 @@ fn accepted_edits_prune_timing_before_ordinal_reuse_and_restore_discards_it() {
                 now + Duration::from_secs(32),
             );
             assert_eq!(duration(&mut app, 2, 1), None);
+            let text = rendered_text(&mut app, 120, 30);
+            assert!(text.contains("› You · #2 · 13:07"));
+            assert!(!text.contains("#(2 - 1)"));
+            app.conversation.set_header_time_for_test(13, 8, 0);
             event_at(
                 &mut app,
                 SessionEvent::Turn(TurnEvent::ModelCallStarted {
@@ -625,6 +646,13 @@ fn accepted_edits_prune_timing_before_ordinal_reuse_and_restore_discards_it() {
             assert_eq!(duration(&mut app, 2, 1), Some(Duration::from_secs(11)));
         }
         assert_eq!(duration(&mut app, 1, 1), Some(Duration::from_secs(5)));
+        let text = rendered_text(&mut app, 120, 30);
+        assert!(text.contains("› You · #1 · 09:05"));
+        assert!(text.contains(if accepted {
+            "● Assistant · #(2 - 1) · 13:08 · 2s"
+        } else {
+            "● Assistant · #(2 - 1) · 09:05 · 11s"
+        }));
         app.restore(vec![
             TranscriptItem::Message(Message::user("restored prompt")),
             TranscriptItem::Message(Message::assistant("restored answer")),
@@ -632,11 +660,20 @@ fn accepted_edits_prune_timing_before_ordinal_reuse_and_restore_discards_it() {
         app.observe_clock(now + Duration::from_secs(100));
         assert_eq!(duration(&mut app, 1, 1), None);
         assert_eq!(duration(&mut app, 2, 1), None);
-        rendered_text(&mut app, 120, 20);
+        app.conversation.set_header_time_for_test(0, 0, 59);
+        start(&mut app, 4, "next");
+        call(&mut app, TurnId::new(4), 1);
+        let text = rendered_text(&mut app, 120, 20);
+        assert_eq!(
+            role_label_text(&app.view_cache().entries()[0].lines[0]),
+            "› You · #1"
+        );
         assert_eq!(
             role_label_text(&app.view_cache().entries()[1].lines[0]),
             "● Assistant · #(1 - 1)"
         );
+        assert!(text.contains("› You · #2 · 00:00"));
+        assert!(text.contains("● Assistant · #(2 - 1) · 00:00 · 0s"));
     }
 }
 
@@ -1031,6 +1068,7 @@ fn ensemble_resume_reuses_turn_and_rebases_restarted_raw_calls() {
                 },
             ]);
         } else {
+            app.conversation.set_header_time_for_test(9, 5, 0);
             app.reduce_without_effects(SessionEvent::Ensemble(EnsembleEvent::Started {
                 turn_id: TurnId::new(4),
                 start: Box::new(ensemble.clone()),
@@ -1045,6 +1083,7 @@ fn ensemble_resume_reuses_turn_and_rebases_restarted_raw_calls() {
             complete(&mut app, 4, "saved response");
         }
         let before = app.history().len();
+        app.conversation.set_header_time_for_test(13, 7, 0);
         app.reduce_without_effects(SessionEvent::Ensemble(EnsembleEvent::Started {
             turn_id: TurnId::new(7),
             start: Box::new(ensemble),
@@ -1055,8 +1094,15 @@ fn ensemble_resume_reuses_turn_and_rebases_restarted_raw_calls() {
         assert_eq!(active_header(&mut app), Some(assistant(1, 2)));
         complete(&mut app, 7, "resumed response");
         let text = rendered_text(&mut app, 160, 40);
-        assert!(text.contains("● Ensemble Review · #1"));
-        assert_eq!(text.matches("● Assistant · #(1 - 2)").count(), 1);
+        assert_eq!(
+            role_label_text(&app.view_cache().entries()[0].lines[0]),
+            if restored {
+                "● Ensemble Review · #1"
+            } else {
+                "● Ensemble Review · #1 · 09:05"
+            }
+        );
+        assert_eq!(text.matches("● Assistant · #(1 - 2) · 13:07").count(), 1);
         start(&mut app, 20, "next prompt");
         assert_eq!(labels(&app).last().unwrap(), "#2");
     }
@@ -1072,6 +1118,15 @@ fn restore_counts_typed_anchors_and_canonical_responses_not_metadata_or_projecti
             SkillSnapshot::new("commit".parse().unwrap(), "Commit", "Instructions").unwrap(),
         ),
     );
+    app.conversation.set_header_time_for_test(13, 7, 59);
+    app.reduce_without_effects(SessionEvent::Turn(TurnEvent::Started {
+        turn_id: TEST_TURN_ID,
+        message: skill.display_message(),
+        mode: SessionMode::Build,
+        file_selections: Default::default(),
+        references: Vec::new(),
+    }));
+    assert!(rendered_text(&mut app, 120, 20).contains("› You · #1 · 13:07"));
     let handoff = PlanHandoff::new(
         zevria_workflow::PlanImplementationId::new(),
         test_plan_artifact(),
@@ -1124,10 +1179,12 @@ fn restore_counts_typed_anchors_and_canonical_responses_not_metadata_or_projecti
         panic!("orphan")
     };
     assert_eq!(orphan.header, None);
+    assert_eq!(app.conversation.header_timings(Instant::now()).count(), 0);
     start(&mut app, 1, "after restore");
     call(&mut app, TEST_TURN_ID, 1);
     assert_eq!(active_header(&mut app), Some(assistant(4, 1)));
     let mut live = App::new();
+    live.conversation.set_header_time_for_test(9, 5, 59);
     live.reduce_without_effects(SessionEvent::Plan(PlanEvent::HandoffStarted {
         turn_id: TurnId::new(55),
         handoff: Box::new(handoff),
@@ -1135,7 +1192,7 @@ fn restore_counts_typed_anchors_and_canonical_responses_not_metadata_or_projecti
     call(&mut live, TurnId::new(55), 1);
     live.set_view_for_test(0, false);
     let text = rendered_text(&mut live, 180, 100);
-    assert!(text.contains("● Approved Plan handoff · #1"));
+    assert!(text.contains("● Approved Plan handoff · #1 · 09:05"));
     assert!(text.contains("● Assistant · #(1 - 1)"));
     assert!(!text.contains("› You"));
 }
@@ -1298,6 +1355,44 @@ fn missing_authoritative_call_metadata_leaves_assistant_unnumbered() {
         role_label_text(&app.view_cache().entries()[1].lines[0]),
         "● Assistant"
     );
+}
+
+#[test]
+fn clock_suffix_is_atomic_and_cached_titles_follow_reused_ordinals() {
+    let mut conversation = ConversationState::default();
+    let mut cache = ConversationCache::default();
+    let now = Instant::now();
+    let folds = crate::app::FoldState::default();
+    cache.observe_header_timings(&conversation, now);
+    for (hour, clock) in [(9, "09:05"), (13, "13:05")] {
+        conversation.set_header_time_for_test(hour, 5, 59);
+        let turn = conversation.allocate_live_turn();
+        conversation.push_user_turn(Message::user("body"), turn);
+        cache.observe_header_timings(&conversation, now);
+        for width in 10..=18 {
+            cache.refresh(conversation.history(), None, width, false, &folds);
+            let entry = &cache.entries()[0];
+            let expected = if width == 18 {
+                format!("› You · #1 · {clock}")
+            } else {
+                "› You · #1".into()
+            };
+            assert_eq!(role_label_text(&entry.lines[0]), expected);
+            assert_eq!(entry.items[0].1.start(), 1);
+        }
+        let call = conversation.allocate_call(turn);
+        conversation.start_header(call, now);
+        cache.observe_header_timings(&conversation, now);
+        // Same pane, number, width, body and elapsed seconds, but a new branch.
+        cache.refresh_streaming(None, Some(call), 40, crate::app::EntryFolds::none());
+        let (lines, height) = cache.streaming().unwrap();
+        assert_eq!(height, 1);
+        assert_eq!(
+            role_label_text(&lines[0]),
+            format!("● Assistant · #(1 - 1) · {clock} · 0s")
+        );
+        conversation.commit_edit(0, None);
+    }
 }
 
 #[test]
