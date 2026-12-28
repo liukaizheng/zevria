@@ -395,12 +395,11 @@ impl SessionModel {
                 draft.map_or_else(String::new, |draft| format!(" draft {draft}")), path.display()
             )),
             SessionEvent::Turn(TurnEvent::Intermediate { turn_id, message, attempt_id }) => {
-                if !self.session.progress(turn_id) {
+                if !self.session.intermediate(turn_id) {
                     return effects;
                 }
                 let now = self.session.observed_at();
                 let header = self.session.call_header();
-                let _ = self.session.clear_stream(turn_id);
                 for finished in self.conversation.finish_tool_results(&message, &[]) {
                     self.conversation.finish_header(Some(finished), now);
                 }

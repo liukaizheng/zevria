@@ -9,6 +9,7 @@ use zevria_foundation::{
     ToolResultDetail, ToolResultMetadata,
 };
 use zevria_session_api::TurnCommand;
+use zevria_session_api::event::{NetworkStatus, NetworkTransport};
 use zevria_transcript::TranscriptItem;
 
 const TURN: TurnId = TurnId::new(1);
@@ -233,6 +234,206 @@ fn start_child_turn(workspace: &mut WorkspaceModel, id: &str) {
             })),
         },
     )));
+}
+
+fn transport_label(model: &SessionModel) -> Option<&'static str> {
+    crate::status::StatusSnapshot::observe(
+        &model.session,
+        &model.model_profiles,
+        model.display_role(),
+    )
+    .transport_label()
+}
+
+fn network(call: usize, attempt: usize, transport: NetworkTransport) -> SessionEvent {
+    SessionEvent::Turn(TurnEvent::NetworkStatus {
+        turn_id: TURN,
+        call,
+        attempt,
+        transport,
+        status: NetworkStatus::AttemptStarted,
+    })
+}
+
+#[test]
+fn transport_tracks_attempts_not_warnings_retries_or_tool_execution() {
+    use zevria_session_api::event::NetworkTransport::{Http, WebSocket};
+    let mut model = SessionModel::default();
+    model
+        .session
+        .start_turn(TURN, SessionMode::Build, ModelRole::Build)
+        .unwrap();
+    let call = |call| {
+        SessionEvent::Turn(TurnEvent::ModelCallStarted {
+            turn_id: TURN,
+            call,
+        })
+    };
+    model.reduce(call(1));
+    assert_eq!(transport_label(&model), None);
+    model.reduce(network(1, 1, WebSocket));
+    assert_eq!(transport_label(&model), Some("WS"));
+    assert!(model.session.network_message().is_none());
+    model.reduce(SessionEvent::Turn(TurnEvent::Retrying {
+        turn_id: TURN,
+        call: 1,
+        attempt: 2,
+        retry_after: std::time::Duration::from_secs(1),
+        retrying_for: std::time::Duration::from_secs(10),
+        error: "socket closed".into(),
+    }));
+    model.reduce(network(1, 1, Http));
+    assert_eq!(transport_label(&model), Some("Last: WS"));
+    model.reduce(network(1, 2, Http));
+    assert_eq!(transport_label(&model), Some("HTTP"));
+    model.reduce(SessionEvent::Turn(TurnEvent::NetworkStatus {
+        turn_id: TURN,
+        call: 1,
+        attempt: 2,
+        transport: Http,
+        status: NetworkStatus::ProgressResumed,
+    }));
+    model.apply_stream(zevria_session_api::SessionStreamState::new(
+        TURN,
+        Message::assistant("preview").into(),
+    ));
+    model.reduce(network(1, 1, WebSocket));
+    assert!(model.session.network_message().is_none());
+    assert_eq!(transport_label(&model), Some("HTTP"));
+
+    // No usage event for this tool call. A late network phase cannot reopen it.
+    let (call_message, message, metadata) = launch_round();
+    model.reduce(SessionEvent::Turn(TurnEvent::Intermediate {
+        turn_id: TURN,
+        message: call_message,
+        attempt_id: None,
+    }));
+    model.reduce(network(1, 2, WebSocket));
+    assert_eq!(transport_label(&model), Some("Last: HTTP"));
+    model.reduce(SessionEvent::Turn(TurnEvent::ToolResults {
+        turn_id: TURN,
+        message,
+        metadata,
+    }));
+    model.reduce(call(2));
+    model.reduce(network(1, 3, WebSocket));
+    assert_eq!(transport_label(&model), Some("Last: HTTP"));
+    model.reduce(network(2, 1, WebSocket));
+    assert_eq!(transport_label(&model), Some("WS"));
+    model.reduce(call(3));
+    assert_eq!(transport_label(&model), Some("Last: WS"));
+    model.reduce(network(3, 1, Http));
+    model.reduce(SessionEvent::Turn(TurnEvent::CompactionStarted {
+        turn_id: TURN,
+        trigger: zevria_model::CompactionTrigger::AutomaticMidTurn,
+    }));
+    model.reduce(network(3, 2, WebSocket));
+    assert_eq!(transport_label(&model), Some("Last: HTTP"));
+}
+
+#[test]
+fn transport_is_local_to_the_visible_pane_and_role() {
+    use zevria_foundation::ModelProfileRef;
+    let mut workspace = restore_workspace(
+        vec![TranscriptItem::Message(Message::user("prior"))],
+        vec![],
+    );
+    let build = ModelRole::Build;
+    let profile = ModelProfileRef::new("provider", "model");
+    workspace
+        .root
+        .session
+        .install_model(build, profile.clone(), None);
+    assert_eq!(transport_label(&workspace.root), None);
+    workspace
+        .root
+        .session
+        .start_turn(TURN, SessionMode::Build, build)
+        .unwrap();
+    workspace.apply(network(1, 1, NetworkTransport::Http).into());
+    start_child_turn(&mut workspace, "child");
+    assert_eq!(transport_label(&workspace.children[0].model), None);
+    let child = |event| {
+        SessionEvent::Subtask(SubtaskEvent::Session {
+            id: SubtaskId::new("child"),
+            event: Box::new(event),
+        })
+    };
+    workspace.apply(child(network(1, 1, NetworkTransport::WebSocket)).into());
+    assert_eq!(transport_label(&workspace.children[0].model), Some("WS"));
+    workspace.apply(child(SessionEvent::Turn(TurnEvent::Cancelled { turn_id: TURN })).into());
+    assert_eq!(
+        transport_label(&workspace.children[0].model),
+        Some("Last: WS")
+    );
+    let root = &mut workspace.root;
+    let usage = |model_role| {
+        SessionEvent::Turn(TurnEvent::UsageUpdated {
+            turn_id: TURN,
+            usage: Default::default(),
+            profile: profile.clone(),
+            model_role,
+            input_token_limit: 100,
+            context_window_tokens: 100,
+        })
+    };
+    root.reduce(usage(ModelRole::Plan));
+    assert_eq!(transport_label(root), Some("HTTP"));
+    root.reduce(usage(build));
+    assert_eq!(transport_label(root), Some("Last: HTTP"));
+    root.reduce(SessionEvent::Turn(TurnEvent::Completed {
+        turn_id: TURN,
+        message: Message::assistant("done"),
+        attempt_id: None,
+    }));
+    root.apply_selected_mode(SessionMode::Plan);
+    assert_eq!(transport_label(root), None);
+    root.apply_selected_mode(SessionMode::Build);
+    assert_eq!(transport_label(root), Some("Last: HTTP"));
+}
+
+#[test]
+fn transport_survives_settings_changes_but_not_profile_changes_or_restore() {
+    use zevria_foundation::{ModelProfileRef, ReasoningLevel, ServiceTier};
+    let mut root = SessionModel::default();
+    let build = ModelRole::Build;
+    root.session
+        .install_model(build, ModelProfileRef::new("provider", "model"), None);
+    root.session
+        .start_turn(TURN, SessionMode::Build, build)
+        .unwrap();
+    root.reduce(network(1, 1, NetworkTransport::Http));
+    root.reduce(SessionEvent::Turn(TurnEvent::Cancelled { turn_id: TURN }));
+    root.install_reasoning(build, ReasoningLevel::High);
+    root.session
+        .install_service_tier(build, Some(ServiceTier::Priority));
+    assert_eq!(transport_label(&root), Some("Last: HTTP"));
+    for (id, replacement) in [
+        (TurnId::new(2), ModelProfileRef::new("other", "model")),
+        (TurnId::new(3), ModelProfileRef::new("other", "next")),
+    ] {
+        root.session.install_model(build, replacement, None);
+        assert_eq!(transport_label(&root), None);
+        root.session
+            .start_turn(id, SessionMode::Build, build)
+            .unwrap();
+        root.reduce(network(1, 1, NetworkTransport::WebSocket)); // old turn
+        assert_eq!(transport_label(&root), None);
+        root.session.network_status(
+            id,
+            1,
+            1,
+            NetworkTransport::Http,
+            NetworkStatus::AttemptStarted,
+        );
+        root.reduce(SessionEvent::Turn(TurnEvent::Failed {
+            turn_id: id,
+            error: "failed".into(),
+        }));
+        assert_eq!(transport_label(&root), Some("Last: HTTP"));
+    }
+    root.restore_transcript(vec![TranscriptItem::Message(Message::assistant("done"))]);
+    assert_eq!(transport_label(&root), None);
 }
 
 fn workspace_with_unfinished_children() -> WorkspaceModel {

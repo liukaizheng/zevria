@@ -3,6 +3,25 @@
 use crate::session::{ConfiguredModelProfiles, SessionState};
 use zevria_foundation::{ModelProfileRef, ModelRole, ReasoningLevel, ServiceTier};
 use zevria_model::{ContextTokenSnapshot, TokenUsage};
+use zevria_session_api::event::NetworkTransport;
+
+/// An observed request attempt, not the state of a connection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RequestTransport {
+    Current(NetworkTransport),
+    Last(NetworkTransport),
+}
+
+impl RequestTransport {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Current(NetworkTransport::WebSocket) => "WS",
+            Self::Current(NetworkTransport::Http) => "HTTP",
+            Self::Last(NetworkTransport::WebSocket) => "Last: WS",
+            Self::Last(NetworkTransport::Http) => "Last: HTTP",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct StatusSnapshot<'a> {
@@ -10,6 +29,7 @@ pub struct StatusSnapshot<'a> {
     pub profile: Option<&'a ModelProfileRef>,
     pub reasoning: Option<ReasoningLevel>,
     pub service_tier: Option<ServiceTier>,
+    pub transport: Option<RequestTransport>,
     pub context: Option<&'a ContextTokenSnapshot>,
     pub response: Option<TokenUsage>,
 }
@@ -28,9 +48,17 @@ impl<'a> StatusSnapshot<'a> {
                 .or_else(|| configured.get(role)),
             reasoning: session.reasoning(role),
             service_tier: session.service_tier(role),
+            transport: session
+                .current_transport(role)
+                .map(RequestTransport::Current)
+                .or_else(|| telemetry.last_transport.map(RequestTransport::Last)),
             context: telemetry.context(),
             response: telemetry.response().map(|response| response.usage()),
         }
+    }
+
+    pub fn transport_label(&self) -> Option<&'static str> {
+        self.transport.map(RequestTransport::label)
     }
 
     /// Displayed context upper bound: the model's context window, falling back

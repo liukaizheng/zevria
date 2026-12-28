@@ -540,6 +540,30 @@ mod status {
         .unwrap();
     }
 
+    #[track_caller]
+    fn assert_transport(window: &NativeWindow, label: &str, visible: bool) {
+        let model = window.find("status-model");
+        let full = model
+            .label()
+            .unwrap()
+            .strip_prefix("Change session model settings: ")
+            .unwrap();
+        assert!(full.ends_with(&format!(" · {label}")), "{full}");
+        assert_eq!(model.description().unwrap().lines().next(), Some(full));
+        if !visible {
+            assert!(window.try_find("status-transport").is_none());
+            return;
+        }
+        let segment = window.find("status-transport");
+        assert!(segment.visible());
+        assert!(segment.bounds().right() <= model.bounds().right());
+        assert!(test_support::texts(window).iter().any(|text| {
+            text.visible()
+                && text.path().starts_with(segment.path())
+                && text.text() == format!("· {label}")
+        }));
+    }
+
     #[gpui_kit::test]
     fn context_and_cache_labels_stay_inside_the_status_bar_at_all_widths(cx: &mut TestAppContext) {
         // At 1016px the sidebar leaves exactly 760px: the first expanded width.
@@ -570,8 +594,10 @@ mod status {
                 activity_width = Some(activity);
             });
             start(&controller, cx);
-            event(&controller, context_event("model", 12_300), cx);
-            event(&controller, usage_event("model", 12_300, 10_200, 2_100), cx);
+            // The profile and HTTP fit together in the wide slot, not the compact one.
+            let profile = "model-with-a-longer-name";
+            event(&controller, context_event(profile, 12_300), cx);
+            event(&controller, usage_event(profile, 12_300, 10_200, 2_100), cx);
             interact(window, cx, |window, _| {
                 assert!(window.find("status-context").visible());
                 assert!(window.try_find("status-middle-divider").is_none());
@@ -620,6 +646,9 @@ mod status {
                 assert!(window.try_find("status-total").is_none());
                 assert!(window.try_find("status-context-gauge").is_none());
                 assert!(window.try_find("status-context-fill").is_none());
+                if width == 1920. || width == 720. {
+                    assert_transport(window, "HTTP", width == 1920.);
+                }
                 for id in [
                     "status-activity",
                     "status-context",
@@ -813,8 +842,27 @@ mod status {
             ] {
                 assert!(window.find(id).visible());
             }
+            assert!(window.try_find("status-transport").is_none());
+        });
+        emit(
+            E::Turn(TurnEvent::NetworkStatus {
+                turn_id: TURN,
+                call: 1,
+                attempt: 1,
+                transport: NetworkTransport::WebSocket,
+                status: NetworkStatus::AttemptStarted,
+            }),
+            cx,
+        );
+        check("Waiting for the model", true, None, None, cx);
+        interact(window, cx, |window, _| {
+            assert_transport(window, "WS", true);
+            assert!(window.try_find("status-network").is_none());
         });
         emit(usage_event("model", 100, 0, 20), cx);
+        interact(window, cx, |window, _| {
+            assert_transport(window, "Last: WS", true)
+        });
         check(
             "Waiting for the model",
             true,
@@ -927,7 +975,15 @@ mod status {
                 cx,
             );
             interact(window, cx, |window, _| {
-                assert!(window.find("status-network").visible())
+                assert!(window.find("status-network").visible());
+                assert_transport(window, "HTTP", false);
+                assert!(
+                    window
+                        .find("status-model")
+                        .label()
+                        .unwrap()
+                        .contains(&long_model)
+                );
             });
             check(
                 "Writing",
@@ -948,6 +1004,10 @@ mod status {
             }),
             cx,
         );
+        interact(window, cx, |window, _| {
+            assert_transport(window, "Last: HTTP", false);
+            assert!(window.try_find("status-network").is_none());
+        });
         check(
             "Reconnecting",
             true,

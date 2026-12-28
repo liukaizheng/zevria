@@ -83,6 +83,7 @@ pub(crate) struct StatusBarView {
     pub(crate) profile: Option<ModelProfileRef>,
     pub(crate) reasoning: Option<zevria_foundation::ReasoningLevel>,
     pub(crate) service_tier: Option<zevria_foundation::ServiceTier>,
+    pub(crate) transport: Option<&'static str>,
     pub(crate) context: Option<ContextTokenSnapshot>,
     pub(crate) response: Option<TokenUsage>,
     pub(crate) external_context: Option<ExternalContextUsage>,
@@ -457,6 +458,12 @@ fn build_status(view: &StatusBarView, width: usize) -> Line<'_> {
             }
         }
     }
+    // Fit the whole suffix only after the model and context have their space.
+    let transport = view
+        .transport
+        .filter(|_| model.is_some())
+        .map(Label::new)
+        .filter(|label| budget.spend(separator + label.cells));
     let cache = view
         .response
         .filter(|_| {
@@ -518,6 +525,10 @@ fn build_status(view: &StatusBarView, width: usize) -> Line<'_> {
         if let Some(tier) = model.tier {
             spans.push(Span::styled(SEPARATOR, metadata));
             spans.push(tier.span(Style::new().fg(colors.tier)));
+        }
+        if let Some(transport) = transport {
+            spans.push(Span::styled(SEPARATOR, metadata));
+            spans.push(transport.span(secondary_style));
         }
     }
     if !counts.is_empty() {
@@ -948,6 +959,41 @@ mod tests {
         {
             let buffer = render(&view, width);
             assert_eq!(row_text(&buffer, buffer.area), headline, "{width} cells");
+        }
+    }
+
+    #[test]
+    fn transport_suffix_fits_as_a_unit_without_displacing_a_context_warning() {
+        let mut view = StatusBarView {
+            profile: Some(ModelProfileRef::new("provider", "長いモデル名".repeat(8))),
+            reasoning: Some(ReasoningLevel::High),
+            service_tier: Some(ServiceTier::Priority),
+            ..build_view()
+        };
+        view.context.as_mut().unwrap().projected_input_tokens = Some(108_800);
+        for label in ["WS", "HTTP", "Last: WS", "Last: HTTP"] {
+            let mut seen = false;
+            for width in 1..=140 {
+                view.transport = None;
+                let plain = render(&view, width);
+                view.transport = Some(label);
+                let buffer = render(&view, width);
+                let row = row_text(&buffer, buffer.area);
+                if !row.contains(&format!(" · {label}")) {
+                    assert_eq!(buffer, plain, "{width}: {row}");
+                    continue;
+                }
+                seen = true;
+                assert!(row.contains("Build · Normal"), "{row}");
+                assert!(
+                    row.contains(&format!(" · high · priority · {label}  ")),
+                    "{row}"
+                );
+                let baseline = row_text(&plain, plain.area);
+                let (_, value) = baseline.split_once("Ctx ").unwrap();
+                assert_context_style(&buffer, &row, "Ctx ", value, true);
+            }
+            assert!(seen, "missing {label}");
         }
     }
 

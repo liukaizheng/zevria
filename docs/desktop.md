@@ -231,6 +231,14 @@ chips reserve fixed widths, so changes to their counts and running dots don't
 move neighboring controls. Narrow panes can shorten chip labels; the tooltip
 shows the full label. Panel shortcuts still work when a chip has no room.
 
+The model column shows `WS` (WebSocket) or `HTTP` (including SSE) during a
+model request, including while the response streams. `Last: WS` or `Last: HTTP`
+means the most recent attempt in this pane for this role and model, not an
+open connection or a successful response. During a retry wait it still names
+the previous attempt; it changes when the next attempt starts. The label is
+absent before the first attempt and after reopening a session. If the column
+is too narrow, the model tooltip and accessible label still include it.
+
 **Cache** and **Ctx** sit as pure-text telemetry slots on the right, in that
 order, with no progress bar. **Cache** reports the last response's prompt-cache
 rate and token ratio (`Cache 99.1% (399.3k/403k)`) for the visible pane and

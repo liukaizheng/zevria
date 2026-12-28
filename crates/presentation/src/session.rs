@@ -10,6 +10,7 @@ use zevria_foundation::message::Message;
 use zevria_model::CompactionTrigger;
 use zevria_model::ContextTokenSnapshot;
 use zevria_model::TokenUsage;
+use zevria_session_api::event::{NetworkStatus, NetworkTransport};
 use zevria_workflow::PlanDecision;
 use zevria_workflow::PlanVersion;
 use zevria_workflow::PlanWorkflowState;
@@ -108,7 +109,9 @@ pub struct ActiveTurn {
     pub id: TurnId,
     /// Raw dispatch marker, used only to reject duplicate/stale events.
     pub model_call: Option<usize>,
-    network_attempt: usize,
+    /// The minimum accepted attempt, or None once the call has settled.
+    network_attempt: Option<usize>,
+    current_transport: Option<NetworkTransport>,
     network: Option<NetworkNotice>,
     pub display_turn: Option<DisplayTurn>,
     pub call_header: Option<NativeHeader>,
@@ -118,10 +121,27 @@ pub struct ActiveTurn {
     pub phase: ActivePhase,
 }
 
+impl ActiveTurn {
+    fn finish_attempt(&mut self, telemetry: &mut [RoleTelemetry; ModelRole::COUNT]) {
+        if let Some(transport) = self.current_transport.take() {
+            telemetry[self.role.index()].last_transport = Some(transport);
+        }
+    }
+
+    fn settle_response(&mut self, telemetry: &mut [RoleTelemetry; ModelRole::COUNT]) {
+        // Only fence a call we actually observed. Accounting alone does not
+        // establish the lifetime of a network attempt.
+        if self.current_transport.is_some() {
+            self.finish_attempt(telemetry);
+            self.network_attempt = None;
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct NetworkNotice {
-    status: zevria_session_api::event::NetworkStatus,
-    transport: zevria_session_api::event::NetworkTransport,
+    status: NetworkStatus,
+    transport: NetworkTransport,
     attempt: usize,
     received_at: Instant,
 }
@@ -304,6 +324,7 @@ impl ResponseUsageSnapshot {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RoleTelemetry {
     profile: Option<ModelProfileRef>,
+    pub(crate) last_transport: Option<NetworkTransport>,
     response: Option<ResponseUsageSnapshot>,
     context: Option<ContextTokenSnapshot>,
 }
@@ -319,15 +340,6 @@ impl RoleTelemetry {
 
     pub fn context(&self) -> Option<&ContextTokenSnapshot> {
         self.context.as_ref()
-    }
-
-    fn observe_profile(&mut self, profile: &ModelProfileRef) {
-        if self.profile.as_ref() == Some(profile) {
-            return;
-        }
-        self.profile = Some(profile.clone());
-        self.response = None;
-        self.context = None;
     }
 }
 
@@ -486,17 +498,42 @@ impl SessionState {
         true
     }
 
+    fn observe_profile(
+        &mut self,
+        role: ModelRole,
+        profile: &ModelProfileRef,
+    ) -> &mut RoleTelemetry {
+        let slot = &mut self.telemetry[role.index()];
+        match &slot.profile {
+            // The first accounting event can arrive after a network attempt.
+            None => slot.profile = Some(profile.clone()),
+            Some(previous) if previous != profile => {
+                self.install_model(role, profile.clone(), None)
+            }
+            Some(_) => {}
+        }
+        &mut self.telemetry[role.index()]
+    }
+
     pub fn install_model(
         &mut self,
         role: ModelRole,
         profile: ModelProfileRef,
         snapshot: Option<ContextTokenSnapshot>,
     ) {
-        self.telemetry[role.index()] = RoleTelemetry {
-            profile: Some(profile),
-            response: None,
-            context: snapshot,
-        };
+        let slot = &mut self.telemetry[role.index()];
+        if slot.profile.as_ref() != Some(&profile) {
+            slot.last_transport = None;
+            if let SessionActivity::ActiveTurn(active) = &mut self.activity
+                && active.role == role
+                && active.current_transport.take().is_some()
+            {
+                active.network_attempt = None;
+            }
+        }
+        slot.profile = Some(profile);
+        slot.response = None;
+        slot.context = snapshot;
     }
 
     pub fn begin_operation(
@@ -661,8 +698,9 @@ impl SessionState {
         {
             return false;
         }
+        active.finish_attempt(&mut self.telemetry);
         active.model_call = Some(call);
-        active.network_attempt = 0;
+        active.network_attempt = Some(1);
         active.network = None;
         active.phase = ActivePhase::Running(TurnTail::Waiting);
         true
@@ -743,6 +781,13 @@ impl SessionState {
 
     pub fn telemetry(&self, role: ModelRole) -> &RoleTelemetry {
         &self.telemetry[role.index()]
+    }
+
+    pub(crate) fn current_transport(&self, role: ModelRole) -> Option<NetworkTransport> {
+        match &self.activity {
+            SessionActivity::ActiveTurn(active) if active.role == role => active.current_transport,
+            _ => None,
+        }
     }
 
     pub fn persistence_error(&self) -> Option<&str> {
@@ -877,7 +922,8 @@ impl SessionState {
             started_at,
             id,
             model_call: None,
-            network_attempt: 0,
+            network_attempt: Some(1),
+            current_transport: None,
             network: None,
             display_turn: None,
             call_header: None,
@@ -919,8 +965,9 @@ impl SessionState {
         if trigger == CompactionTrigger::Manual && kind != OperationKind::ManualCompaction {
             return None;
         }
-        let (model_call, display_turn, call_header) = match &self.activity {
+        let (model_call, display_turn, call_header) = match &mut self.activity {
             SessionActivity::ActiveTurn(active) => {
+                active.finish_attempt(&mut self.telemetry);
                 (active.model_call, active.display_turn, active.call_header)
             }
             _ => (None, None, None),
@@ -931,7 +978,8 @@ impl SessionState {
             started_at,
             id,
             model_call,
-            network_attempt: 0,
+            network_attempt: None,
+            current_transport: None,
             network: None,
             display_turn,
             call_header,
@@ -992,12 +1040,13 @@ impl SessionState {
         if active.id != id
             || !matches!(active.phase, ActivePhase::Running(_))
             || call != active.model_call.unwrap_or(1)
-            || attempt == 0
-            || attempt < active.network_attempt
+            || active
+                .network_attempt
+                .is_none_or(|minimum| attempt < minimum)
         {
             return false;
         }
-        active.network_attempt = attempt;
+        active.network_attempt = Some(attempt);
         true
     }
 
@@ -1006,10 +1055,9 @@ impl SessionState {
         id: TurnId,
         call: usize,
         attempt: usize,
-        transport: zevria_session_api::event::NetworkTransport,
-        status: zevria_session_api::event::NetworkStatus,
+        transport: NetworkTransport,
+        status: NetworkStatus,
     ) -> bool {
-        use zevria_session_api::event::NetworkStatus;
         if !self.accepts_network(id, call, attempt) {
             return false;
         }
@@ -1021,6 +1069,8 @@ impl SessionState {
         {
             active.phase = ActivePhase::Running(TurnTail::Waiting);
         }
+        // The transport outlives the transient warning and stream previews.
+        active.current_transport = Some(transport);
         active.network = if status == NetworkStatus::ProgressResumed {
             None
         } else {
@@ -1035,7 +1085,6 @@ impl SessionState {
     }
 
     pub fn network_message(&self) -> Option<(String, bool)> {
-        use zevria_session_api::event::{NetworkStatus, NetworkTransport};
         let SessionActivity::ActiveTurn(active) = &self.activity else {
             return None;
         };
@@ -1122,6 +1171,8 @@ impl SessionState {
         if let SessionActivity::ActiveTurn(active) = &mut self.activity
             && active.id == id
         {
+            // Retrying names the upcoming attempt, not its transport.
+            active.finish_attempt(&mut self.telemetry);
             active.network = None;
         }
         self.set_tail(
@@ -1151,6 +1202,17 @@ impl SessionState {
             SessionActivity::ActiveTurn(active) => active.id == id,
             SessionActivity::Idle | SessionActivity::Managing(_) => false,
         }
+    }
+
+    pub(crate) fn intermediate(&mut self, id: TurnId) -> bool {
+        if !self.progress(id) {
+            return false;
+        }
+        // A tool-loop response may have no UsageUpdated event.
+        if let SessionActivity::ActiveTurn(active) = &mut self.activity {
+            active.settle_response(&mut self.telemetry);
+        }
+        true
     }
 
     pub fn progress(&mut self, id: TurnId) -> bool {
@@ -1202,14 +1264,18 @@ impl SessionState {
         if !self.accepts_active(id) {
             return false;
         }
-        let slot = &mut self.telemetry[model_role.index()];
-        slot.observe_profile(&profile);
+        let slot = self.observe_profile(model_role, &profile);
         slot.response = Some(ResponseUsageSnapshot {
             profile,
             usage,
             input_token_limit,
             context_window_tokens,
         });
+        if let SessionActivity::ActiveTurn(active) = &mut self.activity
+            && active.role == model_role
+        {
+            active.settle_response(&mut self.telemetry);
+        }
         true
     }
 
@@ -1228,8 +1294,7 @@ impl SessionState {
         {
             *refreshed = Some(snapshot.model_role);
         }
-        let slot = &mut self.telemetry[snapshot.model_role.index()];
-        slot.observe_profile(&snapshot.profile);
+        let slot = self.observe_profile(snapshot.model_role, &snapshot.profile);
         slot.context = Some(snapshot);
         true
     }
@@ -1240,9 +1305,12 @@ impl SessionState {
         if !self.accepts_terminal(id) {
             return None;
         }
-        let kind = match &self.activity {
+        let kind = match &mut self.activity {
             SessionActivity::PendingTurn(pending) => pending.kind,
-            SessionActivity::ActiveTurn(active) if active.id == id => active.kind,
+            SessionActivity::ActiveTurn(active) if active.id == id => {
+                active.finish_attempt(&mut self.telemetry);
+                active.kind
+            }
             SessionActivity::Idle
             | SessionActivity::Managing(_)
             | SessionActivity::ActiveTurn(_) => {
@@ -1757,6 +1825,14 @@ mod tests {
         assert_eq!(build.response().expect("response").profile(), &old);
         assert!(state.telemetry(ModelRole::Plan).context().is_none());
 
+        assert!(state.model_call_started(TURN, 2));
+        assert!(state.network_status(
+            TURN,
+            2,
+            1,
+            NetworkTransport::Http,
+            NetworkStatus::AttemptStarted
+        ));
         let replacement = ModelProfileRef::new("provider-b", "build-b");
         assert!(state.update_usage(
             TURN,
@@ -1774,6 +1850,8 @@ mod tests {
         let build = state.telemetry(ModelRole::Build);
         assert_eq!(build.authoritative_profile(), Some(&replacement));
         assert!(build.context().is_none());
+        assert!(build.last_transport.is_none());
+        assert!(state.current_transport(ModelRole::Build).is_none());
         assert_eq!(
             build.response().expect("new response").limits(),
             (90_000, 120_000)

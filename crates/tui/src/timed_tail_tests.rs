@@ -126,8 +126,11 @@ fn recovery_window_countdown_uses_receipt_time_and_saturates() {
 #[test]
 fn routine_first_attempts_keep_the_ordinary_display_for_each_model_call() {
     use zevria_session_api::event::{NetworkStatus, NetworkTransport};
-    for transport in [NetworkTransport::WebSocket, NetworkTransport::Http] {
-        let mut app = App::new();
+    for (transport, label) in [
+        (NetworkTransport::WebSocket, "WS"),
+        (NetworkTransport::Http, "HTTP"),
+    ] {
+        let mut app = configured_app();
         let now = Instant::now();
         start_at(&mut app, now);
         let status = |call, attempt, status| {
@@ -148,8 +151,19 @@ fn routine_first_attempts_keep_the_ordinary_display_for_each_model_call() {
                 }),
                 now,
             );
-            let waiting = rendered_text(&mut app, 160, 20);
-            assert!(waiting.contains("◌ Turn #1 · 0s"));
+            let waiting = rendered_rows(&mut app, 160, 20);
+            assert!(waiting.iter().any(|row| row.contains("◌ Turn #1 · 0s")));
+            let footer = waiting
+                .iter()
+                .position(|row| row.contains("provider-build/build-model"))
+                .unwrap();
+            let previous = if call == 1 {
+                String::new()
+            } else {
+                format!(" · Last: {label}")
+            };
+            let ordinary = waiting[footer].trim_end().strip_suffix(&previous).unwrap();
+            assert!(ordinary.ends_with("provider-build/build-model"));
             for phase in [
                 NetworkStatus::AttemptStarted,
                 NetworkStatus::Connecting,
@@ -157,7 +171,10 @@ fn routine_first_attempts_keep_the_ordinary_display_for_each_model_call() {
             ] {
                 reduce_at(&mut app, status(call, 1, phase), now);
                 assert!(app.render_parts().network_status.is_none());
-                assert_eq!(rendered_text(&mut app, 160, 20), waiting);
+                let rows = rendered_rows(&mut app, 160, 20);
+                assert_eq!(rows[..footer], waiting[..footer]);
+                assert_eq!(rows[footer + 1..], waiting[footer + 1..]);
+                assert_eq!(rows[footer].trim_end(), format!("{ordinary} · {label}"));
             }
             reduce_at(
                 &mut app,
@@ -165,6 +182,7 @@ fn routine_first_attempts_keep_the_ordinary_display_for_each_model_call() {
                 now,
             );
             let streaming = rendered_text(&mut app, 160, 20);
+            assert!(streaming.contains(&format!("provider-build/build-model · {label}")));
             reduce_at(
                 &mut app,
                 status(call, 1, NetworkStatus::ProgressResumed),
@@ -174,6 +192,10 @@ fn routine_first_attempts_keep_the_ordinary_display_for_each_model_call() {
             if call == 1 {
                 // A prior call's recovery must not make the next call noisy.
                 reduce_at(&mut app, retry_event(2, Duration::ZERO, "offline"), now);
+                assert!(
+                    rendered_text(&mut app, 160, 20)
+                        .contains(&format!("build-model · Last: {label}"))
+                );
                 reduce_at(
                     &mut app,
                     status(call, 2, NetworkStatus::AttemptStarted),
@@ -242,7 +264,7 @@ fn retry_attempts_still_show_transport_phases_and_clear_the_countdown() {
 #[test]
 fn network_warning_preserves_preview_and_rejects_stale_call_attempt_and_turn_statuses() {
     use zevria_session_api::event::NetworkStatus;
-    let mut app = App::new();
+    let mut app = configured_app();
     let now = Instant::now();
     start_at(&mut app, now);
     reduce_at(
@@ -278,6 +300,7 @@ fn network_warning_preserves_preview_and_rejects_stale_call_attempt_and_turn_sta
     );
     let text = rendered_text(&mut app, 160, 20);
     assert!(text.contains("preview stays visible"));
+    assert!(text.contains("build-model · HTTP"));
     assert!(text.contains("No response progress for 30s · automatic retry in 2m 30s"));
     // A coalesced/repeated snapshot is not evidence of classified progress.
     reduce_at(

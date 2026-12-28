@@ -285,10 +285,21 @@ carry controller-computed `will_retry`, not a frontend guess from attempt counts
 a separate retry cycle. `NetworkStatus` reports attempt start, connecting,
 awaiting response, quiet warning, and resumed progress, correlated by turn,
 model-call number, and attempt. These events are presentation metadata, not
-assistant messages or model input. Frontends still track all phases for lifecycle
-and stale-event guards, but hide routine first-attempt start/connect/awaiting
-updates. The TUI keeps its ordinary running/streaming display until a quiet
-warning or retry occurs; each new model call starts quietly again.
+assistant messages or model input. Routine first-attempt phases do not replace
+the ordinary running or streaming text with a network notice.
+
+The TUI and Desktop status bars show the transport beside the model starting
+with the first observed attempt: `WS` for WebSocket or `HTTP` for HTTP, including
+SSE. The label stays visible during streaming. It describes the attempt, not a
+successful handshake or a live connection. During backoff, tool execution,
+compaction and idle time, `Last: WS` or `Last: HTTP` identifies the most recent
+attempt, even if it failed or was cancelled. For example, a fallback shows
+`WS` → `Last: WS` → `HTTP` only when the HTTP attempt starts.
+
+The label is local to the pane, role and provider/model. It starts hidden when
+a session is opened or restored. Prewarming, internal compaction and external
+workers without native network events do not supply a transport. Narrow status
+bars omit the label rather than truncating it.
 
 The TUI uses receipt time and its monotonic presentation clock to derive a live
 countdown in a non-persisted, roleless status block. It has no Assistant header

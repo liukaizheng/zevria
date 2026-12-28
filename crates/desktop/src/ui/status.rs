@@ -31,6 +31,8 @@ const MIN_CHIP_W: f32 = 36.;
 const CHIP_HEIGHT: f32 = 22.;
 const PANEL_COUNT: usize = 3; // jobs, side chat, subtasks, in fit priority order
 const CHIP_INSET: f32 = 6.;
+const MODEL_GAP: f32 = 5.;
+const TIER_INSET: f32 = 5.;
 const CHIP_CONTENT_GAP: f32 = 4.;
 const CHIP_DOT: f32 = 8.;
 
@@ -123,6 +125,7 @@ pub struct StatusLine {
     pub profile: String,
     pub reasoning: Option<String>,
     pub service_tier: Option<String>,
+    pub transport: Option<&'static str>,
     pub cache: Option<CacheStatus>,
     pub context: Option<ContextStatus>,
     pub network: Option<String>,
@@ -196,6 +199,7 @@ impl StatusLine {
                 .map_or_else(|| "No model".into(), ToString::to_string),
             reasoning: snapshot.reasoning.map(|level| level.to_string()),
             service_tier: snapshot.service_tier.map(|tier| tier.to_string()),
+            transport: snapshot.transport_label(),
             cache,
             context,
             network: model.session.network_message().map(|(m, _)| m),
@@ -204,20 +208,45 @@ impl StatusLine {
 
     pub fn model_label(&self) -> String {
         let mut label = self.profile.clone();
-        for setting in self.reasoning.iter().chain(&self.service_tier) {
+        for setting in self
+            .reasoning
+            .as_deref()
+            .into_iter()
+            .chain(self.service_tier.as_deref())
+            .chain(self.transport)
+        {
             label.push_str(" · ");
             label.push_str(setting);
         }
         label
     }
 }
-fn model_segments(status: &StatusLine, cx: &App) -> Div {
+
+fn model_segments(status: &StatusLine, width: Pixels, window: &Window, cx: &App) -> Div {
     let t = palette(cx);
+    let reasoning = status.reasoning.as_ref().map(|level| format!("· {level}"));
+    // The model slot never expands. Keep the full label in the tooltip and
+    // accessibility text even when this optional suffix would cause clipping.
+    let transport = status
+        .transport
+        .map(|label| format!("· {label}"))
+        .filter(|label| {
+            let text = |value: &str| status_text_width(window, value, FontWeight::NORMAL);
+            let mut required = px(2. * (CHIP_INSET + 1.)) + text(&status.profile);
+            if let Some(reasoning) = &reasoning {
+                required += px(MODEL_GAP) + text(reasoning);
+            }
+            if let Some(tier) = &status.service_tier {
+                required += px(MODEL_GAP + 2. * (TIER_INSET + 1.))
+                    + status_text_width(window, tier, FontWeight::MEDIUM);
+            }
+            required + px(MODEL_GAP) + text(label) <= width
+        });
     style::meta()
         .font_weight(FontWeight::NORMAL)
         .flex()
         .items_center()
-        .gap(px(5.))
+        .gap(px(MODEL_GAP))
         .min_w_0()
         .w_full()
         .child(
@@ -229,7 +258,7 @@ fn model_segments(status: &StatusLine, cx: &App) -> Div {
                 .text_color(t.text.secondary)
                 .child(style::observed_text(status.profile.clone())),
         )
-        .when_some(status.reasoning.as_ref(), |row, reasoning| {
+        .when_some(reasoning, |row, reasoning| {
             row.child(
                 div()
                     .id("status-reasoning")
@@ -237,7 +266,7 @@ fn model_segments(status: &StatusLine, cx: &App) -> Div {
                     .flex_shrink_0()
                     .whitespace_nowrap()
                     .text_color(t.text.secondary)
-                    .child(style::observed_text(format!("· {reasoning}"))),
+                    .child(style::observed_text(reasoning)),
             )
         })
         .when_some(status.service_tier.as_ref(), |row, tier| {
@@ -251,11 +280,22 @@ fn model_segments(status: &StatusLine, cx: &App) -> Div {
                     .border_1()
                     .border_color(tones(cx).hairline)
                     .rounded(px(style::RADIUS_S))
-                    .px(px(5.))
+                    .px(px(TIER_INSET))
                     .py(px(1.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(t.text.secondary)
                     .child(style::observed_text(tier.clone())),
+            )
+        })
+        .when_some(transport, |row, label| {
+            row.child(
+                div()
+                    .id("status-transport")
+                    .test_support()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .text_color(t.text.secondary)
+                    .child(style::observed_text(label)),
             )
         })
 }
@@ -992,7 +1032,7 @@ impl DesktopWindow {
         let layout = StatusBarLayout::compute(main_width, &metrics);
         let label = status.model_label();
         let pending_label = next_model.map(|next| format!("Current: {label} · {next}"));
-        let model_segments = model_segments(&status, cx);
+        let model_segments = model_segments(&status, layout.model_w, window, cx);
         let model_slot = div()
             .id("status-model-slot")
             .test_support()
