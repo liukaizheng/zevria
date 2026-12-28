@@ -13,6 +13,12 @@ pub enum SideChatCommand {
         id: SideChatId,
         text: UserPrompt,
     },
+    /// Replace a committed local question (zero-based, excluding inherited history).
+    Edit {
+        id: SideChatId,
+        prompt_ordinal: usize,
+        text: UserPrompt,
+    },
     Cancel {
         id: SideChatId,
     },

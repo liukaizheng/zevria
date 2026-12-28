@@ -75,22 +75,91 @@ fn draft(workspace: &Path, root: &Conversation) -> Conversation {
     side
 }
 fn send(side: &mut Conversation, text: &str) -> anyhow::Result<()> {
-    let request = RequestMetadata::new(RequestBehavior::SideChat);
-    side.commit_anchored(
-        None,
-        vec![
-            TranscriptItem::RequestPrompt {
-                message: Message::user(text),
-                request: request.clone(),
-                references: None,
-            },
-            TranscriptItem::RequestDirective(Box::new(
-                zevria_instructions::RequestDirective::boundary(request),
-            )),
-        ],
-        None,
-    )
+    side.commit_anchored(None, question(text), None)
 }
+fn question(text: &str) -> Vec<TranscriptItem> {
+    let request = RequestMetadata::new(RequestBehavior::SideChat);
+    vec![
+        TranscriptItem::RequestPrompt {
+            message: Message::user(text),
+            request: request.clone(),
+            references: None,
+        },
+        TranscriptItem::RequestDirective(Box::new(
+            zevria_instructions::RequestDirective::boundary(request),
+        )),
+    ]
+}
+
+#[test]
+fn side_chat_prepared_edit_checks_raw_target_and_reopens_only_the_new_suffix() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut parent = root(dir.path());
+    let mut side = draft(dir.path(), &parent);
+    let mut sibling = draft(dir.path(), &parent);
+    send(&mut sibling, "unrelated").unwrap();
+    assert!(side.side_prompt_position(0).is_none());
+    for answer in ["keep", "drop", "discard"] {
+        send(&mut side, "duplicate").unwrap();
+        side.push_completed(TranscriptItem::Message(Message::assistant(answer)))
+            .unwrap();
+    }
+    let before = fs::read_to_string(side.path()).unwrap();
+    let old = side.items().to_vec();
+    let first = side.side_prompt_position(0).unwrap();
+    let middle = side.side_prompt_position(1).unwrap();
+    assert_eq!(middle, first + 3);
+    assert!(side.side_prompt_position(3).is_none());
+    let seed = load_report(side.path()).unwrap().side_seed().unwrap();
+    replace(&mut parent).unwrap();
+    let unchanged = [parent.path(), sibling.path()].map(|p| fs::read(p).unwrap());
+    for index in [0, 3, first - 1, first + 1, first + 2, old.len(), usize::MAX] {
+        assert!(
+            side.commit_anchored(Some(index), question("bad"), None)
+                .is_err()
+        );
+    }
+    for invalid in [
+        vec![],
+        question("missing boundary")[..1].to_vec(),
+        vec![
+            question("bad")[0].clone(),
+            question("mismatched")[1].clone(),
+        ],
+        [question("twice"), question("again")].concat(),
+    ] {
+        assert!(side.commit_anchored(Some(middle), invalid, None).is_err());
+    }
+    archive::FAIL.set("side_edit");
+    assert!(
+        side.commit_anchored(Some(middle), question("failed"), None)
+            .is_err()
+    );
+    assert_eq!(archive::FAIL.get(), "");
+    assert_eq!(fs::read_to_string(side.path()).unwrap(), before);
+    assert_eq!(side.items(), old);
+    side.commit_anchored(Some(middle), question("edited"), None)
+        .unwrap();
+    let after = fs::read_to_string(side.path()).unwrap();
+    assert_eq!(before.lines().next(), after.lines().next());
+    assert!(!after.contains("secret"));
+    assert_eq!(side.items().range(..middle), old[..middle].to_vec());
+    assert_eq!(side.replay().unwrap().instructions.side_prompt_count(), 2);
+    assert_eq!(side.items(), seed.reopen(side.path()).unwrap().items());
+    assert_eq!(
+        side.model_input(),
+        model_input(load_report(side.path()).unwrap().items())
+    );
+    side.commit_anchored(Some(first), question("new first"), None)
+        .unwrap();
+    send(&mut side, "continue").unwrap();
+    assert_eq!(side.items(), load(side.path()).unwrap());
+    assert_eq!(
+        unchanged,
+        [parent.path(), sibling.path()].map(|p| fs::read(p).unwrap())
+    );
+}
+
 fn replace(root: &mut Conversation) -> anyhow::Result<()> {
     root.commit_anchored(
         Some(2),

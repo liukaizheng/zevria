@@ -298,22 +298,29 @@ async fn side_submit_is_rejected_when_the_supervisor_is_missing_or_closed() {
             None
         };
         let id = SideChatId::random();
-        runtime.send(SessionCommand::Control(ControlCommand::SideChat(
+        for command in [
             SideChatCommand::Submit {
                 id,
                 text: "side question".into(),
             },
-        )));
-        let event = runtime
-            .until(|event| matches!(event, SessionEvent::SideChat(_)))
-            .await;
-        assert_eq!(
-            event,
-            SessionEvent::SideChat(SideChatEvent::SubmitRejected {
+            SideChatCommand::Edit {
                 id,
-                error: "Side Chat is unavailable for this session".into(),
-            })
-        );
+                prompt_ordinal: 0,
+                text: "side edit".into(),
+            },
+        ] {
+            runtime.send(SessionCommand::Control(ControlCommand::SideChat(command)));
+            let event = runtime
+                .until(|event| matches!(event, SessionEvent::SideChat(_)))
+                .await;
+            assert_eq!(
+                event,
+                SessionEvent::SideChat(SideChatEvent::SubmitRejected {
+                    id,
+                    error: "Side Chat is unavailable for this session".into(),
+                })
+            );
+        }
         if let Some(call) = active {
             let turn = call.turn.id;
             answer(call, "parent answer");

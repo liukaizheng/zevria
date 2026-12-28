@@ -153,6 +153,47 @@ pub(crate) fn dispatch_turn_action(
     }
 }
 
+/// Route an interactive command after the owning pane has staged its draft.
+pub(crate) fn dispatch_session_command(
+    views: &mut SessionViews,
+    commands: &UnboundedSender<SessionCommand>,
+    engine_done: &mut bool,
+    command: SessionCommand,
+) -> anyhow::Result<()> {
+    use zevria_session_api::{ControlCommand, ManagementCommand, SideChatCommand};
+    match command {
+        SessionCommand::Manage(ManagementCommand::SetMode { request_id, mode }) => {
+            views.send_mode_selection(commands, request_id, mode);
+        }
+        command @ SessionCommand::Turn(_) => {
+            dispatch_turn_action(views, commands, engine_done, UiAction::Session(command))?;
+        }
+        command @ SessionCommand::Control(ControlCommand::SideChat(
+            SideChatCommand::Edit { .. } | SideChatCommand::Submit { .. },
+        )) => {
+            // These controls own staged input just like root turn submissions.
+            // Stay in the UI so disconnect settlement can restore that input.
+            if *engine_done || commands.send(command).is_err() {
+                *engine_done = true;
+                views.engine_disconnected();
+            }
+        }
+        command @ SessionCommand::Control(ControlCommand::CancelTurn { .. }) => {
+            if commands.send(command).is_err() {
+                if !views.workspace.root.has_pending_prompt() {
+                    anyhow::bail!("the session engine stopped before accepting cancellation");
+                }
+                *engine_done = true;
+                views.engine_disconnected();
+            }
+        }
+        command => commands.send(command).map_err(|_| {
+            anyhow::anyhow!("the session engine stopped before accepting the command")
+        })?,
+    }
+    Ok(())
+}
+
 type TargetPreflight =
     dyn Fn(&Path, zevria_foundation::SessionMode) -> Result<(), String> + Send + Sync;
 
@@ -368,25 +409,7 @@ pub async fn run_ui(
                             }
                         }
                         Some(UiAction::Session(command)) => {
-                            use zevria_session_api::{ControlCommand, ManagementCommand};
-                            match command {
-                                SessionCommand::Manage(ManagementCommand::SetMode { request_id, mode }) => {
-                                    views.send_mode_selection(commands, request_id, mode);
-                                }
-                                command @ SessionCommand::Turn(_) => {
-                                    dispatch_turn_action(views, commands, &mut engine_done, UiAction::Session(command))?;
-                                }
-                                command @ SessionCommand::Control(ControlCommand::CancelTurn { .. }) => {
-                                    if commands.send(command).is_err() {
-                                        if !views.workspace.root.has_pending_prompt() {
-                                            anyhow::bail!("the session engine stopped before accepting cancellation");
-                                        }
-                                        engine_done = true;
-                                        views.engine_disconnected();
-                                    }
-                                }
-                                command => commands.send(command).map_err(|_| anyhow::anyhow!("the session engine stopped before accepting the command"))?,
-                            }
+                            dispatch_session_command(views, commands, &mut engine_done, command)?;
                         }
                         Some(UiAction::Copy { text }) => copy_to_clipboard(&text)?,
                         Some(UiAction::RunCommand(command)) => {

@@ -79,6 +79,22 @@ async fn side_chat_reuses_responses_affinity_on_a_separate_websocket() {
         )
         .await;
 
+        let edited = receive_json(&mut side).await;
+        assert_eq!(
+            wire_request_properties(&edited),
+            wire_request_properties(&fork)
+        );
+        assert!(edited.get("previous_response_id").is_none());
+        let rewritten = edited["input"].as_array().unwrap();
+        assert!(rewritten.starts_with(&prefix));
+        assert!(edited["input"].to_string().contains("revised question"));
+        assert!(!edited["input"].to_string().contains("side answer"));
+        send_json(
+            &mut side,
+            completed_event("resp_edit", "msg_edit", "new answer"),
+        )
+        .await;
+
         // Same isolated fork with only a file attachment added. Neither
         // declarations nor any message before the last may change.
         let mut quoted = accept().await;
@@ -152,6 +168,19 @@ async fn side_chat_reuses_responses_affinity_on_a_separate_websocket() {
             ])
             .collect();
         side.complete(fork, discard_updates()).await.unwrap();
+
+        // The engine resets only the edited router after committing the cut.
+        side.reset();
+        let revised = Message::user("revised question");
+        let mut edit = initial.request();
+        edit.input = inherited
+            .into_iter()
+            .chain([
+                ModelRequestItem::RequestInstruction(&boundary),
+                ModelRequestItem::message(&revised),
+            ])
+            .collect();
+        side.complete(edit, discard_updates()).await.unwrap();
 
         let mut quoted = router(SIDE).with_prompt_cache_session_id(ROOT);
         let prompt = zevria_transcript::TranscriptItem::RequestPrompt {

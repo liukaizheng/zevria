@@ -722,7 +722,7 @@ impl DesktopWindow {
         if self.cancel_file(window, cx) {
             return;
         }
-        if self.restore_expanded_side_chat(cx) {
+        if self.cancel_focused_side_recall(window, cx) || self.restore_expanded_side_chat(cx) {
             return;
         }
         if self.stop_side_if_focused(true, window, cx) {

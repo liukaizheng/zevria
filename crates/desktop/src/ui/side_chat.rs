@@ -140,7 +140,7 @@ pub(super) struct SideChatPanelView {
     selected: Option<(SlotId, SideChatId)>,
     pub(super) input: Option<Entity<TextareaState>>,
     last_synced_draft: String,
-    last_queue_edit_generation: u64,
+    last_draft_focus_generation: u64,
     pub(super) queue_expanded: bool,
     pub(super) focus: Option<FocusHandle>,
     transcripts: std::collections::HashMap<(SlotId, SideChatId), Entity<TranscriptView>>,
@@ -170,9 +170,9 @@ impl DesktopWindow {
         self.side_ui
             .transcripts
             .retain(|&(slot, id), _| controller.has_side_chat(slot, id));
-        let queue_edit_changed =
-            self.side_ui.last_queue_edit_generation != controller.side_queue_edit_generation;
-        self.side_ui.last_queue_edit_generation = controller.side_queue_edit_generation;
+        let focus_requested =
+            self.side_ui.last_draft_focus_generation != controller.side_draft_focus_generation;
+        self.side_ui.last_draft_focus_generation = controller.side_draft_focus_generation;
         if selected == self.side_ui.selected {
             if let (Some((_, id)), Some(input)) = (selected, self.side_ui.input.as_ref())
                 && let Some(pane) = controller
@@ -185,8 +185,8 @@ impl DesktopWindow {
                     self.side_ui.queue_expanded = false;
                 }
                 let draft = pane.draft.clone();
-                if queue_edit_changed || input.read(cx).value().as_ref() != draft {
-                    if !queue_edit_changed
+                if focus_requested || input.read(cx).value().as_ref() != draft {
+                    if !focus_requested
                         && self.side_ui.last_synced_draft == draft
                         && textarea_is_composing(input, window, cx)
                     {
@@ -195,10 +195,10 @@ impl DesktopWindow {
                     let end = draft.len();
                     self.side_ui.last_synced_draft.clone_from(&draft);
                     let focus_input =
-                        queue_edit_changed && self.panels(cx).active(super::layout::Pane::Side);
+                        focus_requested && self.panels(cx).active(super::layout::Pane::Side);
                     input.update(cx, |input, cx| {
                         input.set_value(draft, window, cx);
-                        if queue_edit_changed {
+                        if focus_requested {
                             input.set_selected_range(end..end, cx);
                             if focus_input {
                                 input.focus(window, cx);
@@ -262,7 +262,9 @@ impl DesktopWindow {
             &input,
             window,
             move |this, input, event: &InputEvent, window, cx| {
-                if this.controller.read(cx).active_slot_id() != Some(slot) {
+                if this.side_ui.selected != Some((slot, id))
+                    || this.controller.read(cx).active_slot_id() != Some(slot)
+                {
                     return;
                 }
                 match event {
@@ -320,21 +322,28 @@ impl DesktopWindow {
             .as_ref()
             .map(|input| input.read(cx).value().to_string())
             .unwrap_or_default();
-        if let Some(path) = zevria_presentation::file_view::open_command(&draft) {
+        let controller = self.controller.read(cx);
+        let Some(pane) = controller
+            .model()
+            .side_chats
+            .iter()
+            .find(|pane| pane.descriptor.id == id)
+        else {
+            return;
+        };
+        if pane.edit.is_awaiting_acceptance() {
+            return;
+        }
+        let prev_queue_len = pane.queue.len();
+        if pane.edit.is_none()
+            && let Some(path) = zevria_presentation::file_view::open_command(&draft)
+        {
             if self.open_workspace_file(Some(id), path.map(str::to_owned), window, cx) {
                 self.controller
                     .update(cx, |c, cx| c.update_side_draft(id, String::new(), cx));
             }
             return;
         }
-        let prev_queue_len = self
-            .controller
-            .read(cx)
-            .model()
-            .side_chats
-            .iter()
-            .find(|pane| pane.descriptor.id == id)
-            .map_or(0, |pane| pane.queue.len());
         self.controller.update(cx, |c, cx| {
             if c.model()
                 .side_chats
@@ -470,6 +479,26 @@ impl DesktopWindow {
         }
     }
 
+    pub(super) fn cancel_focused_side_recall(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((slot, id)) = self.side_ui.selected else {
+            return false;
+        };
+        if !self
+            .side_ui
+            .focus
+            .as_ref()
+            .is_some_and(|focus| focus.contains_focused(window, cx))
+        {
+            return false;
+        }
+        self.controller
+            .update(cx, |c, cx| c.cancel_side_recall(slot, id, cx))
+    }
+
     pub(super) fn stop_side_if_focused(
         &mut self,
         close_if_idle: bool,
@@ -563,9 +592,12 @@ impl DesktopWindow {
         let queue_mode = current.is_some_and(|pane| pane.is_queue_mode());
         let can_send_queued = current.is_some_and(|pane| pane.can_send_queued_now());
         let can_edit_queued = current.is_some_and(|pane| pane.can_edit_queued());
-        let recovery = current.is_some_and(|pane| !pane.draft_slot.recovery().is_empty());
+        let editing = current.is_some_and(|pane| pane.edit.is_active());
+        let awaiting = current.is_some_and(|pane| pane.edit.is_awaiting_acceptance());
+        let recovery =
+            !editing && current.is_some_and(|pane| !pane.draft_slot.recovery().is_empty());
         let draft_empty = current.is_none_or(|pane| pane.draft_is_empty());
-        let editable = current.is_some() && !capturing;
+        let editable = current.is_some() && !capturing && !awaiting;
         let empty =
             current.is_none_or(|pane| pane.draft.trim().is_empty() && pane.draft_images.is_empty());
         let queue_paused = current.and_then(|pane| pane.queue.paused());
@@ -842,7 +874,7 @@ impl DesktopWindow {
                     false,
                     can_send_queued,
                     can_edit_queued,
-                    capturing,
+                    capturing || editing,
                     move |this, _, cx| {
                         this.controller.update(cx, |c, cx| {
                             c.send_side_queued_now(id, cx);
@@ -880,14 +912,16 @@ impl DesktopWindow {
                         .child(tray),
                 );
             }
-            let send_label = if empty && can_send_queued {
+            let send_label = if editing {
+                "Resend"
+            } else if empty && can_send_queued {
                 "Send queued"
             } else if queue_mode {
                 "Queue"
             } else {
                 "Send"
             };
-            let send_disabled = capturing || (empty && !can_send_queued);
+            let send_disabled = !editable || (empty && !can_send_queued);
             let send_role = if !empty || can_send_queued {
                 ButtonRole::NeutralPrimary
             } else {
@@ -905,6 +939,24 @@ impl DesktopWindow {
                     this.send_side_draft(id, window, cx);
                 }));
             let mut trailing = div().flex().items_center().gap(px(style::SPACE_S));
+            if editing
+                && !awaiting
+                && let Some((slot, id)) = self.side_ui.selected
+            {
+                trailing = trailing.child(
+                    Button::new("side-cancel-edit")
+                        .ghost()
+                        .small()
+                        .label("Cancel")
+                        .tooltip("Cancel edit (Esc)")
+                        .disabled(!editable)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.controller.update(cx, |c, cx| {
+                                c.cancel_side_recall(slot, id, cx);
+                            });
+                        })),
+                );
+            }
             if recovery {
                 trailing = trailing.child(
                     Button::new("side-recover-draft")

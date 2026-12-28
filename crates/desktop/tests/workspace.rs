@@ -912,10 +912,11 @@ mod transcript_edits {
                 else {
                     panic!("{literal}{suffix} should still route as a literal prompt");
                 };
-                let mut expected = vec![PromptBlock::Text(format!("{literal}{suffix}"))];
+                let mut expected = Vec::new();
                 if !remove_image {
                     expected.push(PromptBlock::Image(attachment.clone()));
                 }
+                expected.push(PromptBlock::Text(format!("{literal}{suffix}")));
                 assert!(matches!(
                     *command,
                     SessionCommand::Turn(TurnCommand::EditTranscript(TranscriptEdit {

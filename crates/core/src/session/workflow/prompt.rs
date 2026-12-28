@@ -189,12 +189,16 @@ impl<P: ModelProvider> SessionEngine<P> {
         target: &TranscriptEditTarget,
     ) -> Result<usize, String> {
         match target {
-            TranscriptEditTarget::PromptOrdinal(prompt_ordinal) => self
-                .conversation
-                .prompt_position(*prompt_ordinal)
-                .ok_or_else(|| {
+            TranscriptEditTarget::PromptOrdinal(prompt_ordinal) => {
+                let position = if self.side_chat.is_some() {
+                    self.conversation.side_prompt_position(*prompt_ordinal)
+                } else {
+                    self.conversation.prompt_position(*prompt_ordinal)
+                };
+                position.ok_or_else(|| {
                     format!("the edited prompt #{prompt_ordinal} is not in the session history")
-                }),
+                })
+            }
             TranscriptEditTarget::EnsembleRun(run_id) => self
                 .conversation
                 .ensemble_start_position(run_id)

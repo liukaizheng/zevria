@@ -397,6 +397,35 @@ impl Conversation {
     ) -> anyhow::Result<()> {
         #[cfg(feature = "test-support")]
         crate::replay_probe::record(|counts| counts.proposals += 1);
+        // Never clamp a fork target to a metadata boundary or carry root
+        // metadata across it. Admission measured exactly this prefix.
+        if let Some(index) = index
+            && self.writer.header.scope == super::disk::Scope::SideChat
+        {
+            anyhow::ensure!(
+                index >= self.writer.header.local_start()
+                    && matches!(
+                        self.items.view().get(index),
+                        Some(TranscriptItem::RequestPrompt { .. })
+                    ),
+                "Side Chat edits require a committed local question"
+            );
+            anyhow::ensure!(
+                mode.is_none()
+                    && matches!(
+                        records.as_slice(),
+                        [
+                            TranscriptItem::RequestPrompt { .. },
+                            TranscriptItem::RequestDirective(_)
+                        ]
+                    ),
+                "Side Chat edits require one replacement question and its request boundary"
+            );
+            let mut items = self.items.prefix(index);
+            items.commit(records);
+            let replay = crate::validate_session_replay(&items)?;
+            return self.persist_prepared_change(PreparedChange { items, replay });
+        }
         let end = index
             .unwrap_or(self.items.len())
             .max(self.leading_metadata_len());
@@ -407,10 +436,6 @@ impl Conversation {
         if mode.is_some() {
             self.ensure_metadata_writable()?;
         }
-        anyhow::ensure!(
-            index.is_none() || self.writer.header.scope != super::disk::Scope::SideChat,
-            "Side Chat cannot edit inherited history"
-        );
         if index.is_none() {
             let prefix = self.replay()?.clone();
             if let Some(mode) =
@@ -721,6 +746,21 @@ impl Conversation {
             .filter(|(_, item)| is_prompt_item(item))
             .nth(ordinal)?;
         Some(index)
+    }
+
+    /// Resolve a pane-local ordinal to an absolute index in the validated fork.
+    pub fn side_prompt_position(&self, ordinal: usize) -> Option<usize> {
+        if self.writer.header.scope != super::disk::Scope::SideChat {
+            return None;
+        }
+        let start = self.writer.header.local_start();
+        self.items()
+            .range(start..)
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| matches!(item, TranscriptItem::RequestPrompt { .. }))
+            .nth(ordinal)
+            .map(|(offset, _)| start + offset)
     }
 
     pub fn leading_metadata_len(&self) -> usize {

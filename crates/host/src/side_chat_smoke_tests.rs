@@ -170,7 +170,7 @@ async fn side_chat_busy_fork_keeps_the_responses_prefix_and_restores_without_the
     .unwrap();
     let (sender, mut requests) = mpsc::unbounded_channel();
     let server = tokio::spawn(async move {
-        for index in 0..6 {
+        for index in 0..10 {
             let (stream, _) = listener.accept().await.unwrap();
             tokio::spawn(read_request(stream, sender.clone(), index));
         }
@@ -416,7 +416,106 @@ async fn side_chat_busy_fork_keeps_the_responses_prefix_and_restores_without_the
         .reply
         .send(vec![answer("msg_restored_side", "Resumed independently.")])
         .unwrap();
-    side_completed(&mut events, id).await;
+    side_settled_idle(&mut events, id).await;
+    side(
+        &resumed.running,
+        SideChatCommand::Submit {
+            id,
+            text: "Discard later question".into(),
+        },
+    );
+    next_request(&mut requests)
+        .await
+        .reply
+        .send(vec![answer("msg_discard", "Discard later answer")])
+        .unwrap();
+    side_settled_idle(&mut events, id).await;
+    side(
+        &resumed.running,
+        SideChatCommand::Edit {
+            id,
+            prompt_ordinal: 1,
+            text: "New second question".into(),
+        },
+    );
+    let edited = next_request(&mut requests).await;
+    let edited_input = edited.body["input"].as_array().unwrap();
+    assert!(edited_input.starts_with(&input[..input.len() - 2]));
+    let body = edited.body["input"].to_string();
+    assert!(body.contains("New second question") && body.contains("read-only marker"));
+    assert!(!body.contains("Resumed independently") && !body.contains("Discard later"));
+    assert_eq!(
+        body.matches("Selected &lt;/side_chat_selection&gt; quote")
+            .count(),
+        1
+    );
+    assert_eq!(
+        edited.body["prompt_cache_key"],
+        first.body["prompt_cache_key"]
+    );
+    edited
+        .reply
+        .send(vec![answer("msg_revised", "New second answer")])
+        .unwrap();
+    side_settled_idle(&mut events, id).await;
+    side(&resumed.running, SideChatCommand::Close { id });
+    side_event(
+        &mut events,
+        |e| matches!(e, SideChatEvent::Unloaded { id: unloaded } if *unloaded == id),
+    )
+    .await;
+    side(
+        &resumed.running,
+        SideChatCommand::Submit {
+            id,
+            text: "Continue edited history".into(),
+        },
+    );
+    let follow = next_request(&mut requests).await;
+    let body = follow.body["input"].to_string();
+    assert!(body.contains("New second answer") && !body.contains("Discard later"));
+    follow
+        .reply
+        .send(vec![answer("msg_follow", "Follow-up")])
+        .unwrap();
+    side_settled_idle(&mut events, id).await;
+    side(&resumed.running, SideChatCommand::Close { id });
+    side_event(
+        &mut events,
+        |e| matches!(e, SideChatEvent::Unloaded { id: unloaded } if *unloaded == id),
+    )
+    .await;
+    side(
+        &resumed.running,
+        SideChatCommand::Edit {
+            id,
+            prompt_ordinal: 0,
+            text: "New first question".into(),
+        },
+    );
+    let initial = next_request(&mut requests).await;
+    assert!(
+        initial.body["input"]
+            .as_array()
+            .unwrap()
+            .starts_with(parent_input)
+    );
+    let body = initial.body["input"].to_string();
+    assert_eq!(
+        body.matches("Selected &lt;/side_chat_selection&gt; quote")
+            .count(),
+        1
+    );
+    assert!(body.contains("New first question") && !body.contains("read-only marker"));
+    assert!(!body.contains("Independent question") && !body.contains("New second"));
+    initial
+        .reply
+        .send(vec![answer("msg_first", "Replaced first answer")])
+        .unwrap();
+    side_settled_idle(&mut events, id).await;
+    let edited = transcript::load_report(&side_path).unwrap();
+    assert_eq!(edited.items().first(), saved.first());
+    assert_eq!(edited.replay().instructions.side_prompt_count(), 1);
     drop(events);
     resumed.running.shutdown().await.unwrap();
     server.abort();
@@ -500,6 +599,26 @@ async fn side_chat_zero_turn_fork_supports_close_reopen_and_enforces_slot_capaci
     reopened
         .reply
         .send(vec![answer("msg_z2", "Reopened answer.")])
+        .unwrap();
+    side_completed(&mut events, zero_id).await;
+
+    side(
+        &root.running,
+        SideChatCommand::Edit {
+            id: zero_id,
+            prompt_ordinal: 0,
+            text: "First with no inherited turns".into(),
+        },
+    );
+    let edited = next_request(&mut requests).await;
+    assert!(
+        !edited.body["input"]
+            .to_string()
+            .contains("Zero-turn answer 1.")
+    );
+    edited
+        .reply
+        .send(vec![answer("msg_z3", "Edited zero-turn answer")])
         .unwrap();
     side_completed(&mut events, zero_id).await;
 

@@ -11,7 +11,11 @@ impl App {
         if self.composer.is_paste_pending() {
             return None;
         }
-        if zevria_presentation::file_view::open_command(self.composer.text()).is_some() {
+        let editing_side =
+            matches!(self.model.scope(), PaneScope::SideChat { .. }) && !self.edit.is_none();
+        if !editing_side
+            && zevria_presentation::file_view::open_command(self.composer.text()).is_some()
+        {
             self.show_quotes(true);
             return None;
         }
@@ -34,10 +38,27 @@ impl App {
             return self.submit_worker();
         }
         if let PaneScope::SideChat { id, role } = self.model.scope() {
-            if self.side_starting {
+            if self.side_starting || self.engine_stopped {
                 return None;
             }
             let text = self.composer.prompt();
+            if editing_side {
+                let recall = self.edit.recalling()?;
+                let command = self.model.edit_side_question(
+                    recall.target.clone(),
+                    recall.target_index,
+                    recall.target_block?,
+                    text,
+                )?;
+                self.after_admission();
+                self.edit.stage_submission();
+                self.stage_draft();
+                return Some(UiAction::Session(
+                    zevria_session_api::SessionCommand::Control(
+                        zevria_session_api::ControlCommand::SideChat(command),
+                    ),
+                ));
+            }
             let mode = if role == ModelRole::Plan {
                 SessionMode::Plan
             } else {

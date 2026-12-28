@@ -2,8 +2,8 @@
 use super::*;
 use crate::ui::{selection::SelectionPane, side_chat::compute_side_chat_layout};
 use gpui_kit::{
-    EntityInputHandler as _, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PlatformInput, base::TextSelection, point, test::ClickOptions,
+    EntityInputHandler as _, Focusable as _, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PlatformInput, base::TextSelection, point, test::ClickOptions,
 };
 use zevria_content::PromptImage;
 use zevria_foundation::{
@@ -155,6 +155,94 @@ fn side_turn(id: SideChatId, turn: TurnEvent) -> E {
         id,
         event: Box::new(E::Turn(turn)),
     })
+}
+
+#[gpui_kit::test]
+fn side_chat_edit_is_pane_local_and_waits_for_acceptance(cx: &mut TestAppContext) {
+    let (window, view, controller, mut receiver) = setup(cx);
+    let id = SideChatId::random();
+    event(&controller, created(id, "new side".into(), true), cx);
+    let start = |n, text: &str| TurnEvent::Started {
+        turn_id: TurnId::new(n),
+        mode: SessionMode::Build,
+        message: Message::user(text),
+        references: Vec::new(),
+        file_selections: Default::default(),
+    };
+    event(&controller, side_turn(id, start(1, "question")), cx);
+    event(
+        &controller,
+        side_turn(
+            id,
+            TurnEvent::Completed {
+                turn_id: TurnId::new(1),
+                message: Message::assistant("answer"),
+                attempt_id: None,
+            },
+        ),
+        cx,
+    );
+    event(&controller, E::Turn(start(2, "parent running")), cx);
+    interact(window, cx, |window, cx| window.input("unsent", cx));
+    interact(window, cx, |window, cx| window.click("edit-prompt", cx));
+    interact(window, cx, |window, cx| {
+        assert!(window.find("prompt-editing-badge").visible());
+        assert_eq!(window.find("side-send").label(), Some("Resend"));
+        let input = view.read(cx).side_ui.input.as_ref().unwrap();
+        assert_eq!(input.read(cx).value().as_ref(), "question");
+        assert!(input.focus_handle(cx).is_focused(window));
+        window.press("escape", cx);
+    });
+    controller.read_with(cx, |c, _| {
+        assert_eq!(c.model().side_chats[0].draft, "unsent");
+        assert!(c.model().root.is_busy());
+    });
+    interact(window, cx, |window, cx| window.click("edit-prompt", cx));
+    interact(window, cx, |window, cx| {
+        assert!(window.find("prompt-editing-badge").visible());
+        window.input(" revised", cx);
+    });
+    controller.read_with(cx, |c, _| {
+        let pane = &c.model().side_chats[0];
+        assert_eq!(pane.draft, "question revised");
+        assert!(pane.can_begin_edit());
+    });
+    interact(window, cx, |window, cx| window.press("enter", cx));
+    let expected = SessionCommand::Control(ControlCommand::SideChat(SideChatCommand::Edit {
+        id,
+        prompt_ordinal: 0,
+        text: "question revised".into(),
+    }));
+    assert_eq!(receiver.try_recv().unwrap(), expected);
+    controller.update(cx, |c, cx| {
+        c.update_side_draft(id, "locked".into(), cx);
+        c.submit_side_chat(id, cx);
+        assert!(c.image_attachment_target(Some(id)).is_none());
+        let pane = &c.model().side_chats[0];
+        assert!(pane.edit.is_awaiting_acceptance());
+        assert_eq!(pane.draft, "question revised");
+        assert_eq!(pane.model.conversation.history().len(), 2);
+        assert!(pane.queue.is_empty());
+    });
+    assert!(receiver.try_recv().is_err());
+    event(
+        &controller,
+        E::SideChat(SideChatEvent::SubmitRejected {
+            id,
+            error: "busy".into(),
+        }),
+        cx,
+    );
+    interact(window, cx, |window, cx| window.click("side-send", cx));
+    assert_eq!(receiver.try_recv().unwrap(), expected);
+    event(&controller, side_turn(id, start(3, "question revised")), cx);
+    controller.read_with(cx, |c, _| {
+        let pane = &c.model().side_chats[0];
+        assert!(pane.edit.is_none() && pane.draft_is_empty() && pane.is_queue_mode());
+        assert_eq!(pane.descriptor.turn_count, 1);
+        assert_eq!(pane.model.conversation.history().len(), 1);
+        assert!(c.model().root.is_busy());
+    });
 }
 
 fn pixel() -> PromptImage {
@@ -1122,6 +1210,88 @@ fn side_answer_actions_and_reference_preview_are_available_only_in_the_correct_p
             window.find(("copy-side-reference", 0usize)).label(),
             Some("Copied")
         );
+    });
+}
+
+#[gpui_kit::test]
+fn side_chat_image_results_belong_to_one_draft_across_recall_switch_cancel_and_accept(
+    cx: &mut TestAppContext,
+) {
+    let (_, _, controller, mut receiver) = setup(cx);
+    let id = SideChatId::random();
+    event(&controller, created(id, "side".into(), false), cx);
+    let start = |n, text: &str| {
+        side_turn(
+            id,
+            TurnEvent::Started {
+                turn_id: TurnId::new(n),
+                mode: SessionMode::Build,
+                message: Message::user(text),
+                file_selections: Default::default(),
+                references: vec![],
+            },
+        )
+    };
+    for (n, text) in [(1, "A"), (2, "B")] {
+        event(&controller, start(n, text), cx);
+        event(
+            &controller,
+            side_turn(
+                id,
+                TurnEvent::Completed {
+                    turn_id: TurnId::new(n),
+                    message: Message::assistant("reply"),
+                    attempt_id: None,
+                },
+            ),
+            cx,
+        );
+    }
+    controller.update(cx, |c, cx| {
+        let slot = c.active_slot_id().unwrap();
+        let history = &c.model().side_chats[0].model.conversation;
+        let source = |index| {
+            (
+                index,
+                history
+                    .selection_identity(history.message_recall_selection(index).unwrap())
+                    .unwrap(),
+            )
+        };
+        let (a, b) = (source(0), source(2));
+        c.update_side_draft(id, "original".into(), cx);
+        let original = c.image_attachment_target(Some(id)).unwrap();
+        assert!(c.recall_side_prompt(slot, id, a, cx));
+        c.finish_image_attachment(original, Ok(vec![pixel()]), cx);
+        assert!(c.model().side_chats[0].draft_images.is_empty());
+        let first = c.image_attachment_target(Some(id)).unwrap();
+        assert!(c.recall_side_prompt(slot, id, b, cx));
+        c.finish_image_attachment(first, Ok(vec![pixel()]), cx);
+        c.finish_image_attachment(first, Err("stale error".into()), cx);
+        assert!(c.model().side_chats[0].draft_images.is_empty());
+        assert!(c.model().side_chats[0].error.is_none());
+        let second = c.image_attachment_target(Some(id)).unwrap();
+        assert!(c.cancel_side_recall(slot, id, cx));
+        c.finish_image_attachment(second, Ok(vec![pixel()]), cx);
+        assert_eq!(c.model().side_chats[0].draft, "original");
+        assert!(c.model().side_chats[0].draft_images.is_empty());
+        assert!(c.recall_side_prompt(slot, id, a, cx));
+        let current = c.image_attachment_target(Some(id)).unwrap();
+        c.update_side_draft(id, "revised A".into(), cx);
+        c.finish_image_attachment(first, Ok(vec![pixel()]), cx);
+        c.finish_image_attachment(current, Ok(vec![pixel()]), cx);
+        assert_eq!(c.model().side_chats[0].draft_images, [pixel()]);
+        let late = c.image_attachment_target(Some(id)).unwrap();
+        c.submit_side_chat(id, cx);
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(SessionCommand::Control(ControlCommand::SideChat(
+                SideChatCommand::Edit { .. }
+            )))
+        ));
+        c.fixture_event(start(3, "revised A"), cx);
+        c.finish_image_attachment(late, Ok(vec![pixel()]), cx);
+        assert!(c.model().side_chats[0].draft_is_empty());
     });
 }
 

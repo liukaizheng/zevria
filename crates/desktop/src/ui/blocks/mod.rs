@@ -736,23 +736,38 @@ impl BlockView {
 
     fn editable_prompt_source(&self, cx: &App) -> Option<(usize, PresentationBlockId)> {
         self.data.source.filter(|&source| {
-            self.side_chat.is_none()
-                && matches!(
-                    self.data.kind,
-                    BlockKind::Prompt {
-                        preparing: false,
-                        ..
-                    }
-                )
-                && self.controller.read(cx).is_prompt_editable(source)
+            matches!(
+                self.data.kind,
+                BlockKind::Prompt {
+                    preparing: false,
+                    ..
+                }
+            ) && match self.side_chat {
+                None => self.controller.read(cx).is_prompt_editable(source),
+                Some(id) => self.source_slot.is_some_and(|slot| {
+                    self.controller.read(cx).side_edit_state(slot, id).0
+                        && self.target_model(cx).is_some_and(|model| {
+                            let history = &model.conversation;
+                            history
+                                .selection_for_identity(source.0, source.1)
+                                .and_then(|selection| history.recallable_selection(selection))
+                                .is_some_and(|(prompt, _)| !prompt.is_blank())
+                        })
+                }),
+            }
         })
     }
 
     fn is_active_edit_target(&self, cx: &App) -> bool {
-        self.side_chat.is_none()
-            && matches!(self.data.kind, BlockKind::Prompt { .. })
+        matches!(self.data.kind, BlockKind::Prompt { .. })
             && self.data.source.is_some_and(|(index, _)| {
-                self.controller.read(cx).active_edit_history_index() == Some(index)
+                let controller = self.controller.read(cx);
+                match self.side_chat {
+                    Some(id) => self
+                        .source_slot
+                        .is_some_and(|slot| controller.side_edit_state(slot, id).1 == Some(index)),
+                    None => controller.active_edit_history_index() == Some(index),
+                }
             })
     }
 
@@ -799,12 +814,20 @@ impl BlockView {
             && let Some(source) = self.editable_prompt_source(cx)
         {
             let controller = self.controller.clone();
+            let side = self.side_chat;
+            let source_slot = self.source_slot;
             actions = actions.child(
                 style::icon_button("edit-prompt", Lucide::Pencil, "Edit and resend")
                     .track_focus(&self.action_focus[EDIT_PROMPT_ACTION])
                     .on_click(move |_, _, cx| {
                         controller.update(cx, |controller, cx| {
-                            controller.recall_prompt(source, cx);
+                            if let Some(id) = side {
+                                if let Some(slot) = source_slot {
+                                    controller.recall_side_prompt(slot, id, source, cx);
+                                }
+                            } else {
+                                controller.recall_prompt(source, cx);
+                            }
                         });
                     }),
             );

@@ -320,6 +320,15 @@ impl SessionViews {
             self.workspace.controls.set_question(None);
         }
         self.workspace.root.engine_disconnected();
+        for pane in &mut self.side_threads {
+            if pane.app.is_busy() {
+                pane.descriptor.status = SideChatStatus::Failed;
+                pane.app.update_side_chat_status(pane.descriptor.status);
+                pane.app
+                    .stop_side_with_error("The session engine stopped.".into());
+            }
+            pane.app.engine_disconnected();
+        }
         self.settle_subtasks();
         self.refresh_subtasks();
     }
@@ -1860,11 +1869,12 @@ impl SessionViews {
                     ) {
                         pane.app.side_chat_started_or_settled();
                     }
-                    if matches!(*event, SessionEvent::Turn(TurnEvent::Started { .. })) {
-                        pane.descriptor.turn_count += 1;
+                    let started = matches!(*event, SessionEvent::Turn(TurnEvent::Started { .. }));
+                    pane.app.reduce(*event);
+                    if started && let Some(turn) = pane.app.side_model().session.display_turn() {
+                        pane.descriptor.turn_count = turn.0;
                         pane.descriptor.status = SideChatStatus::Running;
                     }
-                    pane.app.reduce(*event);
                 }
                 SideChatEvent::Status { status, .. } => pane.descriptor.status = status,
                 SideChatEvent::Unloaded { .. } => pane.descriptor.status = SideChatStatus::Idle,
@@ -2470,6 +2480,201 @@ mod side_chat_tests {
         views.handle_event(Event::Paste("/si".into()));
         let action = views.handle_event(key(KeyCode::Enter));
         apply_empty_side_chat_creation(&mut views, action);
+    }
+
+    #[test]
+    fn side_chat_block_edit_restores_images_and_quotes_on_closed_command_channel() {
+        use zevria_content::{PromptBlock, PromptImage, UserPrompt};
+        use zevria_presentation::conversation::Selection;
+        let image = PromptBlock::Image(PromptImage::from_rgba(1, 1, &[4, 5, 6, 255]).unwrap());
+        for blocks in [
+            vec![image.clone()],
+            vec![
+                PromptBlock::Text("before".into()),
+                image,
+                PromptBlock::Text("after".into()),
+            ],
+        ] {
+            let mut views = SessionViews::new(App::new(), PathBuf::from("."));
+            let id = SideChatId::random();
+            let mut files = zevria_foundation::FileSelections::default();
+            files
+                .push(zevria_foundation::FileSelectionReference {
+                    path: "lib.rs".into(),
+                    start_line: 1,
+                    end_line: 1,
+                    start_column: None,
+                    end_column: None,
+                    excerpt: "line".into(),
+                })
+                .unwrap();
+            let prompt = UserPrompt::new(blocks)
+                .unwrap()
+                .with_file_selections(files.clone());
+            let message = prompt.to_message();
+            let references =
+                zevria_transcript::ReferencedPrompt::with_files(&message, vec![], None, files)
+                    .unwrap();
+            let mut desc = descriptor(id, SessionMode::Build);
+            desc.turn_count = 1;
+            views.restore_side_chat(
+                desc,
+                None,
+                vec![TranscriptItem::RequestPrompt {
+                    message,
+                    references,
+                    request: zevria_foundation::RequestMetadata::new(
+                        zevria_foundation::RequestBehavior::SideChat,
+                    ),
+                }],
+            );
+            views.open_side(id);
+            views.visible_app_mut().select_for_test(Some(Selection {
+                history_index: 0,
+                content_index: prompt.blocks().len() / 2,
+            }));
+            views.handle_event(ctrl(KeyCode::Char('e')));
+            let Some(UiAction::Session(command)) = views.handle_event(ctrl(KeyCode::Enter)) else {
+                panic!("expected an edit command");
+            };
+            assert_eq!(
+                command,
+                SessionCommand::Control(ControlCommand::SideChat(SideChatCommand::Edit {
+                    id,
+                    prompt_ordinal: 0,
+                    text: prompt.clone()
+                }))
+            );
+            assert!(views.visible_app().is_busy());
+            assert!(views.visible_app().prompt_for_test().is_blank());
+            let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
+            drop(receiver);
+            let mut engine_done = false;
+            crate::runtime::dispatch_session_command(
+                &mut views,
+                &commands,
+                &mut engine_done,
+                command,
+            )
+            .unwrap();
+            assert!(engine_done);
+            assert_eq!(views.visible_app().prompt_for_test(), prompt);
+            assert!(!views.visible_app().is_busy());
+            assert_eq!(
+                views.visible_app().recalled_edit_target(),
+                Some(&zevria_session_api::TranscriptEditTarget::PromptOrdinal(0))
+            );
+        }
+    }
+
+    #[test]
+    fn side_chat_edit_retries_a_local_ordinal_without_parsing_commands() {
+        use zevria_foundation::message::Message;
+        use zevria_presentation::conversation::Selection;
+        let mut views = SessionViews::new(App::new(), PathBuf::from("."));
+        let id = SideChatId::random();
+        let mut desc = descriptor(id, SessionMode::Plan);
+        desc.turn_count = 3;
+        desc.inherited_turn_count = 5;
+        views.restore_side_chat(
+            desc,
+            Some("immutable excerpt".into()),
+            ["A", "/file", "C"]
+                .into_iter()
+                .flat_map(|text| {
+                    [
+                        TranscriptItem::Message(Message::user(text)),
+                        TranscriptItem::Message(Message::assistant(format!("reply to {text}"))),
+                    ]
+                })
+                .collect(),
+        );
+        let start = |turn_id, text: &str| TurnEvent::Started {
+            turn_id,
+            mode: SessionMode::Plan,
+            message: Message::user(text),
+            references: vec![],
+            file_selections: Default::default(),
+        };
+        views.apply(SessionEvent::Turn(start(TurnId::new(7), "parent")));
+        views.open_side(id);
+        views.handle_event(key(KeyCode::Char('i')));
+        views.handle_event(Event::Paste("original draft".into()));
+        views.handle_event(key(KeyCode::Esc));
+        let recall = |views: &mut SessionViews| {
+            views
+                .visible_app_mut()
+                .select_message_for_test(Some(Selection {
+                    history_index: 2,
+                    content_index: 0,
+                }));
+            assert!(views.visible_app().can_recall_selected());
+            views.handle_event(ctrl(KeyCode::Char('e')));
+            assert_eq!(views.visible_app().input().trim(), "/file");
+        };
+        recall(&mut views);
+        views.handle_event(key(KeyCode::Esc));
+        assert_eq!(views.visible_app().input(), "original draft");
+        recall(&mut views);
+        views.handle_event(Event::Paste(" $literal @side:example".into()));
+        let revised = views.visible_app().input().to_owned();
+        let send = |views: &mut SessionViews| {
+            let Some(UiAction::Session(SessionCommand::Control(ControlCommand::SideChat(
+                SideChatCommand::Edit {
+                    id: thread,
+                    prompt_ordinal: 1,
+                    text,
+                },
+            )))) = views.handle_event(ctrl(KeyCode::Enter))
+            else {
+                panic!("missing local edit")
+            };
+            assert_eq!(thread, id);
+            assert_eq!(text.text_projection(), revised);
+            assert_eq!(views.side_threads[0].descriptor.turn_count, 3);
+            // A cancellation notice may follow the three unchanged turns.
+            let history = &views.visible_app().side_model().conversation;
+            assert_eq!(history.turn_starts(true).len(), 3);
+            assert!(history.message_recall_selection(4).is_some());
+        };
+        send(&mut views);
+        views.apply(SessionEvent::SideChat(SideChatEvent::SubmitRejected {
+            id,
+            error: "busy".into(),
+        }));
+        assert_eq!(views.visible_app().input(), revised);
+        views.handle_event(key(KeyCode::Char('i')));
+        send(&mut views);
+        let side = |turn| {
+            SessionEvent::SideChat(SideChatEvent::Session {
+                id,
+                event: Box::new(SessionEvent::Turn(turn)),
+            })
+        };
+        views.apply(side(TurnEvent::Cancelled {
+            turn_id: TurnId::new(8),
+        }));
+        assert_eq!(views.visible_app().input(), revised);
+        views.handle_event(key(KeyCode::Char('i')));
+        send(&mut views);
+        views.apply(side(start(TurnId::new(9), &revised)));
+        views.apply(SessionEvent::SideChat(SideChatEvent::SubmitRejected {
+            id,
+            error: "duplicate".into(),
+        }));
+        assert!(views.visible_app().is_busy());
+        assert_eq!(views.side_threads[0].descriptor.turn_count, 2);
+        assert_eq!(
+            views
+                .visible_app()
+                .side_model()
+                .conversation
+                .history()
+                .len(),
+            3
+        );
+        assert!(views.visible_app().input().is_empty());
+        assert!(views.root().is_busy());
     }
 
     #[test]

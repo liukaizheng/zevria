@@ -269,6 +269,8 @@ pub(super) fn replace<T>(
     replace: impl FnOnce() -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
     if old.scope != Scope::Root {
+        #[cfg(test)]
+        fail("side_edit")?;
         return replace();
     }
     let path = &canonical_root(path)?;

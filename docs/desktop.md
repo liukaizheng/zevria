@@ -649,6 +649,19 @@ leading divider to resize it. If a main-chat file has temporarily replaced
 Side Chat, toggling Side Chat brings it straight back. Changing or closing the
 branch that opened a file ends that viewer instead of redirecting its quotes.
 
+On a question you sent in an idle branch, choose **Edit and resend** beside
+Copy. The first question is editable too; the inherited history, quote banner,
+answers and unsent previews are not. The composer recalls the whole question,
+including images and file quotes. Switching tabs keeps each edit separate.
+**Cancel** or `Esc` in that pane restores the draft from before recall.
+
+**Resend** (or `Enter`) locks the edit until the engine accepts it. Only then
+does the new question replace the original and everything after it in this
+branch. If rejected or stopped before acceptance, the edit is available to
+retry; stopping after acceptance keeps the new question. The parent can be
+running throughout. Edits never enter or resume a paused queue. `↑` outside
+recall is for unsent queued follow-ups only.
+
 ### Jobs: inspect and control shell commands
 
 The root status bar shows a **Jobs** chip when the session has background jobs,

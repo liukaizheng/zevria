@@ -631,6 +631,14 @@ to copy it. You can also copy text using your terminal and choose `p` in the
 Side Chat list (`/side --clip`). Inside a Side Chat, `m` quotes into the main
 draft and `Ctrl+O` returns to the main pane.
 
+In an idle Side Chat, choose **Edit and resend** beside Copy or press `Ctrl+E`
+on a selected question or block in the terminal. You can edit any question you
+sent in that thread, including the first. `Esc` restores your draft. Only when
+the engine accepts the edit does it replace that question and the rest of the
+thread. The parent, other threads and previously submitted quotes stay intact.
+New `@side` references use the revised answers. Edits bypass the queue; Desktop
+`↑` still recalls only unsent follow-ups, and terminal Side Chats have no queue.
+
 Each saved thread stores its frozen settings, a reference to the safe parent
 prefix, and its own messages. **Back up `.zevria/sessions/<id>.jsonl` and the
 whole `.zevria/side-chats/<id>/` directory together**, including `snapshots/`.

@@ -528,12 +528,14 @@ impl TranscriptView {
     }
 
     fn sync_prompt_edit_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.side.is_some() {
-            return;
-        }
         let controller = self.controller.read(cx);
-        let can_edit = controller.can_begin_transcript_edit();
-        let target = controller.active_edit_history_index();
+        let (can_edit, target) = match self.side {
+            Some((slot, id)) => controller.side_edit_state(slot, id),
+            None => (
+                controller.can_begin_transcript_edit(),
+                controller.active_edit_history_index(),
+            ),
+        };
         let eligibility_changed =
             std::mem::replace(&mut self.pane.can_edit_prompts, can_edit) != can_edit;
         let previous_target = std::mem::replace(&mut self.pane.editing_target, target);

@@ -186,6 +186,17 @@ the local suffix. Reopening verifies the header and reduces the latest local
 commits. A failed incremental reduction runs independent full validation to
 preserve error precedence and report the original file, line and event.
 
+Side Chat recall addresses a zero-based local `RequestPrompt`, not a display
+row or an inherited prompt. The supervisor routes edits through the same
+single-writer engine and permit as submissions, with the fork's mode, Side Chat
+behavior and no nested references. The engine measures the retained prefix;
+only a replacement question with its request boundary can atomically rewrite
+the local suffix. The ZT3 header, frozen prefix and cache affinity stay fixed.
+The first question carries the original excerpt. Only the edited engine drops
+its provider continuation. `TurnEvent::Started` commits the display cut and
+new turn count. Existing references are snapshots; subsequent references use
+the revised committed answers. Edits never enter the Desktop follow-up queue.
+
 Appending does not change a root generation. Under the workspace lease, a
 per-root gate serializes first child publication and root replacement. Child
 headers are authoritative. Before replacing a referenced root, publish its

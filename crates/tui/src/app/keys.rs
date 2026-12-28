@@ -1002,6 +1002,7 @@ impl App {
             saved_input,
             target,
             target_index: selection.history_index,
+            target_block: self.model.conversation.selection_identity(selection),
         }) {
             return false;
         }

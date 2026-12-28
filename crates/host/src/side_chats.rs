@@ -21,7 +21,8 @@ use zevria_model::models::SessionModels;
 use zevria_provider::{ProviderRouter, ResolvedModelProfile};
 use zevria_session_api::{
     ControlCommand, SessionCommand, SessionEvent, SessionEventSender, SessionUpdate,
-    SideChatCommand, SideChatEvent, TurnCommand, TurnEvent, session_event_channel,
+    SideChatCommand, SideChatEvent, TranscriptEdit, TranscriptEditReplacement,
+    TranscriptEditTarget, TurnCommand, TurnEvent, session_event_channel,
 };
 use zevria_transcript::{
     SideChatFork, TranscriptItem, TranscriptLoadOutcome, TranscriptWriter, transcript,
@@ -66,7 +67,7 @@ struct Live {
     active: Arc<Mutex<Option<OwnedSemaphorePermit>>>,
     closing: bool,
     /// Receiver closed before its actor finished tearing down the writer.
-    reopen_prompt: Option<UserPrompt>,
+    reopen_submission: Option<SideChatCommand>,
 }
 
 pub(crate) type Restore = (RestoredSideChat, Arc<TranscriptLoadOutcome>);
@@ -236,7 +237,7 @@ pub(crate) async fn run(
                 let Some(id) = task_ids.remove(&task) else { continue; };
                 let Some(thread) = threads.get_mut(&id) else { continue; };
                 // Dropping Live also drops the actor's last permit on unwind.
-                let retry = thread.live.take().and_then(|live| live.reopen_prompt);
+                let retry = thread.live.take().and_then(|live| live.reopen_submission);
                 // Drop restored local records on close. Keep only the exact
                 // validated generation/cut shared by the root and siblings.
                 thread.history=match &thread.history {
@@ -254,7 +255,7 @@ pub(crate) async fn run(
                     let _ = emit(&events, &stop, SideChatEvent::Failed { id, error: "The Side Chat stopped unexpectedly. Submit again to reopen it.".into() }).await;
                     continue;
                 }
-                let Some(text) = retry else {
+                let Some(submission) = retry else {
                     if !failed {
                         // Emit Unloaded only after `live` is cleared so an immediate
                         // reopen sees a settled thread instead of `live.closing`.
@@ -262,7 +263,7 @@ pub(crate) async fn run(
                     }
                     continue;
                 };
-                SideChatCommand::Submit { id, text }
+                submission
             }
             result = forks.join_next_with_id(), if !forks.is_empty() => {
                 let (task, (request_id, prompt, result)) = match result {
@@ -311,7 +312,8 @@ pub(crate) async fn run(
                 });
                 fork_requests.insert(task.id(), correlation);
             }
-            SideChatCommand::Submit { id, text } => {
+            submission
+            @ (SideChatCommand::Submit { id, .. } | SideChatCommand::Edit { id, .. }) => {
                 let Some(thread) = threads.get_mut(&id) else {
                     reject_submit(&events, &stop, id, "This Side Chat no longer exists.").await;
                     continue;
@@ -327,14 +329,14 @@ pub(crate) async fn run(
                         .await;
                         continue;
                     }
-                    if live.reopen_prompt.is_some() || live.active.lock().unwrap().is_some() {
+                    if live.reopen_submission.is_some() || live.active.lock().unwrap().is_some() {
                         reject_submit(&events, &stop, id, "This Side Chat is already answering.")
                             .await;
                         continue;
                     }
                     if live.commands.is_closed() {
                         // Wait for the old actor to release its transcript writer.
-                        live.reopen_prompt = Some(text);
+                        live.reopen_submission = Some(submission);
                         continue;
                     }
                 }
@@ -348,11 +350,29 @@ pub(crate) async fn run(
                     .await;
                     continue;
                 };
-                let submission = SessionCommand::Turn(TurnCommand::Submit {
-                    text,
-                    mode: thread.fork.origin.forked_mode,
-                    behavior: zevria_foundation::RequestBehavior::SideChat,
-                    references: Vec::new(),
+                let mode = thread.fork.origin.forked_mode;
+                let behavior = zevria_foundation::RequestBehavior::SideChat;
+                let submission = SessionCommand::Turn(match submission {
+                    SideChatCommand::Submit { text, .. } => TurnCommand::Submit {
+                        text,
+                        mode,
+                        behavior,
+                        references: Vec::new(),
+                    },
+                    SideChatCommand::Edit {
+                        prompt_ordinal,
+                        text,
+                        ..
+                    } => TurnCommand::EditTranscript(TranscriptEdit {
+                        target: TranscriptEditTarget::PromptOrdinal(prompt_ordinal),
+                        replacement: TranscriptEditReplacement::Message {
+                            text,
+                            mode,
+                            behavior,
+                            references: Vec::new(),
+                        },
+                    }),
+                    _ => unreachable!(),
                 });
                 let admitted = if let Some(live) = thread.live.as_mut() {
                     // The relay releases under the same lock, including a fast rejection.
@@ -382,7 +402,7 @@ pub(crate) async fn run(
                         commands,
                         active,
                         closing: false,
-                        reopen_prompt: None,
+                        reopen_submission: None,
                     });
                     true
                 };
@@ -392,7 +412,7 @@ pub(crate) async fn run(
             }
             SideChatCommand::Cancel { id } => {
                 if let Some(live) = threads.get_mut(&id).and_then(|thread| thread.live.as_mut()) {
-                    let cancelled_pending = live.reopen_prompt.take().is_some();
+                    let cancelled_pending = live.reopen_submission.take().is_some();
                     let _ =
                         live.commands
                             .send(SessionCommand::Control(ControlCommand::CancelTurn {
@@ -412,7 +432,7 @@ pub(crate) async fn run(
             SideChatCommand::Close { id } => {
                 if let Some(live) = threads.get_mut(&id).and_then(|thread| thread.live.as_mut()) {
                     live.closing = true;
-                    let discarded = live.reopen_prompt.take().is_some();
+                    let discarded = live.reopen_submission.take().is_some();
                     let _ = live
                         .commands
                         .send(SessionCommand::Control(ControlCommand::Shutdown));

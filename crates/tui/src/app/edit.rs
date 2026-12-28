@@ -7,6 +7,7 @@ pub(crate) struct RecallEdit {
     pub(crate) saved_input: crate::composer::ComposerDraft,
     pub(crate) target: TranscriptEditTarget,
     pub(crate) target_index: usize,
+    pub(crate) target_block: Option<zevria_presentation::blocks::PresentationBlockId>,
 }
 
 #[derive(Debug, Default)]
@@ -47,7 +48,6 @@ impl EditState {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn recalling(&self) -> Option<&RecallEdit> {
         match self {
             Self::Recalling(edit) => Some(edit),
@@ -118,6 +118,7 @@ mod tests {
             },
             target: target.clone(),
             target_index: 2,
+            target_block: None,
         }));
         assert_eq!(state.stage_submission(), Some(target));
         assert!(state.is_awaiting_acceptance());

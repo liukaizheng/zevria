@@ -142,6 +142,16 @@ locks before acknowledgement; root prompt-like follow-ups can instead enter a lo
 queue. A hidden Ready Plan admits only direct, exact-version message or `$skill`
 revision feedback from an idle root composer; queueing and other work stay blocked.
 
+In an idle Side Chat, select one of your submitted questions with `v`, or
+enter block selection within it, and press `Ctrl+E`. This recalls the entire
+question, including images and file quotes. The first question is eligible;
+inherited context, the excerpt, responses and pending previews are not.
+`Esc` restores the previous draft. Submit the revision as usual: leading `/`
+and `$` are literal, and the terminal does not queue Side Chat messages.
+Only acceptance replaces the question and the following turns in this branch.
+Rejection or cancellation before acceptance leaves the edited draft available
+for another try. A busy parent or sibling does not prevent editing.
+
 ## Pane chrome
 
 The top row identifies the visible pane. The root shows the workspace path and

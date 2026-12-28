@@ -684,7 +684,7 @@ async fn side_chat_wire_preserves_signed_anthropic_prefix() {
     }
     let server = tokio::spawn(async move {
         let mut bodies = Vec::new();
-        for index in 0..4 {
+        for index in 0..5 {
             let (mut stream, _) = listener.accept().await.unwrap();
             bodies.push(receive_http_json(&mut stream).await.body);
             let reply = if index == 0 {
@@ -744,17 +744,21 @@ async fn side_chat_wire_preserves_signed_anthropic_prefix() {
         text: impl Into<zevria_content::UserPrompt>,
         behavior: RequestBehavior,
     ) {
+        run(
+            engine,
+            TurnCommand::Submit {
+                text: text.into(),
+                mode: SessionMode::Build,
+                behavior,
+                references: Vec::new(),
+            },
+        )
+        .await;
+    }
+    async fn run(engine: &mut SessionEngine<ProviderRouter>, command: TurnCommand) {
         let (events, mut updates) = zevria_session_api::session_event_channel(128);
         engine
-            .handle_command(
-                SessionCommand::Turn(TurnCommand::Submit {
-                    text: text.into(),
-                    mode: SessionMode::Build,
-                    behavior,
-                    references: Vec::new(),
-                }),
-                &events,
-            )
+            .handle_command(SessionCommand::Turn(command), &events)
             .await
             .unwrap();
         let mut completed = false;
@@ -837,6 +841,7 @@ async fn side_chat_wire_preserves_signed_anthropic_prefix() {
         .with_compaction_policy(policy.clone())
         .build()
         .unwrap();
+        let quoted = !files.is_empty();
         submit(
             &mut side,
             zevria_content::UserPrompt::from("Independent Side Chat question")
@@ -844,6 +849,24 @@ async fn side_chat_wire_preserves_signed_anthropic_prefix() {
             RequestBehavior::SideChat,
         )
         .await;
+        if quoted {
+            use zevria_session_api::{
+                TranscriptEdit, TranscriptEditReplacement, TranscriptEditTarget,
+            };
+            run(
+                &mut side,
+                TurnCommand::EditTranscript(TranscriptEdit {
+                    target: TranscriptEditTarget::PromptOrdinal(0),
+                    replacement: TranscriptEditReplacement::Message {
+                        text: "Revised Side Chat question".into(),
+                        mode: SessionMode::Build,
+                        behavior: RequestBehavior::SideChat,
+                        references: vec![],
+                    },
+                }),
+            )
+            .await;
+        }
     }
     let bodies = server.await.unwrap();
     let (root, side, quoted) = (&bodies[1], &bodies[2], &bodies[3]);
@@ -859,6 +882,23 @@ async fn side_chat_wire_preserves_signed_anthropic_prefix() {
     assert_eq!(
         root["messages"].as_array().unwrap()[..prefix_len],
         side["messages"].as_array().unwrap()[..prefix_len]
+    );
+    let revised = &bodies[4];
+    assert_eq!(
+        side["messages"].as_array().unwrap()[..prefix_len],
+        revised["messages"].as_array().unwrap()[..prefix_len]
+    );
+    assert_eq!(revised["system"], side["system"]);
+    assert_eq!(revised["tools"], side["tools"]);
+    assert!(
+        revised["messages"]
+            .to_string()
+            .contains("Revised Side Chat question")
+    );
+    assert!(
+        !revised["messages"]
+            .to_string()
+            .contains("Independent Side Chat question")
     );
     assert!(side["messages"].to_string().contains("original signature"));
     assert!(

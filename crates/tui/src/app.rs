@@ -223,7 +223,10 @@ impl App {
     }
     pub(crate) fn stop_side_with_error(&mut self, error: String) {
         self.side_starting = false;
+        self.view.capture_conversation_anchor();
+        self.view.invalidate_rendered_geometry();
         self.model.stop_side_turn();
+        self.edit.reject();
         self.restore_rejected_draft();
         self.side_error = Some(error);
     }
@@ -891,7 +894,15 @@ impl App {
             edit_draft: editable,
             submit_work: work,
             queue_work,
-            edit_transcript: management,
+            edit_transcript: if matches!(self.model.scope(), PaneScope::SideChat { .. }) {
+                work.and(if self.edit.is_none() {
+                    Ok(())
+                } else {
+                    Err(RecallActive)
+                })
+            } else {
+                management
+            },
             manage_session: management,
         }
     }

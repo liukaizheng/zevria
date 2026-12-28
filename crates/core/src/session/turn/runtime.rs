@@ -629,7 +629,7 @@ impl CommandRouter<'_> {
                             error: unavailable.into(),
                         })
                     }
-                    Some(SideChatCommand::Submit { id, .. }) => {
+                    Some(SideChatCommand::Submit { id, .. } | SideChatCommand::Edit { id, .. }) => {
                         Some(SideChatEvent::SubmitRejected {
                             id,
                             error: unavailable.into(),

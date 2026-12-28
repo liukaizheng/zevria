@@ -92,6 +92,155 @@ async fn submit_edit_replaces_the_message_and_rewrites_the_transcript() {
 }
 
 #[tokio::test]
+async fn side_chat_edit_rejects_before_commit_and_keeps_an_accepted_provider_failure() {
+    use zevria_foundation::{RequestBehavior, SideChatId, SideChatOrigin};
+    use zevria_session_api::{TranscriptEdit, TranscriptEditReplacement, TranscriptEditTarget};
+    use zevria_transcript::{Conversation, SideChatFork, transcript};
+    let dir = tempfile::tempdir().unwrap();
+    let mut parent = Conversation::new(
+        TranscriptWriter::allocate(&transcript::sessions_dir(dir.path())).unwrap(),
+    );
+    parent
+        .commit_anchored(
+            None,
+            vec![TranscriptItem::Message(Message::user("inherited"))],
+            None,
+        )
+        .unwrap();
+    let id = SideChatId::random();
+    let fork = SideChatFork {
+        origin: SideChatOrigin {
+            version: 1,
+            id,
+            parent_session_id: parent.session_id().into(),
+            title: "original".into(),
+            forked_mode: SessionMode::Plan,
+            forked_model_role: ModelRole::Plan,
+            forked_profile: test_profile(),
+            forked_reasoning: zevria_foundation::ReasoningLevel::Medium,
+            forked_service_tier: None,
+            inherited_turn_count: 1,
+            quoted_excerpt: Some("fixed selection".into()),
+        },
+        instructions: "fixed".into(),
+        initial_tools: Default::default(),
+        skills_enabled: false,
+    };
+    let seed = parent.parent_prefix().unwrap().bind(&fork, None).unwrap();
+    let writer = TranscriptWriter::allocate_with_id(
+        &transcript::side_chats_dir(dir.path(), parent.session_id()),
+        &id.to_string(),
+    )
+    .unwrap();
+    let mut engine = SessionEngine::builder(
+        ScriptedProvider::new([
+            Ok(Message::assistant("old answer")),
+            Err(anyhow::anyhow!("provider failed")),
+        ]),
+        RegistryBuilder::new().build(),
+        test_policies(),
+        writer,
+        Arc::new(SkillCatalog::default()),
+    )
+    .unwrap()
+    .with_fork(&seed)
+    .unwrap()
+    .with_read_only_side_chat(crate::SideChatReadOnlyConfig {
+        quoted_excerpt: fork.origin.quoted_excerpt,
+        skills_enabled: false,
+        mode: SessionMode::Plan,
+        instructions: fork.instructions.into(),
+        frozen_tools: Arc::new(fork.initial_tools),
+        mcp_tools: None,
+        mcp: None,
+    })
+    .with_compaction_policy(test_compaction_policy(4000, 95, 0))
+    .build()
+    .unwrap();
+    let (events, mut receiver) = session_event_channel(256);
+    let behavior = RequestBehavior::SideChat;
+    let mode = SessionMode::Plan;
+    engine
+        .handle_command(
+            SessionCommand::Turn(TurnCommand::Submit {
+                text: "initial".into(),
+                behavior,
+                mode,
+                references: vec![],
+            }),
+            &events,
+        )
+        .await
+        .unwrap();
+    let _ = collect_events(&mut receiver).await;
+    let original = engine.conversation.items().to_vec();
+    assert_eq!(engine.conversation.side_prompt_position(0), Some(3));
+    let resets = engine.provider.resets;
+    let edit = |n, mode, behavior, text| {
+        SessionCommand::Turn(TurnCommand::EditTranscript(TranscriptEdit {
+            target: TranscriptEditTarget::PromptOrdinal(n),
+            replacement: TranscriptEditReplacement::Message {
+                text,
+                mode,
+                behavior,
+                references: vec![],
+            },
+        }))
+    };
+    for invalid in [
+        edit(1, mode, behavior, "no target".into()),
+        edit(0, mode, RequestBehavior::Standard, "wrong intent".into()),
+        edit(0, SessionMode::Build, behavior, "wrong mode".into()),
+        edit(0, mode, behavior, "too large ".repeat(10_000).into()),
+    ] {
+        engine.handle_command(invalid, &events).await.unwrap();
+        let updates = collect_events(&mut receiver).await;
+        assert!(
+            updates
+                .iter()
+                .any(|event| matches!(event, SessionEvent::Turn(TurnEvent::Rejected { .. }))),
+            "{updates:?}"
+        );
+        assert_eq!(engine.conversation.items(), original);
+        assert_eq!(
+            transcript::load(engine.conversation.path()).unwrap(),
+            original
+        );
+        assert_eq!(engine.provider.resets, resets);
+    }
+    engine
+        .handle_command(edit(0, mode, behavior, "replaced".into()), &events)
+        .await
+        .unwrap();
+    let updates = collect_events(&mut receiver).await;
+    assert!(
+        updates
+            .iter()
+            .any(|event| matches!(event, SessionEvent::Turn(TurnEvent::Started { .. }))),
+        "{updates:?}"
+    );
+    assert!(
+        updates
+            .iter()
+            .any(|event| matches!(event, SessionEvent::Turn(TurnEvent::Failed { .. }))),
+        "{updates:?}"
+    );
+    assert!(engine.provider.resets > resets);
+    let local = engine.conversation.side_prompt_position(0).unwrap();
+    assert!(
+        matches!(engine.conversation.items().get(local), Some(TranscriptItem::RequestPrompt { message, references: Some(r), .. }) if message == &Message::user("replaced") && r.quoted_excerpt() == Some("fixed selection"))
+    );
+    assert_eq!(
+        transcript::load(engine.conversation.path()).unwrap(),
+        engine.conversation.items()
+    );
+    assert!(!engine.conversation.items().iter().any(|item| matches!(
+        item,
+        TranscriptItem::Plan(_) | TranscriptItem::Compaction(_)
+    )));
+}
+
+#[tokio::test]
 async fn edit_references_survive_acceptance_and_replay_and_invalidate_the_old_fork() {
     use zevria_foundation::{RequestBehavior, SideChatId, SideChatReferenceAttachment};
     use zevria_session_api::{TranscriptEditReplacement, TranscriptEditTarget};

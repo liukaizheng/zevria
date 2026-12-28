@@ -61,6 +61,7 @@ struct PendingSideChatDraft {
 pub(crate) struct ImageAttachmentTarget {
     slot: SlotId,
     side: Option<SideChatId>,
+    draft_epoch: u64,
 }
 
 // Check the incoming batch during decoding and the combined draft on delivery:
@@ -160,7 +161,7 @@ pub struct SessionController {
     pub(crate) active_switch_generation: u64,
     pub(crate) main_draft_focus_generation: u64,
     pub(crate) queue_edit_generation: u64,
-    pub(crate) side_queue_edit_generation: u64,
+    pub(crate) side_draft_focus_generation: u64,
     pub recall_generation: u64,
     capturing_dialog: bool,
     pending_quit: bool,
@@ -211,7 +212,7 @@ impl SessionController {
             active_switch_generation: 0,
             main_draft_focus_generation: 0,
             queue_edit_generation: 0,
-            side_queue_edit_generation: 0,
+            side_draft_focus_generation: 0,
             recall_generation: 0,
             capturing_dialog: false,
             pending_quit: false,
@@ -353,9 +354,89 @@ impl SessionController {
         else {
             return;
         };
+        if let Some(origin) = &mut slot.recalled_origin {
+            origin.text_changed(&text);
+        }
         slot.draft = text;
         slot.draft_generation += 1;
         self.dispatch_active_job_continuation(cx);
+    }
+
+    fn side_editor_available(&self, slot: SlotId, id: SideChatId) -> bool {
+        self.active_slot == Some(slot)
+            && !self.capturing_dialog()
+            && self.active().is_some_and(|slot| {
+                let controls = &slot.model.controls;
+                slot.phase == Phase::Live
+                    && controls.side_chat_open
+                    && controls.selected_side_chat == Some(id)
+                    && controls.selected_child.is_none()
+                    && controls.question.is_none()
+                    && !controls.models.is_open()
+                    && slot.model.root.workflow.dialog().is_none()
+            })
+    }
+
+    pub fn side_edit_state(&self, slot: SlotId, id: SideChatId) -> (bool, Option<usize>) {
+        if !self.side_editor_available(slot, id) {
+            return (false, None);
+        }
+        self.model()
+            .side_chats
+            .iter()
+            .find(|pane| pane.descriptor.id == id)
+            .map(|pane| (pane.can_begin_edit(), pane.edit.active_target_index()))
+            .unwrap_or_default()
+    }
+
+    fn side_editor_mut(
+        &mut self,
+        slot: SlotId,
+        id: SideChatId,
+    ) -> Option<&mut zevria_presentation::side_chats::SideChatPane> {
+        if !self.side_editor_available(slot, id) {
+            return None;
+        }
+        self.active_mut()?
+            .model
+            .side_chats
+            .iter_mut()
+            .find(|pane| pane.descriptor.id == id)
+    }
+
+    pub fn recall_side_prompt(
+        &mut self,
+        slot: SlotId,
+        id: SideChatId,
+        (index, block): (usize, PresentationBlockId),
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(pane) = self.side_editor_mut(slot, id) else {
+            return false;
+        };
+        if !pane.recall(index, block) {
+            return false;
+        }
+        self.side_draft_focus_generation = self.side_draft_focus_generation.wrapping_add(1);
+        cx.notify();
+        true
+    }
+
+    pub fn cancel_side_recall(
+        &mut self,
+        slot: SlotId,
+        id: SideChatId,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(pane) = self.side_editor_mut(slot, id) else {
+            return false;
+        };
+        if !pane.cancel_recall() {
+            return false;
+        }
+        self.side_draft_focus_generation = self.side_draft_focus_generation.wrapping_add(1);
+        cx.notify();
+        true
     }
 
     pub fn can_begin_transcript_edit(&self) -> bool {
@@ -481,28 +562,40 @@ impl SessionController {
         &self,
         side: Option<SideChatId>,
     ) -> Option<ImageAttachmentTarget> {
-        let slot = self.active()?;
-        (!self.capturing_dialog() && Self::can_attach_images(slot, side)).then_some(
-            ImageAttachmentTarget {
-                slot: slot.id,
-                side,
-            },
-        )
+        if self.capturing_dialog() {
+            return None;
+        }
+        Self::attachment_target(self.active()?, side)
     }
 
-    fn can_attach_images(slot: &SessionSlot, side: Option<SideChatId>) -> bool {
-        slot.phase == Phase::Live
-            && slot.model.controls.selected_child.is_none()
-            && (side.is_some() || !slot.edit.is_awaiting_acceptance())
-            && !slot.model.controls.models.is_open()
-            && slot.model.controls.question.is_none()
-            && slot.model.root.workflow.dialog().is_none()
-            && side.is_none_or(|id| {
+    fn attachment_target(
+        slot: &SessionSlot,
+        side: Option<SideChatId>,
+    ) -> Option<ImageAttachmentTarget> {
+        if slot.phase != Phase::Live
+            || slot.model.controls.selected_child.is_some()
+            || slot.model.controls.models.is_open()
+            || slot.model.controls.question.is_some()
+            || slot.model.root.workflow.dialog().is_some()
+        {
+            return None;
+        }
+        let draft_epoch = match side {
+            Some(id) => {
                 slot.model
                     .side_chats
                     .iter()
-                    .any(|pane| pane.descriptor.id == id)
-            })
+                    .find(|pane| pane.descriptor.id == id && !pane.edit.is_awaiting_acceptance())?
+                    .draft_epoch
+            }
+            None if !slot.edit.is_awaiting_acceptance() => slot.draft_epoch,
+            None => return None,
+        };
+        Some(ImageAttachmentTarget {
+            slot: slot.id,
+            side,
+            draft_epoch,
+        })
     }
 
     pub(crate) fn begin_image_dialog(
@@ -522,7 +615,7 @@ impl SessionController {
     ) -> bool {
         self.set_capturing_dialog(false, cx);
         self.slot(target.slot)
-            .is_some_and(|slot| Self::can_attach_images(slot, target.side))
+            .is_some_and(|slot| Self::attachment_target(slot, target.side) == Some(target))
     }
 
     pub(crate) fn finish_image_attachment(
@@ -537,7 +630,7 @@ impl SessionController {
         let visible = self.active_slot == Some(target.slot);
         let Some(slot) = self
             .slot_mut(target.slot)
-            .filter(|slot| Self::can_attach_images(slot, target.side))
+            .filter(|slot| Self::attachment_target(slot, target.side) == Some(target))
         else {
             return;
         };
@@ -622,6 +715,7 @@ impl SessionController {
             .side_chats
             .iter_mut()
             .find(|pane| pane.descriptor.id == id)
+            && !pane.edit.is_awaiting_acceptance()
             && index < pane.draft_images.len()
         {
             pane.draft_images.remove(index);
@@ -1249,14 +1343,17 @@ impl SessionController {
             .side_chats
             .iter_mut()
             .find(|pane| pane.descriptor.id == id)
+            && !pane.edit.is_awaiting_acceptance()
         {
-            pane.draft = draft;
-            pane.draft_generation += 1;
+            pane.edit_text(draft);
             cx.notify();
         }
     }
 
     pub fn submit_side_chat(&mut self, id: zevria_foundation::SideChatId, cx: &mut Context<Self>) {
+        let edit_available = self
+            .active_slot
+            .is_some_and(|slot| self.side_editor_available(slot, id));
         if self.capturing_dialog() {
             return;
         }
@@ -1274,10 +1371,8 @@ impl SessionController {
         else {
             return;
         };
-        let draft = pane.draft_content();
-        let has_content = !draft.text.trim().is_empty() || !draft.images.is_empty();
-        if !has_content {
-            if !draft.file_selections.is_empty() {
+        if pane.draft.trim().is_empty() && pane.draft_images.is_empty() {
+            if !pane.file_selections.is_empty() {
                 pane.error = Some("Add a question or image to send your quotes.".into());
                 cx.notify();
                 return;
@@ -1287,6 +1382,16 @@ impl SessionController {
             }
             return;
         }
+        if pane.edit.is_active() {
+            if edit_available && let Some(command) = pane.stage_edit() {
+                self.send(
+                    SessionCommand::Control(ControlCommand::SideChat(command)),
+                    cx,
+                );
+            }
+            return;
+        }
+        let draft = pane.draft_content();
         let Ok(text) = zevria_content::UserPrompt::new(
             std::iter::once(zevria_content::PromptBlock::Text(draft.text.clone()))
                 .filter(|_| !draft.text.trim().is_empty())
@@ -1365,7 +1470,9 @@ impl SessionController {
         if !pane.is_running() || pane.cancelling {
             return;
         }
-        pane.queue.pause(QueuePause::Cancelled);
+        if !pane.queue.is_paused() {
+            pane.queue.pause(QueuePause::Cancelled);
+        }
         pane.cancelling = true;
         self.send(
             SessionCommand::Control(zevria_session_api::ControlCommand::SideChat(
@@ -1440,7 +1547,7 @@ impl SessionController {
         };
         pane.replace_draft(item.draft);
         pane.error = None;
-        self.side_queue_edit_generation = self.side_queue_edit_generation.wrapping_add(1);
+        self.side_draft_focus_generation = self.side_draft_focus_generation.wrapping_add(1);
         self.dispatch_active_queues_or_jobs(cx);
         self.ensure_tick(cx);
         cx.notify();
@@ -1484,7 +1591,7 @@ impl SessionController {
         else {
             return false;
         };
-        if pane.queue.remove(index).is_none() {
+        if pane.edit.is_active() || pane.queue.remove(index).is_none() {
             return false;
         }
         self.dispatch_active_queues_or_jobs(cx);
@@ -1508,6 +1615,9 @@ impl SessionController {
         else {
             return 0;
         };
+        if pane.edit.is_active() {
+            return 0;
+        }
         let removed = pane.queue.clear();
         if removed > 0 {
             self.dispatch_active_queues_or_jobs(cx);
@@ -1532,11 +1642,12 @@ impl SessionController {
         else {
             return false;
         };
-        if pane.draft_is_empty()
+        if pane.edit.is_none()
+            && pane.draft_is_empty()
             && let Some(draft) = pane.draft_slot.recover()
         {
             pane.replace_draft(draft);
-            self.side_queue_edit_generation = self.side_queue_edit_generation.wrapping_add(1);
+            self.side_draft_focus_generation = self.side_draft_focus_generation.wrapping_add(1);
             cx.notify();
             return true;
         }

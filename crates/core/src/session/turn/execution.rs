@@ -6,7 +6,9 @@ use crate::session::workflow::prompt::PromptTurnInput;
 use zevria_foundation::policy::{SessionMode, TurnId};
 use zevria_model::telemetry::TokenUsage;
 use zevria_session_api::TurnEvent;
-use zevria_session_api::command::{TranscriptEditReplacement, TurnCommand};
+use zevria_session_api::command::{
+    TranscriptEdit, TranscriptEditReplacement, TranscriptEditTarget, TurnCommand,
+};
 use zevria_session_api::event::{SessionEvent, SessionEventSender};
 use zevria_session_api::provider::ModelProvider;
 use zevria_session_api::turn::TurnContext;
@@ -279,8 +281,25 @@ impl<P: ModelProvider> SessionEngine<P> {
                 return self.resume_ensemble(*recovery, events, turn).await;
             }
         };
-        if self.side_chat.is_some()
-            && !matches!(&command, TurnCommand::Submit { behavior: zevria_foundation::RequestBehavior::SideChat, references, .. } if references.is_empty())
+        if let Some(side) = &self.side_chat
+            && !match &command {
+                TurnCommand::Submit {
+                    behavior: zevria_foundation::RequestBehavior::SideChat,
+                    references,
+                    ..
+                } => references.is_empty(),
+                TurnCommand::EditTranscript(TranscriptEdit {
+                    target: TranscriptEditTarget::PromptOrdinal(_),
+                    replacement:
+                        TranscriptEditReplacement::Message {
+                            behavior: zevria_foundation::RequestBehavior::SideChat,
+                            references,
+                            mode,
+                            ..
+                        },
+                }) => references.is_empty() && *mode == side.mode,
+                _ => false,
+            }
         {
             return self
                 .finish_rejected(

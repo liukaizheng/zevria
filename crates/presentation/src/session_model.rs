@@ -20,7 +20,7 @@ use zevria_foundation::{
 use zevria_model::CompactionTrigger;
 use zevria_session_api::{
     ControlCommand, ManagementCommand, ModeSelectionResult, OpeningWork, SessionEvent,
-    TranscriptEdit, TranscriptEditReplacement, TurnCommand,
+    SideChatCommand, TranscriptEdit, TranscriptEditReplacement, TranscriptEditTarget, TurnCommand,
 };
 use zevria_session_api::{
     EnsembleEvent, JobEvent, ManagementEvent, PlanEvent, QuestionEvent, SubtaskEvent, TurnEvent,
@@ -255,6 +255,9 @@ impl SessionModel {
                     .scope
                     .model_role_override()
                     .unwrap_or_else(|| role_for_mode(mode));
+                if matches!(self.scope, PaneScope::SideChat { .. }) && self.next_mode() != mode {
+                    return effects;
+                }
                 let Some(start) = self.session.start_turn(turn_id, mode, role) else {
                     return effects;
                 };
@@ -294,6 +297,7 @@ impl SessionModel {
                 start,
                 resumed,
             }) => {
+                if matches!(self.scope, PaneScope::SideChat { .. }) { return effects; }
                 let mode = ensemble_mode(start.workflow);
                 let role = ensemble_role(start.workflow);
                 let Some(transition) = self.session.start_ensemble(turn_id, mode, role) else {
@@ -490,7 +494,6 @@ impl SessionModel {
                 let Some((_kind, header)) = self.finish_turn(turn_id) else {
                     return effects;
                 };
-                self.pending_edit = None;
                 effects.settled = Some((_kind, Settlement::Completed));
                 self.conversation.interrupt_executing_tool_calls();
                 self.conversation
@@ -500,7 +503,6 @@ impl SessionModel {
                 let Some((_kind, _)) = self.finish_turn(turn_id) else {
                     return effects;
                 };
-                self.pending_edit = None;
                 effects.settled = Some((_kind, Settlement::Recovered));
                 self.conversation.interrupt_executing_tool_calls();
             }
@@ -511,7 +513,6 @@ impl SessionModel {
                 let Some((kind, _)) = self.finish_turn(turn_id) else {
                     return effects;
                 };
-                self.pending_edit = None;
                 effects.settled = Some((kind, Settlement::Rejected(error.clone())));
                 if matches!(kind, OperationKind::PlanImplement { .. }) {
                     self.workflow.set_fresh_handoff_pending(false);
@@ -535,7 +536,6 @@ impl SessionModel {
                 let Some((kind, _)) = self.finish_turn(turn_id) else {
                     return effects;
                 };
-                self.pending_edit = None;
                 effects.settled = Some((kind, Settlement::Failed(error.clone())));
                 if kind.is_plan_decision() {
                     self.workflow.restore_dialog_after_failure();
@@ -552,7 +552,6 @@ impl SessionModel {
                 let Some((kind, _)) = self.finish_turn(turn_id) else {
                     return effects;
                 };
-                self.pending_edit = None;
                 effects.settled = Some((kind, Settlement::Cancelled));
                 self.stopped_with_jobs = self.scope.is_root() && self.running_job_count()>0;
                 if kind.is_plan_decision() {
@@ -595,6 +594,7 @@ impl SessionModel {
     ) -> Option<(OperationKind, Option<crate::presentation::NativeHeader>)> {
         let header = self.session.call_header();
         let kind = self.session.finish(turn_id)?;
+        self.pending_edit = None;
         if matches!(
             kind,
             OperationKind::AuthoritativeImplementationReview
@@ -911,7 +911,8 @@ impl SessionModel {
         role: ModelRole,
     ) -> bool {
         if (self.scope.is_root()
-            || matches!(self.scope, PaneScope::SideChat { .. }) && kind == OperationKind::Submit)
+            || matches!(self.scope, PaneScope::SideChat { .. })
+                && matches!(kind, OperationKind::Submit | OperationKind::TranscriptEdit))
             && self.session.begin_operation(kind, mode, role)
         {
             // Management can leave eligibility unchanged (and hence produce no
@@ -1128,6 +1129,15 @@ impl SessionModel {
         edit: TranscriptEdit,
         target_index: usize,
     ) -> Option<TurnCommand> {
+        if matches!(self.scope, PaneScope::SideChat { .. })
+            && !matches!(&edit,
+                TranscriptEdit { target: TranscriptEditTarget::PromptOrdinal(_), replacement:
+                    TranscriptEditReplacement::Message { mode, behavior: RequestBehavior::SideChat, references, .. }
+                } if *mode == self.next_mode() && references.is_empty()
+            )
+        {
+            return None;
+        }
         if !self.admits_work()
             || !self.begin_operation(
                 OperationKind::TranscriptEdit,
@@ -1140,6 +1150,55 @@ impl SessionModel {
         self.stage_edit(target_index);
         Some(TurnCommand::EditTranscript(edit))
     }
+    /// Stage the same display cut as a root edit, but only expose a local
+    /// ordinal to the supervisor. The host owns the fork's request policy.
+    pub fn edit_side_question(
+        &mut self,
+        target: TranscriptEditTarget,
+        target_index: usize,
+        block: PresentationBlockId,
+        text: UserPrompt,
+    ) -> Option<SideChatCommand> {
+        let PaneScope::SideChat { id, .. } = self.scope else {
+            return None;
+        };
+        let TranscriptEditTarget::PromptOrdinal(prompt_ordinal) = target else {
+            return None;
+        };
+        let selection = self
+            .conversation
+            .selection_for_identity(target_index, block)?;
+        if selection.history_index != target_index
+            || text.is_blank()
+            || self.conversation.recallable_selection(selection)?.1 != target
+        {
+            return None;
+        }
+        let TurnCommand::EditTranscript(TranscriptEdit {
+            replacement: TranscriptEditReplacement::Message { text, .. },
+            ..
+        }) = self.edit_transcript(
+            TranscriptEdit {
+                target,
+                replacement: TranscriptEditReplacement::Message {
+                    text,
+                    mode: self.next_mode(),
+                    behavior: RequestBehavior::SideChat,
+                    references: Vec::new(),
+                },
+            },
+            target_index,
+        )?
+        else {
+            unreachable!()
+        };
+        Some(SideChatCommand::Edit {
+            id,
+            prompt_ordinal,
+            text,
+        })
+    }
+
     pub fn select_mode(&mut self, mode: SessionMode) -> Option<ManagementCommand> {
         if !self.admits_work() || self.workflow.dialog().is_some() {
             return None;
@@ -1178,6 +1237,7 @@ impl SessionModel {
     pub fn stop_side_turn(&mut self) {
         if matches!(self.scope, PaneScope::SideChat { .. }) {
             self.interrupt_turn();
+            self.session.observe_engine_idle();
         }
     }
 

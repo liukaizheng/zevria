@@ -75,6 +75,8 @@ pub struct SessionSlot {
     pub orchestrate: bool,
     pub cancelling: bool,
     pub(super) draft_generation: u64,
+    /// Attachment requests survive typing, but never cross draft replacements.
+    pub(super) draft_epoch: u64,
     pub(crate) rejected_edit_generation: u64,
     pub(super) pending_side_chat_draft: Option<PendingSideChatDraft>,
     pub(super) pending_side_creates: HashSet<String>,
@@ -114,6 +116,7 @@ impl SessionSlot {
             orchestrate: false,
             cancelling: false,
             draft_generation: 0,
+            draft_epoch: 0,
             rejected_edit_generation: 0,
             pending_side_chat_draft: None,
             pending_side_creates: HashSet::new(),
@@ -427,6 +430,7 @@ impl SessionSlot {
         self.draft_images = draft.images;
         self.file_selections = draft.file_selections;
         self.draft_generation += 1;
+        self.draft_epoch += 1;
     }
 
     pub(super) fn clear_draft(&mut self) {

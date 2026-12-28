@@ -1,18 +1,21 @@
 //! Side Chat pane state and explicit quotations shared by native frontends.
 use crate::{
     PaneScope, SessionModel,
-    blocks::{PresentationBlockKind, PresentationRole},
+    blocks::{PresentationBlockId, PresentationBlockKind, PresentationRole},
     conversation::HistoryEntry,
     draft::DraftSlot,
+    edit::{EditState, RecallEdit},
     queue::{FollowUpQueue, QueuePause},
 };
-use zevria_content::{PromptImage, UserPrompt};
+use zevria_content::{PromptBlock, PromptImage, UserPrompt};
 use zevria_foundation::{
     ModelRole, SIDE_CHAT_ATTACHMENTS_BYTES, SIDE_CHAT_ATTACHMENTS_COUNT, SIDE_CHAT_EXCERPT_BYTES,
     SideChatDescriptor, SideChatId, SideChatReferenceAttachment, SideChatStatus,
     bound_side_chat_text,
 };
-use zevria_session_api::{SessionEvent, SideChatCommand, SideChatEvent, TurnEvent};
+use zevria_session_api::{
+    SessionEvent, SideChatCommand, SideChatEvent, TranscriptEditTarget, TurnEvent,
+};
 use zevria_transcript::TranscriptItem;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -22,6 +25,75 @@ pub struct SideChatDraft {
     pub file_selections: zevria_foundation::FileSelections,
 }
 
+/// The native textarea omits images. Track their UTF-8 boundaries through
+/// each change, so edits on opposite sides of an image stay independent.
+pub struct RecalledOrigin {
+    prompt: UserPrompt,
+    text: String,
+    image_offsets: Vec<usize>,
+    escaped_sigil: bool,
+}
+
+impl RecalledOrigin {
+    fn prompt_text<'a>(&self, text: &'a str) -> &'a str {
+        if self.escaped_sigil
+            && let Some(literal) = text.strip_prefix(' ')
+            && literal.starts_with(['/', '$'])
+        {
+            return literal;
+        }
+        text
+    }
+
+    fn offsets_for(&self, text: &str) -> Vec<usize> {
+        let mut offsets = self.image_offsets.clone();
+        if offsets.is_empty() || self.text == text {
+            return offsets;
+        }
+        // A textarea change replaces the span between the common prefix and
+        // suffix. A leading image stays first; a trailing image stays last.
+        let prefix: usize = self
+            .text
+            .chars()
+            .zip(text.chars())
+            .take_while(|(a, b)| a == b)
+            .map(|(c, _)| c.len_utf8())
+            .sum();
+        let suffix: usize = self.text[prefix..]
+            .chars()
+            .rev()
+            .zip(text[prefix..].chars().rev())
+            .take_while(|(a, b)| a == b)
+            .map(|(c, _)| c.len_utf8())
+            .sum();
+        let old_end = self.text.len() - suffix;
+        let new_end = text.len() - suffix;
+        for offset in &mut offsets {
+            if *offset == 0 || *offset < prefix {
+                continue;
+            }
+            if *offset >= old_end {
+                *offset = new_end + (*offset - old_end);
+            } else if *offset > prefix {
+                // A selection spanning the image has no visible marker. Keep
+                // its relative position in the replacement, on a UTF-8 boundary.
+                let relative = (*offset - prefix) * (new_end - prefix) / (old_end - prefix);
+                *offset = text.floor_char_boundary(prefix + relative);
+            }
+        }
+        offsets
+    }
+
+    pub fn text_changed(&mut self, text: &str) {
+        if self.image_offsets.is_empty() {
+            return;
+        }
+        let text = self.prompt_text(text);
+        self.image_offsets = self.offsets_for(text);
+        text.clone_into(&mut self.text);
+    }
+}
+
 impl SideChatDraft {
     pub fn is_empty(&self) -> bool {
         self.text.is_empty() && self.images.is_empty() && self.file_selections.is_empty()
@@ -29,6 +101,76 @@ impl SideChatDraft {
 
     pub fn is_blank(&self) -> bool {
         self.text.trim().is_empty() && self.images.is_empty() && self.file_selections.is_empty()
+    }
+
+    pub fn from_user_prompt(prompt: &UserPrompt) -> (Self, RecalledOrigin) {
+        let mut text = prompt.text_projection();
+        let mut image_offsets = Vec::new();
+        let mut offset = 0;
+        for block in prompt.blocks() {
+            match block {
+                PromptBlock::Text(value) => offset += value.len(),
+                PromptBlock::Image(_) => image_offsets.push(offset),
+            }
+        }
+        // Keep the textarea's literal escape if the user removes the leading image.
+        let escaped_sigil = matches!(prompt.blocks().first(), Some(PromptBlock::Image(_)))
+            && text.starts_with(['/', '$']);
+        let origin = RecalledOrigin {
+            prompt: prompt.clone(),
+            text: text.clone(),
+            image_offsets,
+            escaped_sigil,
+        };
+        if escaped_sigil {
+            text.insert(0, ' ');
+        }
+        let draft = Self {
+            text,
+            images: prompt.images().cloned().collect(),
+            file_selections: prompt.file_selections().clone(),
+        };
+        (draft, origin)
+    }
+
+    pub fn to_user_prompt(&self, origin: Option<&RecalledOrigin>) -> UserPrompt {
+        let mut text = self.text.as_str();
+        let mut offsets = Vec::new();
+        if let Some(origin) = origin
+            && self
+                .images
+                .iter()
+                .take(origin.image_offsets.len())
+                .eq(origin.prompt.images())
+        {
+            text = origin.prompt_text(text);
+            if self.images.len() == origin.image_offsets.len()
+                && text == origin.prompt.text_projection()
+            {
+                return origin
+                    .prompt
+                    .clone()
+                    .with_file_selections(self.file_selections.clone());
+            }
+            offsets = origin.offsets_for(text);
+        }
+        let mut blocks = Vec::new();
+        let mut cursor = 0;
+        for (index, image) in self.images.iter().enumerate() {
+            // New attachments still go at the end of the draft.
+            let offset = offsets.get(index).copied().unwrap_or(text.len());
+            if cursor < offset {
+                blocks.push(PromptBlock::Text(text[cursor..offset].into()));
+            }
+            blocks.push(PromptBlock::Image(image.clone()));
+            cursor = offset;
+        }
+        if cursor < text.len() {
+            blocks.push(PromptBlock::Text(text[cursor..].into()));
+        }
+        UserPrompt::new(blocks)
+            .expect("desktop draft images come from a validated prompt and can only be removed")
+            .with_file_selections(self.file_selections.clone())
     }
 }
 
@@ -40,7 +182,11 @@ pub struct SideChatPane {
     pub draft_images: Vec<PromptImage>,
     pub file_selections: zevria_foundation::FileSelections,
     pub draft_generation: u64,
+    /// Changes on replacement, not typing or attaching to the same draft.
+    pub draft_epoch: u64,
     pub draft_slot: DraftSlot<SideChatDraft>,
+    pub edit: EditState<SideChatDraft>,
+    recalled: Option<(PresentationBlockId, RecalledOrigin)>,
     pub queue: FollowUpQueue<SideChatDraft>,
     pub cancelling: bool,
     pub awaiting_initial_turn: bool,
@@ -82,7 +228,10 @@ impl SideChatPane {
             draft_images: Vec::new(),
             file_selections: Default::default(),
             draft_generation: 0,
+            draft_epoch: 0,
             draft_slot: DraftSlot::default(),
+            edit: EditState::default(),
+            recalled: None,
             queue: FollowUpQueue::default(),
             cancelling: false,
             awaiting_initial_turn: false,
@@ -127,18 +276,92 @@ impl SideChatPane {
         self.draft_images = draft.images;
         self.file_selections = draft.file_selections;
         self.draft_generation += 1;
+        self.draft_epoch += 1;
+    }
+
+    pub fn edit_text(&mut self, text: String) {
+        if let Some((_, origin)) = &mut self.recalled {
+            origin.text_changed(&text);
+        }
+        self.draft = text;
+        self.draft_generation += 1;
     }
 
     pub fn clear_draft(&mut self) {
         self.replace_draft(SideChatDraft::default());
     }
 
+    pub fn can_begin_edit(&self) -> bool {
+        !self.cancelling
+            && !self.is_running()
+            && !self.edit.is_awaiting_acceptance()
+            && !self.model.conversation.has_executing_tool_calls()
+            && !self.draft_slot.has_pending()
+            && !self.queue.is_running_nonempty()
+    }
+
+    fn question(
+        &self,
+        index: usize,
+        block: PresentationBlockId,
+    ) -> Option<(UserPrompt, TranscriptEditTarget)> {
+        let history = &self.model.conversation;
+        let selection = history.selection_for_identity(index, block)?;
+        let (prompt, target) = history.recallable_selection(selection)?;
+        (matches!(target, TranscriptEditTarget::PromptOrdinal(_)) && !prompt.is_blank())
+            .then_some((prompt, target))
+    }
+
+    pub fn recall(&mut self, index: usize, block: PresentationBlockId) -> bool {
+        if !self.can_begin_edit() || self.edit.active_target_index() == Some(index) {
+            return false;
+        }
+        let Some((prompt, target)) = self.question(index, block) else {
+            return false;
+        };
+        if self.edit.is_recalling() {
+            self.edit.switch_target(target, index);
+        } else {
+            self.edit.recall(RecallEdit {
+                saved_input: self.draft_content(),
+                target,
+                target_index: index,
+            });
+        }
+        let (draft, origin) = SideChatDraft::from_user_prompt(&prompt);
+        self.recalled = Some((block, origin));
+        self.replace_draft(draft);
+        true
+    }
+
+    pub fn cancel_recall(&mut self) -> bool {
+        let Some(recall) = self.edit.cancel_recall() else {
+            return false;
+        };
+        self.recalled = None;
+        self.replace_draft(recall.saved_input);
+        true
+    }
+
+    pub fn stage_edit(&mut self) -> Option<SideChatCommand> {
+        let (target, index) = self.edit.recalled_target()?;
+        let (block, origin) = self.recalled.as_ref()?;
+        if !self.can_begin_edit() {
+            return None;
+        }
+        let text = self.draft_content().to_user_prompt(Some(origin));
+        let command = self.model.edit_side_question(target, index, *block, text)?;
+        self.edit.stage_submission();
+        self.error = None;
+        Some(command)
+    }
+
     pub fn is_queue_mode(&self) -> bool {
-        self.is_running() || self.queue.is_running_nonempty()
+        self.edit.is_none() && (self.is_running() || self.queue.is_running_nonempty())
     }
 
     pub fn queue_admits_dispatch(&self) -> bool {
-        !self.is_running() && !self.draft_slot.has_pending()
+        self.edit.is_none() && !self.is_running() && !self.draft_slot.has_pending()
     }
 
     pub fn can_send_queued_now(&self) -> bool {
@@ -146,7 +369,7 @@ impl SideChatPane {
     }
 
     pub fn can_edit_queued(&self) -> bool {
-        !self.queue.is_empty() && self.draft_is_empty()
+        self.edit.is_none() && !self.queue.is_empty() && self.draft_is_empty()
     }
 
     pub fn restore_or_retain_staged_draft(&mut self) {
@@ -179,46 +402,56 @@ impl SideChatPane {
     }
 
     pub fn apply(&mut self, event: SessionEvent) {
-        let mut pause_reason = None;
-        match &event {
-            SessionEvent::Turn(TurnEvent::Started { .. }) => {
-                self.awaiting_initial_turn = false;
-                self.cancelling = false;
-                self.draft_slot.accept();
-                self.descriptor.turn_count += 1;
-                self.descriptor.status = SideChatStatus::Running;
-                self.error = None;
-            }
-            SessionEvent::Turn(TurnEvent::Rejected { error, .. }) => {
-                self.awaiting_initial_turn = false;
-                self.cancelling = false;
-                self.descriptor.status = SideChatStatus::Failed;
-                self.error = Some(error.clone());
-                pause_reason = Some(QueuePause::Rejected);
-            }
-            SessionEvent::Turn(TurnEvent::Failed { error, .. }) => {
-                self.awaiting_initial_turn = false;
-                self.cancelling = false;
-                self.descriptor.status = SideChatStatus::Failed;
-                self.error = Some(error.clone());
-                pause_reason = Some(QueuePause::Failed);
-            }
-            SessionEvent::Turn(TurnEvent::Completed { .. } | TurnEvent::Cancelled { .. }) => {
-                self.awaiting_initial_turn = false;
-                self.cancelling = false;
-                self.draft_slot.accept();
-                self.descriptor.status = SideChatStatus::Idle;
-            }
-            _ => {}
-        }
         self.model.retain_unsaved_partial(&event);
+        let started = matches!(event, SessionEvent::Turn(TurnEvent::Started { .. }));
+        let initial_error = self
+            .awaiting_initial_turn
+            .then(|| match &event {
+                SessionEvent::Turn(TurnEvent::Rejected { error, .. }) => {
+                    Some(crate::Settlement::Rejected(error.clone()))
+                }
+                SessionEvent::Turn(TurnEvent::Failed { error, .. }) => {
+                    Some(crate::Settlement::Failed(error.clone()))
+                }
+                SessionEvent::Turn(TurnEvent::Cancelled { .. }) => {
+                    Some(crate::Settlement::Cancelled)
+                }
+                _ => None,
+            })
+            .flatten();
         let reduction = self.model.reduce(event);
-        if let Some(reason) = pause_reason {
-            self.queue.pause(reason);
+        if started && let Some(kind) = reduction.accepted {
+            if kind.is_transcript_edit() {
+                self.edit.accept();
+                self.recalled = None;
+                self.clear_draft();
+            }
+            self.awaiting_initial_turn = false;
+            self.cancelling = false;
+            self.draft_slot.accept();
+            self.descriptor.turn_count =
+                self.model.session.display_turn().expect("started prompt").0;
+            self.descriptor.status = SideChatStatus::Running;
+            self.error = None;
         }
-        if let Some((_, settlement)) = reduction.settled
-            && settlement.restores_unaccepted_on_error()
-        {
+        if let Some(settlement) = reduction.settled.map(|(_, s)| s).or(initial_error) {
+            self.awaiting_initial_turn = false;
+            self.cancelling = false;
+            self.edit.reject();
+            let reason = match settlement {
+                crate::Settlement::Rejected(error) => (error, QueuePause::Rejected),
+                crate::Settlement::Failed(error) => (error, QueuePause::Failed),
+                _ => {
+                    self.draft_slot.accept();
+                    self.descriptor.status = SideChatStatus::Idle;
+                    return;
+                }
+            };
+            self.descriptor.status = SideChatStatus::Failed;
+            self.error = Some(reason.0);
+            if self.queue.paused().is_none() {
+                self.queue.pause(reason.1);
+            }
             self.restore_or_retain_staged_draft();
         }
     }
@@ -229,7 +462,7 @@ impl SideChatPane {
         self.descriptor.status = SideChatStatus::Failed;
         self.error = Some(error);
         self.model.stop_side_turn();
-        self.model.session.observe_engine_idle();
+        self.edit.reject();
     }
 }
 
@@ -260,13 +493,17 @@ pub fn apply_side_chat_event(panes: &mut Vec<SideChatPane>, event: SideChatEvent
         SideChatEvent::Session { event, .. } => pane.apply(*event),
         SideChatEvent::Status { status, .. } => pane.descriptor.status = status,
         SideChatEvent::Failed { error, .. } => {
-            pane.queue.pause(QueuePause::Failed);
+            if !pane.queue.is_paused() {
+                pane.queue.pause(QueuePause::Failed);
+            }
             pane.restore_or_retain_staged_draft();
             pane.stopped(error);
         }
         SideChatEvent::SubmitRejected { error, .. } => {
-            if pane.descriptor.status != SideChatStatus::Running {
-                pane.queue.pause(QueuePause::Rejected);
+            if pane.model.active_turn_id().is_none() {
+                if !pane.queue.is_paused() {
+                    pane.queue.pause(QueuePause::Rejected);
+                }
                 pane.restore_or_retain_staged_draft();
                 pane.stopped(error);
             }
@@ -662,6 +899,180 @@ mod tests {
         assert_eq!(references.len(), 1);
         assert_eq!(references[0].excerpt, "conclusion");
         assert_eq!(references[0].turn_ordinal, None);
+    }
+
+    #[test]
+    fn edited_text_keeps_recalled_images_between_their_text_blocks() {
+        let image = PromptBlock::Image(PromptImage::from_rgba(1, 1, &[0, 1, 2, 255]).unwrap());
+        let text = |s: &str| PromptBlock::Text(s.into());
+        let prompt = UserPrompt::new(vec![text("before"), image.clone(), text("after")]).unwrap();
+        let (mut draft, mut origin) = SideChatDraft::from_user_prompt(&prompt);
+        draft.text.push('!');
+        assert_eq!(
+            draft.to_user_prompt(Some(&origin)).blocks(),
+            &[text("before"), image.clone(), text("after!")]
+        );
+
+        // The editor reports a sequence of replacements, not one final diff.
+        for value in ["beforeafter!", "前文after!", "前文后文"] {
+            origin.text_changed(value);
+            draft.text = value.into();
+        }
+        assert_eq!(
+            draft.to_user_prompt(Some(&origin)).blocks(),
+            &[text("前文"), image.clone(), text("后文")]
+        );
+
+        let prompt = UserPrompt::new(vec![image.clone(), text("/literal"), image.clone()]).unwrap();
+        let (mut draft, origin) = SideChatDraft::from_user_prompt(&prompt);
+        draft.text.push('!');
+        assert_eq!(
+            draft.to_user_prompt(Some(&origin)).blocks(),
+            &[image.clone(), text("/literal!"), image]
+        );
+    }
+
+    #[test]
+    fn side_edit_preserves_attachments_queue_and_reference_snapshots() {
+        use crate::queue::{QueuedFollowUp, QueuedWork};
+        use zevria_foundation::{TurnId, message::Message};
+        let id = SideChatId::random();
+        let mut pane = SideChatPane::new(
+            SideChatDescriptor {
+                id,
+                short_id: id.short(),
+                title: "original title".into(),
+                forked_mode: SessionMode::Build,
+                forked_profile: ModelProfileRef::new("test", "root"),
+                forked_reasoning: zevria_foundation::ReasoningLevel::Medium,
+                forked_service_tier: None,
+                inherited_turn_count: 4,
+                turn_count: 0,
+                status: SideChatStatus::Idle,
+            },
+            Some("excerpt".into()),
+        );
+        let image = PromptImage::from_rgba(1, 1, &[0, 1, 2, 255]).unwrap();
+        let mut files = zevria_foundation::FileSelections::default();
+        files
+            .push(zevria_foundation::FileSelectionReference {
+                path: "file.rs".into(),
+                start_line: 1,
+                end_line: 1,
+                start_column: None,
+                end_column: None,
+                excerpt: "line".into(),
+            })
+            .unwrap();
+        let middle = UserPrompt::new(vec![
+            PromptBlock::Text("before".into()),
+            PromptBlock::Image(image.clone()),
+            PromptBlock::Text("after".into()),
+        ])
+        .unwrap()
+        .with_file_selections(files.clone());
+        let start = |n, prompt: &UserPrompt| {
+            SessionEvent::Turn(TurnEvent::Started {
+                turn_id: TurnId::new(n),
+                mode: SessionMode::Build,
+                message: prompt.to_message(),
+                file_selections: prompt.file_selections().clone(),
+                references: vec![],
+            })
+        };
+        let finish = |pane: &mut SideChatPane, n, text: &str| {
+            let turn_id = TurnId::new(n);
+            pane.apply(SessionEvent::Turn(TurnEvent::ModelCallStarted {
+                turn_id,
+                call: 1,
+            }));
+            pane.apply(SessionEvent::Turn(TurnEvent::Completed {
+                turn_id,
+                message: Message::assistant(text),
+                attempt_id: None,
+            }));
+        };
+        let only_image = UserPrompt::new(vec![PromptBlock::Image(image.clone())]).unwrap();
+        for (n, prompt, answer) in [
+            (1, only_image.clone(), "A"),
+            (2, middle.clone(), "B"),
+            (3, "last".into(), "C"),
+        ] {
+            pane.apply(start(n, &prompt));
+            finish(&mut pane, n, answer);
+        }
+        let lookup = |p: &SideChatPane| {
+            extract_side_chat_references(
+                &format!("@side:{}#2", id.short()).into(),
+                std::slice::from_ref(p),
+            )
+        };
+        let snapshot = lookup(&pane);
+        assert_eq!(snapshot[0].excerpt, "B");
+        let block = |index| {
+            pane.model
+                .conversation
+                .selection_identity(
+                    pane.model
+                        .conversation
+                        .message_recall_selection(index)
+                        .unwrap(),
+                )
+                .unwrap()
+        };
+        let (a, b) = (block(0), block(2));
+        let draft = SideChatDraft {
+            text: "saved".into(),
+            images: vec![image],
+            file_selections: files,
+        };
+        pane.replace_draft(draft.clone());
+        pane.queue
+            .push(QueuedFollowUp::new(
+                draft.clone(),
+                QueuedWork::Message {
+                    text: "queued".into(),
+                    behavior: RequestBehavior::SideChat,
+                },
+                SessionMode::Build,
+            ))
+            .unwrap();
+        pane.queue.pause(QueuePause::Cancelled);
+        assert!(!pane.recall(1, b));
+        assert!(pane.recall(0, a));
+        assert_eq!(pane.draft_content().to_user_prompt(None), only_image);
+        assert!(pane.recall(2, b));
+        assert!(pane.cancel_recall());
+        assert_eq!(pane.draft_content(), draft);
+        assert!(pane.recall(2, b));
+        assert!(!pane.queue_admits_dispatch() && !pane.can_edit_queued());
+        assert_eq!(
+            pane.stage_edit(),
+            Some(SideChatCommand::Edit {
+                id,
+                prompt_ordinal: 1,
+                text: middle
+            })
+        );
+        pane.stopped("offline".into());
+        assert!(pane.edit.is_recalling());
+        pane.draft = "$literal".into();
+        let Some(SideChatCommand::Edit { text, .. }) = pane.stage_edit() else {
+            panic!("retry")
+        };
+        assert_eq!(text.file_selections(), &draft.file_selections);
+        assert_eq!(lookup(&pane), snapshot);
+        pane.apply(start(1, &text));
+        assert!(pane.edit.is_none() && pane.draft_is_empty());
+        assert_eq!(pane.descriptor.turn_count, 2);
+        assert!(lookup(&pane).is_empty());
+        assert!(!pane.recall(0, a));
+        finish(&mut pane, 1, "revised");
+        assert_eq!(lookup(&pane)[0].excerpt, "revised");
+        assert_eq!(snapshot[0].excerpt, "B");
+        assert_eq!(pane.queue.len(), 1);
+        assert_eq!(pane.queue.paused(), Some(QueuePause::Cancelled));
+        assert!(!pane.recall(2, b));
     }
 
     #[test]
