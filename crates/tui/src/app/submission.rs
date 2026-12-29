@@ -19,7 +19,7 @@ impl App {
             self.show_quotes(true);
             return None;
         }
-        if !self.composer.file_selections().is_empty() {
+        if self.composer.has_quotes() {
             if self.pane.is_worker()
                 || !(self.pane.is_root()
                     || matches!(self.model.scope(), PaneScope::SideChat { .. }))
@@ -280,7 +280,7 @@ impl App {
                     self.push_error(RECALL_COMMAND_NOTICE.into());
                     return None;
                 }
-                if !self.model_picker_available() || !self.composer.file_selections().is_empty() {
+                if !self.model_picker_available() || self.composer.has_quotes() {
                     return None;
                 }
                 self.composer.clear();

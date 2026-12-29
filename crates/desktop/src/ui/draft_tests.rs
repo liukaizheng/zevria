@@ -170,7 +170,7 @@ fn start(controller: &Entity<SessionController>, message: Message, cx: &mut Test
             turn_id: TURN,
             mode: SessionMode::Build,
             message,
-            file_selections: Default::default(),
+            selections: Default::default(),
             references: Vec::new(),
         }),
         cx,

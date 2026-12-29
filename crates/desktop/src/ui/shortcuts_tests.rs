@@ -36,7 +36,7 @@ fn shortcut_button_and_welcome_hint_open_and_all_close_paths_restore_focus(
         interact(window, cx, |window, cx| {
             assert!(window.find("shortcuts-sheet").visible());
             assert_ne!(window.focused(cx).as_ref(), Some(&composer));
-            assert!(painted(window, "50 shortcuts"));
+            assert!(painted(window, "59 shortcuts"));
             match dismissal {
                 "escape" => window.press(Shortcut::ESCAPE.key(), cx),
                 "toggle" => window.press(Shortcut::TOGGLE_SHORTCUTS.key(), cx),
@@ -63,7 +63,7 @@ fn slash_completion_reveals_the_sheet_without_submitting_a_turn(cx: &mut TestApp
                     turn_id: TurnId::new(1),
                     mode: SessionMode::Build,
                     message: Message::user("Run checks"),
-                    file_selections: Default::default(),
+                    selections: Default::default(),
                     references: Vec::new(),
                 }),
                 cx,
@@ -98,7 +98,7 @@ fn search_combines_section_action_description_keywords_and_key_specs() {
     };
     let mac = ShortcutPlatform::MacOs;
     let win = ShortcutPlatform::Windows;
-    assert_eq!(titles("", mac).len(), 50);
+    assert_eq!(titles("", mac).len(), 59);
     assert_eq!(titles("⌥⇧⌘R", mac), ["Fold older turns"]);
     assert_eq!(titles("Alt+Shift+R", win), ["Fold older turns"]);
     assert_eq!(titles("Ctrl+Shift+R", win), ["Fold earlier content"]);
@@ -107,7 +107,15 @@ fn search_combines_section_action_description_keywords_and_key_specs() {
     assert_eq!(titles("Ctrl+Shift+E", win), ["Toggle file explorer"]);
     assert_eq!(titles("⇧⌘E", mac), ["Toggle file explorer"]);
     assert_eq!(titles("Quick Open", mac), ["Quick Open"]);
-    assert_eq!(titles("Quote selection", win), ["Quote selection"]);
+    assert_eq!(
+        titles("Quote selection", win),
+        ["Quote selection", "Quote conversation selection"]
+    );
+    assert_eq!(
+        titles("side chat ctrl+5", win),
+        ["Select Side Chat tab 1–9"]
+    );
+    assert_eq!(titles("⌘I", mac), ["Focus Side Chat"]);
     assert_eq!(titles(" TrAnScRiPt\tNaViGaTiOn ", mac).len(), 4);
     assert_eq!(titles("project FoLdEr", mac), ["Open workspace"]);
     assert_eq!(titles("picker provider", mac), ["Change model"]);
@@ -156,7 +164,7 @@ fn live_search_and_platform_preview_update_keycaps_in_place(cx: &mut TestAppCont
         window.click("shortcuts-clear-search", cx);
     });
     interact(window, cx, |window, cx| {
-        assert!(painted(window, "50 shortcuts"));
+        assert!(painted(window, "59 shortcuts"));
         assert!(painted(window, "Ctrl+/"));
         assert!(!painted(window, "⌘/"));
         if cfg!(target_os = "macos") {
@@ -420,7 +428,7 @@ fn a_native_capture_or_pending_quit_takes_precedence(cx: &mut TestAppContext) {
             turn_id: TurnId::new(1),
             mode: SessionMode::Build,
             message: Message::user("Running work"),
-            file_selections: Default::default(),
+            selections: Default::default(),
             references: Vec::new(),
         }),
         cx,

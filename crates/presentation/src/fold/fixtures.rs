@@ -51,7 +51,7 @@ pub fn live_and_restored() -> [(ConversationState, [usize; 2]); 2] {
             turn_id,
             message: prompt.clone(),
             mode: SessionMode::Build,
-            file_selections: Default::default(),
+            selections: Default::default(),
             references: Vec::new(),
         }));
         live.reduce(E::Turn(TurnEvent::ModelCallStarted { turn_id, call: 1 }));

@@ -1547,6 +1547,9 @@ impl Render for DesktopWindow {
             .on_action(background_action(
                 cx,
                 |this, _: &actions::ToggleSideChat, window, cx| {
+                    if !this.side_action_allowed(window, cx) {
+                        return;
+                    }
                     if this.git_diff_open() {
                         this.close_git_diff(window, cx);
                     }
@@ -1555,17 +1558,11 @@ impl Render for DesktopWindow {
             ))
             .on_action(background_action(
                 cx,
-                |this, _: &actions::NewSideChat, window, cx| {
-                    if this.git_diff_open() {
-                        this.close_git_diff(window, cx);
-                    }
-                    if this.files.viewer.is_some() {
-                        this.close_file(window, cx);
-                    }
-                    this.controller.update(cx, |controller, cx| {
-                        controller.create_side_chat(None, None, cx)
-                    });
-                },
+                |this, _: &actions::NewSideChat, window, cx| this.new_side_chat(window, cx),
+            ))
+            .on_action(background_action(
+                cx,
+                |this, _: &actions::FocusSideChat, window, cx| this.focus_side_chat(window, cx),
             ))
             .on_action(cx.listener(|this, _: &actions::Cancel, window, cx| {
                 this.cancel(window, cx);

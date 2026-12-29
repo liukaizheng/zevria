@@ -621,7 +621,7 @@ mod shortcuts_tests {
                     turn_id: TurnId::new(1),
                     mode: SessionMode::Build,
                     message: zevria_foundation::message::Message::user("Run checks"),
-                    file_selections: Default::default(),
+                    selections: Default::default(),
                     references: Vec::new(),
                 }));
             }

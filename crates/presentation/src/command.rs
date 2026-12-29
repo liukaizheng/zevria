@@ -461,7 +461,7 @@ impl CommandRegistry {
         &self,
         prompt: &zevria_content::UserPrompt,
     ) -> Result<ClassifiedInput, ClassificationError> {
-        if self.worker && !prompt.file_selections().is_empty() {
+        if self.worker && !prompt.selections().is_empty() {
             return Err(ClassificationError::UnsupportedFileQuotes);
         }
         let literal = || ClassifiedInput::Message(prompt.clone().trimmed());
@@ -484,7 +484,7 @@ impl CommandRegistry {
         let Some((sigil, name)) = typed_name(input) else {
             return Ok(literal());
         };
-        if !prompt.file_selections().is_empty()
+        if !prompt.selections().is_empty()
             && !matches!((sigil, name), (Sigil::Command, "orchestrate"))
         {
             return Err(ClassificationError::UnsupportedFileQuotes);
@@ -495,7 +495,7 @@ impl CommandRegistry {
         }
         let args = zevria_content::UserPrompt::new(blocks)
             .expect("validated prompt")
-            .with_file_selections(prompt.file_selections().clone())
+            .with_selections(prompt.selections().clone())
             .trimmed();
         match sigil {
             Sigil::Command => {

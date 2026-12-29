@@ -112,7 +112,7 @@ fn running_child() -> (SessionViews, WorkspaceModel) {
             turn_id: TEST_TURN_ID,
             message: Message::user("launch"),
             mode: SessionMode::Build,
-            file_selections: Default::default(),
+            selections: Default::default(),
             references: vec![],
         }),
         SessionEvent::Turn(TurnEvent::ModelCallStarted {
@@ -301,7 +301,7 @@ fn disconnect_and_root_failure_stop_busy_children_without_changing_a_finished_re
                         turn_id: TEST_TURN_ID,
                         message: Message::user("child work"),
                         mode: SessionMode::Build,
-                        file_selections: Default::default(),
+                        selections: Default::default(),
                         references: vec![],
                     })),
                 }),
@@ -467,7 +467,7 @@ fn one_batch_rows_keep_stable_selection_and_independent_panes_with_duplicate_tit
         turn_id: TEST_TURN_ID,
         message: Message::user("launch both"),
         mode: SessionMode::Build,
-        file_selections: Default::default(),
+        selections: Default::default(),
         references: Vec::new(),
     }));
     views.apply(SessionEvent::Turn(TurnEvent::Intermediate {
@@ -573,7 +573,7 @@ fn plural_terminal_fallback_and_restore_create_both_rows_and_panes_without_launc
                 turn_id: TEST_TURN_ID,
                 message: Message::user("launch both"),
                 mode: SessionMode::Build,
-                file_selections: Default::default(),
+                selections: Default::default(),
                 references: Vec::new(),
             }));
             views.apply(SessionEvent::Turn(TurnEvent::Intermediate {

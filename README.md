@@ -619,10 +619,24 @@ error with `command_status`, even outside the eight recent records.
 Use `/side <question>` or `/btw <question>` to ask a parallel question, even
 while the main session is working. Use **Shift+Cmd+S** on macOS, **Ctrl+Shift+L**
 on Windows, or **Alt+B** in the terminal to open Side Chat. In Desktop, you can
-select transcript or diff text and use the shortcut or **Ask in Side Chat**.
+select main transcript or diff text and use the shortcut or **Ask in Side Chat**.
 Choose **Attach images**, paste an image, or drop image files into either
 Desktop composer. This also works when sending `/side <question>` from the
 main composer.
+
+Inside a Desktop Side Chat, select conversation text or code and press **Cmd+L**
+(**Ctrl+L** on Windows) or choose **Quote selection**. The snapshot goes to
+that thread’s draft without sending. Open a file from the thread with **Cmd+P**
+(**Ctrl+P**) to quote it alongside the conversation. Expand or remove each card
+before sending a question or image. Both kinds share eight slots, 32 KiB each
+and 64 KiB total. Sent snapshots are saved in history and shared with the model.
+
+Use **Cmd+I** to focus Side Chat or switch between the conversation and draft,
+and **Cmd+T** for a blank thread. With focus in Side Chat, **Ctrl+Tab** and
+**Ctrl+Shift+Tab** cycle tabs, **Cmd+1**…**Cmd+9** select by position,
+**Shift+Cmd+Enter** expands or restores, **Cmd+.** stops just that turn, and
+**Cmd+W** hides the panel. On Windows replace Cmd with Ctrl. See **Cmd+/**
+(**Ctrl+/**) for the [Side Chat shortcuts](docs/desktop.md#side-chat-follow-a-branch-without-leaving-the-root).
 
 In the terminal, enter selection with `v` and use `Enter` to drill from a
 message into its blocks. On an expanded block, `Enter` opens text selection:

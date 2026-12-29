@@ -93,6 +93,7 @@ pub(crate) struct FileQuoteTarget {
     pub side: Option<SideChatId>,
     pub root: PathBuf,
     switch: u64,
+    side_generation: u64,
 }
 
 impl FileQuoteTarget {
@@ -104,6 +105,7 @@ impl FileQuoteTarget {
                     && slot.model.controls.selected_child.is_none()
                     && self.side.is_none_or(|id| {
                         slot.model.controls.side_chat_open
+                            && slot.model.controls.side_chat_generation == self.side_generation
                             && slot.model.controls.selected_side_chat == Some(id)
                             && slot
                                 .model
@@ -526,14 +528,19 @@ impl SessionController {
             side,
             root: slot.workspace.clone(),
             switch: self.active_switch_generation,
+            side_generation: if side.is_some() {
+                slot.model.controls.side_chat_generation
+            } else {
+                0
+            },
         };
         target.current(self).then_some(target)
     }
 
-    pub(crate) fn change_file_quote(
+    pub(crate) fn change_quote(
         &mut self,
         target: &FileQuoteTarget,
-        change: impl FnOnce(&mut zevria_foundation::FileSelections) -> Result<(), String>,
+        change: impl FnOnce(&mut zevria_foundation::PromptSelections) -> Result<(), String>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         if !target.current(self) || self.image_attachment_target(target.side).is_none() {
@@ -547,10 +554,10 @@ impl SessionController {
                 .iter_mut()
                 .find(|p| p.descriptor.id == id)
                 .ok_or("Side Chat closed")?;
-            change(&mut pane.file_selections)?;
+            change(&mut pane.selections)?;
             pane.draft_generation += 1;
         } else {
-            change(&mut slot.file_selections)?;
+            change(&mut slot.selections)?;
             slot.draft_generation += 1;
             self.dispatch_active_job_continuation(cx);
         }
@@ -1187,8 +1194,18 @@ impl SessionController {
     pub fn toggle_side_chat(&mut self, cx: &mut Context<Self>) {
         if self.model().controls.side_chat_open {
             self.close_side_chat_panel(cx);
-        } else if self.model().side_chats.is_empty() {
-            self.create_side_chat(None, None, cx);
+        } else {
+            self.ensure_side_chat_open(cx);
+        }
+    }
+
+    pub(crate) fn ensure_side_chat_open(&mut self, cx: &mut Context<Self>) {
+        if self.model().side_chats.is_empty() {
+            if self.active().is_some_and(|slot| {
+                slot.pending_empty_side_create.is_none() && slot.pending_side_creates.is_empty()
+            }) {
+                self.create_side_chat(None, None, cx);
+            }
         } else {
             self.open_side_chat_panel(cx);
         }
@@ -1372,7 +1389,7 @@ impl SessionController {
             return;
         };
         if pane.draft.trim().is_empty() && pane.draft_images.is_empty() {
-            if !pane.file_selections.is_empty() {
+            if !pane.selections.is_empty() {
                 pane.error = Some("Add a question or image to send your quotes.".into());
                 cx.notify();
                 return;
@@ -1406,7 +1423,7 @@ impl SessionController {
         ) else {
             return;
         };
-        let text = text.with_file_selections(draft.file_selections.clone());
+        let text = text.with_selections(draft.selections.clone());
         if pane.is_queue_mode() {
             let item = QueuedFollowUp::new(
                 draft,
@@ -1765,7 +1782,7 @@ impl SessionController {
         }
         let draft = slot.draft_content();
         let prompt = draft.to_user_prompt(slot.recalled_origin.as_ref());
-        if prompt.is_blank() && !draft.file_selections.is_empty() {
+        if prompt.is_blank() && !draft.selections.is_empty() {
             slot.model
                 .root
                 .conversation

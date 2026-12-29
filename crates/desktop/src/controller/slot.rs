@@ -69,7 +69,7 @@ pub struct SessionSlot {
     pub model: WorkspaceModel,
     pub draft: String,
     pub draft_images: Vec<PromptImage>,
-    pub file_selections: zevria_foundation::FileSelections,
+    pub selections: zevria_foundation::PromptSelections,
     pub edit: EditState<SavedComposerDraft>,
     pub(super) recalled_origin: Option<RecalledOrigin>,
     pub orchestrate: bool,
@@ -110,7 +110,7 @@ impl SessionSlot {
             model: WorkspaceModel::default(),
             draft: String::new(),
             draft_images: Vec::new(),
-            file_selections: Default::default(),
+            selections: Default::default(),
             edit: EditState::default(),
             recalled_origin: None,
             orchestrate: false,
@@ -417,18 +417,18 @@ impl SessionSlot {
         DraftContent {
             text: self.draft.clone(),
             images: self.draft_images.clone(),
-            file_selections: self.file_selections.clone(),
+            selections: self.selections.clone(),
         }
     }
 
     pub(super) fn draft_is_empty(&self) -> bool {
-        self.draft.is_empty() && self.draft_images.is_empty() && self.file_selections.is_empty()
+        self.draft.is_empty() && self.draft_images.is_empty() && self.selections.is_empty()
     }
 
     pub(super) fn replace_draft(&mut self, draft: DraftContent) {
         self.draft = draft.text;
         self.draft_images = draft.images;
-        self.file_selections = draft.file_selections;
+        self.selections = draft.selections;
         self.draft_generation += 1;
         self.draft_epoch += 1;
     }

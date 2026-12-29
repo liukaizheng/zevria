@@ -567,10 +567,10 @@ impl DesktopWindow {
                             menu.item(
                                 PopupMenuItem::new("Quote selection")
                                     .disabled(!enabled)
-                                    .on_click(move |_, _, cx| {
+                                    .on_click(move |_, window, cx| {
                                         if let Some(range) = selection.clone() {
                                             let _ = owner.update(cx, |this, cx| {
-                                                this.quote_preview_range(id, range, cx)
+                                                this.quote_preview_range(id, range, window, cx)
                                             });
                                         }
                                     }),

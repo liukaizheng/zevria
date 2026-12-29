@@ -981,7 +981,7 @@ impl SessionRuntimeFactory for FakeFactory {
                                         .unwrap_or_else(|| text.clone())
                                         .to_message(),
                                     mode,
-                                    file_selections: Default::default(),
+                                    selections: Default::default(),
                                     references: Vec::new(),
                                 }))
                                 .await;

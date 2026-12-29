@@ -149,7 +149,7 @@ pub enum BlockKind {
     Prompt {
         images: Vec<Attachment>,
         references: Vec<zevria_foundation::SideChatReferenceAttachment>,
-        file_selections: zevria_foundation::FileSelections,
+        selections: zevria_foundation::PromptSelections,
         preparing: bool,
     },
     ImplementationPrompt {
@@ -712,7 +712,7 @@ impl Projector {
                         history.len(),
                         &blocks,
                         preview.references(),
-                        &preview.file_selections,
+                        &preview.selections,
                         true,
                         preview.id(),
                     ),
@@ -819,7 +819,7 @@ fn project_entry(
                             index,
                             &group,
                             &entry.references,
-                            &entry.file_selections,
+                            &entry.selections,
                             false,
                             revision,
                         )),
@@ -952,7 +952,7 @@ fn project_entry(
                 BlockKind::Prompt {
                     images: vec![],
                     references: Vec::new(),
-                    file_selections: Default::default(),
+                    selections: Default::default(),
                     preparing: false,
                 },
                 ensemble.command(),
@@ -1033,7 +1033,7 @@ fn prompt(
     index: usize,
     blocks: &[&PresentationBlock],
     references: &[zevria_foundation::SideChatReferenceAttachment],
-    file_selections: &zevria_foundation::FileSelections,
+    selections: &zevria_foundation::PromptSelections,
     preparing: bool,
     stamp: u64,
 ) -> Arc<BlockData> {
@@ -1058,7 +1058,7 @@ fn prompt(
         BlockKind::Prompt {
             images,
             references: references.to_vec(),
-            file_selections: file_selections.clone(),
+            selections: selections.clone(),
             preparing,
         },
         body.join("\n\n"),
@@ -2293,7 +2293,7 @@ mod tests {
             blocks.extend(entry.blocks);
         }
         conv.push_entry(HistoryEntry::Conversation(ConversationEntry {
-            file_selections: Default::default(),
+            selections: Default::default(),
             references: Vec::new(),
             header: None,
             blocks,

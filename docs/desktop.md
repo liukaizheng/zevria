@@ -639,7 +639,7 @@ follow-up field. Tabs distinguish a neutral selected fill from running (static
 dot), idle (hollow circle) and failed states. The fork and any quote appear
 above the branch transcript, not as messages. Each branch has its own scroll
 position, draft, follow-up queue (up to 20 messages) and live activity. While a
-branch is running, its composer, image attachments, and file quotes remain
+branch is running, its composer, image attachments and quotes remain
 available: pressing `Enter` or clicking **Queue** appends a follow-up to that
 branch's queue, and pressing `↑` in an empty composer recalls the newest queued
 item for editing. Its **Stop** cancels the branch's turn only and pauses its
@@ -649,10 +649,43 @@ leading divider to resize it. If a main-chat file has temporarily replaced
 Side Chat, toggling Side Chat brings it straight back. Changing or closing the
 branch that opened a file ends that viewer instead of redirecting its quotes.
 
+Select part of a question, answer, code block or diff **in the branch** and
+choose **Quote selection** or press `Cmd+L` (`Ctrl+L` on Windows). A
+**Conversation · …** card appears above that branch’s composer. Your question,
+caret and images stay in place. You can select across blocks; the card stores
+the text, not a guessed speaker. Repeat for another passage, or open a file
+from the same branch and quote its source. The file stays open beside the
+focused composer. A file opened from the main session still belongs there.
+
+Expand a card to check the exact text or use × to remove it. Conversation
+and file cards share eight slots, 32 KiB per card and 64 KiB total. Selections
+are never shortened to fit. A quote alone cannot send or advance the queue:
+add a question or image first. Sending shares the snapshots with the model
+and saves them with your question, so review sensitive text before sending.
+Only file cards can open a current version. To start a different branch from
+main text, use **Ask in Side Chat** instead.
+
+| Action | macOS | Windows |
+| --- | --- | --- |
+| Toggle panel, or start a branch from a main selection | `Shift+Cmd+S` | `Ctrl+Shift+L` |
+| Focus current branch without quoting; switch composer ↔ conversation | `Cmd+I` | `Ctrl+I` |
+| New blank branch | `Cmd+T` | `Ctrl+T` |
+| Quote selected branch or file text to its own draft | `Cmd+L` | `Ctrl+L` |
+| Cycle tabs forward / backward | `Ctrl+Tab` / `Ctrl+Shift+Tab` | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
+| Select tab by visible order | `Cmd+1`…`Cmd+9` | `Ctrl+1`…`Ctrl+9` |
+| Expand / restore (hide / show the adjacent file) | `Shift+Cmd+Enter` | `Ctrl+Shift+Enter` |
+| Close the panel without stopping work | `Cmd+W` | `Ctrl+W` |
+| Open a file for the focused conversation | `Cmd+P` | `Ctrl+P` |
+| Stop the focused turn | `Cmd+.` | `Ctrl+.` |
+
+Tab switching, expand and close require focus inside Side Chat, not in the
+adjacent file. Focus creates a branch only if there is none. Use `Cmd+/`
+(`Ctrl+/` on Windows) for the searchable **Side Chat** shortcut group.
+
 On a question you sent in an idle branch, choose **Edit and resend** beside
 Copy. The first question is editable too; the inherited history, quote banner,
 answers and unsent previews are not. The composer recalls the whole question,
-including images and file quotes. Switching tabs keeps each edit separate.
+including images and both kinds of quotes. Switching tabs keeps each edit separate.
 **Cancel** or `Esc` in that pane restores the draft from before recall.
 
 **Resend** (or `Enter`) locks the edit until the engine accepts it. Only then

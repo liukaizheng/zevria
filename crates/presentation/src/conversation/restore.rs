@@ -210,7 +210,7 @@ impl ConversationState {
                                 self.history.get_mut(index)
                         {
                             entry.references = references.attachments().to_vec();
-                            entry.file_selections = references.file_selections().clone();
+                            entry.selections = references.selections().clone();
                         }
                     }
                 }

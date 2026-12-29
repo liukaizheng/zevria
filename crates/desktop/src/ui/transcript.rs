@@ -217,6 +217,22 @@ impl TranscriptView {
         self.pane.rows.is_empty()
     }
 
+    /// A parked diff can retain its own selection. For Side Chat only use the
+    /// focused diff in this transcript; never search another panel for text.
+    pub(super) fn side_selection(&self, window: &mut Window, cx: &mut App) -> Option<String> {
+        self.side?;
+        if let Some(text) = self
+            .pane
+            .blocks
+            .values()
+            .find_map(|block| block.view.read(cx).focused_diff(window, cx))
+        {
+            return Some(text);
+        }
+        let text = gpui_kit::base::TextSelection::selected_text(window, cx);
+        (!text.is_empty()).then_some(text)
+    }
+
     pub(super) fn selected_diff(&self, window: &Window, cx: &App) -> Option<String> {
         let blocks = || self.pane.blocks.values().map(|block| block.view.read(cx));
         if let Some(text) = blocks()

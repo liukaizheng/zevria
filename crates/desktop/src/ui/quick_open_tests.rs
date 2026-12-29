@@ -114,14 +114,7 @@ fn source_jump_highlight_survives_click_but_yields_to_drag_selection(cx: &mut Te
             assert!(editor.read(cx).selected_range().is_empty());
             assert!(v.files.viewer.as_ref().unwrap().marked_range().is_none());
             assert_eq!(w.find("quote-file").disabled(), Some(true));
-            assert!(
-                controller
-                    .read(cx)
-                    .active()
-                    .unwrap()
-                    .file_selections
-                    .is_empty()
-            );
+            assert!(controller.read(cx).active().unwrap().selections.is_empty());
         });
     }
 }
@@ -152,6 +145,71 @@ fn select(
         let editor = view.read(cx).file_editor().unwrap();
         editor.update(cx, |e, cx| e.set_selected_range(range, cx));
     });
+}
+
+#[gpui_kit::test]
+fn expanded_side_file_quote_returns_to_same_caret_and_keeps_both_snapshots(
+    cx: &mut TestAppContext,
+) {
+    let (window, view, controller, mut rx) = setup_at_size(cx, 1170., 840.);
+    let dir = workspace(&controller, cx);
+    let id = zevria_foundation::SideChatId::random();
+    event(&controller, side_chats::created(id, id.short(), false), cx);
+    let input = view.read_with(cx, |v, _| v.side_ui.input.clone().unwrap());
+    interact(window, cx, |w, cx| w.input("why now", cx));
+    controller.update(cx, |c, cx| {
+        let pane = &mut c.active_mut().unwrap().model.side_chats[0];
+        pane.selections
+            .push_conversation(zevria_foundation::ConversationSelection {
+                excerpt: "中\ncode".into(),
+            })
+            .unwrap();
+        cx.notify();
+    });
+    interact(window, cx, |w, cx| {
+        input.update(cx, |input, cx| input.set_selected_range(3..3, cx));
+        view.update(cx, |v, cx| {
+            assert!(v.open_workspace_file(Some(id), Some("first.rs".into()), w, cx))
+        });
+    });
+    interact(window, cx, |w, cx| w.click("expand-file", cx));
+    select(window, &view, 0..8, cx);
+    interact(window, cx, |w, cx| {
+        assert!(w.try_find("side-chat-panel").is_none());
+        w.press(Shortcut::CLOSE_SIDE_CHAT.key(), cx);
+        w.click("quote-file", cx);
+    });
+    std::fs::write(dir.path().join("first.rs"), "changed").unwrap();
+    interact(window, cx, |w, cx| {
+        assert!(w.find("side-chat-panel").visible());
+        assert!(w.find("workspace-file-editor").visible());
+        assert!(input.focus_handle(cx).is_focused(w));
+        w.input("?", cx);
+    });
+    interact(window, cx, |w, cx| {
+        w.press(Shortcut::EXPAND_SIDE_CHAT.key(), cx)
+    });
+    interact(window, cx, |w, cx| {
+        assert!(view.read(cx).files.side_only);
+        w.press(Shortcut::EXPAND_SIDE_CHAT.key(), cx);
+    });
+    interact(window, cx, |w, cx| {
+        assert!(!view.read(cx).files.side_only);
+        w.press("enter", cx);
+    });
+    let cmds = super::queue::drain_skills_queries(&mut rx);
+    let [
+        SessionCommand::Control(ControlCommand::SideChat(
+            zevria_session_api::SideChatCommand::Submit { id: dest, text },
+        )),
+    ] = cmds.as_slice()
+    else {
+        panic!("expected one side submit");
+    };
+    assert_eq!(*dest, id);
+    assert_eq!(text.text_projection(), "why? now");
+    assert_eq!(text.selections().conversations()[0].excerpt, "中\ncode");
+    assert_eq!(text.selections().files()[0].excerpt, "one\ntwo\n");
 }
 
 #[gpui_kit::test]
@@ -189,8 +247,8 @@ fn snapshot_reopens_in_its_own_draft_even_with_side_chat_visible(cx: &mut TestAp
         interact(window, cx, |w, cx| w.click("quote-file", cx));
         controller.read_with(cx, |c, _| {
             let slot = c.active().unwrap();
-            let main = &slot.file_selections;
-            let branch = &slot.model.side_chats[0].file_selections;
+            let main = &slot.selections;
+            let branch = &slot.model.side_chats[0].selections;
             let (target, other) = if in_side {
                 (branch, main)
             } else {
@@ -199,6 +257,7 @@ fn snapshot_reopens_in_its_own_draft_even_with_side_chat_visible(cx: &mut TestAp
             assert!(other.is_empty());
             assert_eq!(
                 target
+                    .files()
                     .iter()
                     .map(|f| f.excerpt.as_str())
                     .collect::<Vec<_>>(),
@@ -253,7 +312,7 @@ fn assert_side_chat_reopen(cx: &mut TestAppContext, during_load: bool) {
     controller.read_with(cx, |c, _| {
         let slot = c.active().unwrap();
         assert!(
-            slot.file_selections.is_empty(),
+            slot.selections.is_empty(),
             "reopening must not redirect to main"
         );
         let branch = slot
@@ -262,9 +321,9 @@ fn assert_side_chat_reopen(cx: &mut TestAppContext, during_load: bool) {
             .iter()
             .find(|p| p.descriptor.id == side)
             .unwrap();
-        assert_eq!(branch.file_selections.len(), 1);
-        assert_eq!(branch.file_selections[0].path, "first.rs");
-        assert_eq!(branch.file_selections[0].excerpt, "one");
+        assert_eq!(branch.selections.len(), 1);
+        assert_eq!(branch.selections.files()[0].path, "first.rs");
+        assert_eq!(branch.selections.files()[0].excerpt, "one");
     });
 }
 
@@ -289,7 +348,7 @@ fn send_does_not_capture_a_highlight_or_the_open_path(cx: &mut TestAppContext) {
     let SessionCommand::Turn(TurnCommand::Submit { text, .. }) = rx.try_recv().unwrap() else {
         panic!("expected a submission")
     };
-    assert!(text.file_selections().is_empty());
+    assert!(text.selections().is_empty());
     assert_eq!(text.text_projection(), "Explain this");
 }
 
@@ -328,18 +387,11 @@ fn context_menu_quotes_only_the_live_selection(cx: &mut TestAppContext) {
     select(window, &view, 0..8, cx);
     right_click(cx);
     interact(window, cx, |w, cx| {
-        assert!(
-            controller
-                .read(cx)
-                .active()
-                .unwrap()
-                .file_selections
-                .is_empty()
-        );
+        assert!(controller.read(cx).active().unwrap().selections.is_empty());
         w.dispatch_action(Box::new(actions::QuoteFileSelection), cx);
     });
     controller.read_with(cx, |c, _| {
-        let files = &c.active().unwrap().file_selections;
+        let files = c.active().unwrap().selections.files();
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].excerpt, "one\ntwo\n");
     });
@@ -398,7 +450,7 @@ fn source_answer(
             turn_id,
             message: Message::user("Where is the implementation?"),
             mode: SessionMode::Build,
-            file_selections: Default::default(),
+            selections: Default::default(),
             references: vec![],
         },
         TurnEvent::ModelCallStarted { turn_id, call: 1 },
@@ -458,9 +510,9 @@ fn painter_links_navigate_from_both_conversations_without_selecting(cx: &mut Tes
                     Some((first - 1) * line.len()..last * line.len())
                 );
                 let slot = controller.read(cx).active().unwrap();
-                assert!(slot.file_selections.is_empty());
+                assert!(slot.selections.is_empty());
                 if in_side {
-                    assert!(slot.model.side_chats[0].file_selections.is_empty());
+                    assert!(slot.model.side_chats[0].selections.is_empty());
                     assert_eq!(
                         w.find("file-viewer").bounds().right(),
                         w.find("side-chat-panel").bounds().left()

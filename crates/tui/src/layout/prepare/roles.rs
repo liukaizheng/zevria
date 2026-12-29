@@ -143,7 +143,7 @@ pub(in crate::layout) fn render_pending_prompt(
     for block in preview.blocks() {
         render_presentation_block(block, &mut lines, width, false);
     }
-    for file in preview.file_selections.iter() {
+    for file in preview.selections.files().iter() {
         lines.push(Line::styled(
             crate::text::truncate_display_width(
                 &format!("  ↳ {}", file.label()),

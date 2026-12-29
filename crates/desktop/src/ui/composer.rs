@@ -637,9 +637,10 @@ impl DesktopWindow {
         let has_images = !slot.draft_images.is_empty();
         let attachment_strip = has_images
             .then(|| attachments(&self.controller, None, &slot.draft_images, editable, cx));
-        let empty = slot.draft.is_empty() && !has_images && slot.file_selections.is_empty();
+        let empty = slot.draft.is_empty() && !has_images && slot.selections.is_empty();
         let empty_send = !recalling && slot.draft.trim().is_empty() && !has_images;
-        let can_send_queued = !recalling && slot.can_send_queued_now();
+        let can_send_queued =
+            !recalling && slot.selections.is_empty() && slot.can_send_queued_now();
         let can_edit_queued = slot.can_edit_queued();
         let queue_paused = slot.queue.paused();
         let queue_items: Vec<QueueTrayItem> = slot
@@ -649,7 +650,7 @@ impl DesktopWindow {
             .map(|item| QueueTrayItem {
                 mode: item.mode,
                 preview: item.preview.clone(),
-                file_quote_count: item.draft.draft.file_selections.len(),
+                file_quote_count: item.draft.draft.selections.len(),
             })
             .collect();
         let send_label = if recalling {

@@ -6,6 +6,7 @@ gpui_kit::actions!(
         OpenWorkspace,
         QuickOpen,
         QuoteFileSelection,
+        QuoteSideSelection,
         ToggleMarkdownPreview,
         ToggleMarkdownSplit,
         ToggleFileOutline,
@@ -24,6 +25,11 @@ gpui_kit::actions!(
         ToggleSubtasks,
         ToggleSideChat,
         NewSideChat,
+        FocusSideChat,
+        NextSideChat,
+        PreviousSideChat,
+        ExpandSideChat,
+        CloseSideChat,
         Cancel,
         Stop,
         Submit,
@@ -56,6 +62,10 @@ gpui_kit::actions!(
         ShortcutsFocusPrevious
     ]
 );
+#[derive(Action, Clone, PartialEq)]
+#[action(namespace = zevria_desktop, no_json)]
+pub struct SelectSideChat(pub usize);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ShortcutPlatform {
     MacOs,
@@ -111,6 +121,23 @@ impl Shortcut {
     pub const TOGGLE_GIT_GRAPH: Self = Self::platform("alt-cmd-g", "alt-shift-g");
     pub const TOGGLE_JOBS: Self = Self::platform("shift-cmd-j", "ctrl-shift-y");
     pub const TOGGLE_SIDE_CHAT: Self = Self::platform("shift-cmd-s", "ctrl-shift-l");
+    pub const FOCUS_SIDE_CHAT: Self = Self::platform("cmd-i", "ctrl-i");
+    pub const NEW_SIDE_CHAT: Self = Self::platform("cmd-t", "ctrl-t");
+    pub const NEXT_SIDE_CHAT: Self = Self::shared("ctrl-tab");
+    pub const PREVIOUS_SIDE_CHAT: Self = Self::shared("ctrl-shift-tab");
+    pub const EXPAND_SIDE_CHAT: Self = Self::platform("shift-cmd-enter", "ctrl-shift-enter");
+    pub const CLOSE_SIDE_CHAT: Self = Self::platform("cmd-w", "ctrl-w");
+    pub const SIDE_TABS: [Self; 9] = [
+        Self::platform("cmd-1", "ctrl-1"),
+        Self::platform("cmd-2", "ctrl-2"),
+        Self::platform("cmd-3", "ctrl-3"),
+        Self::platform("cmd-4", "ctrl-4"),
+        Self::platform("cmd-5", "ctrl-5"),
+        Self::platform("cmd-6", "ctrl-6"),
+        Self::platform("cmd-7", "ctrl-7"),
+        Self::platform("cmd-8", "ctrl-8"),
+        Self::platform("cmd-9", "ctrl-9"),
+    ];
     pub const TOGGLE_SUBTASKS: Self = Self::platform("shift-cmd-t", "ctrl-shift-t");
     pub const TOGGLE_MODE: Self = Self::platform("shift-cmd-m", "ctrl-shift-m");
     pub const OPEN_MODELS: Self = Self::platform("ctrl-cmd-m", "ctrl-shift-p");
@@ -237,6 +264,8 @@ fn bindings() -> impl IntoIterator<Item = (Shortcut, KeyBinding)> {
     let shortcuts_input = Some("ZevriaShortcuts > Input");
     let completion = Some("ZevriaCompletion > Input");
     let queue_recall = Some("ZevriaQueueRecall > Input");
+    let side = Some("ZevriaSideChat");
+    let side_input = Some("ZevriaSideChat > Input");
     let viewer = Some("ZevriaFileViewer");
     let viewer_input = Some("ZevriaFileViewer > Input");
     let find_input = Some("ZevriaFindInFile > Input");
@@ -280,6 +309,11 @@ fn bindings() -> impl IntoIterator<Item = (Shortcut, KeyBinding)> {
         Shortcut::ESCAPE.bind(Cancel, Some("ZevriaJobs")),
         Shortcut::TOGGLE_SIDE_CHAT.bind(ToggleSideChat, desktop),
         Shortcut::TOGGLE_SIDE_CHAT.bind(ToggleSideChat, input),
+        Shortcut::FOCUS_SIDE_CHAT.bind(FocusSideChat, desktop),
+        Shortcut::FOCUS_SIDE_CHAT.bind(FocusSideChat, input),
+        Shortcut::NEW_SIDE_CHAT.bind(NewSideChat, desktop),
+        Shortcut::NEW_SIDE_CHAT.bind(NewSideChat, input),
+        Shortcut::QUOTE_FILE.bind(QuoteSideSelection, Some("ZevriaSideConversation")),
         Shortcut::TOGGLE_SUBTASKS.bind(ToggleSubtasks, desktop),
         Shortcut::TOGGLE_SUBTASKS.bind(ToggleSubtasks, input),
         Shortcut::ESCAPE.bind(Cancel, Some("ZevriaSubtasks")),
@@ -335,6 +369,22 @@ fn bindings() -> impl IntoIterator<Item = (Shortcut, KeyBinding)> {
         Shortcut::TAB.bind(ShortcutsFocusNext, shortcuts_input),
         Shortcut::SHIFT_TAB.bind(ShortcutsFocusPrevious, shortcuts_input),
     ]
+    .into_iter()
+    .chain([side, side_input].into_iter().flat_map(|context| {
+        [
+            Shortcut::NEXT_SIDE_CHAT.bind(NextSideChat, context),
+            Shortcut::PREVIOUS_SIDE_CHAT.bind(PreviousSideChat, context),
+            Shortcut::EXPAND_SIDE_CHAT.bind(ExpandSideChat, context),
+            Shortcut::CLOSE_SIDE_CHAT.bind(CloseSideChat, context),
+        ]
+        .into_iter()
+        .chain(
+            Shortcut::SIDE_TABS
+                .into_iter()
+                .enumerate()
+                .map(move |(index, key)| key.bind(SelectSideChat(index), context)),
+        )
+    }))
 }
 
 pub(crate) struct ShortcutEntry {
@@ -495,12 +545,6 @@ pub(crate) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 "history commits branches log dag compare /graph /gitgraph",
             ),
             ShortcutEntry::new(
-                "Toggle Side Chat",
-                "Open Side Chat or quote selected text",
-                &[Shortcut::TOGGLE_SIDE_CHAT],
-                "thread excerpt /side /btw",
-            ),
-            ShortcutEntry::new(
                 "Toggle Jobs panel",
                 "Show or hide background shell jobs",
                 &[Shortcut::TOGGLE_JOBS],
@@ -511,6 +555,71 @@ pub(crate) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 "Show or hide subtask conversation panes",
                 &[Shortcut::TOGGLE_SUBTASKS],
                 "tasks inspect child /subtasks",
+            ),
+        ],
+    },
+    ShortcutGroup {
+        title: "Side Chat",
+        entries: &[
+            ShortcutEntry::new(
+                "Toggle Side Chat",
+                "Show or hide the panel; quote selected text from the main chat",
+                &[Shortcut::TOGGLE_SIDE_CHAT],
+                "thread excerpt /side /btw",
+            ),
+            ShortcutEntry::new(
+                "Focus Side Chat",
+                "Open the current thread or switch between its draft and conversation",
+                &[Shortcut::FOCUS_SIDE_CHAT],
+                "composer input",
+            ),
+            ShortcutEntry::new(
+                "New Side Chat",
+                "Start a blank thread without quoting a selection",
+                &[Shortcut::NEW_SIDE_CHAT],
+                "create tab",
+            ),
+            ShortcutEntry::new(
+                "Quote conversation selection",
+                "Add selected Side Chat text to the same draft without sending",
+                &[Shortcut::QUOTE_FILE],
+                "snippet excerpt snapshot",
+            ),
+            ShortcutEntry::new(
+                "Next / previous Side Chat",
+                "Cycle through tabs while focused in Side Chat",
+                &[Shortcut::NEXT_SIDE_CHAT, Shortcut::PREVIOUS_SIDE_CHAT],
+                "switch thread",
+            ),
+            ShortcutEntry::new(
+                "Select Side Chat tab 1–9",
+                "Jump to a tab by position from inside the panel",
+                &Shortcut::SIDE_TABS,
+                "number thread",
+            ),
+            ShortcutEntry::new(
+                "Expand / restore Side Chat",
+                "Toggle the focused panel’s width or hide and restore its file",
+                &[Shortcut::EXPAND_SIDE_CHAT],
+                "maximize split",
+            ),
+            ShortcutEntry::new(
+                "Close Side Chat panel",
+                "Hide the focused panel without stopping work",
+                &[Shortcut::CLOSE_SIDE_CHAT],
+                "collapse dismiss",
+            ),
+            ShortcutEntry::new(
+                "Open file in Side Chat",
+                "Open a workspace file for the focused thread",
+                &[Shortcut::QUICK_OPEN],
+                "path search",
+            ),
+            ShortcutEntry::new(
+                "Stop Side Chat turn",
+                "Cancel only the focused thread’s turn and pause its queue",
+                &[Shortcut::STOP],
+                "interrupt",
             ),
         ],
     },
@@ -736,7 +845,14 @@ pub fn menus() -> Vec<Menu> {
         ]),
         Menu::new("View").items([
             MenuItem::action("Toggle Side Chat panel", ToggleSideChat),
+            MenuItem::action("Focus Side Chat", FocusSideChat),
+            MenuItem::action("Quote Side Chat selection", QuoteSideSelection),
             MenuItem::action("New Side Chat", NewSideChat),
+            MenuItem::action("Next Side Chat", NextSideChat),
+            MenuItem::action("Previous Side Chat", PreviousSideChat),
+            MenuItem::action("Expand or restore Side Chat", ExpandSideChat),
+            MenuItem::action("Close Side Chat panel", CloseSideChat),
+            MenuItem::separator(),
             MenuItem::action("Toggle sidebar", ToggleSidebar),
             MenuItem::action("Toggle file explorer", ToggleFileExplorer),
             MenuItem::action("Toggle Git diff", ToggleGitDiff),
@@ -781,12 +897,12 @@ mod tests {
 
     #[test]
     fn catalog_parses_and_matches_kit_on_the_active_platform() {
-        assert_eq!(SHORTCUT_GROUPS.len(), 7);
+        assert_eq!(SHORTCUT_GROUPS.len(), 8);
         let entries = SHORTCUT_GROUPS
             .iter()
             .flat_map(|group| group.entries)
             .collect::<Vec<_>>();
-        assert_eq!(entries.len(), 50);
+        assert_eq!(entries.len(), 59);
         for entry in entries {
             assert!(!entry.shortcuts.is_empty(), "{}", entry.title);
             for &shortcut in entry.shortcuts {
@@ -868,6 +984,13 @@ mod tests {
             Shortcut::TOGGLE_GIT_GRAPH,
             Shortcut::TOGGLE_JOBS,
             Shortcut::TOGGLE_SIDE_CHAT,
+            Shortcut::NEW_SIDE_CHAT,
+            Shortcut::FOCUS_SIDE_CHAT,
+            Shortcut::NEXT_SIDE_CHAT,
+            Shortcut::PREVIOUS_SIDE_CHAT,
+            Shortcut::CLOSE_SIDE_CHAT,
+            Shortcut::EXPAND_SIDE_CHAT,
+            Shortcut::QUOTE_FILE,
             Shortcut::TOGGLE_SUBTASKS,
             Shortcut::STOP,
             Shortcut::EXPAND_THINKING,
@@ -886,7 +1009,7 @@ mod tests {
         ];
         for platform in [ShortcutPlatform::MacOs, ShortcutPlatform::Windows] {
             let mut seen = std::collections::HashSet::new();
-            for shortcut in desktop_shortcuts {
+            for shortcut in desktop_shortcuts.into_iter().chain(Shortcut::SIDE_TABS) {
                 let spec = shortcut.spec(platform);
                 assert!(
                     seen.insert(spec),

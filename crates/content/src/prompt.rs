@@ -535,14 +535,14 @@ pub enum PromptBlock {
 /// Authored blocks and the out-of-band snapshots travel as one value through
 /// queues and admission. `to_message` deliberately returns only authored blocks.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct UserPrompt(Vec<PromptBlock>, zevria_foundation::FileSelections);
+pub struct UserPrompt(Vec<PromptBlock>, zevria_foundation::PromptSelections);
 impl Serialize for UserPrompt {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         // Only a typed RequestPrompt can persist attachments. Never flatten
         // them into serialized skill arguments, ensemble inputs or commands.
         if !self.1.is_empty() {
             return Err(serde::ser::Error::custom(
-                "file selections require a request prompt",
+                "selections require a request prompt",
             ));
         }
         self.0.serialize(serializer)
@@ -597,11 +597,14 @@ impl UserPrompt {
     pub fn from_text(text: impl Into<String>) -> Self {
         Self(vec![PromptBlock::Text(text.into())], Default::default())
     }
-    pub fn file_selections(&self) -> &zevria_foundation::FileSelections {
+    pub fn selections(&self) -> &zevria_foundation::PromptSelections {
         &self.1
     }
-    pub fn with_file_selections(mut self, files: zevria_foundation::FileSelections) -> Self {
-        self.1 = files;
+    pub fn with_file_selections(self, files: zevria_foundation::FileSelections) -> Self {
+        self.with_selections(files.into())
+    }
+    pub fn with_selections(mut self, selections: zevria_foundation::PromptSelections) -> Self {
+        self.1 = selections;
         self
     }
     pub fn new(blocks: Vec<PromptBlock>) -> Result<Self, PromptError> {

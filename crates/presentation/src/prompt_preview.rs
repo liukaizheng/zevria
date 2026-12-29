@@ -23,7 +23,7 @@ pub struct PromptPreview {
     id: u64,
     blocks: Vec<PresentationBlock>,
     pub(crate) references: Vec<SideChatReferenceAttachment>,
-    pub file_selections: zevria_foundation::FileSelections,
+    pub selections: zevria_foundation::PromptSelections,
     paint: Option<PromptPaint>,
 }
 
@@ -70,7 +70,7 @@ impl PromptPreview {
             id,
             blocks,
             references: Vec::new(),
-            file_selections: prompt.file_selections().clone(),
+            selections: prompt.selections().clone(),
             paint,
         }
     }

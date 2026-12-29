@@ -236,6 +236,15 @@ impl BlockView {
             self.block_focus.clone()
         }
     }
+    pub(super) fn focused_diff(&self, window: &Window, cx: &App) -> Option<String> {
+        let diff = self.diff.as_ref()?;
+        if !diff.focus_handle(cx).contains_focused(window, cx) {
+            return None;
+        }
+        let text = diff.read(cx).selected_text(cx);
+        (!text.is_empty()).then_some(text)
+    }
+
     pub(super) fn selected_diff(&self, cx: &App) -> Option<String> {
         let diff = self.diff.as_ref()?;
         let text = diff.read(cx).selected_text(cx);
@@ -2102,20 +2111,20 @@ impl BlockView {
     fn reference_chips(&self, cx: &mut Context<Self>) -> Option<Div> {
         let BlockKind::Prompt {
             references,
-            file_selections,
+            selections,
             ..
         } = &self.data.kind
         else {
             return None;
         };
-        if references.is_empty() && file_selections.is_empty() {
+        if references.is_empty() && selections.is_empty() {
             return None;
         }
         let t = palette(cx);
         let hairline = tones(cx).hairline;
         let mut chips = div().flex().flex_wrap().gap(px(5.));
         let mut excerpts = Vec::new();
-        for (i, item) in file_selections.iter().enumerate() {
+        for (i, item) in super::quick_open::Snapshot::iter(selections).enumerate() {
             let index = references.len() + i;
             let open = self.expanded_references.contains(&index);
             chips = chips.child(
@@ -2145,7 +2154,7 @@ impl BlockView {
                     .file_quote_target(self.side_chat)
                     .filter(|target| Some(target.slot) == self.source_slot);
                 excerpts.push(div().id(("history-quote", index)).test_support().child(
-                    super::quick_open::snapshot_body(index, item, target, &self.controller, cx),
+                    super::quick_open::snapshot_body(index, &item, target, &self.controller, cx),
                 ));
             }
         }

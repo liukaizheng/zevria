@@ -329,7 +329,7 @@ fn streaming_model_picker_keeps_turn_and_draft_and_gates_both_queue_paths() {
         turn_id,
         mode: SessionMode::Build,
         message: Message::user("first"),
-        file_selections: Default::default(),
+        selections: Default::default(),
         references: Vec::new(),
     }));
     views.apply(SessionEvent::Turn(TurnEvent::ModelCallStarted {
@@ -460,7 +460,7 @@ fn tui_disconnect_retires_hidden_deferred_selection() {
         turn_id,
         mode,
         message: Message::user("first"),
-        file_selections: Default::default(),
+        selections: Default::default(),
         references: Vec::new(),
     }));
     views.open_model_picker(scope);

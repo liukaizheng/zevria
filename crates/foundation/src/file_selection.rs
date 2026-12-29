@@ -1,4 +1,4 @@
-//! File quotations are immutable snapshots, not paths to resolve on replay.
+//! Prompt quotations are immutable snapshots, never resolved on replay.
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Deserializer, Serialize, de};
 use std::{fmt, sync::Arc};
@@ -70,14 +70,7 @@ impl FileSelectionReference {
 
     pub fn validate(&self) -> Result<()> {
         validate_snapshot_path(&self.path)?;
-        ensure!(
-            self.excerpt.len() <= MAX_SELECTION_BYTES,
-            "Select at most {MAX_SELECTION_BYTES} bytes per quote"
-        );
-        ensure!(
-            !self.excerpt.trim().is_empty() && !self.excerpt.contains('\0'),
-            "Select non-blank text, not binary data"
-        );
+        validate_excerpt(&self.excerpt)?;
         // A final newline belongs to the preceding line. Count scalar positions,
         // including both bytes of CRLF as two scalars when both are selected.
         let mut lines = self.excerpt.split_inclusive('\n');
@@ -107,6 +100,127 @@ impl FileSelectionReference {
     }
 }
 
+fn validate_excerpt(text: &str) -> Result<()> {
+    ensure!(
+        text.len() <= MAX_SELECTION_BYTES,
+        "Select at most {MAX_SELECTION_BYTES} bytes per quote"
+    );
+    ensure!(
+        !text.trim().is_empty() && !text.contains('\0'),
+        "Select non-blank text, not binary data"
+    );
+    Ok(())
+}
+
+fn check_budget(count: usize, remaining: usize, bytes: usize) -> Result<()> {
+    let remaining = remaining.min(MAX_SELECTION_BYTES);
+    ensure!(
+        count < MAX_FILE_SELECTIONS,
+        "All {MAX_FILE_SELECTIONS} quote slots are full. Remove a quote first"
+    );
+    ensure!(
+        bytes <= remaining,
+        "Select less text: {remaining} bytes available for the next quote"
+    );
+    Ok(())
+}
+
+/// The selected span can cross turns and speakers. Never infer an author.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationSelection {
+    pub excerpt: String,
+}
+
+impl fmt::Debug for ConversationSelection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConversationSelection")
+            .field("bytes", &self.excerpt.len())
+            .finish()
+    }
+}
+
+impl ConversationSelection {
+    pub fn label(&self) -> String {
+        let first = self.excerpt.trim_start().lines().next().unwrap_or_default();
+        let mut chars = first.chars();
+        let preview = chars.by_ref().take(64).collect::<String>();
+        format!(
+            "Conversation · {preview}{}",
+            if chars.next().is_some() { "…" } else { "" }
+        )
+    }
+}
+
+/// Keep the file-only wire representation intact. Both kinds share one budget
+/// and a stable display/removal order (files, then conversation excerpts).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PromptSelections {
+    files: FileSelections,
+    conversations: Arc<Vec<ConversationSelection>>,
+}
+
+impl From<FileSelections> for PromptSelections {
+    fn from(files: FileSelections) -> Self {
+        Self {
+            files,
+            ..Self::default()
+        }
+    }
+}
+
+impl PromptSelections {
+    pub fn files(&self) -> &FileSelections {
+        &self.files
+    }
+    pub fn conversations(&self) -> &[ConversationSelection] {
+        &self.conversations
+    }
+    pub fn len(&self) -> usize {
+        self.files.len() + self.conversations.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    pub fn remaining_bytes(&self) -> usize {
+        self.files.remaining_bytes()
+            - self
+                .conversations
+                .iter()
+                .map(|x| x.excerpt.len())
+                .sum::<usize>()
+    }
+    pub fn push_file(&mut self, file: FileSelectionReference) -> Result<()> {
+        check_budget(self.len(), self.remaining_bytes(), file.excerpt.len())?;
+        self.files.push(file)
+    }
+    pub fn push_conversation(&mut self, item: ConversationSelection) -> Result<()> {
+        validate_excerpt(&item.excerpt)?;
+        check_budget(self.len(), self.remaining_bytes(), item.excerpt.len())?;
+        ensure!(
+            !self.conversations.contains(&item),
+            "This selection is already quoted"
+        );
+        Arc::make_mut(&mut self.conversations).push(item);
+        Ok(())
+    }
+    pub fn remove(&mut self, index: usize) {
+        if index < self.files.len() {
+            self.files.remove(index);
+        } else if index < self.len() {
+            Arc::make_mut(&mut self.conversations).remove(index - self.files.len());
+        }
+    }
+    pub fn validate(&self) -> Result<()> {
+        // Private storage and checked insertion (including disk decoding) enforce
+        // aggregate limits and uniqueness. No caller can mutate saved excerpts.
+        self.files.validate()?;
+        self.conversations
+            .iter()
+            .try_for_each(|item| validate_excerpt(&item.excerpt))
+    }
+}
+
 /// Copy-on-write: the queued, pending and visible copies can share their bytes.
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct FileSelections(Arc<Vec<FileSelectionReference>>);
@@ -123,15 +237,7 @@ impl FileSelections {
         MAX_SELECTION_TOTAL_BYTES - self.iter().map(|item| item.excerpt.len()).sum::<usize>()
     }
     pub fn push(&mut self, item: FileSelectionReference) -> Result<()> {
-        let remaining = self.remaining_bytes().min(MAX_SELECTION_BYTES);
-        ensure!(
-            self.len() < MAX_FILE_SELECTIONS,
-            "All {MAX_FILE_SELECTIONS} quote slots are full. Remove a quote first"
-        );
-        ensure!(
-            item.excerpt.len() <= remaining,
-            "Select less text: {remaining} bytes available for the next quote"
-        );
+        check_budget(self.len(), self.remaining_bytes(), item.excerpt.len())?;
         item.validate()?;
         ensure!(!self.contains(&item), "This selection is already quoted");
         Arc::make_mut(&mut self.0).push(item);
@@ -186,6 +292,38 @@ mod tests {
             excerpt: "x".repeat(bytes),
         }
     }
+    #[test]
+    fn mixed_quotes_have_one_atomic_byte_and_count_budget() {
+        let quote = |excerpt: &str| ConversationSelection {
+            excerpt: excerpt.into(),
+        };
+        let mut selections = PromptSelections::default();
+        for bad in ["   \n", "\0binary", &"x".repeat(MAX_SELECTION_BYTES + 1)] {
+            assert!(selections.push_conversation(quote(bad)).is_err());
+        }
+        let full = quote(&"字a".repeat(MAX_SELECTION_BYTES / 4));
+        selections.push_conversation(full.clone()).unwrap();
+        assert!(selections.push_conversation(full.clone()).is_err());
+        selections.push_file(item(1, MAX_SELECTION_BYTES)).unwrap();
+        assert_eq!(selections.remaining_bytes(), 0);
+        let saved = selections.clone();
+        assert!(selections.push_conversation(quote("a")).is_err());
+        assert!(selections.push_file(item(1, 1)).is_err());
+        assert_eq!(selections, saved);
+        selections.remove(0);
+        assert_eq!(selections.conversations(), &[full]);
+        for n in 1..8 {
+            selections.push_file(item(n, 1)).unwrap();
+        }
+        assert!(selections.push_conversation(quote("one more")).is_err());
+        selections.remove(7);
+        assert!(selections.conversations().is_empty());
+        let text = "  私密\r\ntext \n";
+        selections.push_conversation(quote(text)).unwrap();
+        assert_eq!(selections.conversations()[0].excerpt, text);
+        assert!(!format!("{selections:?}").contains("私密"));
+    }
+
     #[test]
     fn budgets_and_identity_are_atomic() {
         let mut files = FileSelections::default();

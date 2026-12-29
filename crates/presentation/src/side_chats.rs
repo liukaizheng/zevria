@@ -22,7 +22,7 @@ use zevria_transcript::TranscriptItem;
 pub struct SideChatDraft {
     pub text: String,
     pub images: Vec<PromptImage>,
-    pub file_selections: zevria_foundation::FileSelections,
+    pub selections: zevria_foundation::PromptSelections,
 }
 
 /// The native textarea omits images. Track their UTF-8 boundaries through
@@ -96,11 +96,11 @@ impl RecalledOrigin {
 
 impl SideChatDraft {
     pub fn is_empty(&self) -> bool {
-        self.text.is_empty() && self.images.is_empty() && self.file_selections.is_empty()
+        self.text.is_empty() && self.images.is_empty() && self.selections.is_empty()
     }
 
     pub fn is_blank(&self) -> bool {
-        self.text.trim().is_empty() && self.images.is_empty() && self.file_selections.is_empty()
+        self.text.trim().is_empty() && self.images.is_empty() && self.selections.is_empty()
     }
 
     pub fn from_user_prompt(prompt: &UserPrompt) -> (Self, RecalledOrigin) {
@@ -128,7 +128,7 @@ impl SideChatDraft {
         let draft = Self {
             text,
             images: prompt.images().cloned().collect(),
-            file_selections: prompt.file_selections().clone(),
+            selections: prompt.selections().clone(),
         };
         (draft, origin)
     }
@@ -150,7 +150,7 @@ impl SideChatDraft {
                 return origin
                     .prompt
                     .clone()
-                    .with_file_selections(self.file_selections.clone());
+                    .with_selections(self.selections.clone());
             }
             offsets = origin.offsets_for(text);
         }
@@ -170,7 +170,7 @@ impl SideChatDraft {
         }
         UserPrompt::new(blocks)
             .expect("desktop draft images come from a validated prompt and can only be removed")
-            .with_file_selections(self.file_selections.clone())
+            .with_selections(self.selections.clone())
     }
 }
 
@@ -180,7 +180,7 @@ pub struct SideChatPane {
     pub quoted_excerpt: Option<String>,
     pub draft: String,
     pub draft_images: Vec<PromptImage>,
-    pub file_selections: zevria_foundation::FileSelections,
+    pub selections: zevria_foundation::PromptSelections,
     pub draft_generation: u64,
     /// Changes on replacement, not typing or attaching to the same draft.
     pub draft_epoch: u64,
@@ -226,7 +226,7 @@ impl SideChatPane {
             quoted_excerpt,
             draft: String::new(),
             draft_images: Vec::new(),
-            file_selections: Default::default(),
+            selections: Default::default(),
             draft_generation: 0,
             draft_epoch: 0,
             draft_slot: DraftSlot::default(),
@@ -263,18 +263,18 @@ impl SideChatPane {
         SideChatDraft {
             text: self.draft.clone(),
             images: self.draft_images.clone(),
-            file_selections: self.file_selections.clone(),
+            selections: self.selections.clone(),
         }
     }
 
     pub fn draft_is_empty(&self) -> bool {
-        self.draft.is_empty() && self.draft_images.is_empty() && self.file_selections.is_empty()
+        self.draft.is_empty() && self.draft_images.is_empty() && self.selections.is_empty()
     }
 
     pub fn replace_draft(&mut self, draft: SideChatDraft) {
         self.draft = draft.text;
         self.draft_images = draft.images;
-        self.file_selections = draft.file_selections;
+        self.selections = draft.selections;
         self.draft_generation += 1;
         self.draft_epoch += 1;
     }
@@ -396,7 +396,7 @@ impl SideChatPane {
             && self.error.is_none()
             && self.draft.trim().is_empty()
             && self.draft_images.is_empty()
-            && self.file_selections.is_empty()
+            && self.selections.is_empty()
             && self.queue.is_empty()
             && !self.draft_slot.has_pending()
     }
@@ -819,7 +819,7 @@ mod tests {
             turn_id: TurnId::new(1),
             message: message.clone(),
             mode: SessionMode::Build,
-            file_selections: Default::default(),
+            selections: Default::default(),
             references: vec![reference.clone()],
         }));
         let saved = TranscriptItem::RequestPrompt {
@@ -953,9 +953,9 @@ mod tests {
             Some("excerpt".into()),
         );
         let image = PromptImage::from_rgba(1, 1, &[0, 1, 2, 255]).unwrap();
-        let mut files = zevria_foundation::FileSelections::default();
+        let mut files = zevria_foundation::PromptSelections::default();
         files
-            .push(zevria_foundation::FileSelectionReference {
+            .push_file(zevria_foundation::FileSelectionReference {
                 path: "file.rs".into(),
                 start_line: 1,
                 end_line: 1,
@@ -964,19 +964,24 @@ mod tests {
                 excerpt: "line".into(),
             })
             .unwrap();
+        files
+            .push_conversation(zevria_foundation::ConversationSelection {
+                excerpt: "original answer".into(),
+            })
+            .unwrap();
         let middle = UserPrompt::new(vec![
             PromptBlock::Text("before".into()),
             PromptBlock::Image(image.clone()),
             PromptBlock::Text("after".into()),
         ])
         .unwrap()
-        .with_file_selections(files.clone());
+        .with_selections(files.clone());
         let start = |n, prompt: &UserPrompt| {
             SessionEvent::Turn(TurnEvent::Started {
                 turn_id: TurnId::new(n),
                 mode: SessionMode::Build,
                 message: prompt.to_message(),
-                file_selections: prompt.file_selections().clone(),
+                selections: prompt.selections().clone(),
                 references: vec![],
             })
         };
@@ -1024,7 +1029,7 @@ mod tests {
         let draft = SideChatDraft {
             text: "saved".into(),
             images: vec![image],
-            file_selections: files,
+            selections: files,
         };
         pane.replace_draft(draft.clone());
         pane.queue
@@ -1060,7 +1065,7 @@ mod tests {
         let Some(SideChatCommand::Edit { text, .. }) = pane.stage_edit() else {
             panic!("retry")
         };
-        assert_eq!(text.file_selections(), &draft.file_selections);
+        assert_eq!(text.selections(), &draft.selections);
         assert_eq!(lookup(&pane), snapshot);
         pane.apply(start(1, &text));
         assert!(pane.edit.is_none() && pane.draft_is_empty());
@@ -1204,7 +1209,7 @@ mod tests {
             turn_id: TurnId::new(1),
             message: Message::user("first question"),
             mode: SessionMode::Build,
-            file_selections: Default::default(),
+            selections: Default::default(),
             references: Vec::new(),
         }));
         assert!(!pane.draft_slot.has_pending());

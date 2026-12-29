@@ -368,7 +368,7 @@ struct ContentSnapshot {
     text: String,
     cursor: usize,
     images: Vec<ImageOccurrence>,
-    file_selections: zevria_foundation::FileSelections,
+    selections: zevria_foundation::PromptSelections,
     next_ordinal: u64,
 }
 
@@ -411,7 +411,7 @@ pub struct ComposerState {
     commands: CommandRegistry,
     files: FileCompletionState,
     images: Vec<ImageOccurrence>,
-    file_selections: zevria_foundation::FileSelections,
+    selections: zevria_foundation::PromptSelections,
     next_ordinal: u64,
     generation: u64,
     paste_pending: bool,
@@ -439,19 +439,20 @@ impl ComposerState {
     pub fn is_empty(&self) -> bool {
         self.text.is_empty()
             && self.images.is_empty()
-            && self.file_selections.is_empty()
+            && self.selections.is_empty()
             && !self.paste_pending
     }
     pub fn is_blank(&self) -> bool {
-        !self.paste_pending && self.file_selections.is_empty() && self.prompt().is_blank()
+        !self.paste_pending && self.selections.is_empty() && self.prompt().is_blank()
     }
     pub fn file_selections(&self) -> &zevria_foundation::FileSelections {
-        &self.file_selections
+        self.selections.files()
+    }
+    pub fn has_quotes(&self) -> bool {
+        !self.selections.is_empty()
     }
     pub fn remove_quote(&mut self, index: usize) {
-        self.transact(EditKind::Atomic, |state| {
-            state.file_selections.remove(index)
-        });
+        self.transact(EditKind::Atomic, |state| state.selections.remove(index));
     }
     pub fn image_ranges(&self) -> Vec<Range<usize>> {
         self.images
@@ -471,7 +472,7 @@ impl ComposerState {
             text: self.text.clone(),
             cursor: clamp_cursor(&self.text, self.cursor),
             images: self.images.clone(),
-            file_selections: self.file_selections.clone(),
+            selections: self.selections.clone(),
             next_ordinal: self.next_ordinal,
         }
     }
@@ -490,7 +491,7 @@ impl ComposerState {
             && self.generation == draft.generation
             && self.text == draft.content.text
             && self.images == draft.content.images
-            && self.file_selections == draft.content.file_selections
+            && self.selections == draft.content.selections
             && self.next_ordinal == draft.content.next_ordinal
     }
     pub fn restore(&mut self, draft: ComposerDraft) {
@@ -506,7 +507,7 @@ impl ComposerState {
         self.text = content.text;
         self.cursor = clamp_cursor(&self.text, content.cursor);
         self.images = content.images;
-        self.file_selections = content.file_selections;
+        self.selections = content.selections;
         self.next_ordinal = content.next_ordinal;
         self.generation = self.generation.wrapping_add(1);
         self.reset_after_edit();
@@ -550,7 +551,7 @@ impl ComposerState {
         // Cursor-only changes and failed/no-op edits do not consume redo.
         if before.text != after.text
             || before.images != after.images
-            || before.file_selections != after.file_selections
+            || before.selections != after.selections
             || before.next_ordinal != after.next_ordinal
         {
             self.generation = self.generation.wrapping_add(1);
@@ -579,7 +580,7 @@ impl ComposerState {
                 PromptBlock::Image(image) => self.insert_images_inner([image.clone()]),
             }
         }
-        self.file_selections = prompt.file_selections().clone();
+        self.selections = prompt.selections().clone();
         // A recalled prompt is a fresh baseline, not a series of user edits.
         self.history = EditHistory::default();
     }
@@ -606,7 +607,7 @@ impl ComposerState {
         }
         UserPrompt::new(blocks)
             .expect("composer enforces aggregate limits")
-            .with_file_selections(self.file_selections.clone())
+            .with_selections(self.selections.clone())
     }
     pub fn attach_image(&mut self, image: PromptImage) -> Result<(), PromptError> {
         self.attach_images(vec![image])
@@ -1037,7 +1038,7 @@ impl ComposerState {
         self.history = EditHistory::default();
         self.next_ordinal = 0;
         self.images.clear();
-        self.file_selections = Default::default();
+        self.selections = Default::default();
         self.paste_pending = false;
         self.generation = self.generation.wrapping_add(1);
         self.text.clear();

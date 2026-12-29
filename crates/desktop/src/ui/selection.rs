@@ -51,6 +51,13 @@ impl PaneSelection {
         }
     }
 
+    pub(super) fn side_changed(&mut self, window: &mut Window, cx: &mut App) {
+        if self.active == SelectionPane::SideChat {
+            self.cancel_pending();
+            TextSelection::clear(window, cx);
+        }
+    }
+
     pub(super) fn cancel_pending(&mut self) {
         self.pending = None;
     }

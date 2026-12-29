@@ -3,7 +3,7 @@ use super::*;
 use gpui_kit::{EntityInputHandler as _, Focusable as _};
 use zevria_content::PromptImage;
 use zevria_foundation::{
-    FileSelectionReference, FileSelections, ModelProfileRef, ReasoningLevel, RequestBehavior,
+    FileSelectionReference, ModelProfileRef, PromptSelections, ReasoningLevel, RequestBehavior,
     SideChatDescriptor, SideChatId, SideChatStatus,
 };
 use zevria_model::models::ModelSelectionScope;
@@ -16,10 +16,10 @@ fn pixel() -> PromptImage {
     PromptImage::from_rgba(1, 1, &[12, 34, 56, 255]).unwrap()
 }
 
-fn sample_quote(path: &str, excerpt: &str) -> FileSelections {
-    let mut quotes = FileSelections::default();
+fn sample_quote(path: &str, excerpt: &str) -> PromptSelections {
+    let mut quotes = PromptSelections::default();
     quotes
-        .push(FileSelectionReference {
+        .push_file(FileSelectionReference {
             path: path.into(),
             start_line: 1,
             end_line: 1,
@@ -43,7 +43,7 @@ fn start_root(
             turn_id: TurnId::new(turn),
             mode: SessionMode::Build,
             message: Message::user(prompt),
-            file_selections: Default::default(),
+            selections: Default::default(),
             references: Vec::new(),
         }),
         cx,
@@ -98,7 +98,7 @@ fn side_status(id: SideChatId, status: SideChatStatus) -> E {
     E::SideChat(SideChatEvent::Status { id, status })
 }
 
-fn drain_skills_queries(receiver: &mut Receiver) -> Vec<SessionCommand> {
+pub(super) fn drain_skills_queries(receiver: &mut Receiver) -> Vec<SessionCommand> {
     let mut commands = Vec::new();
     while let Ok(command) = receiver.try_recv() {
         if matches!(
@@ -130,7 +130,7 @@ fn root_queues_prompts_skills_orchestrate_quotes_images_and_side_refs_fifo(
                 turn_id: TurnId::new(1),
                 mode: SessionMode::Build,
                 message: Message::user("side question"),
-                file_selections: Default::default(),
+                selections: Default::default(),
                 references: Vec::new(),
             }),
         ),
@@ -170,7 +170,7 @@ fn root_queues_prompts_skills_orchestrate_quotes_images_and_side_refs_fifo(
     controller.update(cx, |c, cx| {
         let slot = c.active_mut().unwrap();
         slot.draft_images.push(pixel());
-        slot.file_selections = sample_quote("src/lib.rs", "fn main() {}");
+        slot.selections = sample_quote("src/lib.rs", "fn main() {}");
         cx.notify();
     });
     interact(window, cx, |w, cx| {
@@ -238,7 +238,7 @@ fn root_queues_prompts_skills_orchestrate_quotes_images_and_side_refs_fifo(
     };
     assert_eq!(text.text_projection(), "first follow-up");
     assert_eq!(text.images().count(), 1);
-    assert_eq!(text.file_selections().len(), 1);
+    assert_eq!(text.selections().len(), 1);
     assert_eq!(*mode, SessionMode::Build);
     assert_eq!(*behavior, RequestBehavior::Standard);
     assert!(references.is_empty());
@@ -491,7 +491,7 @@ fn root_queue_pause_resume_local_commands_plan_ready_and_mode_change(cx: &mut Te
             turn_id: TurnId::new(4),
             mode: SessionMode::Plan,
             message: Message::user("tweak plan"),
-            file_selections: Default::default(),
+            selections: Default::default(),
             references: Vec::new(),
         }),
         cx,
@@ -583,7 +583,7 @@ fn side_chat_queueing_draft_slot_background_dispatch_and_isolation(cx: &mut Test
                 turn_id: TurnId::new(1),
                 mode: SessionMode::Build,
                 message: Message::user("initial side"),
-                file_selections: Default::default(),
+                selections: Default::default(),
                 references: Vec::new(),
             }),
         ),
@@ -594,11 +594,16 @@ fn side_chat_queueing_draft_slot_background_dispatch_and_isolation(cx: &mut Test
         "draft before start"
     );
 
-    // Attach image + file quote and press Enter to queue Side Chat item 1.
+    // Queue an image with both immutable quote types.
     controller.update(cx, |c, cx| {
         let pane = &mut c.active_mut().unwrap().model.side_chats[0];
         pane.draft_images.push(pixel());
-        pane.file_selections = sample_quote("src/side.rs", "let x = 1;");
+        pane.selections = sample_quote("src/side.rs", "let x = 1;");
+        pane.selections
+            .push_conversation(zevria_foundation::ConversationSelection {
+                excerpt: "  中文\ncode  ".into(),
+            })
+            .unwrap();
         cx.notify();
     });
     interact(window, cx, |w, cx| w.press("enter", cx));
@@ -655,7 +660,11 @@ fn side_chat_queueing_draft_slot_background_dispatch_and_isolation(cx: &mut Test
     assert_eq!(*id, side_id);
     assert_eq!(text.text_projection(), "draft before start");
     assert_eq!(text.images().count(), 1);
-    assert_eq!(text.file_selections().len(), 1);
+    assert_eq!(text.selections().len(), 2);
+    assert_eq!(
+        text.selections().conversations()[0].excerpt,
+        "  中文\ncode  "
+    );
 
     // Reopen Side Chat, start turn 2, and click side-stop -> pauses Side Chat queue.
     controller.update(cx, |c, cx| c.select_side_chat(side_id, cx));
@@ -666,8 +675,8 @@ fn side_chat_queueing_draft_slot_background_dispatch_and_isolation(cx: &mut Test
             E::Turn(TurnEvent::Started {
                 turn_id: TurnId::new(2),
                 mode: SessionMode::Build,
-                message: Message::user("draft before start"),
-                file_selections: Default::default(),
+                message: text.to_message(),
+                selections: text.selections().clone(),
                 references: Vec::new(),
             }),
         ),
@@ -698,6 +707,23 @@ fn side_chat_queueing_draft_slot_background_dispatch_and_isolation(cx: &mut Test
     event(&controller, side_status(side_id, SideChatStatus::Idle), cx);
     event(&controller, side_session(side_id, E::EngineIdle), cx);
     assert!(drain_skills_queries(&mut receiver).is_empty());
+
+    // Quote-only drafts cannot accidentally dispatch the paused queue.
+    controller.update(cx, |c, cx| {
+        let pane = &mut c.active_mut().unwrap().model.side_chats[0];
+        pane.selections
+            .push_conversation(zevria_foundation::ConversationSelection {
+                excerpt: "keep me".into(),
+            })
+            .unwrap();
+        cx.notify();
+    });
+    interact(window, cx, |w, cx| {
+        assert_eq!(w.find("side-send").disabled(), Some(true));
+        w.press("enter", cx);
+    });
+    assert!(drain_skills_queries(&mut receiver).is_empty());
+    interact(window, cx, |w, cx| w.click(("remove-quote", 0usize), cx));
 
     // Clicking side-queue-send-next dispatches "side second".
     interact(window, cx, |w, cx| {
@@ -756,7 +782,7 @@ fn side_chat_queueing_draft_slot_background_dispatch_and_isolation(cx: &mut Test
                 turn_id: TurnId::new(3),
                 mode: SessionMode::Build,
                 message: Message::user("running"),
-                file_selections: Default::default(),
+                selections: Default::default(),
                 references: Vec::new(),
             }),
         ),
@@ -796,7 +822,7 @@ fn empty_input_up_arrow_recalls_newest_queued_in_root_and_side_chat_without_hija
     controller.update(cx, |c, cx| {
         let slot = c.active_mut().unwrap();
         slot.draft_images.push(pixel());
-        slot.file_selections = sample_quote("src/root.rs", "struct Root;");
+        slot.selections = sample_quote("src/root.rs", "struct Root;");
         cx.notify();
     });
     interact(window, cx, |w, cx| {
@@ -814,7 +840,7 @@ fn empty_input_up_arrow_recalls_newest_queued_in_root_and_side_chat_without_hija
             (
                 slot.queue.len(),
                 slot.draft_images.len(),
-                slot.file_selections.len(),
+                slot.selections.len(),
             )
         }),
         (1, 1, 1)
@@ -828,7 +854,7 @@ fn empty_input_up_arrow_recalls_newest_queued_in_root_and_side_chat_without_hija
     controller.update(cx, |c, cx| {
         let slot = c.active_mut().unwrap();
         slot.draft_images.clear();
-        slot.file_selections = Default::default();
+        slot.selections = Default::default();
         c.edit_draft("line one\nline two".into(), cx);
     });
     interact(window, cx, |w, cx| w.press(Shortcut::UP.key(), cx));
@@ -854,7 +880,7 @@ fn empty_input_up_arrow_recalls_newest_queued_in_root_and_side_chat_without_hija
     controller.update(cx, |c, cx| {
         let slot = c.active_mut().unwrap();
         slot.draft_images.clear();
-        slot.file_selections = sample_quote("src/q.rs", "quote");
+        slot.selections = sample_quote("src/q.rs", "quote");
         cx.notify();
     });
     interact(window, cx, |w, cx| w.press(Shortcut::UP.key(), cx));
@@ -865,7 +891,7 @@ fn empty_input_up_arrow_recalls_newest_queued_in_root_and_side_chat_without_hija
 
     // IME preedit active: Up must NOT recall.
     controller.update(cx, |c, cx| {
-        c.active_mut().unwrap().file_selections = Default::default();
+        c.active_mut().unwrap().selections = Default::default();
         cx.notify();
     });
     let root_composer = view.read_with(cx, |v, _| v.composer.clone());
@@ -1044,7 +1070,7 @@ fn deferred_model_job_continuation_background_slot_and_quit_protection(cx: &mut 
                 turn_id: TurnId::new(1),
                 mode: SessionMode::Build,
                 message: Message::user("bg side initial"),
-                file_selections: Default::default(),
+                selections: Default::default(),
                 references: Vec::new(),
             }),
         ),
@@ -1117,7 +1143,7 @@ fn deferred_model_job_continuation_background_slot_and_quit_protection(cx: &mut 
                 turn_id: TurnId::new(4),
                 mode: SessionMode::Build,
                 message: Message::user("background root queued"),
-                file_selections: Default::default(),
+                selections: Default::default(),
                 references: Vec::new(),
             }),
             cx,
@@ -1140,7 +1166,7 @@ fn deferred_model_job_continuation_background_slot_and_quit_protection(cx: &mut 
                     turn_id: TurnId::new(2),
                     mode: SessionMode::Build,
                     message: Message::user("background side queued"),
-                    file_selections: Default::default(),
+                    selections: Default::default(),
                     references: Vec::new(),
                 }),
             ),

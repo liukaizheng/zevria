@@ -463,13 +463,17 @@ fn shortcut_group(
         )
         .children(entries.into_iter().map(|entry| {
             let mut keys = div().flex().items_center().gap(px(5.)).flex_shrink_0();
+            let range = entry.shortcuts == crate::actions::Shortcut::SIDE_TABS;
             for (index, shortcut) in entry.shortcuts.iter().enumerate() {
+                if range && index != 0 && index + 1 != entry.shortcuts.len() {
+                    continue;
+                }
                 if index > 0 {
                     keys = keys.child(
                         style::LABEL
                             .apply(div())
                             .text_color(t.text.muted)
-                            .child("/"),
+                            .child(if range { "–" } else { "/" }),
                     );
                 }
                 keys = keys.child(style::keycap(shortcut.label_for(platform), cx));
@@ -511,6 +515,18 @@ pub(super) fn filter_shortcut_groups(
 ) -> Vec<(&'static ShortcutGroup, Vec<&'static ShortcutEntry>)> {
     let query = query.to_lowercase();
     let tokens: Vec<&str> = query.split_whitespace().collect();
+    // Prefer full chords over a prefix (Ctrl+Shift+E vs Ctrl+Shift+Enter).
+    let exact_key = tokens.iter().find(|token| {
+        token.contains(['+', '-', '⌘'])
+            && SHORTCUT_GROUPS
+                .iter()
+                .flat_map(|g| g.entries)
+                .flat_map(|e| e.shortcuts)
+                .any(|key| {
+                    key.spec(platform) == **token
+                        || key.label_for(platform).to_lowercase() == **token
+                })
+    });
     SHORTCUT_GROUPS
         .iter()
         .filter_map(|group| {
@@ -520,6 +536,14 @@ pub(super) fn filter_shortcut_groups(
                 .filter(|entry| {
                     if tokens.is_empty() {
                         return true;
+                    }
+                    if let Some(token) = exact_key
+                        && !entry.shortcuts.iter().any(|key| {
+                            key.spec(platform) == *token
+                                || key.label_for(platform).to_lowercase() == *token
+                        })
+                    {
+                        return false;
                     }
                     let mut text = format!(
                         "{} {} {} {}",

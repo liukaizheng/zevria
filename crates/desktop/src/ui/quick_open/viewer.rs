@@ -220,6 +220,12 @@ impl Viewer {
         Some(self.loaded.as_ref()?.editor.clone())
     }
 
+    pub(in crate::ui) fn find_focused(&self, window: &Window, cx: &App) -> bool {
+        self.find
+            .as_ref()
+            .is_some_and(|f| f.input.focus_handle(cx).contains_focused(window, cx))
+    }
+
     fn preview(&self) -> Option<&MarkdownPreviewState> {
         self.loaded.as_ref()?.preview.as_ref()
     }
@@ -1254,7 +1260,7 @@ impl DesktopWindow {
         }
     }
 
-    fn quote_file_selection(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn quote_file_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.file_actions_allowed(cx) {
             return;
         }
@@ -1262,10 +1268,16 @@ impl DesktopWindow {
         let Some((range, preview)) = v.selection(window, cx) else {
             return;
         };
-        self.quote_file_range(range, preview, cx);
+        self.quote_file_range(range, preview, window, cx);
     }
 
-    fn quote_preview_range(&mut self, id: EntityId, range: Range<usize>, cx: &mut Context<Self>) {
+    fn quote_preview_range(
+        &mut self,
+        id: EntityId,
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.file_actions_allowed(cx)
             && self
                 .files
@@ -1275,11 +1287,17 @@ impl DesktopWindow {
                 .and_then(Viewer::preview)
                 .is_some_and(|p| p.text_view.entity_id() == id)
         {
-            self.quote_file_range(range, true, cx);
+            self.quote_file_range(range, true, window, cx);
         }
     }
 
-    fn quote_file_range(&mut self, range: Range<usize>, preview: bool, cx: &mut Context<Self>) {
+    fn quote_file_range(
+        &mut self,
+        range: Range<usize>,
+        preview: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let v = self.files.viewer.as_ref().unwrap();
         let Some(l) = &v.loaded else {
             return;
@@ -1294,14 +1312,21 @@ impl DesktopWindow {
                 }
                 let label = item.label();
                 self.controller.update(cx, |c, cx| {
-                    c.change_file_quote(
+                    c.change_quote(
                         &v.owner,
-                        |files| files.push(item).map_err(|e| e.to_string()),
+                        |selections| selections.push_file(item).map_err(|e| e.to_string()),
                         cx,
                     )
                 })?;
                 Ok(format!("Quoted {label}"))
             });
+        if result.is_ok()
+            && let Some(id) = v.owner.side
+        {
+            self.files.expanded = false;
+            self.files.side_only = false;
+            self.focus_side_composer(id, window, cx);
+        }
         self.files.viewer.as_mut().unwrap().note = result.unwrap_or_else(|e| e);
         cx.notify();
     }

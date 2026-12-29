@@ -1344,7 +1344,7 @@ pub struct ConversationEntry {
     pub header: Option<NativeHeader>,
     pub blocks: Vec<PresentationBlock>,
     pub references: Vec<zevria_foundation::SideChatReferenceAttachment>,
-    pub file_selections: zevria_foundation::FileSelections,
+    pub selections: zevria_foundation::PromptSelections,
 }
 
 /// Provider-call identity retained only for native tool-result correlation.

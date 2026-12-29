@@ -82,7 +82,7 @@ fn side_chat_ime_preedit_survives_controller_notifications_and_commits(cx: &mut 
                     turn_id: TurnId::new(1),
                     mode: SessionMode::Build,
                     message: Message::user("Main conversation prompt"),
-                    file_selections: Default::default(),
+                    selections: Default::default(),
                     references: Vec::new(),
                 }),
                 cx,
@@ -103,6 +103,16 @@ fn side_chat_ime_preedit_survives_controller_notifications_and_commits(cx: &mut 
     }
 
     // The Side Chat has a committed draft and is idle even while the main turn runs.
+    for key in [
+        Shortcut::NEW_SIDE_CHAT,
+        Shortcut::FOCUS_SIDE_CHAT,
+        Shortcut::CLOSE_SIDE_CHAT,
+        Shortcut::EXPAND_SIDE_CHAT,
+    ] {
+        interact(window, cx, |window, cx| window.press(key.key(), cx));
+        assert!(controller.read_with(cx, |c, _| c.model().controls.side_chat_open));
+        assert!(!view.read_with(cx, |v, _| v.side_ui.expanded));
+    }
     interact(window, cx, |window, cx| window.press("enter", cx));
     assert!(receiver.try_recv().is_err());
     interact(window, cx, |window, cx| {
@@ -167,7 +177,7 @@ fn side_chat_edit_is_pane_local_and_waits_for_acceptance(cx: &mut TestAppContext
         mode: SessionMode::Build,
         message: Message::user(text),
         references: Vec::new(),
-        file_selections: Default::default(),
+        selections: Default::default(),
     };
     event(&controller, side_turn(id, start(1, "question")), cx);
     event(
@@ -979,7 +989,7 @@ fn side_live_activity_stays_above_its_composer_until_the_turn_finishes(cx: &mut 
                 turn_id,
                 message: Message::user("Explain the parser"),
                 mode: SessionMode::Build,
-                file_selections: Default::default(),
+                selections: Default::default(),
                 references: vec![],
             },
         ),
@@ -1108,7 +1118,7 @@ fn side_answer_actions_and_reference_preview_are_available_only_in_the_correct_p
                 turn_id,
                 message: Message::user("What does the parser do?"),
                 mode: SessionMode::Build,
-                file_selections: Default::default(),
+                selections: Default::default(),
                 references: Vec::new(),
             },
         ),
@@ -1189,7 +1199,7 @@ fn side_answer_actions_and_reference_preview_are_available_only_in_the_correct_p
     event(
         &controller,
         E::Turn(TurnEvent::Started {
-            file_selections: Default::default(),
+            selections: Default::default(),
             turn_id,
             message: text.to_message(),
             mode: SessionMode::Build,
@@ -1227,7 +1237,7 @@ fn side_chat_image_results_belong_to_one_draft_across_recall_switch_cancel_and_a
                 turn_id: TurnId::new(n),
                 mode: SessionMode::Build,
                 message: Message::user(text),
-                file_selections: Default::default(),
+                selections: Default::default(),
                 references: vec![],
             },
         )
@@ -1558,7 +1568,7 @@ fn multiline_transcript(
         let turn_id = TurnId::new(id);
         for turn in [
             TurnEvent::Started {
-                file_selections: Default::default(),
+                selections: Default::default(),
                 turn_id,
                 message: Message::user(format!("{pane} prompt {block}")),
                 mode: SessionMode::Build,
@@ -1696,6 +1706,337 @@ fn main_multiline_selection_does_not_select_side_chat_text(cx: &mut TestAppConte
             );
         });
     }
+}
+
+#[gpui_kit::test]
+fn side_chat_focus_and_new_ignore_the_selected_main_text(cx: &mut TestAppContext) {
+    for key in [Shortcut::FOCUS_SIDE_CHAT, Shortcut::NEW_SIDE_CHAT] {
+        let (window, _, controller, mut receiver) = setup(cx);
+        multiline_transcript(&controller, None, cx);
+        interact(window, cx, |w, cx| {
+            drag_transcript(w, false, cx);
+            assert_transcript_selected(w, cx, "Main", "Side");
+            w.press(key.key(), cx);
+        });
+        let cmds = super::queue::drain_skills_queries(&mut receiver);
+        assert!(matches!(
+            cmds.as_slice(),
+            [SessionCommand::Control(ControlCommand::SideChat(
+                SideChatCommand::Create {
+                    initial_prompt: None,
+                    quoted_excerpt: None,
+                    ..
+                }
+            ))]
+        ));
+    }
+}
+
+#[gpui_kit::test]
+fn side_chat_diff_drag_quotes_only_selected_source(cx: &mut TestAppContext) {
+    use zevria_foundation::message::{
+        AssistantContent, AssistantMessage, CallId, ToolCall, ToolFunction, ToolName,
+    };
+    use zevria_foundation::{
+        FileChange, FileChangeOutput, ToolCallOutcome, ToolResultDetail, ToolResultMetadata,
+    };
+    let (window, view, controller, _) = setup_at_size(cx, 1480., 900.);
+    let id = SideChatId::random();
+    event(&controller, created(id, id.short(), true), cx);
+    let turn_id = TurnId::new(1);
+    let call = ToolCall::new(
+        CallId::from_wire("edit"),
+        ToolFunction::new(
+            ToolName::new("edit").unwrap(),
+            serde_json::json!({"file_path":"example.rs","old_string":"original","new_string":"modified"}),
+        ),
+    );
+    let change = FileChangeOutput {
+        path: "example.rs".into(),
+        change: FileChange::Update {
+            unified_diff: "--- a/example.rs\n+++ b/example.rs\n@@ -1 +1 @@\n-original\n+modified\n"
+                .into(),
+            move_path: None,
+        },
+    };
+    let result = ToolResultMetadata {
+        id: "edit".into(),
+        call_id: None,
+        tool_name: "edit".into(),
+        outcome: ToolCallOutcome::Success,
+        diagnostic: None,
+        detail: Some(ToolResultDetail::FileChanges(vec![change])),
+    };
+    for turn in [
+        TurnEvent::Started {
+            turn_id,
+            message: Message::user("Check the patch"),
+            mode: SessionMode::Build,
+            selections: Default::default(),
+            references: vec![],
+        },
+        TurnEvent::Intermediate {
+            turn_id,
+            message: Message::Assistant(AssistantMessage::new(vec![AssistantContent::ToolCall(
+                call,
+            )])),
+            attempt_id: None,
+        },
+        TurnEvent::ToolResults {
+            turn_id,
+            message: Message::tool_result(
+                CallId::from_wire("edit"),
+                ToolName::new("edit").unwrap(),
+                "edited",
+            ),
+            metadata: vec![result],
+        },
+    ] {
+        event(&controller, side_turn(id, turn), cx);
+    }
+    interact(window, cx, |w, cx| w.click("block-disclosure", cx));
+    interact(window, cx, |w, cx| {
+        let bounds = w.find("native-diff").bounds();
+        selection_move(w, bounds.center(), false, cx);
+    });
+    interact(window, cx, |w, cx| {
+        let bounds = w.find("native-diff").bounds();
+        // Drag a few glyphs below the hunk header and beyond the line gutter.
+        let from = point(bounds.left() + px(50.), bounds.top() + px(30.));
+        w.drag(from, point(from.x + px(26.), from.y), cx);
+    });
+    interact(window, cx, |w, cx| {
+        let selected = view
+            .update(cx, |v, cx| {
+                v.side_ui
+                    .transcript()
+                    .unwrap()
+                    .read(cx)
+                    .selected_diff(w, cx)
+            })
+            .expect("drag in the diff source");
+        assert!("original".contains(&selected) && selected.len() < "original".len());
+        w.press(Shortcut::QUOTE_FILE.key(), cx);
+        assert_eq!(
+            controller.read(cx).model().side_chats[0]
+                .selections
+                .conversations()[0]
+                .excerpt,
+            selected
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn side_chat_code_selection_quotes_only_the_dragged_text(cx: &mut TestAppContext) {
+    let (window, _, controller, _) = setup(cx);
+    let id = SideChatId::random();
+    event(&controller, created(id, id.short(), true), cx);
+    let turn_id = TurnId::new(1);
+    let code = "let 文本 = 42;";
+    for turn in [
+        TurnEvent::Started {
+            turn_id,
+            message: Message::user("Question"),
+            mode: SessionMode::Build,
+            selections: Default::default(),
+            references: vec![],
+        },
+        TurnEvent::ModelCallStarted { turn_id, call: 1 },
+        TurnEvent::Completed {
+            turn_id,
+            attempt_id: None,
+            message: Message::assistant(format!("Before\n\n```rust\n{code}\n```\n\nAfter")),
+        },
+    ] {
+        event(&controller, side_turn(id, turn), cx);
+    }
+    interact(window, cx, |w, cx| {
+        let (_, bounds) = assert_code_block_clearance(w, "answer", code, Some("rust"));
+        selection_move(w, bounds.center(), false, cx);
+    });
+    interact(window, cx, |w, cx| {
+        let (_, bounds) = assert_code_block_clearance(w, "answer", code, Some("rust"));
+        w.drag(
+            point(bounds.left() + px(0.5), bounds.center().y),
+            point(bounds.right() - px(0.5), bounds.center().y),
+            cx,
+        );
+    });
+    interact(window, cx, |w, cx| {
+        let text = TextSelection::selected_text(w, cx);
+        assert!(text.contains("文本") && code.contains(text.trim()));
+        w.press(Shortcut::QUOTE_FILE.key(), cx);
+        assert_eq!(
+            controller.read(cx).model().side_chats[0]
+                .selections
+                .conversations()[0]
+                .excerpt,
+            text
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn side_chat_quote_drag_is_exact_local_and_never_submits(cx: &mut TestAppContext) {
+    for menu in [false, true] {
+        let (window, view, controller, mut receiver) = setup(cx);
+        let id = SideChatId::random();
+        multiline_transcript(&controller, Some(id), cx);
+        interact(window, cx, |w, cx| {
+            w.input("半个问题", cx);
+            w.press(Shortcut::QUOTE_FILE.key(), cx);
+            let (start, _) = transcript_drag_points(w, true);
+            selection_move(w, start, false, cx);
+        });
+        interact(window, cx, |w, cx| drag_transcript(w, true, cx));
+        let mut expected = String::new();
+        interact(window, cx, |w, cx| {
+            expected = assert_transcript_selected(w, cx, "Side", "Main");
+            assert!(
+                controller.read(cx).model().side_chats[0]
+                    .selections
+                    .is_empty()
+            );
+            if menu {
+                w.within(("transcript-row", 1_usize)).click_with_options(
+                    "answer",
+                    ClickOptions::new()
+                        .with_button(MouseButton::Right)
+                        .with_offset(point(px(3.), px(12.))),
+                    cx,
+                );
+            } else {
+                w.press(Shortcut::QUOTE_FILE.key(), cx);
+            }
+        });
+        if menu {
+            interact(window, cx, |w, cx| {
+                assert!(w.find("popup-menu").visible());
+                w.press("down", cx);
+                w.press("down", cx);
+                w.press("enter", cx);
+            });
+        }
+        interact(window, cx, |w, cx| {
+            let slot = controller.read(cx).active().unwrap();
+            let pane = &slot.model.side_chats[0];
+            assert!(slot.selections.is_empty());
+            assert_eq!(pane.draft, "半个问题");
+            assert_eq!(pane.selections.len(), 1, "menu={menu}");
+            assert_eq!(pane.selections.conversations()[0].excerpt, expected);
+            assert!(
+                view.read(cx)
+                    .side_ui
+                    .input
+                    .as_ref()
+                    .unwrap()
+                    .focus_handle(cx)
+                    .is_focused(w)
+            );
+            w.click(("draft-quote", 0usize), cx);
+        });
+        interact(window, cx, |w, cx| {
+            assert!(w.try_find(("file-current", 0usize)).is_none());
+            w.click(("remove-quote", 0usize), cx);
+        });
+        assert!(controller.read_with(cx, |c, _| c.model().side_chats[0].selections.is_empty()));
+        assert!(super::queue::drain_skills_queries(&mut receiver).is_empty());
+    }
+}
+
+#[gpui_kit::test]
+fn side_chat_keys_cycle_visual_order_and_reject_stale_menu(cx: &mut TestAppContext) {
+    let (window, view, controller, mut receiver) = setup(cx);
+    let first = SideChatId::random();
+    let second = SideChatId::random();
+    multiline_transcript(&controller, Some(first), cx);
+    multiline_transcript(&controller, Some(second), cx);
+    interact(window, cx, |w, cx| {
+        w.input("draft two", cx);
+        let (start, _) = transcript_drag_points(w, true);
+        selection_move(w, start, false, cx);
+    });
+    interact(window, cx, |w, cx| drag_transcript(w, true, cx));
+    let mut stale = None;
+    interact(window, cx, |w, cx| {
+        stale = view.update(cx, |this, cx| this.side_quote(w, cx));
+        assert!(stale.is_some());
+        w.press(Shortcut::NEXT_SIDE_CHAT.key(), cx);
+    });
+    let selected = |cx: &TestAppContext| {
+        controller.read_with(cx, |c, _| c.model().controls.selected_side_chat)
+    };
+    assert_eq!(selected(cx), Some(first));
+    interact(window, cx, |w, cx| {
+        assert!(!TextSelection::has_selection(w, cx));
+        w.press(Shortcut::PREVIOUS_SIDE_CHAT.key(), cx);
+    });
+    assert_eq!(selected(cx), Some(second));
+    interact(window, cx, |w, cx| {
+        view.update(cx, |this, cx| {
+            this.add_side_quote(stale.take().unwrap(), w, cx)
+        });
+        assert!(
+            controller
+                .read(cx)
+                .model()
+                .side_chats
+                .iter()
+                .all(|p| p.selections.is_empty())
+        );
+        w.press(Shortcut::SIDE_TABS[1].key(), cx);
+    });
+    assert_eq!(selected(cx), Some(first));
+    interact(window, cx, |w, cx| {
+        w.press(Shortcut::SIDE_TABS[8].key(), cx);
+        w.press(Shortcut::FOCUS_SIDE_CHAT.key(), cx);
+    });
+    assert_eq!(selected(cx), Some(first));
+    interact(window, cx, |w, cx| {
+        assert!(
+            !view
+                .read(cx)
+                .side_ui
+                .input
+                .as_ref()
+                .unwrap()
+                .focus_handle(cx)
+                .is_focused(w)
+        );
+        w.press(Shortcut::FOCUS_SIDE_CHAT.key(), cx);
+    });
+    interact(window, cx, |w, cx| {
+        assert!(
+            view.read(cx)
+                .side_ui
+                .input
+                .as_ref()
+                .unwrap()
+                .focus_handle(cx)
+                .is_focused(w)
+        );
+        w.press(Shortcut::EXPAND_SIDE_CHAT.key(), cx);
+    });
+    interact(window, cx, |w, cx| {
+        assert!(view.read(cx).side_ui.expanded);
+        w.press(Shortcut::CLOSE_SIDE_CHAT.key(), cx);
+    });
+    interact(window, cx, |w, cx| {
+        assert!(w.try_find("side-chat-panel").is_none());
+        w.press(Shortcut::FOCUS_SIDE_CHAT.key(), cx);
+    });
+    assert_eq!(selected(cx), Some(first));
+    interact(window, cx, |w, cx| {
+        assert!(w.find("side-chat-panel").visible());
+        w.press(Shortcut::SIDE_TABS[0].key(), cx);
+    });
+    assert_eq!(selected(cx), Some(second));
+    assert_eq!(
+        controller.read_with(cx, |c, _| c.model().side_chats[1].draft.clone()),
+        "draft two"
+    );
+    assert!(super::queue::drain_skills_queries(&mut receiver).is_empty());
 }
 
 #[gpui_kit::test]

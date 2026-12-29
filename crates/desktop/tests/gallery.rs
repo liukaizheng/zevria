@@ -648,7 +648,7 @@ mod native {
                 controller.update(cx, |c, cx| {
                     let turn_id = TurnId::new(1);
                     for event in [
-                        TurnEvent::Started { turn_id, mode: SessionMode::Build, message: Message::user("Check whether reopening a session changes the next request."), file_selections: Default::default(), references: vec![] },
+                        TurnEvent::Started { turn_id, mode: SessionMode::Build, message: Message::user("Check whether reopening a session changes the next request."), selections: Default::default(), references: vec![] },
                         TurnEvent::ModelCallStarted { turn_id, call: 1 },
                         TurnEvent::Intermediate { turn_id, attempt_id: None, message: Message::assistant("The two histories match. I’ll compare the requests sent for counting next.") },
                         TurnEvent::CompactionStarted { turn_id, trigger: zevria_model::CompactionTrigger::AutomaticMidTurn },
@@ -687,7 +687,7 @@ mod native {
                         }),quoted_excerpt:None,awaiting_initial_turn:false}),cx);
                     }
                     let turn_id=TurnId::new(1);
-                    for turn in [TurnEvent::Started {turn_id,mode:SessionMode::Build,message:Message::user("Where does the viewer keep my reading position?"),file_selections:Default::default(),references:vec![]},
+                    for turn in [TurnEvent::Started {turn_id,mode:SessionMode::Build,message:Message::user("Where does the viewer keep my reading position?"),selections:Default::default(),references:vec![]},
                         TurnEvent::ModelCallStarted {turn_id,call:1},
                         TurnEvent::Completed {turn_id,attempt_id:None,message:Message::assistant("[`HistoryEntry`](src/ui/quick_open/viewer.rs#L75-L92) keeps the file location and view settings together. Going back restores your place without changing the original link.\n\nUse **Reload** to see the current version on disk.")}
                     ] {
@@ -714,7 +714,7 @@ mod native {
                             turn_count: 0, status: SideChatStatus::Idle }), quoted_excerpt: Some("An edit replaces the selected tail before any new work starts.".into()), awaiting_initial_turn: false }), cx);
                     let turn_id = TurnId::new(1);
                     for event in [
-                        TurnEvent::Started { turn_id, mode: SessionMode::Build, message: Message::user("Does this branch keep the old conversation?"), file_selections: Default::default(),
+                        TurnEvent::Started { turn_id, mode: SessionMode::Build, message: Message::user("Does this branch keep the old conversation?"), selections: Default::default(),
 references: Vec::new(), },
                         TurnEvent::ModelCallStarted { turn_id, call: 1 },
                         TurnEvent::Completed { turn_id, attempt_id: None, message: Message::assistant(
@@ -726,7 +726,7 @@ references: Vec::new(), },
                     let message = Message::user(format!("Fold this finding into the replay notes: @side:{}#1", id.short()));
                     c.fixture_event(E::Turn(TurnEvent::Started {
                         turn_id: TurnId::new(2), mode: SessionMode::Build, message,
-                        file_selections: Default::default(),
+                        selections: Default::default(),
                         references: vec![zevria_foundation::SideChatReferenceAttachment {
                             id, short_id: id.short(), title: "Native replay at the fork".into(), turn_ordinal: Some(1),
                             question_preview: "Does this branch keep the old conversation?".into(),
@@ -770,7 +770,7 @@ references: Vec::new(), },
                 controller.update(cx, |c, cx| {
                     let turn_id = TurnId::new(8);
                     c.fixture_event(E::Turn(TurnEvent::Started { turn_id, mode: SessionMode::Plan,
-                        message: Message::user("Plan validation for the new question preview."), file_selections: Default::default(),
+                        message: Message::user("Plan validation for the new question preview."), selections: Default::default(),
 references: Vec::new(), }), cx);
                     c.fixture_event(E::Question(QuestionEvent::Asked { turn_id, request: QuestionRequest {
                         id: QuestionRequestId::new("gallery-question-detail"), source_label: None,
@@ -794,7 +794,7 @@ references: Vec::new(), }), cx);
             if scene == Scene::QuestionNote {
                 controller.update(cx, |c, cx| {
                     let turn_id = TurnId::new(8);
-                    c.fixture_event(E::Turn(TurnEvent::Started { turn_id, mode: SessionMode::Plan, message: Message::user("Plan the transcript redesign."), file_selections: Default::default(),
+                    c.fixture_event(E::Turn(TurnEvent::Started { turn_id, mode: SessionMode::Plan, message: Message::user("Plan the transcript redesign."), selections: Default::default(),
 references: Vec::new(), }), cx);
                     c.fixture_event(E::Question(QuestionEvent::Asked { turn_id, request: QuestionRequest {
                         id: QuestionRequestId::new("gallery-question-note"), source_label: None,
@@ -1499,7 +1499,7 @@ references: Vec::new(), }), cx);
     ) {
         controller.update(cx, |c, cx| {
             let turn_id = TurnId::new(31);
-            c.fixture_event(E::Turn(TurnEvent::Started { turn_id, mode: SessionMode::Build, message: Message::user("Fix the failing transcript preview test."), file_selections: Default::default(),
+            c.fixture_event(E::Turn(TurnEvent::Started { turn_id, mode: SessionMode::Build, message: Message::user("Fix the failing transcript preview test."), selections: Default::default(),
 references: Vec::new(), }), cx);
             c.fixture_event(E::Turn(TurnEvent::ModelCallStarted { turn_id, call: 1 }), cx);
             if scene == Scene::ThinkingInterrupted {
@@ -1548,7 +1548,7 @@ references: Vec::new(), }), cx);
                         turn_id,
                         mode: SessionMode::Build,
                         message: prompt,
-                        file_selections: Default::default(),
+                        selections: Default::default(),
                         references: Vec::new(),
                     }),
                     cx,
@@ -1605,7 +1605,7 @@ references: Vec::new(), }), cx);
         controller.update(cx, |c, cx| {
             let turn_id = TurnId::new(8);
             c.fixture_event(E::Turn(TurnEvent::Started { turn_id, mode: SessionMode::Build,
-                message: Message::user("Run the release checks and watch the trace while the tests finish."), file_selections: Default::default(),
+                message: Message::user("Run the release checks and watch the trace while the tests finish."), selections: Default::default(),
 references: Vec::new(), }), cx);
             c.fixture_event(E::Turn(TurnEvent::ModelCallStarted { turn_id, call: 1 }), cx);
             c.fixture_event(E::Turn(TurnEvent::Intermediate { turn_id,
@@ -1671,7 +1671,7 @@ references: Vec::new(), }), cx);
                     turn_id,
                     mode: SessionMode::Build,
                     message: Message::user("Fix the failing transcript preview test."),
-                    file_selections: Default::default(),
+                    selections: Default::default(),
                     references: Vec::new(),
                 }),
                 cx,
@@ -1731,7 +1731,7 @@ references: Vec::new(), }), cx);
     fn working(controller: &Entity<SessionController>, cx: &mut gpui_kit::App) {
         controller.update(cx, |c,cx| {
             let turn_id = TurnId::new(8);
-            c.fixture_event(E::Turn(TurnEvent::Started { turn_id,mode: SessionMode::Build,message: Message::user("Fix the failing transcript preview test."), file_selections: Default::default(),
+            c.fixture_event(E::Turn(TurnEvent::Started { turn_id,mode: SessionMode::Build,message: Message::user("Fix the failing transcript preview test."), selections: Default::default(),
 references: Vec::new(), }),cx);
             c.fixture_event(E::Turn(TurnEvent::ModelCallStarted { turn_id, call: 1 }), cx);
             c.fixture_event(E::Turn(TurnEvent::Intermediate { turn_id,message: Message::assistant("I'll reproduce the failure, then trace the restored prompt."),attempt_id: None }),cx);

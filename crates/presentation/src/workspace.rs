@@ -86,6 +86,8 @@ pub struct WorkspaceControls {
     pub selected_child: Option<SubtaskId>,
     pub selected_side_chat: Option<SideChatId>,
     pub side_chat_open: bool,
+    /// Distinguish A → B → A even if a frontend coalesces the two updates.
+    pub side_chat_generation: u64,
     pub discarded_side_chats: VecDeque<SideChatId>,
 }
 
@@ -585,6 +587,10 @@ impl WorkspaceModel {
         self.controls.subtasks_open = false;
         self.controls.selected_child = None;
         self.controls.mcp.close();
+        if !self.controls.side_chat_open || (id.is_some() && id != self.controls.selected_side_chat)
+        {
+            self.controls.side_chat_generation = self.controls.side_chat_generation.wrapping_add(1);
+        }
         self.controls.side_chat_open = true;
         if let Some(id) = id {
             self.controls.selected_side_chat = Some(id);
@@ -607,6 +613,7 @@ impl WorkspaceModel {
         }
         self.side_chats.remove(index);
         if self.controls.selected_side_chat == Some(id) {
+            self.controls.side_chat_generation = self.controls.side_chat_generation.wrapping_add(1);
             self.controls.selected_side_chat =
                 self.side_chats.last().map(|pane| pane.descriptor.id);
         }

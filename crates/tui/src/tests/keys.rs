@@ -41,7 +41,7 @@ fn typing_then_ctrl_enter_returns_to_normal_without_changing_the_workflow() {
                 turn_id: TEST_TURN_ID,
                 message: Message::user("hi there"),
                 mode,
-                file_selections: Default::default(),
+                selections: Default::default(),
                 references: Vec::new(),
             }),
         );
@@ -977,7 +977,7 @@ fn submission_returns_to_transcript_navigation_before_acknowledgement_and_while_
         turn_id: TEST_TURN_ID,
         message: Message::user("go"),
         mode: SessionMode::Build,
-        file_selections: Default::default(),
+        selections: Default::default(),
         references: Vec::new(),
     }));
     app.reduce_without_effects(SessionStreamState::new(TEST_TURN_ID, (Message::assistant(
@@ -1054,7 +1054,7 @@ fn an_in_flight_turn_preserves_insert_focus_and_new_drafts() {
         turn_id: TEST_TURN_ID,
         message: Message::user("go"),
         mode: SessionMode::Build,
-        file_selections: Default::default(),
+        selections: Default::default(),
         references: Vec::new(),
     }));
     assert!(local.interaction().is_insert());
@@ -1086,7 +1086,7 @@ fn an_in_flight_turn_preserves_insert_focus_and_new_drafts() {
         turn_id: authoritative_turn_id,
         message: Message::user("engine-started"),
         mode: SessionMode::Build,
-        file_selections: Default::default(),
+        selections: Default::default(),
         references: Vec::new(),
     }));
     assert!(authoritative.is_busy());
@@ -1856,7 +1856,7 @@ fn ensemble_tail_rewrites_commit_only_on_the_matching_acceptance_event() {
         turn_id: TurnId::new(3),
         message: Message::user("ordinary replacement"),
         mode: SessionMode::Build,
-        file_selections: Default::default(),
+        selections: Default::default(),
         references: Vec::new(),
     }));
     assert_eq!(
@@ -2031,7 +2031,7 @@ fn ctrl_enter_submits_the_revision_and_keeps_the_pane_until_the_engine_confirms(
             turn_id: TEST_TURN_ID,
             message: Message::user("second revised"),
             mode: SessionMode::Build,
-            file_selections: Default::default(),
+            selections: Default::default(),
             references: Vec::new(),
         }),
     );
@@ -2076,7 +2076,7 @@ fn edited_pre_turn_compaction_moves_its_marker_before_the_revised_prompt() {
         turn_id,
         message: Message::user("second!"),
         mode: SessionMode::Build,
-        file_selections: Default::default(),
+        selections: Default::default(),
         references: Vec::new(),
     }));
 
@@ -2168,7 +2168,7 @@ fn a_confirmed_edit_rerenders_the_replaced_prompt() {
             turn_id: TEST_TURN_ID,
             message: Message::user("original question revised"),
             mode: SessionMode::Build,
-            file_selections: Default::default(),
+            selections: Default::default(),
             references: Vec::new(),
         }),
     );

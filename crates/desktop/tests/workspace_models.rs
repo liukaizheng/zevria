@@ -35,7 +35,7 @@ fn fixture(mode: SessionMode) -> WorkspaceModel {
         turn_id: TURN,
         mode,
         message: Message::user("saved prompt"),
-        file_selections: Default::default(),
+        selections: Default::default(),
         references: Vec::new(),
     })));
     let role = mode_role(mode);
@@ -336,7 +336,7 @@ fn live_selection_stays_with_the_originating_workspace_until_acknowledged() {
         turn_id,
         mode,
         message: Message::user("in progress"),
-        file_selections: Default::default(),
+        selections: Default::default(),
         references: Vec::new(),
     })));
     assert!(

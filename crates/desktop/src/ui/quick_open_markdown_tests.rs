@@ -4,68 +4,88 @@ use gpui_kit::{ScrollDelta, point};
 
 #[gpui_kit::test]
 fn markdown_source_is_lazy_and_preview_quotes_original_utf8(cx: &mut TestAppContext) {
-    let (window, view, controller, _) = setup(cx);
-    let dir = workspace(&controller, cx);
-    let source = "First **bold 中** and `code`.\n\n# Next\n";
-    std::fs::write(dir.path().join("readme.MD"), source).unwrap();
-    open(window, &view, "readme.MD", cx);
-    view.read_with(cx, |view, _| {
-        let viewer = view.files.viewer.as_ref().unwrap();
-        assert_eq!(viewer.view_mode(), FileViewMode::Source);
-        assert!(viewer.preview_state().is_none());
-    });
-    interact(window, cx, |w, cx| {
-        w.press(Shortcut::MARKDOWN_PREVIEW.key(), cx)
-    });
-    let preview = view.read_with(cx, |view, _| {
-        let viewer = view.files.viewer.as_ref().unwrap();
-        assert_eq!(viewer.view_mode(), FileViewMode::Preview);
-        viewer.preview_state().unwrap().text_view.clone()
-    });
-    interact(window, cx, |w, cx| {
-        assert!(w.try_find("workspace-file-editor").is_none());
-        let bounds = preview.read(cx).bounds();
-        assert!(
-            preview
+    for side in [None, Some(zevria_foundation::SideChatId::random())] {
+        let (window, view, controller, _) = setup(cx);
+        let dir = workspace(&controller, cx);
+        let source = "First **bold 中** and `code`.\n\n# Next\n";
+        std::fs::write(dir.path().join("readme.MD"), source).unwrap();
+        if let Some(id) = side {
+            event(&controller, side_chats::created(id, id.short(), false), cx);
+            interact(window, cx, |w, cx| {
+                w.input("Follow up", cx);
+                view.update(cx, |v, cx| {
+                    assert!(v.open_workspace_file(side, Some("readme.MD".into()), w, cx))
+                });
+            });
+        } else {
+            open(window, &view, "readme.MD", cx);
+        }
+        view.read_with(cx, |view, _| {
+            let viewer = view.files.viewer.as_ref().unwrap();
+            assert_eq!(viewer.view_mode(), FileViewMode::Source);
+            assert!(viewer.preview_state().is_none());
+        });
+        interact(window, cx, |w, cx| {
+            w.press(Shortcut::MARKDOWN_PREVIEW.key(), cx)
+        });
+        let preview = view.read_with(cx, |view, _| {
+            let viewer = view.files.viewer.as_ref().unwrap();
+            assert_eq!(viewer.view_mode(), FileViewMode::Preview);
+            viewer.preview_state().unwrap().text_view.clone()
+        });
+        interact(window, cx, |w, cx| {
+            assert!(w.try_find("workspace-file-editor").is_none());
+            let bounds = preview.read(cx).bounds();
+            assert!(
+                preview
+                    .read(cx)
+                    .rendered_text()
+                    .as_str()
+                    .contains("First bold 中 and code.")
+            );
+            w.drag(
+                point(bounds.left() + px(0.5), bounds.top() + px(8.)),
+                point(bounds.right() - px(24.), bounds.top() + px(8.)),
+                cx,
+            );
+        });
+        interact(window, cx, |w, cx| {
+            assert_eq!(view.read(cx).selection.active(), SelectionPane::FilePreview);
+            let range = preview
                 .read(cx)
-                .rendered_text()
-                .as_str()
-                .contains("First bold 中 and code.")
+                .selected_source_range()
+                .expect("mapped preview drag");
+            assert_eq!(&source[range], "First **bold 中** and `code`.");
+            w.press(Shortcut::QUOTE_FILE.key(), cx);
+        });
+        controller.read_with(cx, |c, _| {
+            let main = &c.active().unwrap().selections;
+            let selections = if side.is_some() {
+                assert!(main.is_empty());
+                assert_eq!(c.model().side_chats[0].draft, "Follow up");
+                &c.model().side_chats[0].selections
+            } else {
+                main
+            };
+            let quoted = selections.files().first().unwrap();
+            assert_eq!(
+                (quoted.path.as_str(), quoted.start_line, quoted.end_line),
+                ("readme.MD", 1, 1)
+            );
+            assert_eq!(quoted.excerpt, "First **bold 中** and `code`.");
+        });
+        let weak = preview.downgrade();
+        drop(preview);
+        interact(window, cx, |w, cx| w.click("close-file", cx));
+        interact(window, cx, |w, cx| {
+            assert_eq!(view.read(cx).selection.active(), SelectionPane::Main);
+            assert!(!gpui_kit::base::TextSelection::has_selection(w, cx));
+        });
+        assert!(
+            weak.upgrade().is_none(),
+            "closed preview still owns its text state"
         );
-        w.drag(
-            point(bounds.left() + px(0.5), bounds.top() + px(8.)),
-            point(bounds.right() - px(24.), bounds.top() + px(8.)),
-            cx,
-        );
-    });
-    interact(window, cx, |w, cx| {
-        assert_eq!(view.read(cx).selection.active(), SelectionPane::FilePreview);
-        let range = preview
-            .read(cx)
-            .selected_source_range()
-            .expect("mapped preview drag");
-        assert_eq!(&source[range], "First **bold 中** and `code`.");
-        w.press(Shortcut::QUOTE_FILE.key(), cx);
-    });
-    controller.read_with(cx, |c, _| {
-        let quoted = c.active().unwrap().file_selections.first().unwrap();
-        assert_eq!(
-            (quoted.path.as_str(), quoted.start_line, quoted.end_line),
-            ("readme.MD", 1, 1)
-        );
-        assert_eq!(quoted.excerpt, "First **bold 中** and `code`.");
-    });
-    let weak = preview.downgrade();
-    drop(preview);
-    interact(window, cx, |w, cx| w.click("close-file", cx));
-    interact(window, cx, |w, cx| {
-        assert_eq!(view.read(cx).selection.active(), SelectionPane::Main);
-        assert!(!gpui_kit::base::TextSelection::has_selection(w, cx));
-    });
-    assert!(
-        weak.upgrade().is_none(),
-        "closed preview still owns its text state"
-    );
+    }
 }
 
 #[gpui_kit::test]

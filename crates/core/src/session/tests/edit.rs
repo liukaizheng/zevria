@@ -361,12 +361,12 @@ async fn edit_references_survive_acceptance_and_replay_and_invalidate_the_old_fo
     assert_eq!(rewritten.safe_len, engine.conversation.items().len());
     let events = collect_events(&mut receiver).await;
     assert!(events.iter().any(|event| matches!(event,
-        SessionEvent::Turn(TurnEvent::Started { references, file_selections, message, .. }) if references == std::slice::from_ref(&reference) && file_selections == &files && message == &Message::user(format!("Revisit @side:{}#1", id.short()))
+        SessionEvent::Turn(TurnEvent::Started { references, selections, message, .. }) if references == std::slice::from_ref(&reference) && selections.files() == &files && message == &Message::user(format!("Revisit @side:{}#1", id.short()))
     )));
     let items = zevria_transcript::transcript::load(engine.conversation.path()).unwrap();
     assert!(items.iter().any(|item| matches!(item,
         TranscriptItem::RequestPrompt { references: Some(references), .. }
-            if references.attachments() == std::slice::from_ref(&reference) && references.file_selections() == &files
+            if references.attachments() == std::slice::from_ref(&reference) && references.selections().files() == &files
     )));
     let requests = requests.lock().unwrap();
     let sent = zevria_content::UserPrompt::from_message(&requests[1].prompt)

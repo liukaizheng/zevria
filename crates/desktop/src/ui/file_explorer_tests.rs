@@ -448,7 +448,7 @@ fn narrow_window_overlay_drawer_dismisses_cleanly_without_cancelling_turn(cx: &m
             turn_id: TurnId::new(1),
             mode: SessionMode::Build,
             message: Message::user("Working"),
-            file_selections: Default::default(),
+            selections: Default::default(),
             references: Vec::new(),
         }),
         cx,

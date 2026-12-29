@@ -352,7 +352,7 @@ fn test_plan_artifact() -> PlanArtifact {
 /// original history shape while using the real lifecycle transition.
 fn start_empty_turn(app: &mut App, turn_id: TurnId, mode: SessionMode) {
     app.reduce_without_effects(SessionEvent::Turn(TurnEvent::Started {
-        file_selections: Default::default(),
+        selections: Default::default(),
         turn_id,
         message: Message::User {
             content: Vec::new(),
@@ -1035,7 +1035,7 @@ fn start_timed_tail(app: &mut App, event: Option<SessionUpdate>) {
     assert!(
         app.reduce_at(
             SessionEvent::Turn(TurnEvent::Started {
-                file_selections: Default::default(),
+                selections: Default::default(),
                 turn_id: TEST_TURN_ID,
                 message: Message::User {
                     content: Vec::new()

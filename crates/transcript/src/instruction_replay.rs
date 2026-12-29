@@ -305,7 +305,10 @@ impl InstructionReplayState {
                     self.fork_prompt_count += 1;
                 } else {
                     anyhow::ensure!(
-                        excerpt.is_none(),
+                        excerpt.is_none()
+                            && references
+                                .as_ref()
+                                .is_none_or(|r| r.selections().conversations().is_empty()),
                         "a main prompt cannot carry a Side Chat selection"
                     );
                 }

@@ -33,8 +33,8 @@ impl App {
                     .history()
                     .get(selection.history_index)?
                 {
-                    HistoryEntry::Conversation(entry) if !entry.file_selections.is_empty() => {
-                        Some(entry.file_selections.clone())
+                    HistoryEntry::Conversation(entry) if !entry.selections.files().is_empty() => {
+                        Some(entry.selections.files().clone())
                     }
                     _ => None,
                 }

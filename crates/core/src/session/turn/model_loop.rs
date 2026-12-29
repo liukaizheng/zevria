@@ -603,7 +603,7 @@ impl<P: ModelProvider> SessionEngine<P> {
         if matches!(accepted.kind, AcceptedKind::Prompt { .. }) && accepted.request.is_some() {
             let items = self.conversation.items();
             state.protected_prompt = items.iter().rposition(zevria_transcript::transcript::is_compaction_prompt_item)
-                .filter(|&i| matches!(&items[i], TranscriptItem::RequestPrompt {references: Some(r), ..} if !r.file_selections().is_empty()));
+                .filter(|&i| matches!(&items[i], TranscriptItem::RequestPrompt {references: Some(r), ..} if !r.selections().is_empty()));
         }
         let mut gate = crate::session::turn::orchestration::OrchestrationGate::new(accepted);
         // Never inherit authorization from the caller's nominal mode/context.

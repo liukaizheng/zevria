@@ -82,7 +82,7 @@ fn quotes_are_occupied_removable_and_restored_atomically() {
     else {
         panic!("message not admitted")
     };
-    assert_eq!(text.file_selections(), &files);
+    assert_eq!(text.selections().files(), &files);
     assert_eq!(text.text_projection(), "Explain");
 }
 
@@ -337,7 +337,7 @@ fn rejected_submissions_restore_history_but_acceptance_and_resets_discard_it() {
                 turn_id,
                 mode: SessionMode::Build,
                 message: Message::user("first second"),
-                file_selections: Default::default(),
+                selections: Default::default(),
                 references: Vec::new(),
             }));
             app.reduce(SessionEvent::Turn(TurnEvent::Cancelled { turn_id }));

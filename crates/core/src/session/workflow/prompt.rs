@@ -139,7 +139,7 @@ pub(in crate::session) struct PreparedPrompt {
     pub(in crate::session) records: Vec<TranscriptItem>,
     pub(in crate::session) display: Message,
     pub(in crate::session) references: Vec<zevria_foundation::SideChatReferenceAttachment>,
-    pub(in crate::session) file_selections: zevria_foundation::FileSelections,
+    pub(in crate::session) selections: zevria_foundation::PromptSelections,
     pub(in crate::session) kind: PromptTurnKind,
     pub(in crate::session) request: Option<zevria_foundation::RequestMetadata>,
     pub(in crate::session) plan_transition: Option<PlanRecord>,
@@ -262,9 +262,19 @@ impl<P: ModelProvider> SessionEngine<P> {
         self.ensure_replay_valid()?;
         match &input {
             PromptTurnInput::Message { text, .. }
-            | PromptTurnInput::RevisionMessage { text, .. } => text.file_selections().validate()?,
+            | PromptTurnInput::RevisionMessage { text, .. } => {
+                text.selections().validate()?;
+                if !text.selections().conversations().is_empty()
+                    && !matches!(&input,
+                    PromptTurnInput::Message { behavior: zevria_foundation::RequestBehavior::SideChat, .. } if self.side_chat.is_some())
+                {
+                    return Err(Rejection::Rejected(
+                        "Conversation quotes require a Side Chat question".into(),
+                    ));
+                }
+            }
             PromptTurnInput::Skill { args, .. } | PromptTurnInput::RevisionSkill { args, .. }
-                if !args.file_selections().is_empty() =>
+                if !args.selections().is_empty() =>
             {
                 return Err(Rejection::Rejected(
                     "Remove file quotes before invoking a skill".into(),
@@ -375,9 +385,9 @@ impl<P: ModelProvider> SessionEngine<P> {
             PromptTurnInput::Message { references, .. } => references.clone(),
             _ => Vec::new(),
         };
-        let file_selections = match &input {
+        let selections = match &input {
             PromptTurnInput::Message { text, .. }
-            | PromptTurnInput::RevisionMessage { text, .. } => text.file_selections().clone(),
+            | PromptTurnInput::RevisionMessage { text, .. } => text.selections().clone(),
             _ => Default::default(),
         };
         let (display, kind, request) = match input {
@@ -393,7 +403,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                 let message = prompt.to_message();
                 let request = (context.request_boundaries
                     || !references.is_empty()
-                    || !file_selections.is_empty())
+                    || !selections.is_empty())
                 .then(|| zevria_foundation::RequestMetadata::new(behavior));
                 let display = if behavior == zevria_foundation::RequestBehavior::Orchestrate {
                     prompt.with_prefix("/orchestrate ").to_message()
@@ -410,11 +420,11 @@ impl<P: ModelProvider> SessionEngine<P> {
                         .as_ref()
                         .filter(|_| captured.instructions.side_prompt_count() == 0)
                         .and_then(|side| side.quoted_excerpt.clone());
-                    let references = zevria_transcript::ReferencedPrompt::with_files(
+                    let references = zevria_transcript::ReferencedPrompt::with_selections(
                         &message,
                         references.clone(),
                         excerpt,
-                        file_selections.clone(),
+                        selections.clone(),
                     )?;
                     records.push(TranscriptItem::RequestPrompt {
                         message,
@@ -509,7 +519,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                 records,
                 display,
                 references,
-                file_selections,
+                selections,
                 kind,
                 request,
                 plan_transition,
@@ -1007,7 +1017,7 @@ impl<P: ModelProvider> SessionEngine<P> {
                 message: prepared.display,
                 mode: context.mode,
                 references: prepared.references,
-                file_selections: prepared.file_selections,
+                selections: prepared.selections,
             }))
             .await
             .is_ok()

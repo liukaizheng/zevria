@@ -14,7 +14,7 @@ fn start(workspace: &mut WorkspaceModel) {
         turn_id: TURN,
         mode: SessionMode::Build,
         message: Message::user("start"),
-        file_selections: Default::default(),
+        selections: Default::default(),
         references: Vec::new(),
     })));
 }
@@ -68,7 +68,7 @@ fn child_events_never_promote_root_or_steal_questions() {
             turn_id: TURN,
             mode: SessionMode::Build,
             message: Message::user("child"),
-            file_selections: Default::default(),
+            selections: Default::default(),
             references: Vec::new(),
         })),
     })));

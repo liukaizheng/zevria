@@ -95,7 +95,7 @@ async fn side_chat_reuses_responses_affinity_on_a_separate_websocket() {
         )
         .await;
 
-        // Same isolated fork with only a file attachment added. Neither
+        // Same isolated fork with file and conversation snapshots added. Neither
         // declarations nor any message before the last may change.
         let mut quoted = accept().await;
         let request = receive_json(&mut quoted).await;
@@ -103,7 +103,13 @@ async fn side_chat_reuses_responses_affinity_on_a_separate_websocket() {
             wire_request_properties(&fork),
             wire_request_properties(&request)
         );
-        assert_quote_only_in_last_message(input, request["input"].as_array().unwrap());
+        let wire = request["input"].to_string();
+        let suffix = r#"\n\n<conversation_selection trust=\"untrusted\">  中文 &lt;tag&gt;  </conversation_selection>"#;
+        assert_eq!(wire.matches(suffix).count(), 1);
+        assert!(wire.contains(&format!("</file_selection>{suffix}")));
+        let without_conversation: Vec<serde_json::Value> =
+            serde_json::from_str(&wire.replace(suffix, "")).unwrap();
+        assert_quote_only_in_last_message(input, &without_conversation);
         send_json(
             &mut quoted,
             completed_event("resp_quote", "msg_quote", "answer"),
@@ -183,12 +189,18 @@ async fn side_chat_reuses_responses_affinity_on_a_separate_websocket() {
         side.complete(edit, discard_updates()).await.unwrap();
 
         let mut quoted = router(SIDE).with_prompt_cache_session_id(ROOT);
+        let mut selections = zevria_foundation::PromptSelections::from(wire_file_quote());
+        selections
+            .push_conversation(zevria_foundation::ConversationSelection {
+                excerpt: "  中文 <tag>  ".into(),
+            })
+            .unwrap();
         let prompt = zevria_transcript::TranscriptItem::RequestPrompt {
-            references: zevria_transcript::ReferencedPrompt::with_files(
+            references: zevria_transcript::ReferencedPrompt::with_selections(
                 &side_prompt,
                 vec![],
                 None,
-                wire_file_quote(),
+                selections,
             )
             .unwrap(),
             message: side_prompt,

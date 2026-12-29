@@ -289,7 +289,7 @@ impl HistoryEntry {
         }
         (!blocks.is_empty()).then_some(Self::Conversation(ConversationEntry {
             references: Vec::new(),
-            file_selections: Default::default(),
+            selections: Default::default(),
             header: None,
             blocks,
         }))
@@ -1063,14 +1063,14 @@ impl ConversationState {
         message: Message,
         turn: DisplayTurn,
         references: Vec<zevria_foundation::SideChatReferenceAttachment>,
-        file_selections: zevria_foundation::FileSelections,
+        selections: zevria_foundation::PromptSelections,
     ) {
         if let Some(HistoryEntry::Conversation(mut entry)) =
             HistoryEntry::from_message(message, ToolCallStatus::Finished)
         {
             entry.header = Some(NativeHeader::Prompt(turn));
             entry.references = references;
-            entry.file_selections = file_selections;
+            entry.selections = selections;
             self.push_entry(HistoryEntry::Conversation(entry));
         }
     }
@@ -1869,7 +1869,7 @@ mod tests {
                 header: None,
                 blocks: vec![block],
                 references: vec![],
-                file_selections: Default::default(),
+                selections: Default::default(),
             }));
         }
         conversation.finalize_restored_non_terminal_items();
@@ -1945,7 +1945,7 @@ mod tests {
             .unwrap();
         let empty = conversation.push_entry(HistoryEntry::Conversation(ConversationEntry {
             references: Vec::new(),
-            file_selections: Default::default(),
+            selections: Default::default(),
             header: Some(header),
             blocks: Vec::new(),
         }));

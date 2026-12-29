@@ -17,7 +17,7 @@ fn single_row_visual_keeps_character_highlight_and_fixed_mode_label() {
         turn_id: TEST_TURN_ID,
         message: Message::user("quartz sapphire yellow"),
         mode: SessionMode::Build,
-        file_selections: Default::default(),
+        selections: Default::default(),
         references: Vec::new(),
     }));
     rendered_buffer(&mut app, 80, 16);
@@ -128,7 +128,7 @@ fn elapsed_header_wrapping_keeps_selected_and_folded_body_paint_separate() {
             let now = Instant::now();
             for event in [
                 SessionEvent::Turn(TurnEvent::Started {
-                    file_selections: Default::default(),
+                    selections: Default::default(),
                     turn_id: TEST_TURN_ID,
                     message: Message::User {
                         content: Vec::new(),
@@ -303,7 +303,7 @@ fn live_and_restored_user_jumps_include_both_ensemble_prompts_but_not_workers() 
                     turn_id: TEST_TURN_ID,
                     message: first,
                     mode: SessionMode::Build,
-                    file_selections: Default::default(),
+                    selections: Default::default(),
                     references: Vec::new(),
                 }));
                 app.reduce_without_effects(SessionEvent::Turn(TurnEvent::Recovered {
@@ -323,7 +323,7 @@ fn live_and_restored_user_jumps_include_both_ensemble_prompts_but_not_workers() 
                     turn_id: TurnId::new(3),
                     message: last,
                     mode: SessionMode::Build,
-                    file_selections: Default::default(),
+                    selections: Default::default(),
                     references: Vec::new(),
                 }));
             }
@@ -476,7 +476,7 @@ fn message_scope_reconciles_cursor_when_its_block_is_hidden() {
     for scope in [SelectionScope::Message, SelectionScope::Block] {
         let mut app = App::new();
         app.seed_history_entry(HistoryEntry::Conversation(ConversationEntry {
-            file_selections: Default::default(),
+            selections: Default::default(),
             references: Vec::new(),
             header: None,
             blocks: vec![
@@ -541,13 +541,13 @@ fn message_navigation_skips_entries_without_visible_selectable_blocks() {
         zevria_presentation::compaction::TEST_CHECKPOINT,
     ));
     app.seed_history_entry(HistoryEntry::Conversation(ConversationEntry {
-        file_selections: Default::default(),
+        selections: Default::default(),
         references: Vec::new(),
         header: None,
         blocks: vec![hidden.clone()],
     }));
     app.seed_history_entry(HistoryEntry::Conversation(ConversationEntry {
-        file_selections: Default::default(),
+        selections: Default::default(),
         references: Vec::new(),
         header: None,
         blocks: vec![
@@ -643,7 +643,7 @@ fn user_jump_targets_start_at_first_visible_user_content_not_diagnostics() {
     });
     let mut app = App::new();
     app.seed_history_entry(HistoryEntry::Conversation(ConversationEntry {
-        file_selections: Default::default(),
+        selections: Default::default(),
         references: Vec::new(),
         header: None,
         blocks: vec![
@@ -1163,13 +1163,13 @@ fn cached_ranges_exclude_headers_separators_gaps_dividers_and_hidden_blocks() {
     diagnostic.visibility = BlockVisibility::Diagnostics;
     let history = vec![
         HistoryEntry::Conversation(ConversationEntry {
-            file_selections: Default::default(),
+            selections: Default::default(),
             references: Vec::new(),
             header: None,
             blocks: vec![diagnostic.clone()],
         }),
         HistoryEntry::Conversation(ConversationEntry {
-            file_selections: Default::default(),
+            selections: Default::default(),
             references: Vec::new(),
             header: None,
             blocks: vec![
@@ -1269,7 +1269,7 @@ fn single_row_headers_separators_and_dividers_do_not_substitute_nearby_items() {
     for row in [0, 2, 3, 5, 6, 7, 8] {
         let mut app = App::subtask_inspect("one-row pane");
         app.seed_history_entry(HistoryEntry::Conversation(ConversationEntry {
-            file_selections: Default::default(),
+            selections: Default::default(),
             references: Vec::new(),
             header: None,
             blocks: vec![
@@ -1417,7 +1417,7 @@ fn native_and_presentation_families_keep_their_copy_actions_on_visible_entry() {
         ),
         (
             HistoryEntry::Conversation(ConversationEntry {
-                file_selections: Default::default(),
+                selections: Default::default(),
                 references: Vec::new(),
                 header: None,
                 blocks: vec![placeholder],
@@ -1427,7 +1427,7 @@ fn native_and_presentation_families_keep_their_copy_actions_on_visible_entry() {
         ),
         (
             HistoryEntry::Conversation(ConversationEntry {
-                file_selections: Default::default(),
+                selections: Default::default(),
                 references: Vec::new(),
                 header: None,
                 blocks: vec![image_block],

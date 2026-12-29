@@ -26,7 +26,9 @@ use std::sync::{
 #[cfg(test)]
 pub(super) use viewer::FileViewMode;
 use viewer::{FileLocation, Viewer};
-use zevria_foundation::{FileSelectionReference, SideChatId};
+use zevria_foundation::{
+    ConversationSelection, FileSelectionReference, PromptSelections, SideChatId,
+};
 use zevria_presentation::{file_view::split_line, workspace_files::Index};
 
 #[derive(Default)]
@@ -39,7 +41,7 @@ pub(super) struct Files {
     drag_offset: Pixels,
     previous: Option<layout::ReturnFocus>,
     parked: Option<Pane>,
-    expanded_quotes: Vec<(Option<SideChatId>, FileSelectionReference)>,
+    expanded_quotes: Vec<(Option<SideChatId>, Snapshot)>,
 }
 
 impl Files {
@@ -74,11 +76,11 @@ impl Files {
             self.previous = None;
         }
         self.expanded_quotes.retain(|(side, x)| match side {
-            None => slot.file_selections.contains(x),
+            None => x.in_draft(&slot.selections),
             Some(id) => m
                 .side_chats
                 .iter()
-                .any(|p| p.descriptor.id == *id && p.file_selections.contains(x)),
+                .any(|p| p.descriptor.id == *id && x.in_draft(&p.selections)),
         });
     }
 }
@@ -124,18 +126,54 @@ pub(crate) struct OpenSnapshot {
 }
 impl EventEmitter<OpenSnapshot> for SessionController {}
 
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum Snapshot {
+    File(FileSelectionReference),
+    Conversation(ConversationSelection),
+}
+
+impl Snapshot {
+    pub(super) fn iter(selections: &PromptSelections) -> impl Iterator<Item = Self> + '_ {
+        selections.files().iter().cloned().map(Self::File).chain(
+            selections
+                .conversations()
+                .iter()
+                .cloned()
+                .map(Self::Conversation),
+        )
+    }
+    fn in_draft(&self, selections: &PromptSelections) -> bool {
+        match self {
+            Self::File(item) => selections.files().contains(item),
+            Self::Conversation(item) => selections.conversations().contains(item),
+        }
+    }
+    pub(super) fn label(&self) -> String {
+        match self {
+            Self::File(item) => item.label(),
+            Self::Conversation(item) => item.label(),
+        }
+    }
+}
+
 pub(super) fn snapshot_body(
     index: usize,
-    item: &FileSelectionReference,
+    item: &Snapshot,
     target: Option<FileQuoteTarget>,
     controller: &Entity<SessionController>,
     cx: &App,
 ) -> AnyElement {
     const SNAPSHOT_MAX_HEIGHT: f32 = 176.;
-    let request = target.map(|target| OpenSnapshot {
-        target,
-        reference: item.clone(),
-    });
+    let (excerpt, request) = match item {
+        Snapshot::File(file) => (
+            &file.excerpt,
+            target.map(|target| OpenSnapshot {
+                target,
+                reference: file.clone(),
+            }),
+        ),
+        Snapshot::Conversation(item) => (&item.excerpt, None),
+    };
     let controller = controller.clone();
     div()
         .id(("file-snapshot", index))
@@ -149,7 +187,7 @@ pub(super) fn snapshot_body(
                 .id(("quote-code", index))
                 .max_h(px(SNAPSHOT_MAX_HEIGHT))
                 .overflow_scroll()
-                .child(item.excerpt.clone()),
+                .child(excerpt.clone()),
         )
         .child(
             div()
@@ -161,18 +199,20 @@ pub(super) fn snapshot_body(
                         .text_color(palette(cx).text.muted)
                         .child("Saved quote"),
                 )
-                .child(
-                    Button::new(("file-current", index))
-                        .ghost()
-                        .xsmall()
-                        .label("Open current file")
-                        .disabled(request.is_none())
-                        .on_click(move |_, _, cx| {
-                            if let Some(request) = &request {
-                                controller.update(cx, |_, cx| cx.emit(request.clone()));
-                            }
-                        }),
-                ),
+                .when(matches!(item, Snapshot::File(_)), |d| {
+                    d.child(
+                        Button::new(("file-current", index))
+                            .ghost()
+                            .xsmall()
+                            .label("Open current file")
+                            .disabled(request.is_none())
+                            .on_click(move |_, _, cx| {
+                                if let Some(request) = &request {
+                                    controller.update(cx, |_, cx| cx.emit(request.clone()));
+                                }
+                            }),
+                    )
+                }),
         )
         .into_any_element()
 }
@@ -185,18 +225,18 @@ impl DesktopWindow {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let slot = self.controller.read(cx).active()?;
-        let files = match side {
-            None => &slot.file_selections,
+        let selections = match side {
+            None => &slot.selections,
             Some(s) => {
                 &slot
                     .model
                     .side_chats
                     .iter()
                     .find(|p| p.descriptor.id == s)?
-                    .file_selections
+                    .selections
             }
         };
-        if files.is_empty() {
+        if selections.is_empty() {
             return None;
         }
         let target = self.controller.read(cx).file_quote_target(side)?;
@@ -207,14 +247,14 @@ impl DesktopWindow {
             .flex_col()
             .max_h(px(DRAFT_QUOTES_MAX_HEIGHT))
             .overflow_y_scroll();
-        for (index, item) in files.iter().enumerate() {
+        for (index, item) in Snapshot::iter(selections).enumerate() {
             let open = self
                 .files
                 .expanded_quotes
                 .iter()
-                .any(|(s, x)| *s == side && x == item);
+                .any(|(s, x)| *s == side && x == &item);
             let saved = item.clone();
-            let check = item.clone();
+            let check = selections.clone();
             let remove_target = target.clone();
             strip = strip.child(
                 div()
@@ -252,27 +292,25 @@ impl DesktopWindow {
                             .disabled(!editable)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let _ = this.controller.update(cx, |c, cx| {
-                                    c.change_file_quote(
+                                    c.change_quote(
                                         &remove_target,
-                                        |files| {
-                                            if files.get(index) == Some(&check) {
-                                                files.remove(index);
+                                        |selections| {
+                                            if *selections != check {
+                                                return Err("Draft changed".into());
                                             }
+                                            selections.remove(index);
                                             Ok(())
                                         },
                                         cx,
                                     )
                                 });
-                                this.files
-                                    .expanded_quotes
-                                    .retain(|(s, x)| *s != side || x != &check);
                             })),
                     ),
             );
             if open {
                 strip = strip.child(snapshot_body(
                     index,
-                    item,
+                    &item,
                     Some(target.clone()),
                     &self.controller,
                     cx,

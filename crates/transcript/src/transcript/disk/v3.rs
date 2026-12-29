@@ -242,8 +242,14 @@ impl Serialize for Event<'_> {
                     if !r.attachments().is_empty() {
                         map.serialize_entry("references", r.attachments())?;
                     }
-                    if !r.file_selections().is_empty() {
-                        map.serialize_entry("file_selections", r.file_selections())?;
+                    if !r.selections().files().is_empty() {
+                        map.serialize_entry("file_selections", r.selections().files())?;
+                    }
+                    if !r.selections().conversations().is_empty() {
+                        map.serialize_entry(
+                            "conversation_selections",
+                            r.selections().conversations(),
+                        )?;
                     }
                     if let Some(excerpt) = r.quoted_excerpt() {
                         map.serialize_entry("quoted_excerpt", excerpt)?;
@@ -434,16 +440,25 @@ impl<'de> Deserialize<'de> for Fact {
                             references: Vec<zevria_foundation::SideChatReferenceAttachment>,
                             #[serde(default)]
                             file_selections: zevria_foundation::FileSelections,
+                            #[serde(default)]
+                            conversation_selections: Vec<zevria_foundation::ConversationSelection>,
                             quoted_excerpt: Option<String>,
                         }
                         let p = Prompt::deserialize(MapAccessDeserializer::new(map))?;
                         let message = Message::User { content: p.content };
                         crate::UserPrompt::from_message(&message).map_err(A::Error::custom)?;
+                        let mut selections =
+                            zevria_foundation::PromptSelections::from(p.file_selections);
+                        for item in p.conversation_selections {
+                            selections
+                                .push_conversation(item)
+                                .map_err(A::Error::custom)?;
+                        }
                         let references = crate::ReferencedPrompt::from_validated(
                             &message,
                             p.references,
                             p.quoted_excerpt,
-                            p.file_selections,
+                            selections,
                         )
                         .map_err(A::Error::custom)?;
                         if let Some(d) = p.contract {

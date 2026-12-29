@@ -14,7 +14,7 @@ fn entry(blocks: Vec<PresentationBlock>) -> HistoryEntry {
     HistoryEntry::Conversation(ConversationEntry {
         header: None,
         references: Vec::new(),
-        file_selections: Default::default(),
+        selections: Default::default(),
         blocks,
     })
 }
@@ -293,7 +293,7 @@ fn role_heads_and_reasoning_items_keep_their_columns_and_copy() {
             mode: SessionMode::Build,
             message: Message::user("Find why whitespace-only rows fail."),
             references: Vec::new(),
-            file_selections: Default::default(),
+            selections: Default::default(),
         }),
         now,
     );
@@ -609,7 +609,7 @@ fn subtask_inspect_and_question_capture_do_not_share_the_root_editor() {
         turn_id: TEST_TURN_ID,
         mode: SessionMode::Build,
         message: Message::user("Check the existing empty-row regression tests."),
-        file_selections: Default::default(),
+        selections: Default::default(),
         references: Vec::new(),
     }));
     views.apply(child_event(TurnEvent::Completed {
@@ -681,7 +681,7 @@ fn inline_search_replaces_stages_and_keeps_hosted_actions_separate() {
         turn_id: TEST_TURN_ID,
         message: Message::user("Does str::trim remove Unicode whitespace?"),
         mode: SessionMode::Build,
-        file_selections: Default::default(),
+        selections: Default::default(),
         references: Vec::new(),
     };
     for (time, event) in [
@@ -880,7 +880,7 @@ fn trace_workspace() -> SessionViews {
         message,
         mode: SessionMode::Build,
         references: Vec::new(),
-        file_selections: Default::default(),
+        selections: Default::default(),
     };
     let first = TurnId::new(1);
     let second = TurnId::new(2);
@@ -1108,7 +1108,7 @@ fn airy_composer_shares_the_canvas_and_keeps_live_actions_on_the_rule() {
         mode: SessionMode::Build,
         message: Message::user("Fix the parser and check the captured fixture."),
         references: Vec::new(),
-        file_selections: Default::default(),
+        selections: Default::default(),
     }));
     root.reduce_without_effects(SessionEvent::Turn(TurnEvent::ModelCallStarted {
         turn_id: TEST_TURN_ID,

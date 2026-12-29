@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     actions::{self, Shortcut},
-    controller::{Phase, SlotId},
+    controller::{FileQuoteTarget, ImageAttachmentTarget, Phase, SlotId},
 };
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{ElementExt as _, GlobalState, InteractiveElementExt as _};
@@ -22,6 +22,7 @@ use gpui_kit::component::{
     Disableable, Icon, Sizable,
     button::{Button, ButtonVariants},
     input::{InputEvent, Textarea, TextareaState},
+    menu::{ContextMenuExt, PopupMenuItem},
     resizable::{HandleEdge, resize_handle},
 };
 use gpui_kit::{prelude::*, *};
@@ -135,9 +136,22 @@ impl Render for SideChatResize {
     }
 }
 
+// Captured before a popup moves focus. Never follow the active tab on delivery.
+#[derive(Clone)]
+pub(super) struct SideQuote {
+    source: FileQuoteTarget,
+    draft: ImageAttachmentTarget,
+    text: String,
+}
+
 #[derive(Default)]
 pub(super) struct SideChatPanelView {
     selected: Option<(SlotId, SideChatId)>,
+    source: Option<FileQuoteTarget>,
+    conversation_focus: Option<FocusHandle>,
+    quote_error: Option<String>,
+    tabs: ScrollHandle,
+    was_open: bool,
     pub(super) input: Option<Entity<TextareaState>>,
     last_synced_draft: String,
     last_draft_focus_generation: u64,
@@ -153,6 +167,24 @@ pub(super) struct SideChatPanelView {
 }
 
 impl DesktopWindow {
+    pub(super) fn focus_side_composer(
+        &self,
+        id: SideChatId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.side_ui.selected
+            == self
+                .controller
+                .read(cx)
+                .active_slot_id()
+                .map(|slot| (slot, id))
+            && let Some(input) = &self.side_ui.input
+        {
+            input.update(cx, |s, cx| s.focus(window, cx));
+        }
+    }
+
     pub(super) fn sync_side_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let controller = self.controller.read(cx);
         let selected = controller
@@ -164,9 +196,40 @@ impl DesktopWindow {
                     .selected_side_chat
                     .map(|side| (slot.id, side))
             });
-        if !controller.model().controls.side_chat_open {
+        let source = selected.and_then(|(_, id)| controller.file_quote_target(Some(id)));
+        if source != self.side_ui.source {
+            if let Some((_, id)) = selected
+                && let Some(index) = controller
+                    .model()
+                    .side_chats
+                    .iter()
+                    .rev()
+                    .position(|pane| pane.descriptor.id == id)
+            {
+                self.side_ui.tabs.scroll_to_item(index);
+            }
+            self.side_ui.source = source;
+            self.side_ui.quote_error = None;
+            self.selection.side_changed(window, cx);
+        }
+        let controller = self.controller.read(cx);
+        let open = controller.model().controls.side_chat_open;
+        let opening = open && !self.side_ui.was_open;
+        self.side_ui.was_open = open;
+        if open {
+            self.side_ui.focus.get_or_insert_with(|| cx.focus_handle());
+            let conversation = self
+                .side_ui
+                .conversation_focus
+                .get_or_insert_with(|| cx.focus_handle())
+                .clone();
+            if opening && selected.is_none() && self.panels(cx).active(super::layout::Pane::Side) {
+                window.focus(&conversation, cx);
+            }
+        } else {
             self.side_ui.expanded = false;
         }
+        let controller = self.controller.read(cx);
         self.side_ui
             .transcripts
             .retain(|&(slot, id), _| controller.has_side_chat(slot, id));
@@ -245,7 +308,6 @@ impl DesktopWindow {
             .map(|pane| pane.draft.clone())
             .unwrap_or_default();
         self.side_ui.last_synced_draft.clone_from(&draft);
-        self.side_ui.focus.get_or_insert_with(|| cx.focus_handle());
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, SIDE_DRAFT_MAX_LINES)
@@ -296,7 +358,7 @@ impl DesktopWindow {
             },
         );
         let controller = self.controller.clone();
-        let focus = self.side_ui.focus.clone().unwrap();
+        let focus = self.side_ui.conversation_focus.clone().unwrap();
         self.side_ui
             .transcripts
             .entry((slot, id))
@@ -368,6 +430,70 @@ impl DesktopWindow {
         }
     }
 
+    pub(super) fn side_quote(&self, window: &mut Window, cx: &mut App) -> Option<SideQuote> {
+        if self.selection.active() != SelectionPane::SideChat
+            || !self.panels(cx).active(super::layout::Pane::Side)
+            || self
+                .side_ui
+                .input
+                .as_ref()
+                .is_some_and(|input| input.focus_handle(cx).contains_focused(window, cx))
+        {
+            return None;
+        }
+        let source = self.side_ui.source.clone()?;
+        let controller = self.controller.read(cx);
+        if !source.current(controller) {
+            return None;
+        }
+        let draft = controller.image_attachment_target(source.side)?;
+        let text = self
+            .side_ui
+            .transcript()?
+            .update(cx, |this, cx| this.side_selection(window, cx))?;
+        Some(SideQuote {
+            source,
+            draft,
+            text,
+        })
+    }
+
+    pub(super) fn add_side_quote(
+        &mut self,
+        quote: SideQuote,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = quote.source.side else {
+            return;
+        };
+        let controller = self.controller.read(cx);
+        if !self.panels(cx).active(super::layout::Pane::Side)
+            || !quote.source.current(controller)
+            || controller.image_attachment_target(Some(id)) != Some(quote.draft)
+        {
+            return;
+        }
+        let result = self.controller.update(cx, |c, cx| {
+            c.change_quote(
+                &quote.source,
+                |selections| {
+                    selections
+                        .push_conversation(zevria_foundation::ConversationSelection {
+                            excerpt: quote.text,
+                        })
+                        .map_err(|err| err.to_string())
+                },
+                cx,
+            )
+        });
+        self.side_ui.quote_error = result.err();
+        if self.side_ui.quote_error.is_none() {
+            self.focus_side_composer(id, window, cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn active_transcript_selection(
         &self,
         window: &mut Window,
@@ -392,6 +518,131 @@ impl DesktopWindow {
             .unwrap_or_else(|| gpui_kit::base::TextSelection::selected_text(window, cx));
         let text = bound_side_chat_text(&text, SIDE_CHAT_EXCERPT_BYTES);
         (!text.is_empty()).then(|| text.to_owned())
+    }
+
+    pub(super) fn side_action_allowed(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let controller = self.controller.read(cx);
+        if self.panels(cx).top != super::layout::Layer::Body
+            || *controller.phase() != Phase::Live
+            || controller.model().root.workflow.dialog().is_some()
+            || self
+                .files
+                .viewer
+                .as_ref()
+                .is_some_and(|v| v.find_focused(window, cx))
+        {
+            return false;
+        }
+        !std::iter::once(&self.composer)
+            .chain(self.side_ui.input.iter())
+            .any(|input| {
+                input.focus_handle(cx).contains_focused(window, cx)
+                    && textarea_is_composing(input, window, cx)
+            })
+    }
+
+    pub(super) fn focus_side_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.side_action_allowed(window, cx) {
+            return;
+        }
+        if self.git_diff_open() {
+            self.close_git_diff(window, cx);
+        }
+        if let Some(viewer) = &self.files.viewer {
+            if viewer.owner.side.is_none() {
+                self.close_file(window, cx);
+            } else {
+                self.files.expanded = false;
+            }
+        }
+        let model = self.controller.read(cx).model();
+        if !model.controls.side_chat_open || model.side_chats.is_empty() {
+            self.controller
+                .update(cx, |c, cx| c.ensure_side_chat_open(cx));
+        } else if let Some((_, id)) = self.side_ui.selected {
+            if self
+                .side_ui
+                .input
+                .as_ref()
+                .is_some_and(|i| i.focus_handle(cx).contains_focused(window, cx))
+            {
+                if let Some(focus) = &self.side_ui.conversation_focus {
+                    window.focus(focus, cx);
+                }
+            } else {
+                self.focus_side_composer(id, window, cx);
+            }
+        } else if let Some(focus) = &self.side_ui.conversation_focus {
+            window.focus(focus, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn new_side_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.side_action_allowed(window, cx) {
+            return;
+        }
+        if self.git_diff_open() {
+            self.close_git_diff(window, cx);
+        }
+        if self.files.viewer.is_some() {
+            self.close_file(window, cx);
+        }
+        self.controller
+            .update(cx, |c, cx| c.create_side_chat(None, None, cx));
+    }
+
+    fn select_side_tab(&mut self, id: SideChatId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.controller.read(cx).model().controls.selected_side_chat == Some(id) {
+            return;
+        }
+        if self.files.viewer.is_some() {
+            self.close_file(window, cx);
+        }
+        self.controller
+            .update(cx, |c, cx| c.select_side_chat(id, cx));
+    }
+
+    fn navigate_side_tabs(
+        &mut self,
+        position: Option<usize>,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.side_keys_active(window, cx) {
+            return;
+        }
+        let model = self.controller.read(cx).model();
+        let count = model.side_chats.len();
+        if count < 2 {
+            return;
+        }
+        let mut tabs = model.side_chats.iter().rev();
+        let index = position.unwrap_or_else(|| {
+            let current = tabs
+                .clone()
+                .position(|p| Some(p.descriptor.id) == model.controls.selected_side_chat)
+                .unwrap_or_default();
+            if forward {
+                (current + 1) % count
+            } else {
+                (current + count - 1) % count
+            }
+        });
+        if let Some(pane) = tabs.nth(index) {
+            self.select_side_tab(pane.descriptor.id, window, cx);
+        }
+    }
+
+    fn side_keys_active(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.focused_pane(window, cx) == Some(super::layout::Pane::Side)
+            && self.side_action_allowed(window, cx)
+    }
+
+    fn close_side_chat(&mut self, cx: &mut Context<Self>) {
+        self.controller
+            .update(cx, |controller, cx| controller.close_side_chat_panel(cx));
     }
 
     pub(super) fn toggle_side_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -590,7 +841,8 @@ impl DesktopWindow {
         let running = current.is_some_and(|pane| pane.is_running());
         let cancelling = current.is_some_and(|pane| pane.cancelling);
         let queue_mode = current.is_some_and(|pane| pane.is_queue_mode());
-        let can_send_queued = current.is_some_and(|pane| pane.can_send_queued_now());
+        let can_send_queued =
+            current.is_some_and(|pane| pane.selections.is_empty() && pane.can_send_queued_now());
         let can_edit_queued = current.is_some_and(|pane| pane.can_edit_queued());
         let editing = current.is_some_and(|pane| pane.edit.is_active());
         let awaiting = current.is_some_and(|pane| pane.edit.is_awaiting_acceptance());
@@ -609,7 +861,7 @@ impl DesktopWindow {
                     .map(|item| QueueTrayItem {
                         mode: item.mode,
                         preview: item.preview.clone(),
-                        file_quote_count: item.draft.file_selections.len(),
+                        file_quote_count: item.draft.selections.len(),
                     })
                     .collect()
             })
@@ -621,7 +873,11 @@ impl DesktopWindow {
         let excerpt = current
             .and_then(|pane| pane.quoted_excerpt.as_ref())
             .map(|text| bound_side_chat_text(text, QUOTE_PREVIEW_BYTES).to_owned());
-        let error = current.and_then(|pane| pane.error.clone());
+        let error = self
+            .side_ui
+            .quote_error
+            .clone()
+            .or_else(|| current.and_then(|pane| pane.error.clone()));
         let live_activity = current
             .filter(|pane| pane.model.session.has_turn_work())
             .map(|pane| super::status::working_activity(&pane.model, cancelling));
@@ -631,7 +887,7 @@ impl DesktopWindow {
         } else {
             self.side_ui.expanded
         };
-        let can_expand = layout.can_expand(expanded);
+        let can_expand = self.files.viewer.is_some() || layout.can_expand(expanded);
         let (expand_icon, expand_label) = if expanded {
             (Lucide::Minimize2, "Restore Side Chat width")
         } else {
@@ -659,14 +915,18 @@ impl DesktopWindow {
                     .ghost()
                     .small()
                     .label("+ New")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.controller.update(cx, |controller, cx| {
-                            controller.create_side_chat(None, None, cx)
-                        })
-                    })),
+                    .tooltip(format!(
+                        "New Side Chat ({})",
+                        Shortcut::NEW_SIDE_CHAT.label()
+                    ))
+                    .on_click(cx.listener(|this, _, window, cx| this.new_side_chat(window, cx))),
             )
             .child(
                 style::icon_button("side-chat-expand", expand_icon, expand_label)
+                    .tooltip(format!(
+                        "{expand_label} ({})",
+                        Shortcut::EXPAND_SIDE_CHAT.label()
+                    ))
                     .disabled(!can_expand)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_expanded_side_chat(cx))),
             )
@@ -675,13 +935,40 @@ impl DesktopWindow {
                     .ghost()
                     .small()
                     .label("Close")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.controller
-                            .update(cx, |controller, cx| controller.close_side_chat_panel(cx))
-                    })),
+                    .tooltip(format!(
+                        "Close Side Chat ({})",
+                        Shortcut::CLOSE_SIDE_CHAT.label()
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| this.close_side_chat(cx))),
             );
         let mut panel = div()
             .id("side-chat-panel")
+            .key_context("ZevriaSideChat")
+            .on_action(cx.listener(|this, _: &actions::NextSideChat, window, cx| {
+                this.navigate_side_tabs(None, true, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &actions::PreviousSideChat, window, cx| {
+                    this.navigate_side_tabs(None, false, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, tab: &actions::SelectSideChat, window, cx| {
+                    this.navigate_side_tabs(Some(tab.0), true, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &actions::ExpandSideChat, window, cx| {
+                    if this.side_keys_active(window, cx) {
+                        this.toggle_expanded_side_chat(cx);
+                    }
+                }),
+            )
+            .on_action(cx.listener(|this, _: &actions::CloseSideChat, window, cx| {
+                if this.side_keys_active(window, cx) {
+                    this.close_side_chat(cx);
+                }
+            }))
             .test_support()
             .relative()
             .w(px(layout.width))
@@ -724,6 +1011,7 @@ impl DesktopWindow {
             .child(header);
         let mut thread_list = div()
             .id("side-chat-threads")
+            .track_scroll(&self.side_ui.tabs)
             .flex()
             .gap(px(style::SPACE_XS))
             .overflow_x_scroll()
@@ -731,7 +1019,11 @@ impl DesktopWindow {
             .px(px(style::SIDE_COLUMN_INSET))
             .pt(px(style::SPACE_XXS))
             .pb(px(style::SPACE_M));
-        for (id, state, short_title, tooltip) in tabs {
+        for (index, (id, state, short_title, tooltip)) in tabs.into_iter().enumerate() {
+            let key_hint = Shortcut::SIDE_TABS
+                .get(index)
+                .map(|key| format!(" · {}", key.label()))
+                .unwrap_or_default();
             let active = Some(id) == selected;
             let (ink, state_label) = match state {
                 SideChatStatus::Running => (running_ink, "running"),
@@ -763,7 +1055,7 @@ impl DesktopWindow {
                     "{tooltip}, {state_label}{}",
                     if active { ", selected" } else { "" }
                 ))
-                .tooltip(format!("{tooltip} · {state_label}"))
+                .tooltip(format!("{tooltip} · {state_label}{key_hint}"))
                 .when(active, |b| {
                     b.bg(tone.list_selected)
                         .border_1()
@@ -778,10 +1070,9 @@ impl DesktopWindow {
                         .text_ellipsis()
                         .child(style::observed_text(short_title)),
                 );
-            thread_list = thread_list.child(button.on_click(cx.listener(move |this, _, _, cx| {
-                this.controller
-                    .update(cx, |controller, cx| controller.select_side_chat(id, cx))
-            })));
+            thread_list = thread_list.child(button.on_click(
+                cx.listener(move |this, _, window, cx| this.select_side_tab(id, window, cx)),
+            ));
         }
         panel = panel.child(thread_list);
         if let Some((title, banner)) = banner {
@@ -823,8 +1114,37 @@ impl DesktopWindow {
             );
         }
         let transcript = self.side_ui.transcript();
+        let menu_source = self.side_ui.source.clone();
+        let owner = cx.entity().downgrade();
         panel = panel.child(
             div()
+                .id("side-conversation")
+                .test_support()
+                .key_context("ZevriaSideConversation")
+                .on_action(
+                    cx.listener(|this, _: &actions::QuoteSideSelection, window, cx| {
+                        if this.side_keys_active(window, cx)
+                            && let Some(quote) = this.side_quote(window, cx)
+                        {
+                            this.add_side_quote(quote, window, cx);
+                        }
+                    }),
+                )
+                .when_some(self.side_ui.conversation_focus.clone(), |d, f| {
+                    d.track_focus(&f)
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        this.side_ui.quote_error = None;
+                        if !window.default_prevented()
+                            && let Some(focus) = &this.side_ui.conversation_focus
+                            && !focus.contains_focused(window, cx)
+                        {
+                            window.focus(focus, cx);
+                        }
+                    }),
+                )
                 .flex_1()
                 .min_h_0()
                 .when_some(transcript, |div, view| div.child(view))
@@ -833,6 +1153,38 @@ impl DesktopWindow {
                         .apply(d.p(px(20.)))
                         .text_color(t.text.muted)
                         .child("Start a side chat without interrupting the main conversation.")
+                })
+                .context_menu(move |menu, window, cx| {
+                    let Some(owner) = owner.upgrade() else {
+                        return menu;
+                    };
+                    // The menu builder itself may run after a tab switch.
+                    if menu_source != owner.read(cx).side_ui.source {
+                        return menu;
+                    }
+                    let quote = owner.update(cx, |this, cx| this.side_quote(window, cx));
+                    let copy = quote.as_ref().map(|q| q.text.clone());
+                    menu.item(
+                        PopupMenuItem::new("Copy")
+                            .disabled(copy.is_none())
+                            .on_click(move |_, _, cx| {
+                                if let Some(text) = &copy {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                                }
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new(format!(
+                            "Quote selection    {}",
+                            Shortcut::QUOTE_FILE.label()
+                        ))
+                        .disabled(quote.is_none())
+                        .on_click(move |_, window, cx| {
+                            if let Some(quote) = quote.clone() {
+                                owner.update(cx, |this, cx| this.add_side_quote(quote, window, cx));
+                            }
+                        }),
+                    )
                 }),
         );
         if let Some(activity) = live_activity {
@@ -974,7 +1326,7 @@ impl DesktopWindow {
             if running {
                 trailing = trailing.child(
                     stop_turn_button("side-stop", true, cancelling, cx)
-                        .tooltip("Stop Side Chat turn")
+                        .tooltip(format!("Stop Side Chat turn ({})", Shortcut::STOP.label()))
                         .disabled(capturing || cancelling)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.controller
