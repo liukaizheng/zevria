@@ -217,16 +217,22 @@ async fn aborting_startup_closes_a_parked_http_handshake_socket() {
     }
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn http_refreshes_command_credentials_after_401_and_hides_url_query() {
+    #[cfg(windows)]
+    let shell = zevria_foundation::shell::frozen()
+        .unwrap()
+        .executable()
+        .to_owned();
+    #[cfg(not(windows))]
+    let shell = "/bin/sh";
     let fixture = Fixture::default();
     let (url, server) = server(fixture, true, false).await;
     let dir = tempfile::tempdir().unwrap();
     let mut source = McpConfigSource { revision: "fixture".into(), config: serde_json::from_value(json!({
         "startup_timeout_seconds": 10,
         "servers":{"fixture":{"url":format!("{url}?secret=url-private"),"required":true,"bearer_token":{
-            "command":"/bin/sh", "args":["-c","printf x >> count; cat count"]
+            "command":shell, "args":["-c","printf x >> count; read -r value < count; printf %s \"$value\""]
         }}}
     })).unwrap(), ..Default::default() };
     source.config.bind_config_directory(dir.path());

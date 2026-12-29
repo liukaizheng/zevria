@@ -1,4 +1,4 @@
-//! Startup must use the writer's real path, including worker and nondefault resumes.
+//! Resumed diagnostics belong beside the transcript in the active profile's namespace.
 use super::*;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
@@ -6,10 +6,9 @@ use zevria_session_api::TurnEvent;
 
 #[tokio::test]
 async fn normal_and_worker_resume_store_diagnostics_adjacent_to_actual_transcript() {
-    for execution in [
-        ExecutionProfile::Interactive,
-        ExecutionProfile::EnsembleWorker,
-    ] {
+    use ExecutionProfile::{EnsembleWorker, Interactive};
+
+    for (execution, other) in [(Interactive, EnsembleWorker), (EnsembleWorker, Interactive)] {
         let temporary = tempfile::tempdir().unwrap();
         let workspace = std::fs::canonicalize(temporary.path()).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -81,12 +80,9 @@ builder = {{ provider = "test", model = "test-model", reasoning_level = "medium"
         );
         let config_path = workspace.join("config.toml");
         let config = crate::test_support::write_fixture(&config_path, &source).unwrap();
-        let directory = if execution.is_worker() {
-            sessions_dir(&workspace, execution)
-        } else {
-            workspace.join("nondefault-resume-location")
-        };
-        std::fs::create_dir_all(&directory).unwrap();
+        let directory = sessions_dir(&workspace, execution);
+        let nested = directory.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
         let mut writer =
             transcript::TranscriptWriter::create_with_id(&directory, "resume-location").unwrap();
         let profile = zevria_foundation::ModelProfileRef::new("test", "test-model");
@@ -112,16 +108,19 @@ builder = {{ provider = "test", model = "test-model", reasoning_level = "medium"
             .unwrap();
         let path = writer.path().to_path_buf();
         drop(writer);
+        // Exercise a noncanonical spelling without leaving the session namespace.
+        let resume_path = nested.join("..").join(path.file_name().unwrap());
         let mut previous_runtime = None;
         for text in ["establish baseline", "ok"] {
             let mut running = start_session_with_profile(
                 &config,
                 &workspace,
-                SessionStart::Resume(path.clone()),
+                SessionStart::Resume(resume_path.clone()),
                 execution,
             )
             .await
             .unwrap();
+            assert_eq!(running.restored.transcript_path, path);
             let mut events = running.running.take_event_receiver().unwrap();
             running
                 .running
@@ -176,7 +175,7 @@ builder = {{ provider = "test", model = "test-model", reasoning_level = "medium"
             previous_runtime = Some(runtime);
         }
         assert!(
-            !transcript::sessions_dir(&workspace)
+            !sessions_dir(&workspace, other)
                 .join(".cache-diagnostics")
                 .exists()
         );

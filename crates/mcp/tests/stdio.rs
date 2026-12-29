@@ -164,6 +164,10 @@ async fn main() {
             .await
             .is_err()
     );
+    // This is a standalone test executable. Keep the initial CLI round trip
+    // above, then exercise stdio launches and reconnects as Desktop too.
+    #[cfg(windows)]
+    zevria_foundation::windows_process::enable_desktop_capture();
     disconnected_resource_server_denies_dispatch_before_registry_sync().await;
     reload_preserves_unchanged_server().await;
     changing_origin_reconnects_identical_stdio().await;

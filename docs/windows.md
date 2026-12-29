@@ -164,6 +164,35 @@ kills background descendants before capture drains. Timeout, turn cancellation,
 and worker-task abort preserve invocation-scoped cleanup. Unix process groups
 remain unchanged.
 
+## Desktop console checks
+
+Desktop requests no console window and an initially hidden window for captured
+commands, even when started from a terminal. The CLI still reuses its attached
+console. This does not change Git helpers, explicitly opened apps, or what an
+external program can subsequently choose to show. Jobs control lifetime, not
+window visibility.
+
+Check both the original and updated x64 release builds on an interactive Windows
+desktop. Headless CI and the `captured_console_probe` test alone cannot rule out
+a brief flash.
+
+1. Repeat with classic Console Host and Windows Terminal. Start Desktop from
+   Explorer and from an existing terminal. Open and switch workspaces, refresh
+   the file tree, Changes (including a patch) and Graph, then switch focus away
+   and back several times.
+2. Start a session and run foreground and background commands through Git Bash
+   and RTK. Exercise local credential refresh and MCP stdio reconnect fixtures.
+   Expect no attributable console show or focus steal. Check CLI usage, redirected
+   `zevria-desktop.exe --help`, browser links, Explorer reveal and authorization UI.
+3. For a local trace, correlate WinEvent `EVENT_OBJECT_SHOW` (window objects)
+   and `EVENT_SYSTEM_FOREGROUND` with `Win32_ProcessStartTrace` by time, PID,
+   parent PID and executable name. Start capture before launch. A window may be
+   owned by the console host; a `conhost.exe` process alone is not a flash.
+   Check Git wrappers and helpers, Bash → RTK → native command, MCP and credential
+   helpers. Record the reproducing chain if a tool opens a new console; don't
+   disable repository features. Keep traces local and omit command lines, window
+   titles, credentials, environment and workspace paths.
+
 ## Troubleshooting and acceptance
 
 - **Git Bash missing or invalid:** install Git for Windows or point

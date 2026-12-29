@@ -6,6 +6,7 @@ use std::{
     mem::size_of,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr,
+    sync::OnceLock,
 };
 use windows_sys::Win32::{
     Foundation::{HANDLE, INVALID_HANDLE_VALUE},
@@ -23,6 +24,7 @@ use windows_sys::Win32::{
             CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
         },
     },
+    UI::WindowsAndMessaging::SW_HIDE,
 };
 
 pub fn system_executable(name: &str) -> io::Result<std::path::PathBuf> {
@@ -46,28 +48,39 @@ fn has_console() -> bool {
     unsafe { GetConsoleCP() != 0 }
 }
 
-fn captured_creation_flags(has_console: bool) -> u32 {
-    // Reuse the parent's console when possible; CREATE_NO_WINDOW can set up a
-    // separate headless console for every subprocess. GUI parents still need
-    // it to prevent Windows from opening a visible console on launch.
-    if has_console { 0 } else { CREATE_NO_WINDOW }
+static DESKTOP_CAPTURE: OnceLock<()> = OnceLock::new();
+
+/// Opt this process into Desktop's non-interactive capture policy before
+/// starting any workers. This does not affect explicitly opened applications.
+pub fn enable_desktop_capture() {
+    DESKTOP_CAPTURE.get_or_init(|| ());
 }
 
-fn creation_flags(has_console: bool) -> u32 {
-    CREATE_SUSPENDED | captured_creation_flags(has_console)
-}
-
-/// Configure a synchronous captured command so it does not open a visible
-/// console window when launched from a console-less parent such as Desktop.
-/// When applied, this policy replaces any existing creation flags.
-pub fn configure_captured_std_command(
-    command: &mut std::process::Command,
-) -> &mut std::process::Command {
+fn configure_capture(command: &mut std::process::Command, mut flags: u32) {
     use std::os::windows::process::CommandExt as _;
-    let flags = captured_creation_flags(has_console());
+
+    let desktop = DESKTOP_CAPTURE.get().is_some();
+    // Only the CLI should reuse an attached console. Desktop may itself have
+    // been launched from a terminal, but its background work is never interactive.
+    if desktop || !has_console() {
+        flags |= CREATE_NO_WINDOW;
+    }
+    if desktop {
+        // GUI wrappers ignore CREATE_NO_WINDOW. Request an initially hidden
+        // window too; neither setting constrains a descendant's own launches.
+        command.show_window(SW_HIDE as u16);
+    }
     if flags != 0 {
         command.creation_flags(flags);
     }
+}
+
+/// Configure a synchronous, non-interactive capture. When applied, the
+/// console policy replaces any existing creation flags.
+pub fn configure_captured_std_command(
+    command: &mut std::process::Command,
+) -> &mut std::process::Command {
+    configure_capture(command, 0);
     command
 }
 
@@ -143,10 +156,8 @@ impl Job {
         command: &mut tokio::process::Command,
     ) -> io::Result<(tokio::process::Child, Self)> {
         let job = Self::new()?;
-        command
-            .creation_flags(creation_flags(has_console()))
-            .kill_on_drop(true);
-        let mut child = command.spawn()?;
+        configure_capture(command.as_std_mut(), CREATE_SUSPENDED);
+        let mut child = command.kill_on_drop(true).spawn()?;
         let result = job.assign_and_resume(
             child.raw_handle().expect("live child"),
             child.id().expect("live child"),
@@ -163,16 +174,23 @@ impl Job {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{env, os::windows::process::CommandExt as _, process::Command};
-    use windows_sys::Win32::System::{Console::GetConsoleWindow, Threading::DETACHED_PROCESS};
-
-    #[test]
-    fn captured_processes_reuse_an_attached_console_and_hide_a_new_one() {
-        assert_eq!(captured_creation_flags(true), 0);
-        assert_eq!(captured_creation_flags(false), CREATE_NO_WINDOW);
-        assert_eq!(creation_flags(true), CREATE_SUSPENDED);
-        assert_eq!(creation_flags(false), CREATE_SUSPENDED | CREATE_NO_WINDOW);
-    }
+    use std::{
+        env,
+        os::windows::process::CommandExt as _,
+        process::{Command, Output},
+        time::Duration,
+    };
+    use windows_sys::Win32::{
+        Foundation::HWND,
+        System::{
+            Console::GetConsoleWindow,
+            Threading::{
+                CREATE_NEW_CONSOLE, DETACHED_PROCESS, GetStartupInfoW, STARTF_USESHOWWINDOW,
+                STARTUPINFOW,
+            },
+        },
+        UI::WindowsAndMessaging::IsWindowVisible,
+    };
 
     #[test]
     fn configured_std_command_captures_output_and_status() {
@@ -185,51 +203,90 @@ mod tests {
         assert_eq!(output.stdout, b"zevria-console-probe\r\n");
     }
 
-    #[test]
-    fn captured_std_command_hides_console_from_detached_parent() {
-        const MODE: &str = "ZEVRIA_TEST_CAPTURED_CONSOLE_MODE";
-        const TEST: &str =
-            "windows_process::tests::captured_std_command_hides_console_from_detached_parent";
-        const VERIFIED: &str = "captured console has no window";
+    const MODE: &str = "ZEVRIA_TEST_CAPTURED_CONSOLE_MODE";
+    const TEST: &str = "windows_process::tests::captured_console_probe";
+    const VERIFIED: &str = "console probe verified";
 
-        let reexec = |mode| {
-            let mut command = Command::new(env::current_exe().unwrap());
-            command
-                .args(["--exact", TEST, "--nocapture"])
-                .env(MODE, mode);
-            command
-        };
+    fn reexec(mode: &str) -> Command {
+        let mut command = Command::new(env::current_exe().unwrap());
+        command
+            .args(["--exact", TEST, "--nocapture"])
+            .env(MODE, mode);
+        command
+    }
+
+    fn verify(stage: &str, output: Output) {
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains(VERIFIED),
+            "{stage} failed: {output:?}",
+        );
+    }
+
+    fn invisible_console() -> HWND {
+        assert!(has_console(), "expected an attached console");
+        // SAFETY: GetConsoleWindow returns a borrowed HWND, possibly null.
+        let window = unsafe { GetConsoleWindow() };
+        assert!(window.is_null() || unsafe { IsWindowVisible(window) } == 0);
+        window
+    }
+
+    async fn check_captures(mode: &str) {
+        let output = configure_captured_std_command(&mut reexec(mode))
+            .output()
+            .unwrap();
+        verify("sync", output);
+        // Exercise Job::spawn via the same path used for RTK and credentials.
+        let output =
+            crate::process::bounded_output(&mut reexec(mode).into(), Duration::from_secs(10), 8192)
+                .await
+                .unwrap();
+        verify("job", output);
+    }
+
+    #[tokio::test]
+    async fn captured_console_probe() {
         match env::var(MODE).as_deref() {
-            Ok("captured") => {
-                assert!(has_console(), "captured child should have a console");
-                // SAFETY: GetConsoleWindow takes no arguments and returns a borrowed HWND.
-                assert!(unsafe { GetConsoleWindow() }.is_null());
-                println!("{VERIFIED}");
-            }
-            Ok("detached") => {
-                assert!(!has_console(), "parent should be detached from any console");
-                let output = configure_captured_std_command(&mut reexec("captured"))
-                    .output()
-                    .unwrap();
-                assert!(output.status.success(), "{output:?}");
-                assert!(String::from_utf8_lossy(&output.stdout).contains(VERIFIED));
-                println!("{VERIFIED}");
-            }
             Err(env::VarError::NotPresent) => {
-                let output = reexec("detached")
-                    .creation_flags(DETACHED_PROCESS)
-                    .output()
-                    .unwrap();
-                assert!(
-                    output.status.success()
-                        && String::from_utf8_lossy(&output.stdout).contains(VERIFIED),
-                    "detached console probe failed ({}):\n{}\n{}",
-                    output.status,
-                    String::from_utf8_lossy(&output.stdout),
-                    String::from_utf8_lossy(&output.stderr),
-                );
+                let mut detached = reexec("detached");
+                detached.creation_flags(DETACHED_PROCESS);
+                verify("detached parent", detached.output().unwrap());
+                // Give this parent a real but hidden console, independent of the test runner.
+                let mut attached = reexec("attached");
+                attached
+                    .creation_flags(CREATE_NEW_CONSOLE)
+                    .show_window(SW_HIDE as u16);
+                verify("attached parent", attached.output().unwrap());
+            }
+            Ok(parent @ ("detached" | "attached")) => {
+                if parent == "attached" {
+                    assert!(!invisible_console().is_null());
+                    check_captures("inherited").await;
+                } else {
+                    assert!(!has_console());
+                    check_captures("headless").await;
+                }
+                // Only opt in inside the isolated parent, after checking the CLI default.
+                enable_desktop_capture();
+                check_captures("desktop").await;
+            }
+            Ok(mode @ ("headless" | "inherited" | "desktop")) => {
+                assert_eq!(invisible_console().is_null(), mode != "inherited");
+                let mut startup = STARTUPINFOW::default();
+                // SAFETY: startup is writable for the entire call.
+                unsafe { GetStartupInfoW(&mut startup) };
+                let show = startup.dwFlags & STARTF_USESHOWWINDOW != 0;
+                assert_eq!(show, mode == "desktop");
+                if show {
+                    assert_eq!(startup.wShowWindow, SW_HIDE as u16);
+                }
+                // Ordinary descendants inherit a console, not necessarily STARTUPINFO.
+                verify("grandchild", reexec("grandchild").output().unwrap());
+            }
+            Ok("grandchild") => {
+                invisible_console();
             }
             mode => panic!("unexpected {MODE}: {mode:?}"),
         }
+        println!("{VERIFIED}");
     }
 }

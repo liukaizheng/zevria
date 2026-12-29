@@ -338,8 +338,9 @@ module has not been audited or changed by this work.
 
 ## Snapshot lifecycle and privacy
 
-Snapshots are adjacent to the **actual transcript path**, including nondefault
-resume paths and the worker `ensemble-sessions` namespace:
+Snapshots are adjacent to the **actual transcript path**. On resume, the
+transcript's parent must resolve to the workspace's `sessions` directory for
+interactive sessions or `ensemble-sessions` for workers:
 
 ```text
 <transcript-parent>/.cache-diagnostics/<session-digest>-<profile-digest>.json

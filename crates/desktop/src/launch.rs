@@ -43,6 +43,9 @@ fn set_dock_icon() {
 }
 
 pub fn run(cli: Cli) -> anyhow::Result<()> {
+    #[cfg(windows)]
+    zevria_foundation::windows_process::enable_desktop_capture();
+
     let workspace = cli.workspace()?;
     let mut config = zevria_host::Config::load().map_err(|e| format!("{e:#}"));
     let mut guard = None;
