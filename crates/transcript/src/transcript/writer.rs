@@ -509,15 +509,7 @@ impl TranscriptWriter {
         // no fallible reopen step after the on-disk commit point.
         let durable_bytes = staged.as_file().metadata()?.len();
         let staged_file = super::archive::replace(&self.path, &self.header, || {
-            staged
-                .persist(&self.path)
-                .map_err(|e| e.error)
-                .with_context(|| {
-                    format!(
-                        "failed to replace the session file at {}",
-                        self.path.display()
-                    )
-                })
+            replace_staged_file(staged, &self.path)
         })
         .with_context(|| {
             format!(
@@ -560,6 +552,34 @@ impl TranscriptWriter {
     /// Number of malformed records removed while reopening this transcript.
     pub fn recovered_malformed_lines(&self) -> usize {
         self.recovered_malformed_lines
+    }
+}
+
+fn replace_staged_file(
+    staged: tempfile::NamedTempFile,
+    destination: &Path,
+) -> anyhow::Result<std::fs::File> {
+    #[cfg(not(windows))]
+    {
+        staged
+            .persist(destination)
+            .map_err(|error| error.error.into())
+    }
+
+    #[cfg(windows)]
+    {
+        // Unlike tempfile's MoveFileExW-only persist, std::fs::rename can fall
+        // back to FileRenameInfoEx while the old writer is still open.
+        let (file, staged_path) = staged
+            .keep()
+            .map_err(|error| error.error)
+            .context("failed to retain the staged session file")?;
+        if let Err(error) = std::fs::rename(&staged_path, destination) {
+            drop(file);
+            let _ = std::fs::remove_file(staged_path);
+            return Err(error).context("failed to rename the staged session file");
+        }
+        Ok(file)
     }
 }
 

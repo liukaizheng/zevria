@@ -98,6 +98,45 @@ fn completed_append_moves_replay_without_a_prospective_copy() {
 }
 
 #[test]
+fn anchored_edit_preserves_open_readers_and_appends_to_the_new_history() {
+    let directory = tempfile::tempdir().unwrap();
+    let writer = TranscriptWriter::allocate(directory.path()).unwrap();
+    let mut conversation = Conversation::new(writer);
+    conversation
+        .commit_anchored(None, request("kept"), Some(SessionMode::Build))
+        .unwrap();
+    let mut expected = conversation.items().to_vec();
+    let index = expected.len();
+    conversation
+        .commit_anchored(None, request("original"), None)
+        .unwrap();
+    conversation
+        .push_completed(TranscriptItem::Message(Message::assistant("old answer")))
+        .unwrap();
+
+    let path = conversation.path().to_path_buf();
+    let original = std::fs::read_to_string(&path).unwrap();
+    // File::open allows delete sharing on Windows. Keep this handle across the edit.
+    let reader = std::fs::File::open(&path).unwrap();
+    let edited = request("edited");
+    conversation
+        .commit_anchored(Some(index), edited.clone(), None)
+        .unwrap();
+    expected.extend(edited);
+    assert_eq!(std::io::read_to_string(reader).unwrap(), original);
+    assert_eq!(load(&path).unwrap(), expected);
+
+    let follow_up = request("follow-up");
+    conversation
+        .commit_anchored(None, follow_up.clone(), None)
+        .unwrap();
+    expected.extend(follow_up);
+    assert_eq!(conversation.items(), expected);
+    drop(conversation);
+    assert_eq!(load(&path).unwrap(), expected);
+}
+
+#[test]
 fn invalid_proposals_never_write_or_poison_the_healthy_branch() {
     let directory = tempfile::tempdir().unwrap();
     let writer = TranscriptWriter::create(directory.path()).unwrap();
